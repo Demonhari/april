@@ -1,0 +1,36 @@
+name: APRIL Cloud Edition
+
+on:
+  push:
+    branches: [feature/april-cloud-devices]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: april-cloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-and-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Archive exact public source (no runtime data or credentials)
+        run: git archive --format=zip --output=april-source.zip HEAD
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: april-cloud-source
+          path: april-source.zip
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify cloud extension when present
+        if: ${{ hashFiles('scripts/verify_cloud.py') != '' }}
+        run: |
+          python3 -m venv .venv-cloud
+          .venv-cloud/bin/python -m pip install -e '.[dev,security]' -c constraints-dev.txt
+          .venv-cloud/bin/python scripts/verify_cloud.py
