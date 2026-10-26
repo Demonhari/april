@@ -1,36 +1,30 @@
 name: APRIL Cloud Edition
-
 on:
   push:
     branches: [feature/april-cloud-devices]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: april-cloud-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  source-and-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  validation-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Archive exact public source (no runtime data or credentials)
-        run: git archive --format=zip --output=april-source.zip HEAD
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          name: april-cloud-source
-          path: april-source.zip
+          python-version: '3.13'
+      - name: Collect offline validation tools
+        run: |
+          python -m pip download --dest validation-wheels --only-binary=:all: aiosqlite==0.22.1 ruff==0.16.0 mypy==2.3.0 uv==0.13.5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: april-validation-wheels
+          path: validation-wheels
           retention-days: 1
           if-no-files-found: error
-      - name: Verify cloud extension when present
-        if: ${{ hashFiles('scripts/verify_cloud.py') != '' }}
-        run: |
-          python3 -m venv .venv-cloud
-          .venv-cloud/bin/python -m pip install -e '.[dev,security]' -c constraints-dev.txt
-          .venv-cloud/bin/python scripts/verify_cloud.py
