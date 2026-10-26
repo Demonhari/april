@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from click import unstyle
 from typer.testing import CliRunner
 
 from apps.runner.commands import model_compare
@@ -548,16 +549,16 @@ def test_documented_durable_commands_match_registered_cli() -> None:
     compare_help = runner.invoke(app, ["april", "model", "compare-setups", "--help"])
     reindex_help = runner.invoke(app, ["april", "memory", "reindex", "--help"])
     assert import_help.exit_code == 0
-    assert "--sha256" in import_help.output
-    assert "--wait" in import_help.output
-    assert "--json" in import_help.output
+    assert "--sha256" in unstyle(import_help.output)
+    assert "--wait" in unstyle(import_help.output)
+    assert "--json" in unstyle(import_help.output)
     assert verify_help.exit_code == 0
-    assert "--wait" in verify_help.output
+    assert "--wait" in unstyle(verify_help.output)
     assert compare_help.exit_code == 0
-    assert "--shared-model-id" in compare_help.output
-    assert "--wait" in compare_help.output
+    assert "--shared-model-id" in unstyle(compare_help.output)
+    assert "--wait" in unstyle(compare_help.output)
     assert reindex_help.exit_code == 0
-    assert "--wait" in reindex_help.output
+    assert "--wait" in unstyle(reindex_help.output)
 
     root = Path.cwd()
     documentation = "\n".join(

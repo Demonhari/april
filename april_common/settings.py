@@ -50,7 +50,7 @@ class RuntimeSettings(BaseModel):
     port: int = 8766
     url: str = "http://127.0.0.1:8766"
     token: str | None = Field(default=None, repr=False)
-    backend: Literal["llama_cpp", "colibri", "fake"] = "llama_cpp"
+    backend: Literal["llama_cpp", "colibri", "fake", "cloudflare"] = "llama_cpp"
     preload_keep_loaded: bool = True
     request_timeout_seconds: float = 120.0
     max_loaded_specialist_models: int = 2
@@ -96,7 +96,7 @@ class WorkerSettings(BaseModel):
 
 
 class SecuritySettings(BaseModel):
-    credential_store: Literal["auto", "keychain", "file", "memory"] = "auto"
+    credential_store: Literal["auto", "keychain", "file", "memory", "systemd"] = "auto"
     credential_file_path: Path | None = None
     api_credential_id: Literal["core-api-token"] = "core-api-token"
     runtime_credential_id: Literal["runtime-auth-token"] = "runtime-auth-token"
@@ -463,8 +463,8 @@ class SchedulerSettings(BaseModel):
     @field_validator("notification_sink")
     @classmethod
     def validate_notification_sink(cls, value: str) -> str:
-        if value not in {"log", "macos"}:
-            raise ValueError("notification_sink must be log or macos")
+        if value not in {"log", "macos", "cloud"}:
+            raise ValueError("notification_sink must be log, macos or cloud")
         return value
 
     @field_validator("briefing_time")

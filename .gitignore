@@ -64,3 +64,15 @@ __pycache__/
 htmlcov/
 .venv/
 .DS_Store
+
+# Cloud/mobile build outputs and credentials (never source artifacts)
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+*.april-backup
+.april-device/
+.venv-cloud/

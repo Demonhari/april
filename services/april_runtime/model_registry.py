@@ -38,7 +38,7 @@ UniqueKeyLoader.add_constructor(
 
 
 class ModelDefinition(BaseModel):
-    VALID_BACKENDS: ClassVar[set[str]] = {"llama_cpp", "colibri", "fake"}
+    VALID_BACKENDS: ClassVar[set[str]] = {"llama_cpp", "colibri", "fake", "cloudflare"}
     VALID_ROLES: ClassVar[set[str]] = {
         "brain",
         "router",
@@ -99,6 +99,8 @@ class ModelDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_artifact_configuration(self) -> ModelDefinition:
+        if self.backend == "cloudflare" and self.artifact_kind != "none":
+            raise ValueError("cloudflare models must declare artifact_kind=none")
         if self.backend == "colibri" and self.artifact_kind != "colibri_model_directory":
             raise ValueError("colibri models must use artifact_kind=colibri_model_directory")
         if self.backend == "colibri" and not self.colibri_expected_files:
@@ -172,7 +174,7 @@ class ModelDefinition(BaseModel):
     def projected_resident_gb(self, root: Path, *, overhead_factor: float = 1.25) -> float | None:
         if self.resident_gb is not None:
             return self.resident_gb
-        if self.backend == "fake":
+        if self.backend in {"fake", "cloudflare"}:
             return 0.0
         if self.backend == "colibri":
             # Colibri streams model weights from a directory.  Directory

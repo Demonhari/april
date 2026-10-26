@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101820"><title>APRIL</title><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css"></head>
+<body><header><h1>APRIL</h1><span>Private cloud companion · preview</span><button id="logout">Lock</button></header>
+<main><section id="pair"><h2>Connect this phone</h2><p>Use a controller invitation generated in your server console. Keep Tailscale connected.</p>
+<label>Device name<input id="name" value="My phone" maxlength="80"></label><label>One-time invitation<input id="invitation" type="password" autocomplete="off"></label><button id="connect">Connect</button></section>
+<section id="app" hidden><nav><button data-tab="talk">Talk</button><button data-tab="devices">Devices</button><button data-tab="tasks">Tasks / Approvals</button><button data-tab="memory">Memory</button><button data-tab="usage">Usage</button></nav>
+<section id="talk"><div id="conversation" aria-live="polite"></div><label>Message or transcript<textarea id="message" rows="4" maxlength="12000"></textarea></label><button id="record">Record voice</button><button id="send">Send</button><button id="quiet">Stop speaking</button><label><input type="checkbox" id="speak"> Read replies aloud</label><p>Voice records only while you press Record/Stop. Review the transcript before sending. Maximum 30 seconds.</p></section>
+<section id="devices" hidden><button id="refreshDevices">Refresh devices</button><div id="deviceList"></div></section>
+<section id="tasks" hidden><button id="refreshTasks">Refresh tasks</button><button id="stop">Emergency stop</button><p>Approval applies only to the exact action displayed. A request is not evidence of completion.</p><div id="taskList"></div></section>
+<section id="memory" hidden><label>Search memory<input id="query"></label><button id="search">Search</button><button id="export">Export memory</button><pre id="memories"></pre></section>
+<section id="usage" hidden><button id="refreshUsage">Refresh usage</button><pre id="usageText"></pre><p>Free-provider quotas apply. No paid fallback is enabled. Background push and wake-word listening are not available in this preview.</p></section></section>
+<p id="status" role="status"></p></main><script src="/app.js"></script></body></html>

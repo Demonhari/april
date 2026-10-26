@@ -348,6 +348,13 @@ def select_credential_store(
                 "No credential store was selected. Configure an explicit development "
                 "file store outside the repository on non-macOS systems."
             )
+    if selected == "systemd":
+        from services.cloud.secrets import EncryptedSecretStore
+
+        cloud_store = EncryptedSecretStore.from_environment()
+        if cloud_store.path.resolve().is_relative_to(repository_root.resolve()):
+            raise CredentialStoreError("Cloud credentials must live outside APRIL_HOME.")
+        return cloud_store
     if selected == "keychain":
         if platform.system() != "Darwin" and keychain_runner is _run_keychain_command:
             raise CredentialStoreError("macOS Keychain is unavailable on this platform.")

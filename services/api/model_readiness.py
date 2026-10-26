@@ -14,6 +14,8 @@ from services.april_runtime.model_registry import ModelDefinition, ModelRegistry
 
 def _artifact_ready(model: ModelDefinition, path: Any) -> bool:
     backend = model.backend
+    if backend == "cloudflare":
+        return model.artifact_kind == "none"
     if backend == "colibri":
         if not path.is_dir():
             return False

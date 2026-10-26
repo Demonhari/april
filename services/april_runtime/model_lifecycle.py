@@ -144,7 +144,7 @@ class ModelLifecycle:
         self._backend_factory = backend_factory or self._default_backend_factory
 
     def _initial_state(self, model: ModelDefinition) -> ModelState:
-        if self.root_backend == "fake":
+        if self.root_backend in {"fake", "cloudflare"} or model.backend == "cloudflare":
             return "unloaded"
         return "unloaded" if model.resolved_path(self.registry.root).exists() else "unavailable"
 
@@ -152,6 +152,10 @@ class ModelLifecycle:
         if self.root_backend == "fake" or model.backend == "fake":
             return FakeBackend()
         backend_name = self.root_backend or model.backend
+        if backend_name == "cloudflare":
+            from services.april_runtime.cloudflare_backend import CloudflareBackend
+
+            return CloudflareBackend()
         if backend_name == "colibri":
             tokenizer_path = model.colibri_tokenizer_path
             if tokenizer_path is not None and not tokenizer_path.is_absolute():
@@ -189,6 +193,12 @@ class ModelLifecycle:
         return self.get_state(instance_id)
 
     def candidate_capability(self) -> dict[str, object]:
+        if self.root_backend == "cloudflare":
+            return {
+                "supported": False,
+                "reason": "cloud_lora_and_promotion_disabled",
+                "candidate_count": 0,
+            }
         return {
             "supported": bool(getattr(self._backend_factory, "supports_isolated_instances", True)),
             "backend_instance_isolation": "per_candidate_backend_object",
@@ -248,6 +258,10 @@ class ModelLifecycle:
         """Create and optionally load an immutable, separately addressable LoRA instance."""
 
         base = self.registry.get(model_id)
+        if self.root_backend == "cloudflare" or base.backend == "cloudflare":
+            raise ModelUnavailableError(
+                model_id, "Cloud model fine-tuning and candidate promotion are disabled."
+            )
         if base.role == "embedding":
             raise ModelUnavailableError(model_id, "LoRA candidates cannot be embedding models.")
         resolved_base = base.resolved_path(self.registry.root)
@@ -347,7 +361,7 @@ class ModelLifecycle:
             generations=state.generations,
             input_tokens=state.input_tokens,
             output_tokens=state.output_tokens,
-            missing_path=not path.exists(),
+            missing_path=state.model.backend != "cloudflare" and not path.exists(),
             active_requests=state.active_requests,
             generation_errors=state.generation_errors,
             recent_latency_ms=state.recent_latency_ms,
