@@ -1,109 +1,79 @@
 name: APRIL Cloud Edition
 on:
   push:
-    branches: [feature/april-cloud-devices]
+    branches: [feature/april-cloud-devices, main]
+    paths:
+      - '.github/workflows/cloud-edition.yml'
+      - 'apps/android/**'
+      - 'apps/cloud_web/**'
+      - 'apps/device_agent/**'
+      - 'services/**'
+      - 'skills/**'
+      - 'april_common/**'
+      - 'cloud_tests/**'
+      - 'configs/**'
+      - 'deploy/cloud/**'
+      - 'scripts/verify_cloud.py'
+      - 'pyproject.toml'
+      - 'constraints-dev.txt'
+      - 'uv.lock'
+  pull_request:
+    paths:
+      - '.github/workflows/cloud-edition.yml'
+      - 'apps/android/**'
+      - 'apps/cloud_web/**'
+      - 'apps/device_agent/**'
+      - 'services/**'
+      - 'skills/**'
+      - 'april_common/**'
+      - 'cloud_tests/**'
+      - 'configs/**'
+      - 'deploy/cloud/**'
+      - 'scripts/verify_cloud.py'
+      - 'pyproject.toml'
+      - 'constraints-dev.txt'
+      - 'uv.lock'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: april-cloud-${{ github.ref }}
-  cancel-in-progress: false
+  group: april-cloud-preview-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  materialize-reviewed-source:
-    if: github.ref == 'refs/heads/feature/april-cloud-devices'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    outputs:
-      revision: ${{ steps.publish.outputs.revision }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: feature/april-cloud-devices
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: Materialize checksum-verified source patch
-        run: |
-          python - <<'PY'
-          import base64, hashlib, lzma, pathlib, subprocess
-          root = pathlib.Path('.april-cloud-payload')
-          if root.exists():
-              encoded = ''.join((root / f'{n}.b64').read_text() for n in range(4))
-              decoder = lzma.LZMADecompressor(memlimit=128 * 1024 * 1024)
-              patch = decoder.decompress(base64.b64decode(encoded, validate=True), max_length=300000)
-              assert decoder.eof and not decoder.unused_data
-              assert len(patch) == 206893
-              assert hashlib.sha256(patch).hexdigest() == 'e307bc52727d81fac21ba18406a972deef0eaed7c2e324cf34aa3cde760b1799'
-              target = pathlib.Path('/tmp/april-cloud.patch')
-              target.write_bytes(patch)
-              names = subprocess.check_output(['git', 'apply', '--numstat', str(target)], text=True)
-              for line in names.splitlines():
-                  name = line.split('\t', 2)[2]
-                  p = pathlib.PurePosixPath(name)
-                  assert not p.is_absolute() and '..' not in p.parts
-                  assert p.parts[0] in {'apps','april_common','services','skills','scripts','tests','cloud_tests','configs','deploy','docs','.gitignore','AGENTS.md'}
-              subprocess.run(['git', 'apply', '--check', str(target)], check=True)
-              subprocess.run(['git', 'apply', '--index', str(target)], check=True)
-              subprocess.run(['git', 'rm', '-r', '.april-cloud-payload'], check=True)
-          PY
-      - name: Reconcile pre-existing missing Colibri lock metadata
-        run: |
-          python -m pip install uv==0.13.5
-          uv lock
-          uv lock --check
-          python scripts/check_dependency_drift.py
-          git add uv.lock
-      - name: Publish feature branch only
-        id: publish
-        run: |
-          test "$GITHUB_REF" = refs/heads/feature/april-cloud-devices
-          git diff --cached --check
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git diff --cached --quiet; then
-            git commit -m 'feat: add opt-in APRIL cloud, mobile clients and approved device tasks'
-            git push origin HEAD:feature/april-cloud-devices
-          fi
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   verify:
-    needs: materialize-reviewed-source
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ needs.materialize-reviewed-source.outputs.revision }}
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
       - name: Install locked development dependencies
         run: python -m pip install -e '.[dev,security]' -c constraints-dev.txt
-      - name: Source quality and core regression tests
+      - name: Source quality and original regression suite
         run: |
           ruff check .
           ruff format --check .
           mypy april_common apps services agents skills
           pytest
+      - name: Cloud permission, quota and recovery contracts
+        run: |
           python scripts/verify_cloud.py
           node --check apps/cloud_web/app.js
           node --check apps/cloud_web/sw.js
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: april-cloud-lockfile
-          path: uv.lock
-          retention-days: 1
+      - name: Verify dependency lock
+        run: |
+          python -m pip install uv==0.13.5
+          uv lock --check
+          python scripts/check_dependency_drift.py
   android-preview:
-    needs: materialize-reviewed-source
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ needs.materialize-reviewed-source.outputs.revision }}
           persist-credentials: false
       - name: Configure existing JDK and Android SDK
         run: |
@@ -116,11 +86,11 @@ jobs:
           curl --fail --location --retry 2 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip.sha256 -o /tmp/gradle.sha256
           echo "$(cat /tmp/gradle.sha256)  /tmp/gradle.zip" | sha256sum --check
           unzip -q /tmp/gradle.zip -d /tmp
-      - name: Compile personal preview APK
+      - name: Compile personal preview APK (not production acceptance)
         run: /tmp/gradle-8.11.1/bin/gradle -p apps/android :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: april-android-preview
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
