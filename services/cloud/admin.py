@@ -39,7 +39,9 @@ def root_only() -> None:
 
 def master_key() -> bytes:
     result = subprocess.run(
-        ["systemd-creds", "decrypt", str(ETC / "master.cred"), "-"], check=True, capture_output=True
+        ["systemd-creds", "decrypt", "--name=april-master", str(ETC / "master.cred"), "-"],
+        check=True,
+        capture_output=True,
     )
     if len(result.stdout) != 32:
         raise ValueError("Systemd credential did not decrypt to a 32-byte key")
@@ -293,13 +295,16 @@ def main() -> None:
     if args.command == "backup":
         backup(args.output)
         return
+    if args.command == "public-key":
+        vault = EncryptedSecretStore(STATE / "secrets.enc", master_key())
+        print(CommandSigner(base64.b64decode(vault.require("command-signing-key"))).public_key)
+        return
     # Run ordinary database administration as the service user. Root-created WAL
     # and lock files would otherwise prevent the services from reopening them.
-    if args.command != "public-key":
-        user = pwd.getpwnam("april")
-        os.initgroups(user.pw_name, user.pw_gid)
-        os.setgid(user.pw_gid)
-        os.setuid(user.pw_uid)
+    user = pwd.getpwnam("april")
+    os.initgroups(user.pw_name, user.pw_gid)
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
     store = ControlStore(STATE / "control.sqlite3")
     if args.command == "invite":
         caps = [] if args.role == "controller" else args.capabilities.split(",")
@@ -313,9 +318,6 @@ def main() -> None:
     elif args.command == "resume":
         if input("Resume dispatch? Type RESUME: ") == "RESUME":
             store.resume()
-    elif args.command == "public-key":
-        vault = EncryptedSecretStore(STATE / "secrets.enc", master_key())
-        print(CommandSigner(base64.b64decode(vault.require("command-signing-key"))).public_key)
 
 
 if __name__ == "__main__":
