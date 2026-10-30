@@ -15,6 +15,7 @@ import yaml
 
 from april_common.config_validation import validate_configuration
 from april_common.settings import load_settings
+from cloud_tests.support import isolated_april_environment
 from services.api.dependencies import build_container
 from services.cloud.admin import create_profile
 from services.cloud.config import CloudConfig
@@ -24,6 +25,27 @@ from services.cloud.store import ControlStore
 
 class CloudCoreIntegrationTests(unittest.TestCase):
     def test_production_profile_proposes_but_cannot_approve_or_execute_remote_action(self):
+        self._verify_production_profile()
+
+    def test_cloud_fixture_isolates_and_restores_inherited_local_settings(self) -> None:
+        # Deliberately hostile local settings reproduce the Mac failure. They
+        # must neither override the temporary cloud YAML nor reach host Keychain.
+        local = {
+            "APRIL_HOME": "/not-the-cloud-test-home",
+            "APRIL_RUNTIME_BACKEND": "llama_cpp",
+            "APRIL_ENVIRONMENT": "development",
+            "APRIL_CREDENTIAL_STORE": "keychain",
+            "APRIL_TOOL_WORKER_ENABLED": "true",
+            "APRIL_JOB_WORKER_ENABLED": "true",
+            "APRIL_DEVELOPMENT_UNSANDBOXED_OVERRIDE": "true",
+            "APRIL_DATABASE_PATH": "/not-the-cloud-test-database",
+        }
+        with patch.dict(os.environ, local):
+            before = dict(os.environ)
+            self._verify_production_profile()
+            self.assertEqual(dict(os.environ), before)
+
+    def _verify_production_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             home = root / "home"
@@ -41,8 +63,12 @@ class CloudCoreIntegrationTests(unittest.TestCase):
             vault.set("core-api-token", "integration-test-not-a-development-default-token")
             vault.set("runtime-auth-token", "integration-runtime-not-a-development-default-token")
             with (
-                patch.dict(
-                    os.environ, {"APRIL_CLOUD_CONFIG": str(path), "APRIL_ENV": "production"}
+                isolated_april_environment(
+                    {
+                        "APRIL_HOME": str(home),
+                        "APRIL_CLOUD_CONFIG": str(path),
+                        "APRIL_ENV": "production",
+                    }
                 ),
                 patch.object(EncryptedSecretStore, "from_environment", return_value=vault),
             ):
