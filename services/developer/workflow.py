@@ -328,7 +328,7 @@ class Workflow:
             preview = private_dir(root / "preview")
             for name, text in {**source, **files}.items():
                 write_new(preview, name, text)
-            patch = []
+            patch: list[str] = []
             for name, text in files.items():
                 before = source.get(name, "")
                 lines = difflib.unified_diff(
