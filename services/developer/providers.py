@@ -3,6 +3,7 @@
 No API keys are sent, no arbitrary shell is offered, and model-generated tool
 execution is disabled/limited. This is a personal preview, not a security sandbox.
 """
+
 from __future__ import annotations
 
 import json
@@ -19,10 +20,20 @@ from services.developer.process import run_process
 AUTH_NAMES = ("claude", "codex")
 # Only pass platform settings required for the user's signed-in CLIs.
 # Environment variables from projects and other connected apps are untrusted.
-CLI_ENV_KEYS = frozenset({
-    "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR",
-    "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
-})
+CLI_ENV_KEYS = frozenset(
+    {
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
 
 
 def cli_environment() -> dict[str, str]:
@@ -31,8 +42,12 @@ def cli_environment() -> dict[str, str]:
     path = [
         str(Path.home() / ".local/bin"),
         str(Path.home() / ".cargo/bin"),
-        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
-        "/usr/sbin", "/sbin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
     ]
     for folder in sorted((Path.home() / ".nvm/versions/node").glob("*/bin")):
         path.append(str(folder))
@@ -90,16 +105,17 @@ class Providers:
         env = cli_environment()
         try:
             binary = command_path(name, env)
-            args = [binary, "auth", "status", "--json"] if name == "claude" else [
-                binary, "login", "status"
-            ]
-            result = run_process(
-                args, cwd=self.directory, env=env, timeout=20, output_limit=16384
+            args = (
+                [binary, "auth", "status", "--json"]
+                if name == "claude"
+                else [binary, "login", "status"]
             )
+            result = run_process(args, cwd=self.directory, env=env, timeout=20, output_limit=16384)
             if name == "claude":
                 info = json.loads(result.stdout)
                 authenticated = (
-                    result.returncode == 0 and info.get("loggedIn") is True
+                    result.returncode == 0
+                    and info.get("loggedIn") is True
                     and info.get("authMethod") in ("claude.ai", "subscription")
                 )
             else:
@@ -108,18 +124,24 @@ class Providers:
                     and "chatgpt" in (result.stdout + result.stderr).casefold()
                 )
             return {
-                "installed": True, "subscription_authenticated": authenticated,
+                "installed": True,
+                "subscription_authenticated": authenticated,
                 "provider": name,
                 "action": "Use the official CLI login interactively if needed.",
             }
         except (DeveloperError, OSError, ValueError, TypeError):
             return {
-                "installed": False, "subscription_authenticated": False,
-                "provider": name, "action": "Check the official CLI in Terminal.",
+                "installed": False,
+                "subscription_authenticated": False,
+                "provider": name,
+                "action": "Check the official CLI in Terminal.",
             }
 
     def generate(
-        self, name: str, prompt: str, schema: dict[str, Any],
+        self,
+        name: str,
+        prompt: str,
+        schema: dict[str, Any],
         cancelled: threading.Event,
     ) -> dict[str, Any]:
         if name not in AUTH_NAMES:
@@ -132,9 +154,7 @@ class Providers:
             )
         env = cli_environment()
         binary = command_path(name, env)
-        with tempfile.TemporaryDirectory(
-            prefix="agent-", dir=self.directory
-        ) as temporary:
+        with tempfile.TemporaryDirectory(prefix="agent-", dir=self.directory) as temporary:
             cwd = Path(temporary)
             cwd.chmod(0o700)
             schema_file = cwd / "response-schema.json"
@@ -145,22 +165,45 @@ class Providers:
                 mcp_file = cwd / "mcp.json"
                 mcp_file.write_text('{"mcpServers":{}}', encoding="utf-8")
                 args = [
-                    binary, "-p", "--tools", "", "--strict-mcp-config",
-                    "--mcp-config", str(mcp_file), "--max-turns", "1",
-                    "--no-session-persistence", "--output-format", "json",
-                    "--json-schema", json.dumps(schema),
+                    binary,
+                    "-p",
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    str(mcp_file),
+                    "--max-turns",
+                    "1",
+                    "--no-session-persistence",
+                    "--output-format",
+                    "json",
+                    "--json-schema",
+                    json.dumps(schema),
                 ]
             else:
                 output = cwd / "response.json"
                 args = [
-                    binary, "exec", "--sandbox", "read-only", "--ephemeral",
-                    "--skip-git-repo-check", "--ignore-user-config",
-                    "--output-schema", str(schema_file),
-                    "--output-last-message", str(output), "-",
+                    binary,
+                    "exec",
+                    "--sandbox",
+                    "read-only",
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "--ignore-user-config",
+                    "--output-schema",
+                    str(schema_file),
+                    "--output-last-message",
+                    str(output),
+                    "-",
                 ]
             result = run_process(
-                args, cwd=cwd, env=env, input_text=prompt, timeout=900,
-                cancel=cancelled, output_limit=1024 * 1024,
+                args,
+                cwd=cwd,
+                env=env,
+                input_text=prompt,
+                timeout=900,
+                cancel=cancelled,
+                output_limit=1024 * 1024,
             )
             if result.returncode:
                 # Provider logs may contain proprietary source or credentials.

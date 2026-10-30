@@ -1,4 +1,5 @@
 """Offline developer-mode acceptance: no paid services or code execution."""
+
 from __future__ import annotations
 
 import json
@@ -28,7 +29,10 @@ class FakeProviders:
         self.invalid_backend = invalid_backend
 
     def generate(
-        self, provider: str, prompt: str, schema: dict[str, object],
+        self,
+        provider: str,
+        prompt: str,
+        schema: dict[str, object],
         cancelled: threading.Event,
     ) -> dict[str, object]:
         self.calls.append(provider)
@@ -36,28 +40,37 @@ class FakeProviders:
             raise DeveloperError("Task cancelled.")
         if "plan" in schema["required"]:
             return {
-                "plan": "Demo website", "api_contract": "GET /api/hello -> JSON",
-                "frontend_task": "Build frontend", "backend_task": "Build backend",
+                "plan": "Demo website",
+                "api_contract": "GET /api/hello -> JSON",
+                "frontend_task": "Build frontend",
+                "backend_task": "Build backend",
             }
         if "files" in schema["required"]:
             if provider == "codex":
                 return {
                     "summary": "Backend proposal",
-                    "files": [{
-                        "path": "secrets/outside.py" if self.invalid_backend
-                        else "backend/app.py",
-                        "content": "def hello():\n    return {'hello': 'world'}\n",
-                    }],
+                    "files": [
+                        {
+                            "path": "secrets/outside.py"
+                            if self.invalid_backend
+                            else "backend/app.py",
+                            "content": "def hello():\n    return {'hello': 'world'}\n",
+                        }
+                    ],
                 }
             return {
                 "summary": "Frontend proposal",
-                "files": [{
-                    "path": "frontend/index.html",
-                    "content": "<html><body>Hello</body></html>\n",
-                }],
+                "files": [
+                    {
+                        "path": "frontend/index.html",
+                        "content": "<html><body>Hello</body></html>\n",
+                    }
+                ],
             }
-        return {"review": "Review endpoints against the contract.",
-                "test_instructions": "Run backend and browser integration tests."}
+        return {
+            "review": "Review endpoints against the contract.",
+            "test_instructions": "Run backend and browser integration tests.",
+        }
 
 
 def create_repo(root: Path) -> Path:
@@ -67,9 +80,7 @@ def create_repo(root: Path) -> Path:
     (repo / "README.md").write_text("# Harmless demo\n")
     (repo / "frontend").mkdir()
     (repo / "frontend/index.html").write_text("<h1>Existing page</h1>\n")
-    subprocess.run(
-        ["git", "-C", str(repo), "add", "README.md", "frontend/index.html"], check=True
-    )
+    subprocess.run(["git", "-C", str(repo), "add", "README.md", "frontend/index.html"], check=True)
     return repo
 
 
@@ -162,9 +173,9 @@ def test_untrusted_filenames_omitted_from_approved_snapshot(tmp_path: Path) -> N
 
 
 def test_auth_parsers_are_fail_closed(tmp_path: Path) -> None:
-    assert parse_claude(
-        json.dumps({"is_error": False, "structured_output": {"ok": True}})
-    ) == {"ok": True}
+    assert parse_claude(json.dumps({"is_error": False, "structured_output": {"ok": True}})) == {
+        "ok": True
+    }
     (tmp_path / "response.json").write_text('{"ok": true}')
     assert parse_codex(tmp_path / "response.json") == {"ok": True}
     with pytest.raises(DeveloperError):
@@ -199,8 +210,11 @@ def test_local_only_requires_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) ->
     )
     active = SimpleNamespace(settings=settings)
     scope = {
-        "type": "http", "method": "GET", "scheme": "http",
-        "path": "/developer/status", "query_string": b"",
+        "type": "http",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/developer/status",
+        "query_string": b"",
         "headers": [(b"host", b"127.0.0.1:8765")],
         "server": ("127.0.0.1", 8765),
         "client": ("127.0.0.1", 12345),

@@ -3,6 +3,7 @@
 This preview never executes generated code, edits original repositories,
 commits, pushes, or deploys. A reviewed human may separately integrate patches.
 """
+
 from __future__ import annotations
 
 import difflib
@@ -49,9 +50,7 @@ FILES_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {
-                    "path": {"type": "string"}, "content": {"type": "string"}
-                },
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
                 "required": ["path", "content"],
                 "additionalProperties": False,
             },
@@ -62,9 +61,7 @@ FILES_SCHEMA: dict[str, Any] = {
 }
 REVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {
-        "review": {"type": "string"}, "test_instructions": {"type": "string"}
-    },
+    "properties": {"review": {"type": "string"}, "test_instructions": {"type": "string"}},
     "required": ["review", "test_instructions"],
     "additionalProperties": False,
 }
@@ -93,15 +90,19 @@ def git_snapshot(repo_path: str) -> dict[str, Any]:
     environment["GIT_CONFIG_GLOBAL"] = os.devnull
     environment["GIT_OPTIONAL_LOCKS"] = "0"
     check = run_process(
-        [git, "-c", "core.fsmonitor=false", "-C", str(root),
-         "rev-parse", "--show-toplevel"],
-        cwd=root, env=environment, timeout=10,
+        [git, "-c", "core.fsmonitor=false", "-C", str(root), "rev-parse", "--show-toplevel"],
+        cwd=root,
+        env=environment,
+        timeout=10,
     )
     if check.returncode or Path(check.stdout.strip()).resolve() != root:
         raise DeveloperError("The selected folder must be the root of its Git repository.")
     listing = run_process(
         [git, "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z"],
-        cwd=root, env=environment, timeout=15, output_limit=1024 * 1024,
+        cwd=root,
+        env=environment,
+        timeout=15,
+        output_limit=1024 * 1024,
     )
     if listing.returncode:
         raise DeveloperError("APRIL could not list tracked source files.")
@@ -127,9 +128,7 @@ def git_snapshot(repo_path: str) -> dict[str, Any]:
         total += size
     if not files:
         raise DeveloperError("No eligible tracked UTF-8 files. Commit a sample README first.")
-    return {
-        "root": str(root), "files": files, "omitted": omitted, "bytes": total
-    }
+    return {"root": str(root), "files": files, "omitted": omitted, "bytes": total}
 
 
 def source_summary(source: dict[str, Any]) -> dict[str, Any]:
@@ -139,7 +138,8 @@ def source_summary(source: dict[str, Any]) -> dict[str, Any]:
         "bytes": source["bytes"],
         "manifest": [
             {
-                "path": name, "bytes": len(contents.encode()),
+                "path": name,
+                "bytes": len(contents.encode()),
                 "sha256": hashlib.sha256(contents.encode()).hexdigest(),
             }
             for name, contents in source["files"].items()
@@ -156,7 +156,8 @@ def public_task(task: dict[str, Any]) -> dict[str, Any]:
 def require_strings(value: dict[str, Any], schema: dict[str, Any]) -> dict[str, str]:
     required = set(schema["required"])
     if (
-        not isinstance(value, dict) or set(value) != required
+        not isinstance(value, dict)
+        or set(value) != required
         or any(not isinstance(text, str) or len(text) > 24000 for text in value.values())
     ):
         raise DeveloperError("Provider did not return the required bounded JSON fields.")
@@ -178,10 +179,7 @@ def validate_files(value: dict[str, Any], owned: str) -> dict[str, str]:
             raise DeveloperError("Invalid generated file.")
         name = safe_relative(item["path"])
         text = item["content"]
-        if (
-            not name.startswith(owned + "/") or name in output
-            or not isinstance(text, str)
-        ):
+        if not name.startswith(owned + "/") or name in output or not isinstance(text, str):
             raise DeveloperError("Generated file is outside its agent's owned directory.")
         total += len(text.encode("utf-8"))
         if total > MAX_GENERATED_BYTES or len(text.encode()) > MAX_FILE_BYTES:
@@ -222,21 +220,25 @@ class Workflow:
         self._lock_fd.close()
 
     def request(
-        self, repo: str, brief: str, frontend: str = "frontend",
+        self,
+        repo: str,
+        brief: str,
+        frontend: str = "frontend",
         backend: str = "backend",
     ) -> dict[str, Any]:
         if not isinstance(brief, str) or not 10 <= len(brief) <= 12000:
             raise DeveloperError("Describe the task in 10 to 12,000 characters.")
         front, back = safe_relative(frontend), safe_relative(backend)
-        if (
-            front == back or front.startswith(back + "/")
-            or back.startswith(front + "/")
-        ):
+        if front == back or front.startswith(back + "/") or back.startswith(front + "/"):
             raise DeveloperError("Frontend and backend ownership must not overlap.")
         payload = {
-            "brief": brief, "frontend": front, "backend": back,
-            "source": git_snapshot(repo), "mode": "proposal-only",
-            "tests": "not_run", "provider_call_limit": 4,
+            "brief": brief,
+            "frontend": front,
+            "backend": back,
+            "source": git_snapshot(repo),
+            "mode": "proposal-only",
+            "tests": "not_run",
+            "provider_call_limit": 4,
         }
         return public_task(self.store.create(payload))
 
@@ -247,7 +249,9 @@ class Workflow:
             task = self.store.approve(task_id, expected_digest)
             self.cancelled = threading.Event()
             self.worker = threading.Thread(
-                target=self._run, args=(task,), daemon=True,
+                target=self._run,
+                args=(task,),
+                daemon=True,
                 name="april-developer-task",
             )
             self.worker.start()
@@ -272,38 +276,51 @@ class Workflow:
                     "source_snapshot": source,
                     "frontend_owner": payload["frontend"],
                     "backend_owner": payload["backend"],
-                }, ensure_ascii=False
+                },
+                ensure_ascii=False,
             )
             self.store.event(task_id, "stage", "Claude architecture and API contract")
             plan = require_strings(
                 self.providers.generate(
-                    "claude", POLICY + "Produce the architecture plan.\n" + context,
-                    PLAN_SCHEMA, self.cancelled,
-                ), PLAN_SCHEMA
+                    "claude",
+                    POLICY + "Produce the architecture plan.\n" + context,
+                    PLAN_SCHEMA,
+                    self.cancelled,
+                ),
+                PLAN_SCHEMA,
             )
             self.store.event(task_id, "stage", "Codex backend implementation proposal")
             backend = self.providers.generate(
-                "codex", POLICY + context + "\nAPI contract:\n"
-                + json.dumps(plan) + "\nBackend files only.",
-                FILES_SCHEMA, self.cancelled,
+                "codex",
+                POLICY + context + "\nAPI contract:\n" + json.dumps(plan) + "\nBackend files only.",
+                FILES_SCHEMA,
+                self.cancelled,
             )
             backfiles = validate_files(backend, payload["backend"])
             self.store.event(task_id, "stage", "Claude frontend implementation proposal")
             frontend = self.providers.generate(
-                "claude", POLICY + context + "\nAPI contract and backend proposal:\n"
+                "claude",
+                POLICY
+                + context
+                + "\nAPI contract and backend proposal:\n"
                 + json.dumps({"plan": plan, "backend": backend}, ensure_ascii=False)
-                + "\nFrontend files only.", FILES_SCHEMA, self.cancelled,
+                + "\nFrontend files only.",
+                FILES_SCHEMA,
+                self.cancelled,
             )
             frontfiles = validate_files(frontend, payload["frontend"])
             files = {**backfiles, **frontfiles}
             self.store.event(task_id, "stage", "Claude cross-check and manual test plan")
             review = require_strings(
                 self.providers.generate(
-                    "claude", POLICY + "Review for API mismatches and defects. "
+                    "claude",
+                    POLICY + "Review for API mismatches and defects. "
                     "Do not claim tests ran.\n"
                     + json.dumps({"plan": plan, "changes": files}, ensure_ascii=False),
-                    REVIEW_SCHEMA, self.cancelled,
-                ), REVIEW_SCHEMA
+                    REVIEW_SCHEMA,
+                    self.cancelled,
+                ),
+                REVIEW_SCHEMA,
             )
             if self.cancelled.is_set():
                 raise DeveloperError("Task cancelled.")
@@ -326,19 +343,23 @@ class Workflow:
             write_new(root, "plan.json", json.dumps(plan, indent=2))
             write_new(root, "review.json", json.dumps(review, indent=2))
             self.store.finish(
-                task_id, "review", result={
-                    "files": sorted(files), "summary": [
-                        backend["summary"], frontend["summary"]
-                    ],
-                    "plan": plan, "review": review,
-                    "artifact_directory": str(root), "tests": "not_run",
+                task_id,
+                "review",
+                result={
+                    "files": sorted(files),
+                    "summary": [backend["summary"], frontend["summary"]],
+                    "plan": plan,
+                    "review": review,
+                    "artifact_directory": str(root),
+                    "tests": "not_run",
                     "original_repository_modified": False,
                     "provider_calls": 4,
                     "patch_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
-                }
+                },
             )
         except Exception as exc:
             self.store.finish(
-                task_id, "cancelled" if self.cancelled.is_set() else "failed",
+                task_id,
+                "cancelled" if self.cancelled.is_set() else "failed",
                 error=redact(str(exc))[:2000],
             )

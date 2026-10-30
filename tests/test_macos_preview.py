@@ -170,8 +170,7 @@ def test_owned_application_validation(tmp_path: Path) -> None:
     path = fake_app(tmp_path / "APRIL.app")
     verify_owned_app(path)
     assert (
-        plistlib.load((path / "Contents/Info.plist").open("rb"))["CFBundleIdentifier"]
-        == IDENTIFIER
+        plistlib.load((path / "Contents/Info.plist").open("rb"))["CFBundleIdentifier"] == IDENTIFIER
     )
     with (
         patch("scripts.macos_preview.platform.system", return_value="Darwin"),

@@ -3,6 +3,7 @@
 Not reachable through APRIL's cloud controller or connected-device protocol.
 This endpoint does not run generated code or allow model-initiated approvals.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -67,7 +68,8 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
 
     @app.get("/developer/status")
     async def developer_status(
-        request: Request, active: ApiContainer = Depends(authorized),
+        request: Request,
+        active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
         return {
@@ -82,7 +84,8 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
 
     @app.post("/developer/providers")
     async def developer_providers(
-        request: Request, active: ApiContainer = Depends(authorized),
+        request: Request,
+        active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
         return {
@@ -92,14 +95,17 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
 
     @app.get("/developer/tasks")
     async def developer_tasks(
-        request: Request, active: ApiContainer = Depends(authorized),
+        request: Request,
+        active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
         return {"tasks": [public_task(task) for task in flow.store.list()]}
 
     @app.get("/developer/tasks/{task_id}")
     async def developer_task(
-        task_id: str, request: Request, active: ApiContainer = Depends(authorized),
+        task_id: str,
+        request: Request,
+        active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
         try:
@@ -109,21 +115,26 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
 
     @app.post("/developer/tasks")
     async def developer_create(
-        payload: DevelopmentRequest, request: Request,
+        payload: DevelopmentRequest,
+        request: Request,
         active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
         try:
             return await asyncio.to_thread(
                 flow.request,
-                payload.repo, payload.brief, payload.frontend, payload.backend,
+                payload.repo,
+                payload.brief,
+                payload.frontend,
+                payload.backend,
             )
         except DeveloperError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/developer/approve")
     async def developer_approve(
-        payload: ApprovalRequest, request: Request,
+        payload: ApprovalRequest,
+        request: Request,
         active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         flow = current(request, active)
@@ -134,7 +145,8 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
 
     @app.post("/developer/cancel")
     async def developer_cancel(
-        payload: CancelRequest, request: Request,
+        payload: CancelRequest,
+        request: Request,
         active: ApiContainer = Depends(authorized),
     ) -> dict[str, str]:
         flow = current(request, active)
