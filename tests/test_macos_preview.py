@@ -1,0 +1,162 @@
+"""Offline release checks for the personal Mac preview (no real DMG on Linux)."""
+from __future__ import annotations
+
+import os
+import plistlib
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from apps.macos_preview.launch import bootstrap
+from scripts.macos_preview import (
+    IDENTIFIER,
+    PreviewError,
+    doctor,
+    eligible_file,
+    install_app,
+    source_files,
+    verify_owned_app,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fake_app(path: Path, identifier: str = IDENTIFIER, marker: str = "version") -> Path:
+    (path / "Contents").mkdir(parents=True)
+    with (path / "Contents/Info.plist").open("wb") as output:
+        plistlib.dump({"CFBundleIdentifier": identifier}, output)
+    (path / "Contents" / "marker").write_text(marker)
+    return path
+
+
+def test_shell_entry_points_are_executable_and_parse() -> None:
+    for name in ("install.sh", "update.sh"):
+        file = ROOT / name
+        assert file.is_file()
+        assert os.access(file, os.X_OK)
+        subprocess.run(["bash", "-n", str(file)], check=True)
+
+
+def test_real_disk_image_requires_macos() -> None:
+    with patch("scripts.macos_preview.platform.system", return_value="Linux"):
+        with pytest.raises(PreviewError, match="Mac"):
+            doctor()
+
+
+def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
+    for value in ("apps/helper.py", "README.md", "configs/april.yaml"):
+        target = tmp_path / value
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("safe", encoding="utf-8")
+        assert eligible_file(tmp_path, value) == Path(value)
+    for value in (".env", "apps/.env.local", "models/secret.gguf",
+                  "data/april.db", ".git/config", "../outside", "dist/APRIL.app"):
+        assert eligible_file(tmp_path, value) is None
+
+
+def test_source_filter_rejects_links(tmp_path: Path) -> None:
+    original = tmp_path / "apps" / "real.py"
+    original.parent.mkdir()
+    original.write_text("safe")
+    (original.parent / "linked.py").symlink_to(original)
+    with pytest.raises(PreviewError):
+        eligible_file(tmp_path, "apps/linked.py")
+    hardlink = original.parent / "hard.py"
+    os.link(original, hardlink)
+    with pytest.raises(PreviewError):
+        eligible_file(tmp_path, "apps/hard.py")
+
+
+def test_git_selection_includes_only_tracked_source(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name in ("pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md",
+                 "apps/demo.py"):
+        target = tmp_path / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text("test")
+    (tmp_path / ".env").write_text("SECRET=not-for-bundling")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "pyproject.toml",
+         "constraints-dev.txt", "uv.lock", "README.md", "apps/demo.py"],
+        check=True
+    )
+    result = {str(path) for path in source_files(tmp_path)}
+    assert "apps/demo.py" in result
+    assert ".env" not in result
+    assert len(result) == 5
+
+
+def test_app_install_refuses_unrecognised_destination(tmp_path: Path) -> None:
+    source = fake_app(tmp_path / "source")
+    other = fake_app(tmp_path / "Applications" / "APRIL.app", "other.vendor.app")
+    with pytest.raises(PreviewError, match="Another application"):
+        install_app(source, other, tmp_path / "backups")
+    assert (other / "Contents/marker").read_text() == "version"
+
+
+def test_app_install_uses_backup_without_touching_user_data(tmp_path: Path) -> None:
+    source = fake_app(tmp_path / "new", marker="new")
+    target = fake_app(tmp_path / "Applications" / "APRIL.app", marker="old")
+    user_data = tmp_path / "Application Support" / "APRIL" / "memory.sqlite3"
+    user_data.parent.mkdir(parents=True)
+    user_data.write_text("kept")
+    backup = install_app(source, target, tmp_path / "backups")
+    assert backup is not None
+    assert (target / "Contents/marker").read_text() == "new"
+    assert (backup / "Contents/marker").read_text() == "old"
+    assert user_data.read_text() == "kept"
+
+
+def test_app_install_refuses_symlink_destination(tmp_path: Path) -> None:
+    source = fake_app(tmp_path / "source")
+    target = tmp_path / "Applications" / "APRIL.app"
+    target.parent.mkdir()
+    target.symlink_to(source, target_is_directory=True)
+    with pytest.raises(PreviewError, match="symlink"):
+        install_app(source, target, tmp_path / "backups")
+
+
+def test_first_run_generates_tokens_without_overwriting_settings(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    for name in ("configs", "agents"):
+        path = source / name
+        path.mkdir(parents=True)
+        (path / "sample.txt").write_text("stock")
+    state = tmp_path / "Library" / "APRIL"
+    assert bootstrap(source, state) == state
+    env = state / ".env"
+    initial = env.read_text()
+    assert "APRIL_API_TOKEN=" in initial
+    assert "APRIL_RUNTIME_TOKEN=" in initial
+    assert "APRIL_RUNTIME_BACKEND=fake" in initial
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    (state / "configs/sample.txt").write_text("custom")
+    bootstrap(source, state)
+    assert (state / "configs/sample.txt").read_text() == "custom"
+    assert env.read_text() == initial
+
+
+def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "real"
+    target.mkdir()
+    (tmp_path / "home").symlink_to(target, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        bootstrap(source, tmp_path / "home")
+
+
+def test_owned_application_validation(tmp_path: Path) -> None:
+    path = fake_app(tmp_path / "APRIL.app")
+    verify_owned_app(path)
+    assert IDENTIFIER == plistlib.load((path / "Contents/Info.plist").open("rb"))[
+        "CFBundleIdentifier"
+    ]
+    with patch("scripts.macos_preview.platform.system", return_value="Darwin"), patch(
+        "scripts.macos_preview.sys.version_info", (3, 9)
+    ):
+        with pytest.raises(PreviewError):
+            doctor()

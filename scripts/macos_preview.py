@@ -1,0 +1,261 @@
+"""Build a personal-Mac APRIL DMG, optionally installing into ~/Applications.
+
+The app contains application code and dependencies, but not models, credentials,
+databases, recordings, or cloud state. Its venv uses the builder Mac's Python;
+this is a same-Mac preview, not a notarized/distributable application.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import plistlib
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+IDENTIFIER = "local.april.assistant.personal-preview"
+ALLOWED_ROOTS = frozenset(
+    {"agents", "apps", "april_common", "configs", "services", "skills", "scripts"}
+)
+REQUIRED = frozenset({"pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md"})
+EXCLUDED_PARTS = frozenset(
+    {".git", ".venv", "__pycache__", "data", "logs", "models", "dist",
+     "node_modules", "credentials", "keystores", ".pytest_cache"}
+)
+EXCLUDED_SUFFIXES = frozenset(
+    {".pyc", ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".jks",
+     ".gguf", ".onnx", ".safetensors", ".wav", ".mp3"}
+)
+
+
+class PreviewError(RuntimeError):
+    """Safe-to-display packaging failure."""
+
+
+def command(args: list[str], cwd: Path = ROOT, timeout: int = 1200) -> str:
+    result = subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+    if result.returncode:
+        # Do not print pip/git output because it can contain credential-bearing URLs.
+        raise PreviewError(f"{Path(args[0]).name} failed with exit {result.returncode}.")
+    return result.stdout
+
+
+def eligible_file(repo: Path, value: str) -> Path | None:
+    path = Path(value)
+    if not value or path.is_absolute() or ".." in path.parts:
+        return None
+    if path.parts[0] not in ALLOWED_ROOTS and value not in REQUIRED:
+        return None
+    if set(path.parts) & EXCLUDED_PARTS or path.suffix.lower() in EXCLUDED_SUFFIXES:
+        return None
+    if any(part.startswith(".env") for part in path.parts):
+        return None
+    full = repo / path
+    if (not full.is_file() or full.is_symlink()
+            or full.resolve() != repo.resolve() / path
+            or not stat.S_ISREG(full.stat().st_mode) or full.stat().st_nlink != 1):
+        raise PreviewError(f"Unsafe source path: {value}")
+    if full.stat().st_size > 8 * 1024 * 1024:
+        raise PreviewError(f"Source file exceeds package size policy: {value}")
+    return path
+
+
+def source_files(repo: Path) -> list[Path]:
+    listed = command(
+        ["/usr/bin/git", "-c", "core.fsmonitor=false", "ls-files", "-z"], repo
+    ).split("\0")
+    files = sorted(
+        {selected for name in listed if (selected := eligible_file(repo, name)) is not None}
+    )
+    if not REQUIRED.issubset({str(path) for path in files}):
+        raise PreviewError("Required application source files are missing.")
+    return files
+
+
+def verify_owned_app(path: Path) -> None:
+    if path.is_symlink():
+        raise PreviewError("Application path is a symlink.")
+    if not path.exists():
+        return
+    manifest = path / "Contents" / "Info.plist"
+    if not manifest.is_file() or manifest.is_symlink():
+        raise PreviewError("Refusing to replace an unrecognised app.")
+    with manifest.open("rb") as stream:
+        info = plistlib.load(stream)
+    if info.get("CFBundleIdentifier") != IDENTIFIER:
+        raise PreviewError("Another application already occupies APRIL.app.")
+
+
+def build_app(repo: Path, app: Path, commit: str) -> None:
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    source = resources / "source"
+    source.mkdir(parents=True)
+    for relative in source_files(repo):
+        destination = source / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / relative, destination)
+        destination.chmod(0o755 if (repo / relative).stat().st_mode & 0o111 else 0o644)
+    binary = contents / "MacOS" / "APRIL"
+    binary.parent.mkdir()
+    binary.write_text(
+        "#!/bin/bash\nset -euo pipefail\numask 077\n"
+        'CONTENTS="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
+        'SOURCE="$CONTENTS/Resources/source"\n'
+        'PYTHON="$CONTENTS/Resources/runtime/bin/python"\n'
+        'if [[ ! -x "$PYTHON" ]]; then\n'
+        '  /usr/bin/osascript -e \'display alert "APRIL runtime is missing"\'\n'
+        '  exit 1\nfi\n'
+        'export PYTHONPATH="$SOURCE"\n'
+        'cd "$SOURCE"\n'
+        'exec "$PYTHON" -m apps.macos_preview.launch "$@"\n',
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    with (contents / "Info.plist").open("wb") as stream:
+        plistlib.dump(
+            {
+                "CFBundleName": "APRIL", "CFBundleDisplayName": "APRIL Preview",
+                "CFBundleExecutable": "APRIL", "CFBundleIdentifier": IDENTIFIER,
+                "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
+                "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0",
+                "NSHighResolutionCapable": True,
+                "NSMicrophoneUsageDescription": (
+                    "Microphone access is optional and requires explicit setup."
+                ),
+            },
+            stream,
+        )
+    (resources / "build.txt").write_text(
+        f"source_commit={commit}\nmode=personal-mac-preview\nnotarized=false\n"
+    )
+    runtime = resources / "runtime"
+    command([sys.executable, "-m", "venv", str(runtime)], timeout=180)
+    python = runtime / "bin" / "python"
+    print("Installing locked APRIL dependencies into the app...")
+    command(
+        [str(python), "-m", "pip", "install", "--disable-pip-version-check",
+         "--no-input", "-c", str(source / "constraints-dev.txt"),
+         str(source) + "[desktop]"],
+        cwd=source,
+    )
+    env = dict(os.environ, PYTHONPATH=str(source))
+    check = subprocess.run(
+        [str(python), "-c", "import apps.macos_preview.launch; import apps.runner.main"],
+        env=env, cwd=source, capture_output=True, timeout=60, check=False
+    )
+    if check.returncode:
+        raise PreviewError("Bundled Python import test failed; no DMG published.")
+
+
+def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
+    verify_owned_app(destination)
+    if destination.parent.is_symlink() or backup_dir.is_symlink():
+        raise PreviewError("Refusing to install through a symlinked directory.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staged = destination.parent / (".APRIL-" + secrets.token_hex(8) + ".app")
+    backup: Path | None = None
+    try:
+        shutil.copytree(app, staged, symlinks=True)
+        verify_owned_app(staged)
+        if destination.exists():
+            backup = backup_dir / ("APRIL-" + secrets.token_hex(10) + ".app")
+            os.replace(destination, backup)
+        try:
+            os.replace(staged, destination)
+        except OSError:
+            if backup is not None:
+                os.replace(backup, destination)
+            raise
+        return backup
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
+
+
+def doctor() -> None:
+    if platform.system() != "Darwin":
+        raise PreviewError("A genuine macOS DMG must be built on a Mac.")
+    if os.geteuid() == 0:
+        raise PreviewError("Run as your ordinary user, without sudo.")
+    if not (3, 11) <= sys.version_info[:2] < (3, 14):
+        raise PreviewError("Activate Python 3.11, 3.12, or 3.13.")
+    if not Path("/usr/bin/hdiutil").is_file():
+        raise PreviewError("macOS hdiutil is missing.")
+
+
+def build(install: bool = False) -> Path:
+    doctor()
+    if command(["/usr/bin/git", "status", "--porcelain", "--untracked-files=no"]).strip():
+        raise PreviewError("Tracked source changes exist. Commit or stash before building.")
+    commit = command(["/usr/bin/git", "rev-parse", "HEAD"]).strip()
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    dmg = dist / ("APRIL-" + commit[:12] + "-" + platform.machine() + ".dmg")
+    if dmg.exists():
+        raise PreviewError(f"DMG already exists: {dmg}. Preserve or rename it.")
+    with tempfile.TemporaryDirectory(prefix=".april-", dir=dist) as temporary:
+        stage = Path(temporary)
+        app = stage / "APRIL.app"
+        build_app(ROOT, app, commit)
+        image = stage / "dmg"
+        image.mkdir()
+        shutil.copytree(app, image / app.name, symlinks=True)
+        (image / "Applications").symlink_to(
+            Path.home() / "Applications", target_is_directory=True
+        )
+        (image / "README.txt").write_text(
+            "APRIL Personal Preview: unsigned and not notarized.\n"
+            "Drag APRIL.app into Applications on the same Mac that built this DMG.\n"
+            "App data, model weights and credentials are not included in this image.\n"
+            "For updates, quit APRIL and run ./update.sh from your Git checkout.\n"
+        )
+        command(
+            ["/usr/bin/hdiutil", "create", "-volname", "APRIL Personal Preview",
+             "-srcfolder", str(image), "-format", "UDZO", str(dmg)], timeout=360
+        )
+        command(["/usr/bin/hdiutil", "verify", str(dmg)], timeout=240)
+        checksum = hashlib.sha256(dmg.read_bytes()).hexdigest()
+        dmg.with_suffix(".dmg.sha256").write_text(f"{checksum}  {dmg.name}\n")
+        if install:
+            target = Path.home() / "Applications" / "APRIL.app"
+            backup = install_app(
+                app, target,
+                Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
+            )
+            print(f"Installed: {target}")
+            if backup is not None:
+                print(f"Previous app retained at: {backup}")
+    print(f"Verified DMG: {dmg}")
+    print("Only the application is packaged; user data is preserved separately.")
+    return dmg
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the APRIL Personal Mac Preview DMG.")
+    parser.add_argument("--doctor", action="store_true")
+    parser.add_argument("--install", action="store_true")
+    args = parser.parse_args()
+    try:
+        doctor()
+        if args.doctor:
+            print("macOS preview build prerequisites are present.")
+        else:
+            build(install=args.install)
+    except (PreviewError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        print(f"APRIL preview build failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()
