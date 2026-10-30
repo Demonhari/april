@@ -183,8 +183,11 @@ def test_owned_application_validation(tmp_path: Path) -> None:
 
 def test_app_lock_blocks_parallel_updates(tmp_path: Path) -> None:
     home = tmp_path / "state"
-    with owner_application_lock(home), pytest.raises(RuntimeError, match="already running"):
-        with owner_application_lock(home):
-            pass
+    with (
+        owner_application_lock(home),
+        pytest.raises(RuntimeError, match="already running"),
+        owner_application_lock(home),
+    ):
+        pass
     with owner_application_lock(home):
         assert stat.S_IMODE((home / "application.lock").stat().st_mode) == 0o600

@@ -18,7 +18,7 @@ conda activate april-dev-312
 ./install.sh
 \`\`\`
 
-The second command builds \`dist/APRIL-<commit>-x86_64.dmg\`, verifies it with
+The second command builds \`dist/APRIL-<commit>-x86_64-<unique>.dmg\`, verifies it with
 \`hdiutil verify\`, and writes a SHA-256 sidecar. Drag APRIL.app to the
 **Applications** link inside the DMG (the current user's \`~/Applications\`).
 
