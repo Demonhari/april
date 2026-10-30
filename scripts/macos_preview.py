@@ -248,7 +248,9 @@ def build(install: bool = False) -> Path:
     commit = command(["/usr/bin/git", "rev-parse", "HEAD"]).strip()
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    dmg = dist / ("APRIL-" + commit[:12] + "-" + platform.machine() + "-" + secrets.token_hex(4) + ".dmg")
+    dmg = dist / (
+        "APRIL-" + commit[:12] + "-" + platform.machine() + "-" + secrets.token_hex(4) + ".dmg"
+    )
     if dmg.exists():
         raise PreviewError(f"DMG already exists: {dmg}. Preserve or rename it.")
     with tempfile.TemporaryDirectory(prefix=".april-", dir=dist) as temporary:
@@ -288,7 +290,9 @@ def build(install: bool = False) -> Path:
                 Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
             ):
                 backup = install_app(
-                    app, target, Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
+                    app,
+                    target,
+                    Path.home() / "Library" / "Application Support" / "APRIL" / "backups",
                 )
             print(f"Installed: {target}")
             if backup is not None:

@@ -1,4 +1,5 @@
 """Owner-only process lock shared by APRIL and its updater."""
+
 from __future__ import annotations
 
 import fcntl
@@ -29,9 +30,7 @@ def owner_application_lock(home: Path) -> Iterator[None]:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError(
-                "APRIL is already running or being updated; quit it first."
-            ) from exc
+            raise RuntimeError("APRIL is already running or being updated; quit it first.") from exc
         try:
             yield
         finally:
