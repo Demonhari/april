@@ -210,6 +210,9 @@ async function refreshConnection() {
 
 // --- Screen registry -------------------------------------------------------
 const screens = {};
+screens.developer = async function () {
+  await window.AprilDeveloper.render(screenEl, api);
+};
 let activeScreen = DEFAULT_SCREEN;
 
 function setActive(name) {

@@ -51,6 +51,7 @@ def main() -> None:
     env = {name: value for name, value in os.environ.items() if not name.startswith("APRIL_")}
     env["APRIL_HOME"] = str(home)
     env["APRIL_ENV"] = "development"
+    env["APRIL_DEVELOPER_ENABLED"] = "1"
     result = subprocess.run(
         [sys.executable, "-m", "apps.runner.main", "april", "desktop", "--native"],
         env=env,
