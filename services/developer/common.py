@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import hashlib
 import json
 import os
@@ -143,10 +145,8 @@ def write_new(root: Path, relative: str, content: str, *, limit: int = MAX_FILE_
     try:
         parts = relative.split("/")
         for part in parts[:-1]:
-            try:
+            with suppress(FileExistsError):
                 os.mkdir(part, 0o700, dir_fd=directory)
-            except FileExistsError:
-                pass
             child = os.open(
                 part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
             )

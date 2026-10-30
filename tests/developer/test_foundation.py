@@ -198,9 +198,11 @@ class ApprovalStoreTests(TemporaryCase):
 
     def test_expired_approval(self) -> None:
         task = self.store.create(self.payload)
-        with patch("services.developer.store.time.time", return_value=task["created"] + 901):
-            with self.assertRaises(DeveloperError):
-                self.store.approve(task["id"], task["digest"])
+        with (
+            patch("services.developer.store.time.time", return_value=task["created"] + 901),
+            self.assertRaises(DeveloperError),
+        ):
+            self.store.approve(task["id"], task["digest"])
 
     def test_changed_payload_rejected(self) -> None:
         task = self.store.create(self.payload)
