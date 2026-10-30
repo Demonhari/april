@@ -1,4 +1,5 @@
 """Offline release checks for the personal Mac preview (no real DMG on Linux)."""
+
 from __future__ import annotations
 
 import os
@@ -53,8 +54,15 @@ def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("safe", encoding="utf-8")
         assert eligible_file(tmp_path, value) == Path(value)
-    for value in (".env", "apps/.env.local", "models/secret.gguf",
-                  "data/april.db", ".git/config", "../outside", "dist/APRIL.app"):
+    for value in (
+        ".env",
+        "apps/.env.local",
+        "models/secret.gguf",
+        "data/april.db",
+        ".git/config",
+        "../outside",
+        "dist/APRIL.app",
+    ):
         assert eligible_file(tmp_path, value) is None
 
 
@@ -73,16 +81,24 @@ def test_source_filter_rejects_links(tmp_path: Path) -> None:
 
 def test_git_selection_includes_only_tracked_source(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    for name in ("pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md",
-                 "apps/demo.py"):
+    for name in ("pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md", "apps/demo.py"):
         target = tmp_path / name
         target.parent.mkdir(exist_ok=True)
         target.write_text("test")
     (tmp_path / ".env").write_text("SECRET=not-for-bundling")
     subprocess.run(
-        ["git", "-C", str(tmp_path), "add", "pyproject.toml",
-         "constraints-dev.txt", "uv.lock", "README.md", "apps/demo.py"],
-        check=True
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "add",
+            "pyproject.toml",
+            "constraints-dev.txt",
+            "uv.lock",
+            "README.md",
+            "apps/demo.py",
+        ],
+        check=True,
     )
     result = {str(path) for path in source_files(tmp_path)}
     assert "apps/demo.py" in result
@@ -152,11 +168,12 @@ def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
 def test_owned_application_validation(tmp_path: Path) -> None:
     path = fake_app(tmp_path / "APRIL.app")
     verify_owned_app(path)
-    assert IDENTIFIER == plistlib.load((path / "Contents/Info.plist").open("rb"))[
-        "CFBundleIdentifier"
-    ]
-    with patch("scripts.macos_preview.platform.system", return_value="Darwin"), patch(
-        "scripts.macos_preview.sys.version_info", (3, 9)
+    assert (
+        IDENTIFIER == plistlib.load((path / "Contents/Info.plist").open("rb"))["CFBundleIdentifier"]
+    )
+    with (
+        patch("scripts.macos_preview.platform.system", return_value="Darwin"),
+        patch("scripts.macos_preview.sys.version_info", (3, 9)),
     ):
         with pytest.raises(PreviewError):
             doctor()

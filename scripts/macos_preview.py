@@ -4,6 +4,7 @@ The app contains application code and dependencies, but not models, credentials,
 databases, recordings, or cloud state. Its venv uses the builder Mac's Python;
 this is a same-Mac preview, not a notarized/distributable application.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -26,12 +27,36 @@ ALLOWED_ROOTS = frozenset(
 )
 REQUIRED = frozenset({"pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md"})
 EXCLUDED_PARTS = frozenset(
-    {".git", ".venv", "__pycache__", "data", "logs", "models", "dist",
-     "node_modules", "credentials", "keystores", ".pytest_cache"}
+    {
+        ".git",
+        ".venv",
+        "__pycache__",
+        "data",
+        "logs",
+        "models",
+        "dist",
+        "node_modules",
+        "credentials",
+        "keystores",
+        ".pytest_cache",
+    }
 )
 EXCLUDED_SUFFIXES = frozenset(
-    {".pyc", ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".jks",
-     ".gguf", ".onnx", ".safetensors", ".wav", ".mp3"}
+    {
+        ".pyc",
+        ".db",
+        ".sqlite",
+        ".sqlite3",
+        ".pem",
+        ".key",
+        ".p12",
+        ".jks",
+        ".gguf",
+        ".onnx",
+        ".safetensors",
+        ".wav",
+        ".mp3",
+    }
 )
 
 
@@ -60,9 +85,13 @@ def eligible_file(repo: Path, value: str) -> Path | None:
     if any(part.startswith(".env") for part in path.parts):
         return None
     full = repo / path
-    if (not full.is_file() or full.is_symlink()
-            or full.resolve() != repo.resolve() / path
-            or not stat.S_ISREG(full.stat().st_mode) or full.stat().st_nlink != 1):
+    if (
+        not full.is_file()
+        or full.is_symlink()
+        or full.resolve() != repo.resolve() / path
+        or not stat.S_ISREG(full.stat().st_mode)
+        or full.stat().st_nlink != 1
+    ):
         raise PreviewError(f"Unsafe source path: {value}")
     if full.stat().st_size > 8 * 1024 * 1024:
         raise PreviewError(f"Source file exceeds package size policy: {value}")
@@ -70,9 +99,9 @@ def eligible_file(repo: Path, value: str) -> Path | None:
 
 
 def source_files(repo: Path) -> list[Path]:
-    listed = command(
-        ["/usr/bin/git", "-c", "core.fsmonitor=false", "ls-files", "-z"], repo
-    ).split("\0")
+    listed = command(["/usr/bin/git", "-c", "core.fsmonitor=false", "ls-files", "-z"], repo).split(
+        "\0"
+    )
     files = sorted(
         {selected for name in listed if (selected := eligible_file(repo, name)) is not None}
     )
@@ -113,8 +142,8 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         'SOURCE="$CONTENTS/Resources/source"\n'
         'PYTHON="$CONTENTS/Resources/runtime/bin/python"\n'
         'if [[ ! -x "$PYTHON" ]]; then\n'
-        '  /usr/bin/osascript -e \'display alert "APRIL runtime is missing"\'\n'
-        '  exit 1\nfi\n'
+        "  /usr/bin/osascript -e 'display alert \"APRIL runtime is missing\"'\n"
+        "  exit 1\nfi\n"
         'export PYTHONPATH="$SOURCE"\n'
         'cd "$SOURCE"\n'
         'exec "$PYTHON" -m apps.macos_preview.launch "$@"\n',
@@ -124,10 +153,14 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(
             {
-                "CFBundleName": "APRIL", "CFBundleDisplayName": "APRIL Preview",
-                "CFBundleExecutable": "APRIL", "CFBundleIdentifier": IDENTIFIER,
-                "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0",
+                "CFBundleName": "APRIL",
+                "CFBundleDisplayName": "APRIL Preview",
+                "CFBundleExecutable": "APRIL",
+                "CFBundleIdentifier": IDENTIFIER,
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "0.1.0",
+                "CFBundleVersion": "1",
+                "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
                 "NSMicrophoneUsageDescription": (
                     "Microphone access is optional and requires explicit setup."
@@ -143,15 +176,27 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
     python = runtime / "bin" / "python"
     print("Installing locked APRIL dependencies into the app...")
     command(
-        [str(python), "-m", "pip", "install", "--disable-pip-version-check",
-         "--no-input", "-c", str(source / "constraints-dev.txt"),
-         str(source) + "[desktop]"],
+        [
+            str(python),
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "-c",
+            str(source / "constraints-dev.txt"),
+            str(source) + "[desktop]",
+        ],
         cwd=source,
     )
     env = dict(os.environ, PYTHONPATH=str(source))
     check = subprocess.run(
         [str(python), "-c", "import apps.macos_preview.launch; import apps.runner.main"],
-        env=env, cwd=source, capture_output=True, timeout=60, check=False
+        env=env,
+        cwd=source,
+        capture_output=True,
+        timeout=60,
+        check=False,
     )
     if check.returncode:
         raise PreviewError("Bundled Python import test failed; no DMG published.")
@@ -211,9 +256,7 @@ def build(install: bool = False) -> Path:
         image = stage / "dmg"
         image.mkdir()
         shutil.copytree(app, image / app.name, symlinks=True)
-        (image / "Applications").symlink_to(
-            Path.home() / "Applications", target_is_directory=True
-        )
+        (image / "Applications").symlink_to(Path.home() / "Applications", target_is_directory=True)
         (image / "README.txt").write_text(
             "APRIL Personal Preview: unsigned and not notarized.\n"
             "Drag APRIL.app into Applications on the same Mac that built this DMG.\n"
@@ -221,8 +264,18 @@ def build(install: bool = False) -> Path:
             "For updates, quit APRIL and run ./update.sh from your Git checkout.\n"
         )
         command(
-            ["/usr/bin/hdiutil", "create", "-volname", "APRIL Personal Preview",
-             "-srcfolder", str(image), "-format", "UDZO", str(dmg)], timeout=360
+            [
+                "/usr/bin/hdiutil",
+                "create",
+                "-volname",
+                "APRIL Personal Preview",
+                "-srcfolder",
+                str(image),
+                "-format",
+                "UDZO",
+                str(dmg),
+            ],
+            timeout=360,
         )
         command(["/usr/bin/hdiutil", "verify", str(dmg)], timeout=240)
         checksum = hashlib.sha256(dmg.read_bytes()).hexdigest()
@@ -230,8 +283,7 @@ def build(install: bool = False) -> Path:
         if install:
             target = Path.home() / "Applications" / "APRIL.app"
             backup = install_app(
-                app, target,
-                Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
+                app, target, Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
             )
             print(f"Installed: {target}")
             if backup is not None:

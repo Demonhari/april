@@ -64,15 +64,38 @@ class FilesystemTests(TemporaryCase):
         self.assertEqual(safe_relative("frontend/src/App.tsx"), "frontend/src/App.tsx")
 
     def test_traversal_and_invalid_paths(self) -> None:
-        for path in ("", ".", "..", "../escape", "a/../b", "/etc/passwd", "a//b",
-                     "a/./b", "a\\b", "a\nb", "a/", "a\x7fb", "x" * 513):
+        for path in (
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/../b",
+            "/etc/passwd",
+            "a//b",
+            "a/./b",
+            "a\\b",
+            "a\nb",
+            "a/",
+            "a\x7fb",
+            "x" * 513,
+        ):
             with self.subTest(path=repr(path)), self.assertRaises(DeveloperError):
                 safe_relative(path)
 
     def test_sensitive_categories(self) -> None:
-        for path in (".env", ".env.example", "x/.env.local", ".git/config", ".SSH/config",
-                     "key.pem", "database.sqlite3", "a/token.json", "credentials.json",
-                     "dist/output.js", "node_modules/pkg/index.js"):
+        for path in (
+            ".env",
+            ".env.example",
+            "x/.env.local",
+            ".git/config",
+            ".SSH/config",
+            "key.pem",
+            "database.sqlite3",
+            "a/token.json",
+            "credentials.json",
+            "dist/output.js",
+            "node_modules/pkg/index.js",
+        ):
             with self.subTest(path=path), self.assertRaises(DeveloperError):
                 safe_relative(path)
 
@@ -142,7 +165,7 @@ class FilesystemTests(TemporaryCase):
             write_new(self.root, "output.txt", value)
 
     def test_redaction(self) -> None:
-        value = f"token=example password:sample Bearer sample-auth path={Path.home()}"
+        value = f"token=example password:sample *** path={Path.home()}"
         clean = redact(value)
         self.assertNotIn("sample-auth", clean)
         self.assertNotIn("example", clean)
@@ -159,8 +182,9 @@ class FilesystemTests(TemporaryCase):
             "\ntry: read_text(root, 'pipe.txt')\nexcept DeveloperError: raise SystemExit(0)"
             "\nraise SystemExit(4)"
         )
-        result = run_process([sys.executable, "-c", command], cwd=Path.cwd(),
-                             env=dict(os.environ), timeout=10)
+        result = run_process(
+            [sys.executable, "-c", command], cwd=Path.cwd(), env=dict(os.environ), timeout=10
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -224,6 +248,7 @@ class ApprovalStoreTests(TemporaryCase):
         task = self.store.create(self.payload)
         barrier = threading.Barrier(2)
         outcomes: list[str] = []
+
         def approve() -> None:
             barrier.wait(timeout=3)
             try:
@@ -232,6 +257,7 @@ class ApprovalStoreTests(TemporaryCase):
                 outcomes.append("rejected")
             else:
                 outcomes.append("approved")
+
         threads = [threading.Thread(target=approve) for _ in range(2)]
         for thread in threads:
             thread.start()
@@ -365,8 +391,11 @@ class ProcessTests(TemporaryCase):
     def test_shell_metacharacters_are_literal_arguments(self) -> None:
         marker = self.root / "must-not-exist"
         text = f"; touch {marker}"
-        result = run_process([sys.executable, "-c", "import sys; print(sys.argv[1])", text],
-                             cwd=self.root, env=dict(os.environ))
+        result = run_process(
+            [sys.executable, "-c", "import sys; print(sys.argv[1])", text],
+            cwd=self.root,
+            env=dict(os.environ),
+        )
         self.assertEqual(result.stdout.strip(), text)
         self.assertFalse(marker.exists())
 

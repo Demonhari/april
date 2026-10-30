@@ -45,8 +45,13 @@ def run_process(
     if cancel is not None and cancel.is_set():
         raise DeveloperError("Task cancelled.")
     process = subprocess.Popen(
-        list(argv), cwd=cwd, env=dict(env), shell=False,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        list(argv),
+        cwd=cwd,
+        env=dict(env),
+        shell=False,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         start_new_session=True,
     )
     assert process.stdin is not None

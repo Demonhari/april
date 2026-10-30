@@ -1,4 +1,5 @@
 """Launch the existing APRIL Desktop from an owner-installed personal Mac bundle."""
+
 from __future__ import annotations
 
 import os

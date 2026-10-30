@@ -110,14 +110,10 @@ def read_text(root: Path, relative: str) -> str:
     try:
         parts = relative.split("/")
         for part in parts[:-1]:
-            child = os.open(
-                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-            )
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child
-        fd = os.open(
-            parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-        )
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -146,14 +142,14 @@ def write_new(root: Path, relative: str, content: str, *, limit: int = MAX_FILE_
         for part in parts[:-1]:
             with suppress(FileExistsError):
                 os.mkdir(part, 0o700, dir_fd=directory)
-            child = os.open(
-                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-            )
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child
         fd = os.open(
-            parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600, dir_fd=directory,
+            parts[-1],
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=directory,
         )
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
             stream.write(content)
@@ -168,6 +164,7 @@ def redact(text: str) -> str:
     text = re.sub(r"(?i)(bearer\s+)\S+", r"\1[REDACTED]", text)
     text = re.sub(
         r"(?i)((?:api[_-]?key|token|password|secret)\s*[:=]\s*)\S+",
-        r"\1[REDACTED]", text,
+        r"\1[REDACTED]",
+        text,
     )
     return text.replace(str(Path.home()), "~")
