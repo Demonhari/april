@@ -29,7 +29,7 @@ jobs:
           ./install.sh --doctor
           ./install.sh
           file dist/APRIL-*.dmg
-          shasum -a 256 -c dist/APRIL-*.dmg.sha256
+          (cd dist && shasum -a 256 -c APRIL-*.dmg.sha256)
       - name: Confirm app and Python import from mounted DMG
         run: |
           mkdir -p "$RUNNER_TEMP/april-mount"

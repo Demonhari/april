@@ -5,6 +5,7 @@ import os
 import plistlib
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,11 +42,9 @@ def test_shell_entry_points_are_executable_and_parse() -> None:
 
 
 def test_real_disk_image_requires_macos() -> None:
-    with (
-        patch("scripts.macos_preview.platform.system", return_value="Linux"),
-        pytest.raises(PreviewError, match="Mac"),
-    ):
-        doctor()
+    with patch("scripts.macos_preview.platform.system", return_value="Linux"):
+        with pytest.raises(PreviewError, match="Mac"):
+            doctor()
 
 
 def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
@@ -153,12 +152,11 @@ def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
 def test_owned_application_validation(tmp_path: Path) -> None:
     path = fake_app(tmp_path / "APRIL.app")
     verify_owned_app(path)
-    assert plistlib.load((path / "Contents/Info.plist").open("rb"))[
+    assert IDENTIFIER == plistlib.load((path / "Contents/Info.plist").open("rb"))[
         "CFBundleIdentifier"
-    ] == IDENTIFIER
-    with (
-        patch("scripts.macos_preview.platform.system", return_value="Darwin"),
-        patch("scripts.macos_preview.sys.version_info", (3, 9)),
-        pytest.raises(PreviewError),
+    ]
+    with patch("scripts.macos_preview.platform.system", return_value="Darwin"), patch(
+        "scripts.macos_preview.sys.version_info", (3, 9)
     ):
-        doctor()
+        with pytest.raises(PreviewError):
+            doctor()
