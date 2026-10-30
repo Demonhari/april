@@ -20,6 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from apps.macos_preview.locking import owner_application_lock
+
 ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "local.april.assistant.personal-preview"
 ALLOWED_ROOTS = frozenset(
@@ -246,7 +248,7 @@ def build(install: bool = False) -> Path:
     commit = command(["/usr/bin/git", "rev-parse", "HEAD"]).strip()
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    dmg = dist / ("APRIL-" + commit[:12] + "-" + platform.machine() + ".dmg")
+    dmg = dist / ("APRIL-" + commit[:12] + "-" + platform.machine() + "-" + secrets.token_hex(4) + ".dmg")
     if dmg.exists():
         raise PreviewError(f"DMG already exists: {dmg}. Preserve or rename it.")
     with tempfile.TemporaryDirectory(prefix=".april-", dir=dist) as temporary:
@@ -282,9 +284,12 @@ def build(install: bool = False) -> Path:
         dmg.with_suffix(".dmg.sha256").write_text(f"{checksum}  {dmg.name}\n")
         if install:
             target = Path.home() / "Applications" / "APRIL.app"
-            backup = install_app(
-                app, target, Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
-            )
+            with owner_application_lock(
+                Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
+            ):
+                backup = install_app(
+                    app, target, Path.home() / "Library" / "Application Support" / "APRIL" / "backups"
+                )
             print(f"Installed: {target}")
             if backup is not None:
                 print(f"Previous app retained at: {backup}")
@@ -304,7 +309,7 @@ def main() -> None:
             print("macOS preview build prerequisites are present.")
         else:
             build(install=args.install)
-    except (PreviewError, OSError, subprocess.SubprocessError, ValueError) as exc:
+    except (PreviewError, OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         print(f"APRIL preview build failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
 

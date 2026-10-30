@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from apps.macos_preview.locking import owner_application_lock
+
 USER_HOME = Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
 APP_SOURCE = Path(__file__).resolve().parents[2]
 
@@ -52,12 +54,13 @@ def main() -> None:
     env["APRIL_HOME"] = str(home)
     env["APRIL_ENV"] = "development"
     env["APRIL_DEVELOPER_ENABLED"] = "1"
-    result = subprocess.run(
-        [sys.executable, "-m", "apps.runner.main", "april", "desktop", "--native"],
-        env=env,
-        cwd=APP_SOURCE,
-        check=False,
-    )
+    with owner_application_lock(home):
+        result = subprocess.run(
+            [sys.executable, "-m", "apps.runner.main", "april", "desktop", "--native"],
+            env=env,
+            cwd=APP_SOURCE,
+            check=False,
+        )
     raise SystemExit(result.returncode)
 
 
