@@ -20,6 +20,14 @@ from services.api.server import app as api_app
 from services.brain.orchestrator import AprilOrchestrator
 
 EXPECTED_API_ROUTES = {
+    # Developer API is opt-in, bearer-authenticated, loopback-only and proposal-only.
+    ("GET", "/developer/status"),
+    ("POST", "/developer/providers"),
+    ("GET", "/developer/tasks"),
+    ("GET", "/developer/tasks/{task_id}"),
+    ("POST", "/developer/tasks"),
+    ("POST", "/developer/approve"),
+    ("POST", "/developer/cancel"),
     ("GET", "/health"),
     ("POST", "/jobs"),
     ("GET", "/jobs"),
