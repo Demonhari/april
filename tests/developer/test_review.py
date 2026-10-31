@@ -145,3 +145,33 @@ def test_missing_metadata_does_not_claim_verification(tmp_path: Path) -> None:
     assert summary["review"]["review"] == ""
     assert summary["metrics"]["provider_calls"] == 0
     assert summary["evidence"]["tests"] == "not_run"
+
+
+def test_empty_original_is_not_mistaken_for_a_new_file(tmp_path: Path) -> None:
+    task, home = fixture_review(tmp_path)
+    payload = task["payload"]
+    assert isinstance(payload, dict)
+    source = payload["source"]
+    assert isinstance(source, dict)
+    originals = source["files"]
+    assert isinstance(originals, dict)
+    originals["backend/api.py"] = ""
+    item = review_file(task, home, "backend/api.py")
+    assert item["change"] == "modified"
+    assert item["original"] == ""
+    assert item["diff"].startswith("--- a/backend/api.py\n")
+
+
+def test_identical_file_proposal_is_described_as_unchanged(tmp_path: Path) -> None:
+    task, home = fixture_review(tmp_path)
+    payload = task["payload"]
+    assert isinstance(payload, dict)
+    originals = payload["source"]["files"]
+    assert isinstance(originals, dict)
+    root = home / "artifacts" / ("d" * 32) / "preview"
+    originals["frontend/index.html"] = (root / "frontend/index.html").read_text()
+    same = review_file(task, home, "frontend/index.html")
+    assert same["change"] == "unchanged"
+    assert same["added"] == 0
+    assert same["removed"] == 0
+    assert same["diff"] == ""

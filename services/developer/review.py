@@ -55,13 +55,13 @@ def _verified_task(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
 
 
 def _file_diff(
-    name: str, previous: str, proposed: str
+    name: str, previous: str, proposed: str, existed: bool
 ) -> tuple[str, int, int]:
     lines = list(
         difflib.unified_diff(
             previous.splitlines(keepends=True),
             proposed.splitlines(keepends=True),
-            fromfile="a/" + name if previous else "/dev/null",
+            fromfile="a/" + name if existed else "/dev/null",
             tofile="b/" + name,
             n=3,
         )
@@ -90,11 +90,13 @@ def review_file(
     if not isinstance(previous, str):
         raise DeveloperError("Original snapshot file is invalid.")
     proposed = _read_proposal(root, name)
-    diff, added, removed = _file_diff(name, previous, proposed)
+    existed = name in payload["source"]["files"]
+    diff, added, removed = _file_diff(name, previous, proposed, existed)
+    change = "new" if not existed else "unchanged" if previous == proposed else "modified"
     return {
         "path": name,
         "owner": _owner(name, payload),
-        "change": "new" if name not in payload["source"]["files"] else "modified",
+        "change": change,
         "added": added,
         "removed": removed,
         "original": previous,
