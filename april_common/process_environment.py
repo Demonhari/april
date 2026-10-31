@@ -55,6 +55,8 @@ _CATEGORY_APRIL_KEYS: dict[ProcessCategory, frozenset[str]] = {
     ),
     ProcessCategory.CORE_API: frozenset(
         {
+            "CLAUDE_CONFIG_DIR",
+            "APRIL_DEVELOPER_ENABLED",
             "APRIL_ALLOWED_FILESYSTEM_ROOTS",
             "APRIL_API_HOST",
             "APRIL_API_PORT",

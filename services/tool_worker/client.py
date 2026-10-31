@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import secrets
 import signal
@@ -150,7 +151,11 @@ class ToolWorkerProcessManager:
         runtime_directory: Path | None = None,
         environment: str = "development",
         development_unsandboxed_override: bool = False,
+        startup_timeout_seconds: float = 10.0,
     ) -> None:
+        if not math.isfinite(startup_timeout_seconds) or not 0 < startup_timeout_seconds <= 60:
+            raise ValueError("startup_timeout_seconds must be finite and within (0, 60].")
+        self.startup_timeout_seconds = startup_timeout_seconds
         self.april_home = april_home.expanduser().resolve(strict=True)
         self.allowed_roots = tuple(root.expanduser().resolve(strict=True) for root in allowed_roots)
         self._health_project_root = self.allowed_roots[0] if self.allowed_roots else self.april_home
@@ -255,30 +260,40 @@ class ToolWorkerProcessManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True,
             )
-            self._process_loop = asyncio.get_running_loop()
-            for _ in range(50):
-                process = self.process
-                if process is None or process.returncode is not None:
-                    await self.stop()
-                    raise ToolWorkerUnavailable("tool_worker_start_failed")
-                if os.path.lexists(self.socket_path):
-                    validate_live_socket(self.socket_path, runtime_directory=runtime)
-                    self._owned_socket_identity = socket_identity(
-                        self.socket_path,
-                        runtime_directory=runtime,
-                    )
-                    try:
-                        await self.client.self_check(
-                            project_root=self._health_project_root,
-                            timeout_seconds=1.0,
+            loop = asyncio.get_running_loop()
+            self._process_loop = loop
+            # Python/native dependency imports can exceed one second on a cold
+            # Intel Mac. Bound elapsed time, not a fixed number of polling sleeps.
+            # Socket existence alone still does not establish authenticated readiness.
+            deadline = loop.time() + self.startup_timeout_seconds
+            try:
+                while True:
+                    process = self.process
+                    if process is None or process.returncode is not None:
+                        raise ToolWorkerUnavailable("tool_worker_start_failed")
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise ToolWorkerUnavailable("tool_worker_start_timeout")
+                    if os.path.lexists(self.socket_path):
+                        validate_live_socket(self.socket_path, runtime_directory=runtime)
+                        self._owned_socket_identity = socket_identity(
+                            self.socket_path,
+                            runtime_directory=runtime,
                         )
-                    except ToolWorkerUnavailable:
-                        await self.stop()
-                        raise ToolWorkerUnavailable("tool_worker_self_check_failed") from None
-                    return self.client
-                await asyncio.sleep(0.02)
-            await self.stop()
-            raise ToolWorkerUnavailable("tool_worker_start_timeout")
+                        try:
+                            await self.client.self_check(
+                                project_root=self._health_project_root,
+                                timeout_seconds=min(1.0, remaining),
+                            )
+                        except ToolWorkerUnavailable:
+                            raise ToolWorkerUnavailable("tool_worker_self_check_failed") from None
+                        return self.client
+                    await asyncio.sleep(min(0.02, remaining))
+            except BaseException:
+                # Includes cancellation and unsafe-socket validation failures. Do
+                # not leave a child running when its startup request did not succeed.
+                await self.stop()
+                raise
 
     async def stop(self) -> None:
         process = self.process

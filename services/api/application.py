@@ -27,6 +27,7 @@ from services.api.reporting import (
     _verification_report_history,
 )
 from services.api.routes.chat import register_chat_routes
+from services.api.routes.developer import register_developer_routes
 from services.api.routes.diagnostics import register_diagnostic_routes
 from services.api.routes.evolution import register_evolution_routes
 from services.api.routes.health import register_health_routes
@@ -89,6 +90,9 @@ def create_application(
             with contextlib.suppress(asyncio.CancelledError):
                 await prewarm_task
         app.state.router_prewarm_task = None
+        if app.state.developer_workflow is not None:
+            await asyncio.to_thread(app.state.developer_workflow.close)
+            app.state.developer_workflow = None
         if app.state.container is not None:
             await app.state.container.aclose()
 
@@ -145,6 +149,7 @@ def create_application(
         return active
 
     register_health_routes(app)
+    register_developer_routes(app, authorized)
     register_job_routes(app, authorized)
     register_diagnostic_routes(
         app,
