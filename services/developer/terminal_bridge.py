@@ -15,6 +15,7 @@ import stat
 import threading
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +73,7 @@ def _send_request(
                 raise DeveloperError("Claude Terminal worker response timed out.")
             try:
                 chunk = client.recv(16384)
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError as exc:
                 raise DeveloperError("Claude Terminal worker connection failed.") from exc
@@ -121,14 +122,12 @@ def request_terminal_worker(
         )
     except DeveloperError:
         if cancelled is not None and cancelled.is_set() and operation == "generate":
-            try:
+            with suppress(DeveloperError):
                 _send_request(
                     {"version": PROTOCOL_VERSION, "operation": "cancel", "id": message["id"]},
                     path=target,
                     timeout=3,
                 )
-            except DeveloperError:
-                pass
         raise
 
 
@@ -163,8 +162,10 @@ class _TerminalServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
         prompt = request.get("prompt")
         schema = request.get("schema")
         if (
-            not isinstance(request_id, str) or len(request_id) != 32
-            or not isinstance(prompt, str) or len(prompt.encode("utf-8")) > 750000
+            not isinstance(request_id, str)
+            or len(request_id) != 32
+            or not isinstance(prompt, str)
+            or len(prompt.encode("utf-8")) > 750000
             or not isinstance(schema, dict)
         ):
             return {"version": PROTOCOL_VERSION, "ok": False, "error": "invalid_generation_request"}
@@ -174,9 +175,7 @@ class _TerminalServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
                 return {"version": PROTOCOL_VERSION, "ok": False, "error": "worker_busy"}
             self.active[request_id] = event
         try:
-            result = self.providers.generate(
-                "claude", prompt, schema, event, allow_bridge=False
-            )
+            result = self.providers.generate("claude", prompt, schema, event, allow_bridge=False)
             if event.is_set():
                 return {"version": PROTOCOL_VERSION, "ok": False, "error": "cancelled"}
             if not isinstance(result, dict):
@@ -205,13 +204,17 @@ class _TerminalRequestHandler(socketserver.StreamRequestHandler):
             payload = self.rfile.readline(MAX_REQUEST + 1)
             if not payload.endswith(b"\n") or len(payload) > MAX_REQUEST:
                 response: dict[str, Any] = {
-                    "version": PROTOCOL_VERSION, "ok": False, "error": "invalid_request_size"
+                    "version": PROTOCOL_VERSION,
+                    "ok": False,
+                    "error": "invalid_request_size",
                 }
             else:
                 parsed = json.loads(payload)
                 if not isinstance(parsed, dict):
                     response = {
-                        "version": PROTOCOL_VERSION, "ok": False, "error": "invalid_request"
+                        "version": PROTOCOL_VERSION,
+                        "ok": False,
+                        "error": "invalid_request",
                     }
                 else:
                     self.connection.settimeout(None)
@@ -220,9 +223,12 @@ class _TerminalRequestHandler(socketserver.StreamRequestHandler):
             response = {"version": PROTOCOL_VERSION, "ok": False, "error": "invalid_request"}
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n"
         if len(encoded) > MAX_REPLY:
-            encoded = json.dumps({
-                "version": PROTOCOL_VERSION, "ok": False, "error": "output_limit"
-            }).encode() + b"\n"
+            encoded = (
+                json.dumps(
+                    {"version": PROTOCOL_VERSION, "ok": False, "error": "output_limit"}
+                ).encode()
+                + b"\n"
+            )
         try:
             self.wfile.write(encoded)
             self.wfile.flush()
@@ -232,8 +238,13 @@ class _TerminalRequestHandler(socketserver.StreamRequestHandler):
 
 def create_terminal_server(path: Path, providers: Any) -> _TerminalServer:
     """Create a private Unix socket; refuse replacing a live or foreign endpoint."""
+    # macOS Unix socket names have a much shorter byte limit than pytest's
+    # ordinary /private/var/folders/... temporary directories. Keep the
+    # production boundary and give a clear error instead of truncating paths.
+    if len(os.fsencode(path)) > 99:
+        raise DeveloperError("Terminal worker Unix socket path is too long.")
     directory = private_dir(path.parent)
-    if path.parent.resolve() != directory or len(str(path).encode("utf-8")) > 99:
+    if path.parent.resolve() != directory:
         raise DeveloperError("Unsupported Terminal worker socket directory.")
     try:
         info = path.lstat()
