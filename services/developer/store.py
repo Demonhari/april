@@ -163,9 +163,7 @@ class Store:
                 "updated": float(row["updated"]),
             }
 
-    def record_review_decision(
-        self, task_id: str, decision: str, notes: str
-    ) -> dict[str, Any]:
+    def record_review_decision(self, task_id: str, decision: str, notes: str) -> dict[str, Any]:
         """Record an explicit human review note without changing task execution state."""
         if decision not in {"reviewed", "needs_changes", "rejected"}:
             raise DeveloperError("Invalid reviewer decision.")
@@ -184,7 +182,9 @@ class Store:
                 (task_id, decision, notes, now),
             )
             self._event(
-                db, task_id, "human_review",
+                db,
+                task_id,
+                "human_review",
                 "Reviewer recorded: " + decision + ". No code or task was executed.",
             )
         return {"decision": decision, "notes": notes, "updated": now}

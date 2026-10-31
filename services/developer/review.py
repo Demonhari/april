@@ -117,9 +117,7 @@ def review_summary(task: dict[str, Any], home: Path) -> dict[str, Any]:
     for name in sorted(result["files"]):
         try:
             item = review_file(task, home, name)
-            metadata = {
-                key: item[key] for key in ("path", "owner", "change", "added", "removed")
-            }
+            metadata = {key: item[key] for key in ("path", "owner", "change", "added", "removed")}
             metadata["available"] = True
             files.append(metadata)
         except DeveloperError:
