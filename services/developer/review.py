@@ -55,9 +55,7 @@ def _verified_task(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
     return payload, result
 
 
-def _file_diff(
-    name: str, previous: str, proposed: str, existed: bool
-) -> tuple[str, int, int]:
+def _file_diff(name: str, previous: str, proposed: str, existed: bool) -> tuple[str, int, int]:
     lines = list(
         difflib.unified_diff(
             previous.splitlines(keepends=True),
@@ -79,9 +77,7 @@ def _read_proposal(root: Path, name: str) -> str:
         raise DeveloperError("Proposed source file cannot be read safely.") from exc
 
 
-def review_file(
-    task: dict[str, Any], home: Path, path: str
-) -> dict[str, Any]:
+def review_file(task: dict[str, Any], home: Path, path: str) -> dict[str, Any]:
     payload, result = _verified_task(task)
     name = safe_relative(path)
     if name not in result["files"]:
@@ -121,16 +117,22 @@ def review_summary(task: dict[str, Any], home: Path) -> dict[str, Any]:
     for name in sorted(result["files"]):
         try:
             item = review_file(task, home, name)
-            files.append({
-                key: item[key]
-                for key in ("path", "owner", "change", "added", "removed")
-            } | {"available": True})
+            metadata = {
+                key: item[key] for key in ("path", "owner", "change", "added", "removed")
+            }
+            metadata["available"] = True
+            files.append(metadata)
         except DeveloperError:
-            files.append({
-                "path": name, "owner": _owner(name, payload),
-                "change": "unavailable", "added": 0, "removed": 0,
-                "available": False,
-            })
+            files.append(
+                {
+                    "path": name,
+                    "owner": _owner(name, payload),
+                    "change": "unavailable",
+                    "added": 0,
+                    "removed": 0,
+                    "available": False,
+                }
+            )
     plan = result.get("plan", {})
     review = result.get("review", {})
     summaries = result.get("summary", [])

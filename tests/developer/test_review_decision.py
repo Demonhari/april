@@ -68,5 +68,7 @@ def test_review_annotation_not_an_execution_permission(tmp_path: Path) -> None:
     record = store.get(task["id"])
     assert record["state"] == "review"
     assert "human_review" in [event["event"] for event in record["events"]]
-    assert not any(event["event"] == "approved" and "execution" in event["detail"]
-                   for event in record["events"])
+    assert not any(
+        event["event"] == "approved" and "execution" in event["detail"]
+        for event in record["events"]
+    )
