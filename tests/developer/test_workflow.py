@@ -351,7 +351,9 @@ def test_claude_auth_command_error_is_not_mistaken_for_missing_cli(
     ],
 )
 def test_explicit_claude_text_login(
-    method: str, verified: bool, reason: str,
+    method: str,
+    verified: bool,
+    reason: str,
 ) -> None:
     output = (
         f"Login method: {method}\\n"
@@ -364,7 +366,8 @@ def test_explicit_claude_text_login(
 
 def test_claude_text_login_rejects_ambiguous_status() -> None:
     assert classify_claude_text_status("Email: private@example.invalid", 0) == (
-        False, "text_status_unrecognised"
+        False,
+        "text_status_unrecognised",
     )
     assert classify_claude_text_status(
         "Login method: Claude Pro account\nLogin method: API key", 0
@@ -372,7 +375,8 @@ def test_claude_text_login_rejects_ambiguous_status() -> None:
 
 
 def test_claude_pro_fallback_when_json_schema_is_unrecognised(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "cli")
     invocations: list[list[str]] = []
@@ -380,11 +384,15 @@ def test_claude_pro_fallback_when_json_schema_is_unrecognised(
     def probe(argv: list[str], **kwargs: object) -> Outcome:
         invocations.append(argv)
         if argv[-1] == "--text":
-            return Outcome(0, (
-                "Login method: Claude Pro account\n"
-                "Organization: private@example.invalid\n"
-                "Email: private@example.invalid\n"
-            ), "")
+            return Outcome(
+                0,
+                (
+                    "Login method: Claude Pro account\n"
+                    "Organization: private@example.invalid\n"
+                    "Email: private@example.invalid\n"
+                ),
+                "",
+            )
         return Outcome(0, '{"loggedIn":true,"authMethod":"new_schema"}', "")
 
     monkeypatch.setattr(
@@ -403,7 +411,8 @@ def test_claude_pro_fallback_when_json_schema_is_unrecognised(
 
 
 def test_api_key_json_status_blocks_pro_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "cli")
     calls: list[list[str]] = []
@@ -424,7 +433,8 @@ def test_api_key_json_status_blocks_pro_fallback(
 
 
 def test_pro_fallback_when_json_probe_exits_with_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "cli")
 

@@ -165,9 +165,9 @@ class Providers:
         # Use JSON first; older or newer official CLIs may return a different
         # schema. The --text probe is only accepted for an exact Pro/Max/Team/
         # Enterprise account login and cannot override an explicit API-key login.
-        binary_args = [binary, "auth", "status"] if name == "claude" else [
-            binary, "login", "status"
-        ]
+        binary_args = (
+            [binary, "auth", "status"] if name == "claude" else [binary, "login", "status"]
+        )
         try:
             result = run_process(
                 binary_args, cwd=self.directory, env=env, timeout=20, output_limit=16384
