@@ -4,6 +4,7 @@ No model calls, login, token reads, keychain inspection or account data output.
 Print only classifications, whether the same binary was selected, and whether
 a custom configuration-directory environment variable is present.
 """
+
 from __future__ import annotations
 
 import json
