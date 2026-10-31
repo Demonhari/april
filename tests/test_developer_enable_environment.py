@@ -17,9 +17,7 @@ def test_developer_opt_in_forwarded_only_to_core_api() -> None:
         "APRIL_RUNTIME_TOKEN": "never-forward-raw-runtime-token",
     }
     clean = without_raw_credentials(parent)
-    core = build_process_environment(
-        ProcessCategory.CORE_API, source=clean
-    )
+    core = build_process_environment(ProcessCategory.CORE_API, source=clean)
     assert core.get("APRIL_DEVELOPER_ENABLED") == "1"
     assert "APRIL_API_TOKEN" not in core
     assert "APRIL_RUNTIME_TOKEN" not in core
