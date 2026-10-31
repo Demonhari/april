@@ -255,45 +255,54 @@ def test_local_only_requires_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) ->
     ],
 )
 def test_claude_auth_method_classification(
-    method: str, expected_authenticated: bool, expected_state: str,
+    method: str,
+    expected_authenticated: bool,
+    expected_state: str,
 ) -> None:
-    raw = json.dumps({
-        "loggedIn": True, "authMethod": method,
-        "email": "should-not-be-exposed@example.invalid",
-    })
-    assert classify_claude_auth_status(raw, 0) == (
-        expected_authenticated, expected_state
+    raw = json.dumps(
+        {
+            "loggedIn": True,
+            "authMethod": method,
+            "email": "should-not-be-exposed@example.invalid",
+        }
     )
+    assert classify_claude_auth_status(raw, 0) == (expected_authenticated, expected_state)
 
 
 def test_claude_auth_status_requires_login_and_valid_json() -> None:
     assert classify_claude_auth_status(
         json.dumps({"loggedIn": False, "authMethod": "claude.ai"}), 1
     ) == (False, "not_signed_in")
-    assert classify_claude_auth_status("invalid-json", 0) == (
-        False, "status_unavailable"
-    )
-    assert classify_claude_auth_status("[]", 0) == (
-        False, "status_unavailable"
-    )
+    assert classify_claude_auth_status("invalid-json", 0) == (False, "status_unavailable")
+    assert classify_claude_auth_status("[]", 0) == (False, "status_unavailable")
 
 
 def test_claude_subscription_check_uses_documented_status_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "cli")
     observed: list[list[str]] = []
 
     def fake_process(
-        argv: list[str], *, cwd: Path, env: dict[str, str],
-        timeout: int, output_limit: int,
+        argv: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        timeout: int,
+        output_limit: int,
     ) -> Outcome:
         observed.append(argv)
         return Outcome(
-            0, json.dumps({
-                "loggedIn": True, "authMethod": "oauth_token",
-                "email": "private@example.invalid",
-            }), "",
+            0,
+            json.dumps(
+                {
+                    "loggedIn": True,
+                    "authMethod": "oauth_token",
+                    "email": "private@example.invalid",
+                }
+            ),
+            "",
         )
 
     monkeypatch.setattr(
@@ -310,7 +319,8 @@ def test_claude_subscription_check_uses_documented_status_command(
 
 
 def test_claude_auth_command_error_is_not_mistaken_for_missing_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "cli")
     monkeypatch.setattr(

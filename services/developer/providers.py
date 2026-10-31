@@ -93,7 +93,6 @@ def parse_codex(path: Path) -> dict[str, Any]:
     return value
 
 
-
 def classify_claude_auth_status(stdout: str, returncode: int) -> tuple[bool, str]:
     """Interpret the documented Claude CLI JSON without exposing account details.
 
@@ -142,13 +141,9 @@ class Providers:
 
         # Claude auth status itself emits JSON; --json is not a documented
         # argument for this subcommand and may fail on installed CLI versions.
-        args = [binary, "auth", "status"] if name == "claude" else [
-            binary, "login", "status"
-        ]
+        args = [binary, "auth", "status"] if name == "claude" else [binary, "login", "status"]
         try:
-            result = run_process(
-                args, cwd=self.directory, env=env, timeout=20, output_limit=16384
-            )
+            result = run_process(args, cwd=self.directory, env=env, timeout=20, output_limit=16384)
         except (DeveloperError, OSError, ValueError):
             return {
                 "installed": True,
@@ -159,13 +154,10 @@ class Providers:
             }
 
         if name == "claude":
-            authenticated, state = classify_claude_auth_status(
-                result.stdout, result.returncode
-            )
+            authenticated, state = classify_claude_auth_status(result.stdout, result.returncode)
             if authenticated:
                 action = (
-                    "Claude.ai OAuth login detected. Plan tier and remaining "
-                    "usage are not checked."
+                    "Claude.ai OAuth login detected. Plan tier and remaining usage are not checked."
                 )
             elif state == "non_subscription_auth":
                 action = (
@@ -184,13 +176,13 @@ class Providers:
                 )
         else:
             authenticated = (
-                result.returncode == 0
-                and "chatgpt" in (result.stdout + result.stderr).casefold()
+                result.returncode == 0 and "chatgpt" in (result.stdout + result.stderr).casefold()
             )
             state = "chatgpt_login" if authenticated else "not_verified"
             action = (
                 "ChatGPT login detected. Plan tier and remaining usage are not checked."
-                if authenticated else "Run 'codex login status' in Terminal."
+                if authenticated
+                else "Run 'codex login status' in Terminal."
             )
         return {
             "installed": True,
