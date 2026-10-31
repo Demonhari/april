@@ -105,6 +105,7 @@ window.AprilDeveloper = (function () {
     const tasksCard = node("section", undefined, "card");
     tasksCard.append(node("h2", "Review and task evidence", "panel-title"));
     const rows = node("div");
+    let selectedReviewId = null;
     tasksCard.append(button("Refresh tasks", async () => refresh(), "btn secondary"));
     tasksCard.append(rows);
     root.append(tasksCard);
@@ -116,7 +117,28 @@ window.AprilDeveloper = (function () {
         rows.append(node("p", "No development tasks yet."));
         return;
       }
+      const reviews = result.tasks.filter(task => task.state === "review");
+      if (!reviews.some(task => task.id === selectedReviewId)) {
+        selectedReviewId = reviews.length ? reviews[0].id : null;
+      }
       for (const task of result.tasks) {
+        if (task.state === "review") {
+          const review = node("article", undefined, "dev-r-task");
+          if (task.id === selectedReviewId) {
+            rows.append(review);
+            await window.AprilCodeReview.mount(review, task, api);
+          } else {
+            review.classList.add("dev-r-collapsed");
+            review.append(node("strong", "Proposal " + task.id.slice(0, 8)));
+            review.append(node("span", task.payload.brief, "dev-r-collapsed-desc"));
+            review.append(button("Inspect review", async () => {
+              selectedReviewId = task.id;
+              await refresh();
+            }, "btn secondary"));
+            rows.append(review);
+          }
+          continue;
+        }
         const item = node("article", undefined, "list-item");
         item.append(node("h3", task.state.toUpperCase() + " — " + task.id.slice(0, 8)));
         item.append(node("p", task.payload.brief));
@@ -169,14 +191,6 @@ window.AprilDeveloper = (function () {
             await api("POST", "/developer/cancel", {id: task.id});
             await refresh();
           }, "btn secondary"));
-        }
-        if (task.state === "review") {
-          item.append(node("p", "Proposal ready. Automated tests were NOT run."));
-          item.append(details("Plan and review report", JSON.stringify(task.result, null, 2)));
-          item.append(node(
-            "p", "Review the private artifact directory before manually applying any patch: " +
-            task.result.artifact_directory
-          ));
         }
         if (task.error) item.append(details("Failure details", task.error));
         rows.append(item);

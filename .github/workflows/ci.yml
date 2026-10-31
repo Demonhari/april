@@ -121,6 +121,7 @@ jobs:
           node tests/js/desktop_token_bridge.test.cjs
           node tests/js/desktop_dashboard.test.cjs
           node tests/js/desktop_adapters.test.cjs
+          node tests/js/desktop_developer_review.test.cjs
 
       - name: Desktop JavaScript syntax checks
         run: |

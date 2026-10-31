@@ -12,11 +12,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from services.api.dependencies import ApiContainer
 from services.developer.common import DeveloperError
+from services.developer.review import review_file, review_summary
 from services.developer.workflow import Workflow, public_task
 
 
@@ -112,6 +113,23 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
             return flow.store.get(task_id)
         except DeveloperError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/developer/tasks/{task_id}/review")
+    async def developer_review(
+        task_id: str,
+        request: Request,
+        file_path: str | None = Query(default=None, alias="file"),
+        active: ApiContainer = Depends(authorized),
+    ) -> dict[str, Any]:
+        """Read-only owner review; no code execution, approval, or source mutation."""
+        flow = current(request, active)
+        try:
+            task = await asyncio.to_thread(flow.store.get, task_id)
+            if file_path is not None:
+                return await asyncio.to_thread(review_file, task, flow.home, file_path)
+            return await asyncio.to_thread(review_summary, task, flow.home)
+        except DeveloperError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/developer/tasks")
     async def developer_create(
