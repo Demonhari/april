@@ -16,6 +16,7 @@ from typing import Any
 
 from services.developer.common import DeveloperError, private_dir, redact
 from services.developer.process import run_process
+from services.developer.terminal_bridge import request_terminal_worker
 
 AUTH_NAMES = ("claude", "codex")
 # Only pass platform settings required for the user's signed-in CLIs.
@@ -177,9 +178,33 @@ class Providers:
     def __init__(self, directory: Path) -> None:
         self.directory = private_dir(directory)
 
-    def status(self, name: str) -> dict[str, Any]:
+    def status(
+        self, name: str, *, allow_bridge: bool = True
+    ) -> dict[str, Any]:
         if name not in AUTH_NAMES:
             raise DeveloperError("Unknown coding provider.")
+        if name == "claude" and allow_bridge:
+            try:
+                bridged = request_terminal_worker("status")
+            except DeveloperError:
+                bridged = None
+            if bridged is not None and bridged.get("ok"):
+                remote = bridged.get("result")
+                if (
+                    isinstance(remote, dict)
+                    and remote.get("provider") == "claude"
+                    and isinstance(remote.get("subscription_authenticated"), bool)
+                ):
+                    result = dict(remote)
+                    result["execution_context"] = "terminal_worker"
+                    result["action"] = (
+                        "Claude is authenticated in the APRIL Terminal worker. "
+                        "Keep its Terminal session open while using Developer Mode."
+                        if result["subscription_authenticated"]
+                        else "Sign in to the official Claude CLI from Terminal. "
+                        "Do not export or paste OAuth tokens."
+                    )
+                    return result
         env = cli_environment()
         try:
             binary = command_path(name, env)
@@ -256,10 +281,10 @@ class Providers:
                 )
             else:
                 action = (
-                    "APRIL's Claude subprocess could not see a subscription login. "
-                    "From the APRIL Git checkout run: "
-                    "'python -m scripts.diagnose_claude_auth'. This compares "
-                    "CLI environments without exposing credentials."
+                    "Claude is not authenticated in APRIL's app process. "
+                    "On macOS, from the APRIL source checkout run "
+                    "'./start-claude-bridge.sh' in Terminal, keep it open, "
+                    "then check provider sign-in again. No login or token export required."
                 )
         else:
             authenticated = bool(
@@ -288,12 +313,28 @@ class Providers:
         prompt: str,
         schema: dict[str, Any],
         cancelled: threading.Event,
+        *,
+        allow_bridge: bool = True,
     ) -> dict[str, Any]:
         if name not in AUTH_NAMES:
             raise DeveloperError("Unknown coding provider.")
         if cancelled.is_set():
             raise DeveloperError("Task cancelled.")
-        if not self.status(name)["subscription_authenticated"]:
+        if name == "claude" and allow_bridge:
+            response = request_terminal_worker(
+                "generate", prompt=prompt, schema=schema, cancelled=cancelled
+            )
+            if response is not None:
+                if response.get("ok") is not True:
+                    raise DeveloperError(
+                        "Claude Terminal worker rejected generation: "
+                        + str(response.get("error", "unknown"))[:80]
+                    )
+                payload = response.get("result")
+                if not isinstance(payload, dict):
+                    raise DeveloperError("Claude Terminal worker returned an invalid object.")
+                return payload
+        if not self.status(name, allow_bridge=False)["subscription_authenticated"]:
             raise DeveloperError(
                 f"{name} must be signed in with its subscription, not a paid API key."
             )
