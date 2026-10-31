@@ -178,9 +178,7 @@ class Providers:
     def __init__(self, directory: Path) -> None:
         self.directory = private_dir(directory)
 
-    def status(
-        self, name: str, *, allow_bridge: bool = True
-    ) -> dict[str, Any]:
+    def status(self, name: str, *, allow_bridge: bool = True) -> dict[str, Any]:
         if name not in AUTH_NAMES:
             raise DeveloperError("Unknown coding provider.")
         if name == "claude" and allow_bridge:

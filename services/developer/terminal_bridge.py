@@ -4,6 +4,7 @@ Use only when macOS APRIL.app cannot authenticate Claude Code under launchd.
 The official Claude CLI stays in the same Terminal-descended process tree.
 No TCP, token export, arbitrary shell commands, or autonomous Git changes.
 """
+
 from __future__ import annotations
 
 import json
@@ -58,7 +59,7 @@ def _send_request(
         client.settimeout(2)
         try:
             client.connect(str(path))
-        except (ConnectionRefusedError, FileNotFoundError, TimeoutError, OSError):
+        except OSError:
             return None
         client.sendall(encoded)
         client.settimeout(0.25)
@@ -85,7 +86,7 @@ def _send_request(
     try:
         raw = received.partition(b"\n")[0]
         response = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeError) as exc:
+    except ValueError as exc:
         raise DeveloperError("Claude Terminal worker returned invalid JSON.") from exc
     if not isinstance(response, dict) or response.get("version") != PROTOCOL_VERSION:
         raise DeveloperError("Claude Terminal worker protocol version mismatch.")
@@ -132,7 +133,7 @@ def request_terminal_worker(
 
 
 class _TerminalServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+    daemon_threads = False
     request_queue_size = 4
 
     def __init__(self, path: Path, providers: Any):
@@ -181,7 +182,7 @@ class _TerminalServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
             if not isinstance(result, dict):
                 raise DeveloperError("Claude Terminal worker produced an invalid response.")
             return {"version": PROTOCOL_VERSION, "ok": True, "result": result}
-        except (DeveloperError, ValueError, OSError) as exc:
+        except (DeveloperError, ValueError, OSError):
             # Keep provider text, prompts and CLI errors out of the worker socket.
             kind = "cancelled" if event.is_set() else "generation_failed"
             return {"version": PROTOCOL_VERSION, "ok": False, "error": kind}
@@ -215,7 +216,7 @@ class _TerminalRequestHandler(socketserver.StreamRequestHandler):
                 else:
                     self.connection.settimeout(None)
                     response = self.server.handle_command(parsed)
-        except (ValueError, UnicodeError, TimeoutError, OSError):
+        except (ValueError, OSError):
             response = {"version": PROTOCOL_VERSION, "ok": False, "error": "invalid_request"}
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n"
         if len(encoded) > MAX_REPLY:
@@ -245,7 +246,7 @@ def create_terminal_server(path: Path, providers: Any) -> _TerminalServer:
             peer.settimeout(0.5)
             try:
                 peer.connect(str(path))
-            except (OSError, TimeoutError):
+            except OSError:
                 path.unlink()
             else:
                 raise DeveloperError("A Claude Terminal worker is already running.")
@@ -279,12 +280,12 @@ def main() -> None:
     print("APRIL Claude Terminal worker active. Keep this Terminal open; Ctrl+C stops it.")
     print("Only local APRIL development proposals can use this worker; no tokens are copied.")
     try:
-        with server:
-            server.serve_forever(poll_interval=0.2)
+        server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
         print("Stopping APRIL Claude Terminal worker.")
     finally:
         server.shutdown_active()
+        server.server_close()
         if path.exists() and _socket_is_owner_only(path):
             path.unlink()
 
