@@ -14,7 +14,14 @@ from starlette.requests import Request
 
 from services.api.routes.developer import _require_local
 from services.developer.common import DeveloperError
-from services.developer.providers import cli_environment, parse_claude, parse_codex
+from services.developer.process import Outcome
+from services.developer.providers import (
+    Providers,
+    classify_claude_auth_status,
+    cli_environment,
+    parse_claude,
+    parse_codex,
+)
 from services.developer.workflow import (
     Workflow,
     git_snapshot,
@@ -233,3 +240,88 @@ def test_local_only_requires_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("APRIL_CLOUD_CONFIG", "/private/cloud.yaml")
     with pytest.raises(HTTPException):
         _require_local(Request(scope), active)
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_authenticated", "expected_state"),
+    [
+        ("claude.ai", True, "claude_oauth"),
+        ("oauth_token", True, "claude_oauth"),
+        ("api_key", False, "non_subscription_auth"),
+        ("api_key_helper", False, "non_subscription_auth"),
+        ("third_party", False, "non_subscription_auth"),
+        ("none", False, "not_signed_in"),
+        ("unexpected", False, "unsupported_auth_method"),
+    ],
+)
+def test_claude_auth_method_classification(
+    method: str, expected_authenticated: bool, expected_state: str,
+) -> None:
+    raw = json.dumps({
+        "loggedIn": True, "authMethod": method,
+        "email": "should-not-be-exposed@example.invalid",
+    })
+    assert classify_claude_auth_status(raw, 0) == (
+        expected_authenticated, expected_state
+    )
+
+
+def test_claude_auth_status_requires_login_and_valid_json() -> None:
+    assert classify_claude_auth_status(
+        json.dumps({"loggedIn": False, "authMethod": "claude.ai"}), 1
+    ) == (False, "not_signed_in")
+    assert classify_claude_auth_status("invalid-json", 0) == (
+        False, "status_unavailable"
+    )
+    assert classify_claude_auth_status("[]", 0) == (
+        False, "status_unavailable"
+    )
+
+
+def test_claude_subscription_check_uses_documented_status_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+    observed: list[list[str]] = []
+
+    def fake_process(
+        argv: list[str], *, cwd: Path, env: dict[str, str],
+        timeout: int, output_limit: int,
+    ) -> Outcome:
+        observed.append(argv)
+        return Outcome(
+            0, json.dumps({
+                "loggedIn": True, "authMethod": "oauth_token",
+                "email": "private@example.invalid",
+            }), "",
+        )
+
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+    monkeypatch.setattr("services.developer.providers.run_process", fake_process)
+    status = provider.status("claude")
+    assert observed == [["/usr/local/bin/claude", "auth", "status"]]
+    assert status["installed"] is True
+    assert status["subscription_authenticated"] is True
+    assert status["authentication_state"] == "claude_oauth"
+    assert "private@example.invalid" not in json.dumps(status)
+
+
+def test_claude_auth_command_error_is_not_mistaken_for_missing_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+    monkeypatch.setattr(
+        "services.developer.providers.run_process",
+        lambda *args, **kwargs: Outcome(2, "unknown option --json", ""),
+    )
+    status = provider.status("claude")
+    assert status["installed"] is True
+    assert status["subscription_authenticated"] is False
+    assert status["authentication_state"] == "status_unavailable"

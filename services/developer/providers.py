@@ -93,6 +93,32 @@ def parse_codex(path: Path) -> dict[str, Any]:
     return value
 
 
+
+def classify_claude_auth_status(stdout: str, returncode: int) -> tuple[bool, str]:
+    """Interpret the documented Claude CLI JSON without exposing account details.
+
+    OAuth methods are evidence of Claude.ai authentication, not proof of a
+    particular plan tier, account quota, or the success of a future inference.
+    API key and third-party methods must not be mistaken for subscription login.
+    """
+    try:
+        info = json.loads(stdout)
+    except (ValueError, TypeError):
+        return False, "status_unavailable"
+    if not isinstance(info, dict):
+        return False, "status_unavailable"
+    if returncode != 0 or info.get("loggedIn") is not True:
+        return False, "not_signed_in"
+    method = info.get("authMethod")
+    if method in {"claude.ai", "oauth_token", "subscription"}:
+        return True, "claude_oauth"
+    if method in {"api_key", "api_key_helper", "third_party"}:
+        return False, "non_subscription_auth"
+    if method == "none":
+        return False, "not_signed_in"
+    return False, "unsupported_auth_method"
+
+
 class Providers:
     """Run only reviewed argument lists in a private cwd; no arbitrary command tool."""
 
@@ -105,37 +131,74 @@ class Providers:
         env = cli_environment()
         try:
             binary = command_path(name, env)
-            args = (
-                [binary, "auth", "status", "--json"]
-                if name == "claude"
-                else [binary, "login", "status"]
-            )
-            result = run_process(args, cwd=self.directory, env=env, timeout=20, output_limit=16384)
-            if name == "claude":
-                info = json.loads(result.stdout)
-                authenticated = (
-                    result.returncode == 0
-                    and info.get("loggedIn") is True
-                    and info.get("authMethod") in ("claude.ai", "subscription")
-                )
-            else:
-                authenticated = (
-                    result.returncode == 0
-                    and "chatgpt" in (result.stdout + result.stderr).casefold()
-                )
-            return {
-                "installed": True,
-                "subscription_authenticated": authenticated,
-                "provider": name,
-                "action": "Use the official CLI login interactively if needed.",
-            }
-        except (DeveloperError, OSError, ValueError, TypeError):
+        except (DeveloperError, OSError, ValueError):
             return {
                 "installed": False,
                 "subscription_authenticated": False,
                 "provider": name,
-                "action": "Check the official CLI in Terminal.",
+                "authentication_state": "cli_unavailable",
+                "action": "Check the official CLI installation in Terminal.",
             }
+
+        # Claude auth status itself emits JSON; --json is not a documented
+        # argument for this subcommand and may fail on installed CLI versions.
+        args = [binary, "auth", "status"] if name == "claude" else [
+            binary, "login", "status"
+        ]
+        try:
+            result = run_process(
+                args, cwd=self.directory, env=env, timeout=20, output_limit=16384
+            )
+        except (DeveloperError, OSError, ValueError):
+            return {
+                "installed": True,
+                "subscription_authenticated": False,
+                "provider": name,
+                "authentication_state": "status_command_failed",
+                "action": "Check the official CLI status in Terminal.",
+            }
+
+        if name == "claude":
+            authenticated, state = classify_claude_auth_status(
+                result.stdout, result.returncode
+            )
+            if authenticated:
+                action = (
+                    "Claude.ai OAuth login detected. Plan tier and remaining "
+                    "usage are not checked."
+                )
+            elif state == "non_subscription_auth":
+                action = (
+                    "Claude uses API-key or third-party authentication. "
+                    "Sign in to Claude Code with your Claude subscription."
+                )
+            elif state == "not_signed_in":
+                action = (
+                    "Run 'claude auth login' in Terminal and choose "
+                    "Claude account with subscription."
+                )
+            else:
+                action = (
+                    "Run 'claude auth status' in Terminal. APRIL could not "
+                    "interpret the CLI response; no login was changed."
+                )
+        else:
+            authenticated = (
+                result.returncode == 0
+                and "chatgpt" in (result.stdout + result.stderr).casefold()
+            )
+            state = "chatgpt_login" if authenticated else "not_verified"
+            action = (
+                "ChatGPT login detected. Plan tier and remaining usage are not checked."
+                if authenticated else "Run 'codex login status' in Terminal."
+            )
+        return {
+            "installed": True,
+            "subscription_authenticated": authenticated,
+            "provider": name,
+            "authentication_state": state,
+            "action": action,
+        }
 
     def generate(
         self,
