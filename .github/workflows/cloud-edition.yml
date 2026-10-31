@@ -1,0 +1,96 @@
+name: APRIL Cloud Edition
+on:
+  push:
+    branches: [feature/april-cloud-devices, main]
+    paths:
+      - '.github/workflows/cloud-edition.yml'
+      - 'apps/android/**'
+      - 'apps/cloud_web/**'
+      - 'apps/device_agent/**'
+      - 'services/**'
+      - 'skills/**'
+      - 'april_common/**'
+      - 'cloud_tests/**'
+      - 'configs/**'
+      - 'deploy/cloud/**'
+      - 'scripts/verify_cloud.py'
+      - 'pyproject.toml'
+      - 'constraints-dev.txt'
+      - 'uv.lock'
+  pull_request:
+    paths:
+      - '.github/workflows/cloud-edition.yml'
+      - 'apps/android/**'
+      - 'apps/cloud_web/**'
+      - 'apps/device_agent/**'
+      - 'services/**'
+      - 'skills/**'
+      - 'april_common/**'
+      - 'cloud_tests/**'
+      - 'configs/**'
+      - 'deploy/cloud/**'
+      - 'scripts/verify_cloud.py'
+      - 'pyproject.toml'
+      - 'constraints-dev.txt'
+      - 'uv.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: april-cloud-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install locked development dependencies
+        run: python -m pip install -e '.[dev,security]' -c constraints-dev.txt
+      - name: Source quality and original regression suite
+        run: |
+          ruff check .
+          ruff format --check .
+          mypy april_common apps services agents skills
+          pytest
+      - name: Cloud permission, quota and recovery contracts
+        run: |
+          python scripts/verify_cloud.py
+          node --check apps/cloud_web/app.js
+          node --check apps/cloud_web/sw.js
+      - name: Verify dependency lock
+        run: |
+          python -m pip install uv==0.13.5
+          uv lock --check
+          python scripts/check_dependency_drift.py
+  android-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Configure existing JDK and Android SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Verify and install Gradle 8.11.1
+        run: |
+          curl --fail --location --retry 2 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o /tmp/gradle.zip
+          curl --fail --location --retry 2 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip.sha256 -o /tmp/gradle.sha256
+          echo "$(cat /tmp/gradle.sha256)  /tmp/gradle.zip" | sha256sum --check
+          unzip -q /tmp/gradle.zip -d /tmp
+      - name: Compile personal preview APK (not production acceptance)
+        run: /tmp/gradle-8.11.1/bin/gradle -p apps/android :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: april-android-preview
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error

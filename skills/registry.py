@@ -101,6 +101,13 @@ def default_registry() -> ToolRegistry:
         apply_log_cleanup_definition(),
     ):
         registry.register(definition)
+    import os
+
+    if os.environ.get("APRIL_CLOUD_CONFIG"):
+        from skills.devices import device_tool_definitions
+
+        for definition in device_tool_definitions():
+            registry.register(definition)
     registry.register(
         ToolDefinition(
             name="git_push",

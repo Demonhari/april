@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, time, timedelta, tzinfo
+from zoneinfo import ZoneInfo
 
 from april_common.audit import AuditLogger
 from april_common.settings import AprilSettings
@@ -72,6 +73,8 @@ class SchedulerService:
     def _local_tz(self) -> tzinfo:
         if self._local_tz_override is not None:
             return self._local_tz_override
+        if self.settings.scheduler.notification_sink == "cloud":
+            return ZoneInfo("Europe/London")
         # Fall back to the real Mac's system local timezone in production.
         local = datetime.now().astimezone().tzinfo
         return local or UTC
@@ -133,6 +136,18 @@ class SchedulerService:
     async def _fire_due_reminders(self) -> None:
         now_iso = self._now_iso()
         for reminder in await self.memory.list_due_reminders(now_iso):
+            if self.settings.scheduler.notification_sink == "cloud":
+                # The cloud sink INSERT OR IGNOREs by reminder ID. Persist first:
+                # a crash can cause a harmless repeated insert, not a lost reminder.
+                await self.sink.emit(
+                    Notification(
+                        kind="reminder",
+                        title="APRIL Reminder",
+                        body=reminder.content,
+                        reference_id=reminder.id,
+                        created_at=now_iso,
+                    )
+                )
             if not await self.memory.mark_reminder_fired(reminder.id, now_iso):
                 # Lost the race to another tick; it has already fired exactly once.
                 continue

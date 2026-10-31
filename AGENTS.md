@@ -7,7 +7,8 @@ APRIL is a private, local-first AI assistant for a MacBook Pro. The project is C
 - The only component allowed to import or call `llama_cpp` is `services/april_runtime/llama_cpp_backend.py`.
 - Agents must communicate with April Runtime through typed clients. They must never call model bindings directly.
 - APRIL must not use Ollama.
-- APRIL must not call cloud AI APIs, add telemetry, or silently access the network.
+- Local mode must not call cloud AI APIs, add telemetry, or silently access the network.
+- Owner-authorized Cloud Edition is opt-in through `APRIL_CLOUD_CONFIG`. Only its reviewed Workers AI adapter may call the configured external model service. Preserve all local defaults, exact-action approvals, no-paid-fallback policy, and fail-closed device capability gates. See `docs/cloud-edition.md`.
 - GGUF or other model binaries must never be committed.
 - Missing local model files must not crash startup. They must produce degraded health and actionable load-time errors.
 - Runtime and core API services bind to `127.0.0.1` by default.

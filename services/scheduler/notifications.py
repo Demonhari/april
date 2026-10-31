@@ -119,6 +119,30 @@ def _applescript_string(value: str) -> str:
 def notification_sink_from_settings(
     settings: AprilSettings, audit: AuditLogger
 ) -> NotificationSink:
+    if settings.scheduler.notification_sink == "cloud":
+        return CloudNotificationSink()
     if settings.scheduler.notification_sink == "macos":
         return MacOsNotificationSink()
     return LogNotificationSink(audit, settings.scheduler_log_path)
+
+
+class CloudNotificationSink(NotificationSink):
+    """Idempotent durable notification outbox; contains no sensitive reminder text."""
+
+    async def emit(self, notification: Notification) -> None:
+        import hashlib
+        import time
+
+        from services.cloud.config import load_cloud_config
+        from services.cloud.store import ControlStore
+
+        store = ControlStore(load_cloud_config().database)
+        occurrence = (
+            notification.kind + ":" + (notification.reference_id or notification.created_at)
+        )
+        identity = hashlib.sha256(occurrence.encode()).hexdigest()
+        with store.tx() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO notifications(id,at,kind) VALUES(?,?,?)",
+                (identity, time.time(), notification.kind),
+            )

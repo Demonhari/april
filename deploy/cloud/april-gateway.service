@@ -1,0 +1,38 @@
+[Unit]
+Description=APRIL Cloud gateway (private preview)
+After=april-core.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=april
+Group=april
+WorkingDirectory=/opt/april
+Environment=APRIL_HOME=/var/lib/april-cloud/home
+Environment=APRIL_ENV=production
+Environment=APRIL_CLOUD_CONFIG=/var/lib/april-cloud/cloud.yaml
+Environment=APRIL_SECRET_STORE_PATH=/var/lib/april-cloud/secrets.enc
+Environment=TZ=Europe/London
+LoadCredentialEncrypted=april-master:/etc/april-cloud/master.cred
+ExecStart=/opt/april/.venv/bin/python -m services.cloud.server
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/april-cloud
+ReadOnlyPaths=/var/lib/april-cloud/home/configs /var/lib/april-cloud/home/agents
+MemoryMax=3G
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

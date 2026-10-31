@@ -99,6 +99,23 @@ def create_app(lifecycle: ModelLifecycle | None = None) -> FastAPI:
         request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         return JSONResponse(error_payload(exc, request_id), status_code=exc.status_code)
 
+    @app.post("/runtime/cloud/transcribe")
+    async def cloud_transcribe(request: Request) -> object:
+        from services.april_runtime.cloudflare_backend import CloudflareClient
+
+        if settings.runtime.backend != "cloudflare":
+            raise RuntimeUnavailableError("Cloud speech is disabled in this runtime profile.")
+        audio = bytearray()
+        async for chunk in request.stream():
+            audio.extend(chunk)
+            if len(audio) > 1_000_000:
+                return JSONResponse({"error": "Audio exceeds 1 MB"}, status_code=413)
+        try:
+            text = await CloudflareClient.configured().transcribe(bytes(audio))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"text": text}
+
     @app.post("/runtime/chat")
     async def chat(request: ChatRequest) -> object:
         return await active_lifecycle.generate(request)

@@ -122,7 +122,7 @@ def _build_model_and_registry_checks(
         )
 
     # --- llama-cpp-python extra ---------------------------------------------
-    if backend != "llama_cpp":
+    if backend not in {"llama_cpp", "fake"}:
         checks.append(
             ReadinessCheck(
                 name="llama-cpp-python",
