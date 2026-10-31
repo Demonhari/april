@@ -198,7 +198,10 @@ class Providers:
                     )
                     if text_ok or text_state == "non_subscription_auth":
                         authenticated, state = text_ok, text_state
-                    elif state in {"status_unavailable", "unsupported_auth_method"}:
+                    elif (
+                        state in {"status_unavailable", "unsupported_auth_method"}
+                        and text_state != "text_status_failed"
+                    ):
                         state = text_state
                 elif state == "status_command_failed":
                     state = "auth_probe_unavailable"
