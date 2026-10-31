@@ -18,6 +18,7 @@ from services.developer.process import Outcome
 from services.developer.providers import (
     Providers,
     classify_claude_auth_status,
+    classify_claude_text_status,
     cli_environment,
     parse_claude,
     parse_codex,
@@ -335,3 +336,106 @@ def test_claude_auth_command_error_is_not_mistaken_for_missing_cli(
     assert status["installed"] is True
     assert status["subscription_authenticated"] is False
     assert status["authentication_state"] == "status_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("method", "verified", "reason"),
+    [
+        ("Claude Pro account", True, "claude_subscription_text"),
+        ("Claude Max account", True, "claude_subscription_text"),
+        ("Claude Team account", True, "claude_subscription_text"),
+        ("Claude Enterprise account", True, "claude_subscription_text"),
+        ("API key", False, "non_subscription_auth"),
+        ("Anthropic Console account", False, "non_subscription_auth"),
+        ("Claude Free account", False, "unsupported_login_method"),
+    ],
+)
+def test_explicit_claude_text_login(
+    method: str, verified: bool, reason: str,
+) -> None:
+    output = (
+        f"Login method: {method}\\n"
+        "Organization: private@example.invalid's Organization\\n"
+        "Email: private@example.invalid\\n"
+    ).replace("\\n", "\n")
+    assert classify_claude_text_status(output, 0) == (verified, reason)
+    assert classify_claude_text_status(output, 1) == (False, "text_status_failed")
+
+
+def test_claude_text_login_rejects_ambiguous_status() -> None:
+    assert classify_claude_text_status("Email: private@example.invalid", 0) == (
+        False, "text_status_unrecognised"
+    )
+    assert classify_claude_text_status(
+        "Login method: Claude Pro account\nLogin method: API key", 0
+    ) == (False, "text_status_unrecognised")
+
+
+def test_claude_pro_fallback_when_json_schema_is_unrecognised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+    invocations: list[list[str]] = []
+
+    def probe(argv: list[str], **kwargs: object) -> Outcome:
+        invocations.append(argv)
+        if argv[-1] == "--text":
+            return Outcome(0, (
+                "Login method: Claude Pro account\n"
+                "Organization: private@example.invalid\n"
+                "Email: private@example.invalid\n"
+            ), "")
+        return Outcome(0, '{"loggedIn":true,"authMethod":"new_schema"}', "")
+
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+    monkeypatch.setattr("services.developer.providers.run_process", probe)
+    status = provider.status("claude")
+    assert invocations == [
+        ["/usr/local/bin/claude", "auth", "status"],
+        ["/usr/local/bin/claude", "auth", "status", "--text"],
+    ]
+    assert status["subscription_authenticated"] is True
+    assert status["authentication_state"] == "claude_subscription_text"
+    assert "private@example.invalid" not in json.dumps(status)
+
+
+def test_api_key_json_status_blocks_pro_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+    calls: list[list[str]] = []
+
+    def probe(argv: list[str], **kwargs: object) -> Outcome:
+        calls.append(argv)
+        return Outcome(0, '{"loggedIn":true,"authMethod":"api_key"}', "")
+
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+    monkeypatch.setattr("services.developer.providers.run_process", probe)
+    status = provider.status("claude")
+    assert status["subscription_authenticated"] is False
+    assert status["authentication_state"] == "non_subscription_auth"
+    assert calls == [["/usr/local/bin/claude", "auth", "status"]]
+
+
+def test_pro_fallback_when_json_probe_exits_with_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+
+    def probe(argv: list[str], **kwargs: object) -> Outcome:
+        if argv[-1] != "--text":
+            raise DeveloperError("JSON probe failed")
+        return Outcome(0, "Login method: Claude Pro account\n", "")
+
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+    monkeypatch.setattr("services.developer.providers.run_process", probe)
+    assert provider.status("claude")["subscription_authenticated"] is True

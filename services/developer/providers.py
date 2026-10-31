@@ -118,6 +118,29 @@ def classify_claude_auth_status(stdout: str, returncode: int) -> tuple[bool, str
     return False, "unsupported_auth_method"
 
 
+def classify_claude_text_status(stdout: str, returncode: int) -> tuple[bool, str]:
+    """Classify only the explicit account login line; never expose account details."""
+    if returncode != 0:
+        return False, "text_status_failed"
+    methods = [
+        line.partition(":")[2].strip().casefold()
+        for line in stdout.splitlines()
+        if line.strip().casefold().startswith("login method:")
+    ]
+    if len(methods) != 1:
+        return False, "text_status_unrecognised"
+    if methods[0] in {
+        "claude pro account",
+        "claude max account",
+        "claude team account",
+        "claude enterprise account",
+    }:
+        return True, "claude_subscription_text"
+    if methods[0] in {"api key", "anthropic api key", "anthropic console account"}:
+        return False, "non_subscription_auth"
+    return False, "unsupported_login_method"
+
+
 class Providers:
     """Run only reviewed argument lists in a private cwd; no arbitrary command tool."""
 
@@ -139,44 +162,66 @@ class Providers:
                 "action": "Check the official CLI installation in Terminal.",
             }
 
-        # Claude auth status itself emits JSON; --json is not a documented
-        # argument for this subcommand and may fail on installed CLI versions.
-        args = [binary, "auth", "status"] if name == "claude" else [binary, "login", "status"]
+        # Use JSON first; older or newer official CLIs may return a different
+        # schema. The --text probe is only accepted for an exact Pro/Max/Team/
+        # Enterprise account login and cannot override an explicit API-key login.
+        binary_args = [binary, "auth", "status"] if name == "claude" else [
+            binary, "login", "status"
+        ]
         try:
-            result = run_process(args, cwd=self.directory, env=env, timeout=20, output_limit=16384)
+            result = run_process(
+                binary_args, cwd=self.directory, env=env, timeout=20, output_limit=16384
+            )
         except (DeveloperError, OSError, ValueError):
-            return {
-                "installed": True,
-                "subscription_authenticated": False,
-                "provider": name,
-                "authentication_state": "status_command_failed",
-                "action": "Check the official CLI status in Terminal.",
-            }
+            result = None
 
         if name == "claude":
-            authenticated, state = classify_claude_auth_status(result.stdout, result.returncode)
+            authenticated, state = (
+                classify_claude_auth_status(result.stdout, result.returncode)
+                if result is not None
+                else (False, "status_command_failed")
+            )
+            if not authenticated and state != "non_subscription_auth":
+                try:
+                    text_result = run_process(
+                        [binary, "auth", "status", "--text"],
+                        cwd=self.directory,
+                        env=env,
+                        timeout=20,
+                        output_limit=16384,
+                    )
+                except (DeveloperError, OSError, ValueError):
+                    text_result = None
+                if text_result is not None:
+                    text_ok, text_state = classify_claude_text_status(
+                        text_result.stdout, text_result.returncode
+                    )
+                    if text_ok or text_state == "non_subscription_auth":
+                        authenticated, state = text_ok, text_state
+                    elif state in {"status_unavailable", "unsupported_auth_method"}:
+                        state = text_state
+                elif state == "status_command_failed":
+                    state = "auth_probe_unavailable"
             if authenticated:
                 action = (
-                    "Claude.ai OAuth login detected. Plan tier and remaining usage are not checked."
+                    "Claude account login detected. Plan tier, quota and live "
+                    "inference have not been verified."
                 )
             elif state == "non_subscription_auth":
                 action = (
-                    "Claude uses API-key or third-party authentication. "
-                    "Sign in to Claude Code with your Claude subscription."
-                )
-            elif state == "not_signed_in":
-                action = (
-                    "Run 'claude auth login' in Terminal and choose "
-                    "Claude account with subscription."
+                    "Claude is using API-key or Console authentication, not "
+                    "Claude subscription login."
                 )
             else:
                 action = (
-                    "Run 'claude auth status' in Terminal. APRIL could not "
-                    "interpret the CLI response; no login was changed."
+                    "APRIL could not verify Claude in its subprocess. Check "
+                    "'claude auth status --text' in Terminal. No login was changed."
                 )
         else:
-            authenticated = (
-                result.returncode == 0 and "chatgpt" in (result.stdout + result.stderr).casefold()
+            authenticated = bool(
+                result is not None
+                and result.returncode == 0
+                and "chatgpt" in (result.stdout + result.stderr).casefold()
             )
             state = "chatgpt_login" if authenticated else "not_verified"
             action = (
