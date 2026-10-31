@@ -1,4 +1,5 @@
 """User review annotations are not authorisations to execute generated code."""
+
 from __future__ import annotations
 
 from pathlib import Path

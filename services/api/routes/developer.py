@@ -36,6 +36,7 @@ class ApprovalRequest(BaseModel):
 class CancelRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
 
+
 class ReviewDecisionRequest(BaseModel):
     decision: Literal["reviewed", "needs_changes", "rejected"]
     notes: str = Field(default="", max_length=3000)

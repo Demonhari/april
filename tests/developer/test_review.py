@@ -1,4 +1,5 @@
 """Read-only APRIL proposal review, including historic completed tasks."""
+
 from __future__ import annotations
 
 from pathlib import Path

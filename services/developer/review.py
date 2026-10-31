@@ -3,6 +3,7 @@
 Reviewing an artifact never executes it, modifies the original repository,
 or grants permission to deploy. Only task-owned paths are eligible.
 """
+
 from __future__ import annotations
 
 import difflib
