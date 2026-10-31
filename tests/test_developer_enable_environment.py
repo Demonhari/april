@@ -1,4 +1,5 @@
 """APRIL local coding opt-in must reach only the loopback Core API process."""
+
 from __future__ import annotations
 
 from april_common.process_environment import (
