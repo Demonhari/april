@@ -48,6 +48,10 @@ class Store:
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
                     at REAL NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS review_decisions (
+                    task_id TEXT PRIMARY KEY, decision TEXT NOT NULL,
+                    notes TEXT NOT NULL, updated REAL NOT NULL
+                );
             """)
         os.chmod(self.path, 0o600)
 
@@ -143,6 +147,47 @@ class Store:
             )
             if changed.rowcount:
                 self._event(db, task_id, state, error or "Task stopped; inspect its report.")
+
+    def get_review_decision(self, task_id: str) -> dict[str, Any]:
+        """Owner's local annotation; never an execution/deployment approval."""
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT decision,notes,updated FROM review_decisions WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                return {"decision": "unreviewed", "notes": "", "updated": None}
+            return {
+                "decision": str(row["decision"]),
+                "notes": str(row["notes"]),
+                "updated": float(row["updated"]),
+            }
+
+    def record_review_decision(
+        self, task_id: str, decision: str, notes: str
+    ) -> dict[str, Any]:
+        """Record an explicit human review note without changing task execution state."""
+        if decision not in {"reviewed", "needs_changes", "rejected"}:
+            raise DeveloperError("Invalid reviewer decision.")
+        if not isinstance(notes, str) or len(notes) > 3000 or len(notes.encode()) > 6000:
+            raise DeveloperError("Review notes must not exceed 3,000 characters.")
+        now = time.time()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None or row["state"] != "review":
+                raise DeveloperError("Only completed proposals can receive review notes.")
+            db.execute(
+                "INSERT INTO review_decisions(task_id,decision,notes,updated) VALUES(?,?,?,?) "
+                "ON CONFLICT(task_id) DO UPDATE SET "
+                "decision=excluded.decision,notes=excluded.notes,updated=excluded.updated",
+                (task_id, decision, notes, now),
+            )
+            self._event(
+                db, task_id, "human_review",
+                "Reviewer recorded: " + decision + ". No code or task was executed.",
+            )
+        return {"decision": decision, "notes": notes, "updated": now}
 
     def recover(self) -> int:
         """Mark interrupted work only after the caller establishes exclusive worker ownership."""

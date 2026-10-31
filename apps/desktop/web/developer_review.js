@@ -157,7 +157,7 @@
     return box;
   }
 
-  function verification(data) {
+  function verification(data, task, api, onDecision) {
     const box = el("div", undefined, "dev-r-stack");
     const grid = el("div", undefined, "dev-r-evidence");
     for (const [name, value] of [
@@ -175,6 +175,41 @@
     box.append(section("Suggested manual tests", data.review.test_instructions));
     box.append(note("This is an untested proposal. APRIL has not applied, " +
       "executed or validated the generated code.", "dev-r-warning"));
+
+    const editor = el("div", undefined, "dev-r-review-editor");
+    const prior = data.decision || {decision: "unreviewed", notes: ""};
+    const status = note("Current decision: " + prior.decision, "dev-r-muted");
+    const label = el("label", "Review notes (stored privately on this Mac)");
+    const textarea = el("textarea", undefined, "dev-r-review-notes");
+    textarea.rows = 4;
+    textarea.maxLength = 3000;
+    textarea.value = prior.notes || "";
+    label.append(textarea);
+    editor.append(status, label);
+    const controls = el("div", undefined, "dev-r-review-controls");
+    for (const [value, text] of [
+      ["reviewed", "Mark as inspected"],
+      ["needs_changes", "Needs changes"],
+      ["rejected", "Reject proposal"]
+    ]) {
+      controls.append(action(text, async () => {
+        const response = await api(
+          "POST", "/developer/tasks/" + encodeURIComponent(task.id) + "/review-feedback",
+          {decision: value, notes: textarea.value}
+        );
+        data.decision = response;
+        status.textContent = "Current decision: " + response.decision + " (saved)";
+        onDecision(response.decision);
+      }));
+    }
+    editor.append(controls);
+    editor.append(note(
+      "These buttons save review notes only. They cannot start another model call, " +
+      "apply source changes, commit, push, or deploy.",
+      "dev-r-muted"
+    ));
+    box.append(section("Your review decision", editor));
+
     const location = section("Private artifact folder", data.artifact_directory,
       "Source proposals and patch are stored locally, separately from your original repository.");
     location.append(action("Copy folder path", () => copyText(data.artifact_directory)));
@@ -287,7 +322,20 @@
     title.append(el("h2", statusTitle(task.state), "dev-r-title"));
     title.append(note(excerpt(data.brief, 550), "dev-r-description"));
     const badges = el("div", undefined, "dev-r-badges");
-    badges.append(tag("Human review required", "attention"));
+    const reviewerBadge = tag("Human review required", "attention");
+    function showDecision(value) {
+      const labels = {
+        reviewed: "Inspected · not applied",
+        needs_changes: "Changes requested",
+        rejected: "Proposal rejected",
+        unreviewed: "Human review required"
+      };
+      reviewerBadge.textContent = labels[value] || labels.unreviewed;
+      reviewerBadge.className = "dev-r-badge dev-r-badge-" +
+        (value === "unreviewed" ? "attention" : "neutral");
+    }
+    showDecision(data.decision ? data.decision.decision : "unreviewed");
+    badges.append(reviewerBadge);
     badges.append(tag("Proposal only", "neutral"));
     head.append(title, badges);
     rootPanel.append(head);
@@ -324,7 +372,8 @@
       const child = name === "Overview" ? overview(data, task) :
         name === "Architecture" ? architecture(data) :
         name === "API contract" ? contract(data) :
-        name === "Changed files" ? changes(data, task, api) : verification(data);
+        name === "Changed files" ? changes(data, task, api) :
+          verification(data, task, api, showDecision);
       body.replaceChildren(child);
     }
     for (const name of tabs) {

@@ -833,3 +833,34 @@ pre.mono {
 @media (prefers-reduced-motion: reduce) {
   .dev-r-tab, .dev-r-mode, .dev-r-file { transition: none; }
 }
+
+
+/* Explicit human review annotations; these do not authorise code execution. */
+.dev-r-review-editor label {
+  display: block;
+  margin: 12px 0;
+  color: var(--april-text-dim);
+  font: 12px var(--mono);
+}
+.dev-r-review-notes {
+  display: block;
+  width: 100%;
+  min-height: 108px;
+  resize: vertical;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--april-line);
+  border-radius: 7px;
+  background: #06101e;
+  color: var(--april-text);
+  font: 13px/1.5 var(--sans);
+}
+.dev-r-review-notes:focus {
+  outline: 2px solid var(--april-cyan-dim);
+}
+.dev-r-review-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}

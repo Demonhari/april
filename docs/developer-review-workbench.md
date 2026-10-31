@@ -43,3 +43,16 @@ permission engine. The existing one-time source-snapshot approval prior to
 agent calls remains unchanged.
 
 The workbench supports previously completed proposals; no rerun is necessary.
+
+
+## Human review notes
+
+The **Verification** tab now has a reviewer-notes editor with explicit
+**Mark as inspected**, **Needs changes**, and **Reject proposal** actions.
+These save a bounded annotation into APRIL's local SQLite database via
+\`POST /developer/tasks/{task_id}/review-feedback\`. They do not change task
+execution state and are **not tool-execution approvals**. No AI rerun, Git
+operation or deployment occurs when saving a review decision.
+
+Recorded notes can be revised later by the local authenticated owner;
+original proposal files, test evidence and source snapshots remain unchanged.

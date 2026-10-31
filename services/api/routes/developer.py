@@ -10,7 +10,7 @@ import asyncio
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -35,6 +35,10 @@ class ApprovalRequest(BaseModel):
 
 class CancelRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
+
+class ReviewDecisionRequest(BaseModel):
+    decision: Literal["reviewed", "needs_changes", "rejected"]
+    notes: str = Field(default="", max_length=3000)
 
 
 def _require_local(request: Request, active: ApiContainer) -> None:
@@ -127,7 +131,25 @@ def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> N
             task = await asyncio.to_thread(flow.store.get, task_id)
             if file_path is not None:
                 return await asyncio.to_thread(review_file, task, flow.home, file_path)
-            return await asyncio.to_thread(review_summary, task, flow.home)
+            report = await asyncio.to_thread(review_summary, task, flow.home)
+            report["decision"] = await asyncio.to_thread(flow.store.get_review_decision, task_id)
+            return report
+        except DeveloperError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/developer/tasks/{task_id}/review-feedback")
+    async def developer_review_feedback(
+        task_id: str,
+        payload: ReviewDecisionRequest,
+        request: Request,
+        active: ApiContainer = Depends(authorized),
+    ) -> dict[str, Any]:
+        """Persist an owner's review note, without authorising code execution."""
+        flow = current(request, active)
+        try:
+            return await asyncio.to_thread(
+                flow.store.record_review_decision, task_id, payload.decision, payload.notes
+            )
         except DeveloperError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

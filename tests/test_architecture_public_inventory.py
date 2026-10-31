@@ -26,6 +26,7 @@ EXPECTED_API_ROUTES = {
     ("GET", "/developer/tasks"),
     ("GET", "/developer/tasks/{task_id}"),
     ("GET", "/developer/tasks/{task_id}/review"),
+    ("POST", "/developer/tasks/{task_id}/review-feedback"),
     ("POST", "/developer/tasks"),
     ("POST", "/developer/approve"),
     ("POST", "/developer/cancel"),

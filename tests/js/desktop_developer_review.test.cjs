@@ -89,6 +89,7 @@ const overview = {
   metrics: {proposed_files: 2, additions: 3, deletions: 1, provider_calls: 4},
   evidence: {tests: "not_run", missing_artifacts: 0},
   artifact_directory: "/private/local/artifacts",
+  decision: {decision: "unreviewed", notes: "", updated: null},
   patch_sha256: "f".repeat(64)
 };
 const file = {
@@ -101,8 +102,11 @@ const file = {
 async function main() {
   const host = new FakeElement("article");
   const calls = [];
-  await Review.mount(host, task, async (method, path) => {
-    calls.push({method, path});
+  await Review.mount(host, task, async (method, path, payload) => {
+    calls.push({method, path, payload});
+    if (method === "POST") return {
+      decision: payload.decision, notes: payload.notes, updated: 1761970001
+    };
     return path.includes("?file=") ? file : overview;
   });
   await new Promise(resolve => setImmediate(resolve));
@@ -120,7 +124,25 @@ async function main() {
   assert.equal(calls.length, 2);
   assert.equal(calls[0].method, "GET");
   assert.match(calls[1].path, /review\?file=backend%2Fapi.py/);
-  console.log("APRIL Developer review: helpers and safe DOM render passed.");
+  const verifyTab = host.querySelectorAll("button").find(item =>
+    item.textContent === "Verification");
+  assert.ok(verifyTab);
+  await verifyTab.handlers.click();
+  const notes = host.querySelectorAll("textarea")[0];
+  assert.ok(notes);
+  notes.value = "Fix the API validation";
+  const needsChanges = host.querySelectorAll("button").find(item =>
+    item.textContent === "Needs changes");
+  assert.ok(needsChanges);
+  await needsChanges.handlers.click();
+  const saved = calls[calls.length - 1];
+  assert.equal(saved.method, "POST");
+  assert.match(saved.path, /review-feedback$/);
+  assert.deepEqual(saved.payload, {
+    decision: "needs_changes", notes: "Fix the API validation"
+  });
+  assert.match(host.textContent, /needs_changes \(saved\)/);
+  console.log("APRIL Developer review: safe render and saved notes passed.");
 }
 
 main().catch(error => {
