@@ -51,8 +51,10 @@ def validated_claude_config_directory(raw: str | None, home: Path) -> str | None
         canonical = candidate.resolve(strict=True)
         root = home.resolve(strict=True)
         if (
-            canonical != candidate or not canonical.is_relative_to(root)
-            or canonical == root or not canonical.is_dir()
+            canonical != candidate
+            or not canonical.is_relative_to(root)
+            or canonical == root
+            or not canonical.is_dir()
             or canonical.stat().st_uid != os.getuid()
         ):
             return None
@@ -79,9 +81,7 @@ def cli_environment() -> dict[str, str]:
     env["HOME"] = str(Path.home())
     env["PATH"] = os.pathsep.join(path)
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-    selected = validated_claude_config_directory(
-        os.environ.get("CLAUDE_CONFIG_DIR"), Path.home()
-    )
+    selected = validated_claude_config_directory(os.environ.get("CLAUDE_CONFIG_DIR"), Path.home())
     if selected is not None:
         env["CLAUDE_CONFIG_DIR"] = selected
     return env

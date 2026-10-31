@@ -471,7 +471,8 @@ def test_trusted_claude_config_folder_accepts_only_owner_home(
 
 
 def test_claude_status_details_never_reveal_email(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = Providers(tmp_path / "provider")
     monkeypatch.setattr(
@@ -481,12 +482,9 @@ def test_claude_status_details_never_reveal_email(
 
     def probe(argv: list[str], **kwargs: object) -> Outcome:
         if "--text" in argv:
-            return Outcome(
-                1, "Login method: none\\nEmail: hidden@example.invalid\\n", ""
-            )
+            return Outcome(1, "Login method: none\\nEmail: hidden@example.invalid\\n", "")
         return Outcome(
-            1, '{"loggedIn":false,"authMethod":"none",'
-            '"email":"hidden@example.invalid"}', ""
+            1, '{"loggedIn":false,"authMethod":"none","email":"hidden@example.invalid"}', ""
         )
 
     monkeypatch.setattr("services.developer.providers.run_process", probe)

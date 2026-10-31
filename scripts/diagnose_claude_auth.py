@@ -30,8 +30,7 @@ def check_login(binary: str | None, env: dict[str, str], directory: Path) -> dic
         return {"authenticated": False, "reason": "cli_not_found"}
     try:
         result = run_process(
-            [binary, "auth", "status"], cwd=directory, env=env,
-            timeout=20, output_limit=16384
+            [binary, "auth", "status"], cwd=directory, env=env, timeout=20, output_limit=16384
         )
         approved, reason = classify_claude_auth_status(result.stdout, result.returncode)
     except (DeveloperError, OSError, ValueError):
@@ -39,8 +38,11 @@ def check_login(binary: str | None, env: dict[str, str], directory: Path) -> dic
     if not approved and reason != "non_subscription_auth":
         try:
             text_result = run_process(
-                [binary, "auth", "status", "--text"], cwd=directory,
-                env=env, timeout=20, output_limit=16384
+                [binary, "auth", "status", "--text"],
+                cwd=directory,
+                env=env,
+                timeout=20,
+                output_limit=16384,
             )
             text_ok, text_reason = classify_claude_text_status(
                 text_result.stdout, text_result.returncode
@@ -67,17 +69,14 @@ def examine() -> dict[str, Any]:
     except (DeveloperError, OSError, ValueError):
         april_found = None
     same_binary = bool(
-        terminal_found and april_found
-        and Path(terminal_found).resolve() == Path(april_found)
+        terminal_found and april_found and Path(terminal_found).resolve() == Path(april_found)
     )
     # A disposable directory is safer than bringing project hooks into this test.
     with tempfile.TemporaryDirectory(prefix="april-claude-probe-") as workspace:
         directory = Path(workspace)
         return {
             "terminal_path_login": check_login(terminal_found, ordinary_env, directory),
-            "april_path_login_from_terminal": check_login(
-                april_found, safe_april_env, directory
-            ),
+            "april_path_login_from_terminal": check_login(april_found, safe_april_env, directory),
             "same_cli_binary": same_binary,
             "custom_config_directory_in_shell": bool(configured),
             "custom_config_directory_usable": bool(safe_dir),
