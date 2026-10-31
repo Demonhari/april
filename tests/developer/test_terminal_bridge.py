@@ -1,4 +1,5 @@
 """Offline Unix socket and terminal-context Claude proposal tests."""
+
 from __future__ import annotations
 
 import os
