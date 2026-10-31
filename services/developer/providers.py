@@ -36,6 +36,31 @@ CLI_ENV_KEYS = frozenset(
 )
 
 
+def validated_claude_config_directory(raw: str | None, home: Path) -> str | None:
+    """Allow only an explicit, existing, owner-controlled configuration folder.
+
+    Never access credentials here. This only selects which directory the official
+    Claude executable will use if the operator already configured one.
+    """
+    if not raw or len(raw) > 4096:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    try:
+        canonical = candidate.resolve(strict=True)
+        root = home.resolve(strict=True)
+        if (
+            canonical != candidate or not canonical.is_relative_to(root)
+            or canonical == root or not canonical.is_dir()
+            or canonical.stat().st_uid != os.getuid()
+        ):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return str(canonical)
+
+
 def cli_environment() -> dict[str, str]:
     """Do not inherit API keys, tokens or arbitrary host settings."""
     env = {key: value for key, value in os.environ.items() if key in CLI_ENV_KEYS}
@@ -54,6 +79,11 @@ def cli_environment() -> dict[str, str]:
     env["HOME"] = str(Path.home())
     env["PATH"] = os.pathsep.join(path)
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    selected = validated_claude_config_directory(
+        os.environ.get("CLAUDE_CONFIG_DIR"), Path.home()
+    )
+    if selected is not None:
+        env["CLAUDE_CONFIG_DIR"] = selected
     return env
 
 
@@ -175,12 +205,18 @@ class Providers:
         except (DeveloperError, OSError, ValueError):
             result = None
 
+        probe_states: dict[str, str | bool] = {}
         if name == "claude":
             authenticated, state = (
                 classify_claude_auth_status(result.stdout, result.returncode)
                 if result is not None
                 else (False, "status_command_failed")
             )
+            probe_states = {
+                "json_status": state,
+                "text_status": "not_run",
+                "explicit_config_directory": "CLAUDE_CONFIG_DIR" in env,
+            }
             if not authenticated and state != "non_subscription_auth":
                 try:
                     text_result = run_process(
@@ -196,6 +232,7 @@ class Providers:
                     text_ok, text_state = classify_claude_text_status(
                         text_result.stdout, text_result.returncode
                     )
+                    probe_states["text_status"] = text_state
                     if text_ok or text_state == "non_subscription_auth":
                         authenticated, state = text_ok, text_state
                     elif (
@@ -203,8 +240,10 @@ class Providers:
                         and text_state != "text_status_failed"
                     ):
                         state = text_state
-                elif state == "status_command_failed":
-                    state = "auth_probe_unavailable"
+                else:
+                    probe_states["text_status"] = "command_unavailable"
+                    if state == "status_command_failed":
+                        state = "auth_probe_unavailable"
             if authenticated:
                 action = (
                     "Claude account login detected. Plan tier, quota and live "
@@ -217,8 +256,10 @@ class Providers:
                 )
             else:
                 action = (
-                    "APRIL could not verify Claude in its subprocess. Check "
-                    "'claude auth status --text' in Terminal. No login was changed."
+                    "APRIL's Claude subprocess could not see a subscription login. "
+                    "From the APRIL Git checkout run: "
+                    "'python -m scripts.diagnose_claude_auth'. This compares "
+                    "CLI environments without exposing credentials."
                 )
         else:
             authenticated = bool(
@@ -238,6 +279,7 @@ class Providers:
             "provider": name,
             "authentication_state": state,
             "action": action,
+            "probe_states": probe_states if name == "claude" else {},
         }
 
     def generate(

@@ -449,3 +449,50 @@ def test_pro_fallback_when_json_probe_exits_with_error(
     )
     monkeypatch.setattr("services.developer.providers.run_process", probe)
     assert provider.status("claude")["subscription_authenticated"] is True
+
+
+def test_trusted_claude_config_folder_accepts_only_owner_home(
+    tmp_path: Path,
+) -> None:
+    from services.developer.providers import validated_claude_config_directory
+
+    home = tmp_path / "owner"
+    home.mkdir()
+    folder = home / "claude-profile"
+    folder.mkdir()
+    assert validated_claude_config_directory(str(folder), home) == str(folder)
+    assert validated_claude_config_directory("/tmp", home) is None
+    assert validated_claude_config_directory(str(home), home) is None
+    assert validated_claude_config_directory("relative", home) is None
+    assert validated_claude_config_directory(str(home / ".."), home) is None
+    link = home / "link"
+    link.symlink_to(folder, target_is_directory=True)
+    assert validated_claude_config_directory(str(link), home) is None
+
+
+def test_claude_status_details_never_reveal_email(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "provider")
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda name, env: "/usr/local/bin/claude",
+    )
+
+    def probe(argv: list[str], **kwargs: object) -> Outcome:
+        if "--text" in argv:
+            return Outcome(
+                1, "Login method: none\\nEmail: hidden@example.invalid\\n", ""
+            )
+        return Outcome(
+            1, '{"loggedIn":false,"authMethod":"none",'
+            '"email":"hidden@example.invalid"}', ""
+        )
+
+    monkeypatch.setattr("services.developer.providers.run_process", probe)
+    result = provider.status("claude")
+    assert result["installed"] is True
+    assert result["subscription_authenticated"] is False
+    assert result["probe_states"]["json_status"] == "not_signed_in"
+    assert result["probe_states"]["text_status"] == "text_status_failed"
+    assert "hidden@example.invalid" not in json.dumps(result)
