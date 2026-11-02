@@ -492,7 +492,7 @@ class ModelLifecycle:
             raise ValueError("generation_threads must be positive")
         if (
             state.model.backend == "colibri"
-            and self.root_backend != "fake"
+            and self.root_backend not in {"fake", "hosted"}
             and state.model.projected_resident_gb(self.registry.root) is None
         ):
             raise ModelUnavailableError(
