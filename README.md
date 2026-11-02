@@ -1,30 +1,38 @@
 # APRIL
 
-> The remaining production-readiness workflow—durable model/training jobs,
-> guided fine-tuning, Intel profile selection, model comparison, live speaker
-> acceptance, locked dependencies, production macOS packaging, release
-> exclusion, and optional sensitive-memory encryption—is documented in
-> [docs/production-readiness-roadmap.md](docs/production-readiness-roadmap.md).
+APRIL is a **Mac-only native personal AI assistant**. The installed `APRIL.app`
+embeds a Python Core and hosted AI Runtime in one application process, renders
+the existing assistant interface using a local WebView, and connects to Claude
+and OpenAI only through verified, owner-authorized provider integrations.
+Local SQLite keeps conversations, projects, work and memory; macOS Keychain
+protects secrets. Permissioned tool/job workers remain sandboxed processes.
 
-APRIL is a private, local-first AI assistant MVP for macOS. It is CLI-first, uses a separate local model service called April Runtime, supports specialist agents, stores inspectable local memory, and enforces deterministic tool permissions with exact-action approvals.
+There is **no persistent HTTP API listener, phone gateway, mobile app or local
+GGUF inference server in the installed desktop's startup path**. The native
+bridge does not send bearer tokens to JavaScript. During migration, the Core
+route handlers and hosted Runtime still use FastAPI internally through
+in-process ASGI compatibility; this is not a Uvicorn server.
 
-No model files are downloaded automatically. No cloud AI APIs, Ollama integration, telemetry, or unrestricted shell execution are included.
-
-## Architecture
+## Current desktop architecture
 
 ```mermaid
 flowchart TD
-  UI[CLI / Desktop UI] --> API[Core APRIL API<br/>127.0.0.1:8765]
-  API --> Brain[April Brain Router]
-  Brain --> Agents[Specialist Agents]
-  Agents --> Tools[Typed Tool Registry]
-  Agents --> Runtime[April Runtime<br/>127.0.0.1:8766]
-  Runtime --> Llama[llama-cpp-python]
-  Llama --> Model[Local GGUF model]
-  API --> Memory[(SQLite + local vector index)]
+    UI[APRIL.app WebView] --> JS[Native JS-Python Bridge]
+    JS --> CORE[Embedded Core and Permissions]
+    CORE --> MEM[(SQLite Memory and Projects)]
+    CORE --> KEY[macOS Keychain]
+    CORE --> WORKERS[Sandboxed Tool/Job Workers]
+    CORE --> RT[Embedded Hosted Runtime]
+    CORE --> TRI[TRI-TRIAG Work Orchestration]
+    RT --> AI[Authorized Claude/OpenAI Providers]
+    TRI --> AI
 ```
 
-Only `services/april_runtime/llama_cpp_backend.py` imports `llama_cpp`. Agents and the core API talk to models through HTTP requests to April Runtime.
+See [Native Desktop Architecture](docs/native-desktop-architecture.md) for the
+actual implementation, compatibility boundaries and verification commands.
+Run `./install.sh` on macOS to build a `.dmg`, or `./update.sh` to update
+an installed copy. Older sections of this README document retained legacy
+CLI/local-model development workflows; they are **not** the active desktop profile.
 
 ## Install
 
