@@ -17,7 +17,10 @@ _READY = frozenset({
     "conversations.open", "projects.open", "projects.switch", "approvals.open",
     "memory.open", "reminders.open", "reminders.create", "settings.open",
     "connections.open", "usage.open", "system.status", "system.activity",
-    "work.open",
+    "work.open", "work.start", "work.cancel", "work.resume",
+    "projects.edit", "reminders.edit", "connections.verify",
+    "connections.paid_consent", "usage.limits",
+    "voice.transcribe",
 })
 _NAVIGATION = {
     "settings.open": "settings",
