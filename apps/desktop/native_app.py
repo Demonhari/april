@@ -13,6 +13,7 @@ import base64
 import json
 import threading
 import uuid
+import webbrowser
 from contextlib import AsyncExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -394,6 +395,16 @@ class NativeBridge:
 
     def stream_cancel(self, stream_id: str) -> None:
         self._host.stream_cancel(stream_id)
+
+    def open_external(self, url: str) -> bool:
+        """OAuth links may open only in the system browser, never the WebView."""
+        if not isinstance(url, str) or len(url) > 4096:
+            return False
+        target = urlsplit(url)
+        if (target.scheme != "https" or not target.hostname or target.username
+                or target.password or any(ord(char) < 32 for char in url)):
+            return False
+        return bool(webbrowser.open(url, new=2))
 
 
 def launch_native() -> None:
