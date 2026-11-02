@@ -77,9 +77,12 @@ def register_capability_routes(
             "chat_origin": True,
             "conversations": True,
             "active_project": True,
-            # Later stages set these only after the unified Core routes exist.
-            "work": False, "events": False, "connections": False,
-            "usage": False, "hosted_readiness": False,
+            "work": True, "events": True, "connections": True,
+            "usage": True, "hosted_readiness": True,
+            "speech": {
+                "transcribe": bool(getattr(app.state, "assistant_speech_provider", None)),
+                "speak": False,
+            },
         })
 
     @app.post("/actions/invoke")
