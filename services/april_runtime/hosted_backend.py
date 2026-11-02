@@ -42,11 +42,63 @@ class HostedBackend(RuntimeBackend):
             raise RuntimeUnavailableError("Hosted Runtime requires hosted role declarations.")
         self.model = model
         if self.providers is None:
+            import os
+
+            from april_common.credentials import (
+                CredentialKey,
+                CredentialStoreError,
+                select_credential_store,
+            )
             from april_common.settings import get_settings
 
             settings = get_settings()
-            account = ChatGPTAccount(settings.home / "data" / "hosted" / "oauth")
-            self.providers = HostedProviders(account=account)
+            env = {**os.environ, "APRIL_HOME": str(settings.home)}
+            env["APRIL_ENV"] = settings.environment
+            store = None
+            try:
+                store = select_credential_store(
+                    backend=settings.security.credential_store,
+                    environment=settings.environment,
+                    repository_root=settings.home,
+                    file_path=settings.security.credential_file_path,
+                )
+                for key, field in (
+                    (CredentialKey.CLAUDE_API_KEY, "ANTHROPIC_API_KEY"),
+                    (CredentialKey.OPENAI_API_KEY, "OPENAI_API_KEY"),
+                    (CredentialKey.FREE_HELPER_KEY, "APRIL_FREE_LLM_KEY"),
+                ):
+                    value = store.get(key)
+                    if value:
+                        env[field] = value
+            except CredentialStoreError:
+                # No fallback credential source may be fabricated.
+                store = None
+            if settings.database_path.exists():
+                from services.memory.database import connect_sqlite
+
+                try:
+                    with connect_sqlite(settings.database_path) as conn:
+                        for key, target in (
+                            ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
+                            ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
+                            ("assistant.connection.model.openai_chatgpt_plan",
+                             "APRIL_CHATGPT_MODEL"),
+                            ("assistant.usage.max_single_paid_request_usd",
+                             "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+                        ):
+                            row = conn.execute(
+                                "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                            ).fetchone()
+                            if row and row[0]:
+                                env[target] = str(row[0])
+                except Exception:
+                    # Configuration not yet migrated: remain disconnected.
+                    pass
+            account = ChatGPTAccount(
+                settings.home / "data" / "hosted" / "oauth",
+                credential_store=store,
+            )
+            self.providers = HostedProviders(account=account, env=env)
 
     async def unload(self) -> None:
         self.model = None
