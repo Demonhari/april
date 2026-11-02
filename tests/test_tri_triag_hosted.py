@@ -40,7 +40,10 @@ async def test_chatgpt_pkce_scope_identity_and_private_credentials(tmp_path: Pat
             200,
             json={
                 "token_type": "Bearer",
-                "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+                "scope": (
+                    "openid profile email offline_access resource.invoke "
+                    "chatgpt.tokens.use.direct"
+                ),
                 "id_token": "signed-test-id",
                 "access_token": "access-test",
                 "refresh_token": "refresh-test",
@@ -123,7 +126,10 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
                     "token_type": "Bearer",
                     "access_token": "access",
                     "refresh_token": "refresh",
-                    "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+                    "scope": (
+                    "openid profile email offline_access resource.invoke "
+                    "chatgpt.tokens.use.direct"
+                ),
                     "expires_in": 3600,
                 },
             )
@@ -139,7 +145,8 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
             )
         assert request.url.path == "/v1/responses"
         request_body = json.loads(request.content)
-        assert request_body["store"] is False and request_body["stream"] is True
+        assert request_body["store"] is False
+        assert request_body["stream"] is True
         assert request_body["model"] == "test-model"
         return httpx.Response(
             200,
@@ -188,7 +195,7 @@ async def test_chatgpt_interrupted_sse_is_not_success(tmp_path: Path) -> None:
         providers = HostedProviders(
             account=Account(), http=client, env={"APRIL_CHATGPT_MODEL": "model"}
         )
-        with pytest.raises(HostedInferenceError, match="without response.completed"):
+        with pytest.raises(HostedInferenceError, match=r"without response\.completed"):
             await providers.generate(role=Role.BACKEND, system="Test", prompt="Test")
 
 
@@ -365,5 +372,5 @@ def test_hosted_api_owner_auth_and_mock_run(tmp_path: Path) -> None:
 def test_hosted_setting_prevents_network_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APRIL_HOSTED_OWNER_TOKEN", "x" * 48)
     monkeypatch.setenv("APRIL_HOSTED_BIND", "0.0.0.0")
-    with pytest.raises(RuntimeError, match="127.0.0.1"):
+    with pytest.raises(RuntimeError, match=r"127\.0\.0\.1"):
         HostedSettings.from_env()
