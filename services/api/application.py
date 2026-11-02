@@ -70,7 +70,8 @@ def create_application(
             # start() is a no-op unless scheduler.enabled, so this is safe in tests.
             await active.scheduler.start()
         prewarm_task: asyncio.Task[None] | None = None
-        if active is not None and active.settings.runtime.prefix_prewarm:
+        if (active is not None and active.settings.runtime.prefix_prewarm
+                and active.settings.runtime.backend != "hosted"):
             prewarm_task = _schedule_router_prewarm(active)
         app.state.router_prewarm_task = prewarm_task
         wake_bus: WakeBus | None = None
