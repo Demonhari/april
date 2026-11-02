@@ -171,6 +171,7 @@ verified before the system can commit or deploy a proposed change.
 Install the optional MCP package via the `[hosted]` extra and start:
 
 ```sh
+export APRIL_HOSTED_OWNER_TOKEN="$(cat ~/.config/april/hosted-owner.token)"
 export APRIL_PLUGIN_ALLOW_TASK_START=1
 python -m services.tri_triag.plugin_server
 ```
