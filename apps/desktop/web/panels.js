@@ -1,0 +1,846 @@
+"use strict";
+
+// Drawer (Conversations, Projects, Inbox), Settings sheet and Review view.
+//
+// Every control here calls an existing Core endpoint or a contract from
+// docs/assistant-ui-contracts.md that Core advertises in GET /capabilities.
+// When a contract is missing the section says so plainly; nothing is faked.
+(function (root) {
+  const U = root.AprilUI;
+  const C = root.AprilCards;
+  const h = U.h;
+
+  let release = null;
+
+  function host() { return document.getElementById("layers"); }
+
+  function close() {
+    if (release) { release(); release = null; }
+    host().replaceChildren();
+    const toggle = document.getElementById("drawer-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
+
+  function mountLayer(panel, labelId, onClose) {
+    close();
+    const scrim = h("div", { class: "scrim", onclick: onClose || close });
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", labelId);
+    host().append(scrim, panel);
+    release = U.trapFocus(panel, onClose || close);
+    const first = panel.querySelector("[autofocus], .tab[aria-selected='true'], .list-row[aria-current='true'], button");
+    if (first) first.focus();
+  }
+
+  function closeButton(label) {
+    return h("button", { type: "button", class: "icon-btn", "aria-label": label || "Close", onclick: close }, [
+      svg("M6 6l12 12M18 6L6 18"),
+    ]);
+  }
+
+  function svg(d) {
+    const ns = "http://www.w3.org/2000/svg";
+    const s = document.createElementNS(ns, "svg");
+    s.setAttribute("viewBox", "0 0 24 24");
+    s.setAttribute("fill", "none");
+    s.setAttribute("stroke", "currentColor");
+    s.setAttribute("stroke-width", "1.8");
+    s.setAttribute("stroke-linecap", "round");
+    s.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    s.append(p);
+    return s;
+  }
+
+  function badge(text, tone) { return h("span", { class: "badge", "data-tone": tone || null, text: text }); }
+
+  function notAvailable(text) {
+    return h("p", { class: "help", text: text || "Not available in this version of April Core yet." });
+  }
+
+  // ===========================================================================
+  //  DRAWER
+  // ===========================================================================
+  function openDrawer(ctx, tab) {
+    const titleId = "drawer-title";
+    const panel = h("aside", { class: "drawer", id: "drawer" });
+    const body = h("div", { class: "panel-body" });
+    const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Drawer sections" });
+    const names = [["conversations", "Conversations"], ["projects", "Projects"], ["inbox", "Inbox"]];
+    let current = tab || "conversations";
+
+    function renderTabs() {
+      tabs.replaceChildren();
+      names.forEach(function (pair) {
+        const count = pair[0] === "inbox" ? root.AprilStore.attentionCount(ctx.store.getState()) : 0;
+        const b = h("button", {
+          type: "button", class: "tab", role: "tab", id: "tab-" + pair[0],
+          "aria-selected": String(current === pair[0]), "aria-controls": "drawer-body",
+          onclick: function () { current = pair[0]; renderTabs(); renderBody(); },
+        }, [pair[1], count ? h("span", { class: "tab-count", text: String(count) }) : null]);
+        tabs.append(b);
+      });
+    }
+    tabs.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      const idx = names.findIndex(function (p) { return p[0] === current; });
+      const next = (idx + (event.key === "ArrowRight" ? 1 : names.length - 1)) % names.length;
+      current = names[next][0];
+      renderTabs(); renderBody();
+      const btn = document.getElementById("tab-" + current);
+      if (btn) btn.focus();
+    });
+
+    async function renderBody() {
+      body.replaceChildren();
+      body.id = "drawer-body";
+      body.setAttribute("role", "tabpanel");
+      body.setAttribute("aria-labelledby", "tab-" + current);
+      if (current === "conversations") await renderConversations(ctx, body);
+      else if (current === "projects") await renderProjects(ctx, body);
+      else await renderInbox(ctx, body, function () { renderTabs(); renderBody(); });
+    }
+
+    panel.append(
+      h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "April" }), closeButton("Close drawer")]),
+      tabs, body,
+      h("div", { class: "panel-head" }, [
+        U.button("Settings", function () { openSettings(ctx, "connections"); }, { kind: "quiet" }),
+      ]),
+    );
+    renderTabs();
+    mountLayer(panel, titleId);
+    const toggle = document.getElementById("drawer-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "true");
+    renderBody();
+    if (current === "inbox") ctx.store.dispatch({ type: "ATTENTION_SEEN" });
+  }
+
+  async function renderConversations(ctx, body) {
+    body.append(U.button("New conversation", function () { ctx.newConversation(); close(); }, { kind: "primary" }));
+    const state = ctx.store.getState();
+    let list = state.conversations;
+    if (ctx.core.has("conversations")) {
+      const r = await ctx.core.get("/conversations?limit=50");
+      if (r.ok && r.data) {
+        list = r.data.conversations || [];
+        ctx.store.dispatch({ type: "CONVERSATIONS", list: list });
+      }
+    } else {
+      body.append(notAvailable("Saved history needs a newer April Core. Conversations from this window are listed below."));
+    }
+    if (!list.length) { body.append(U.empty("No conversations yet. Ask April anything to start one.")); return; }
+    let lastGroup = null;
+    list.forEach(function (c) {
+      const group = U.relativeDay(c.updated_at);
+      if (group !== lastGroup) { body.append(h("p", { class: "group-label", text: group })); lastGroup = group; }
+      const isCurrent = c.id === state.conversation.id;
+      const row = h("div", { class: "row" }, [
+        h("button", {
+          type: "button", class: "list-row grow", "aria-current": isCurrent ? "true" : null,
+          onclick: function () { ctx.loadConversation(c.id); close(); },
+        }, [h("span", { class: "grow", text: c.title || "Untitled conversation" })]),
+        h("button", {
+          type: "button", class: "icon-btn", "aria-label": "Delete conversation " + (c.title || ""),
+          onclick: async function () {
+            const ok = await U.confirmSheet({ title: "Delete this conversation?", body: "Its messages are removed from April's history. This cannot be undone.", confirm: "Delete", danger: true });
+            if (!ok) return;
+            const r = await ctx.core.del("/conversations/" + encodeURIComponent(c.id));
+            if (!r.ok && r.status !== 404) { U.toast("Could not delete: " + r.error.message, "error"); return; }
+            ctx.forgetConversation(c.id);
+            U.toast("Conversation deleted.");
+            body.replaceChildren();
+            renderConversations(ctx, body);
+          },
+        }, [svg("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")]),
+      ]);
+      body.append(row);
+    });
+  }
+
+  async function renderProjects(ctx, body) {
+    const r = await ctx.core.get("/projects");
+    const projects = r.ok && r.data ? r.data.projects || [] : [];
+    ctx.store.dispatch({ type: "PROJECTS", list: projects });
+    const active = ctx.store.getState().activeProjectId;
+    body.append(h("button", {
+      type: "button", class: "list-row", "aria-current": active ? null : "true",
+      onclick: function () { ctx.setActiveProject(null); close(); },
+    }, [h("span", { class: "grow", text: "General (no project)" })]));
+    projects.forEach(function (p) {
+      body.append(h("div", { class: "row" }, [
+        h("button", {
+          type: "button", class: "list-row grow", "aria-current": p.id === active ? "true" : null, title: p.path,
+          onclick: function () { ctx.setActiveProject(p.id); close(); },
+        }, [h("span", { class: "grow", text: p.name || U.basename(p.path) })]),
+        U.button("Index", async function () {
+          const res = await ctx.core.post("/projects/" + encodeURIComponent(p.id) + "/index", {});
+          U.toast(res.ok ? "Indexing " + (p.name || "project") + "." : "Could not index: " + res.error.message, res.ok ? null : "error");
+          ctx.refresh("work");
+        }, { kind: "small" }),
+      ]));
+    });
+    if (!r.ok) body.append(notAvailable("Projects could not be loaded: " + r.error.message));
+
+    body.append(h("p", { class: "group-label", text: "Add a project" }));
+    const path = h("input", { class: "input", id: "proj-path", placeholder: "/Users/you/code/project", "aria-label": "Project folder path" });
+    const name = h("input", { class: "input", id: "proj-name", placeholder: "Name (optional)", "aria-label": "Project name" });
+    body.append(path, name, U.button("Add project", async function () {
+      const value = path.value.trim();
+      if (!value) { path.focus(); return; }
+      const res = await ctx.core.post("/projects", { path: value, name: name.value.trim() || null });
+      if (!res.ok) { U.toast("Could not add: " + res.error.message, "error"); return; }
+      U.toast("Project added.");
+      body.replaceChildren();
+      renderProjects(ctx, body);
+    }), h("p", { class: "help", text: "The folder must be inside a location April is allowed to read." }));
+  }
+
+  async function renderInbox(ctx, body, rerender) {
+    await Promise.all([ctx.refresh("approvals"), ctx.refresh("work")]);
+    const state = ctx.store.getState();
+    body.append(h("p", { class: "group-label", text: "Waiting for your approval" }));
+    if (!state.approvals.length) body.append(U.empty("Nothing needs approval."));
+    state.approvals.forEach(function (ap) {
+      body.append(C.renderApproval({ id: "approval-" + ap.id, approval: ap, status: "pending" }, cardCtx(ctx, rerender)));
+    });
+
+    const shares = state.work.filter(function (w) { return w.share; });
+    shares.forEach(function (w) { body.append(shareCard(ctx, w, rerender)); });
+
+    body.append(h("p", { class: "group-label", text: "Work" }));
+    const items = state.work.filter(function (w) { return !w.share; }).slice(0, 30);
+    if (!items.length) body.append(U.empty("No running or recent work."));
+    items.forEach(function (w) { body.append(workRow(ctx, w, rerender)); });
+
+    body.append(h("p", { class: "group-label", text: "Start new work" }));
+    body.append(U.button("New code proposal", function () { openNewWork(ctx); }, { kind: "small" }));
+  }
+
+  function cardCtx(ctx, after) {
+    return {
+      state: ctx.store.getState(), store: ctx.store, core: ctx.core, approvalsLoaded: true,
+      refresh: function (what) { return ctx.refresh(what).then(after); },
+      open: ctx.open, recover: ctx.recover,
+    };
+  }
+
+  function workRow(ctx, w, rerender) {
+    const node = h("article", { class: "card" });
+    node.append(h("div", { class: "row" }, [
+      h("h3", { class: "card-title grow", text: w.title }),
+      badge(C.workStateWord(w.state), C.workTone(w.state)),
+    ]));
+    if (typeof w.progress === "number" && (w.state === "running" || w.state === "queued")) {
+      const bar = h("div", { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(w.progress), "aria-label": w.title });
+      const fill = h("span");
+      fill.style.width = Math.max(0, Math.min(100, w.progress)) + "%";
+      bar.append(fill);
+      node.append(bar);
+    }
+    if (w.stages && w.stages.length) {
+      const list = h("ol", { class: "stages" });
+      w.stages.forEach(function (s) { list.append(h("li", { class: "stage", "data-state": s.state, text: s.name })); });
+      node.append(list);
+    }
+    if (w.error) node.append(h("p", { class: "card-status", text: w.error.message || w.error.code }));
+    const actions = [];
+    if (w.review_id) actions.push(U.button("Open review", function () { openReview(ctx, w.review_id); }, { kind: "small" }));
+    if (w.state === "running" || w.state === "queued") {
+      actions.push(U.button("Cancel", async function () {
+        const r = await ctx.core.cancelWork(w);
+        U.toast(r.ok ? "Cancellation requested." : "Could not cancel: " + r.error.message, r.ok ? null : "error");
+        await ctx.refresh("work"); rerender();
+      }, { kind: "small" }));
+    }
+    (w.recovery || []).forEach(function (rec) {
+      actions.push(U.button(rec.label, async function () { await ctx.recover(rec, w); rerender(); }, { kind: "small" }));
+    });
+    if (!(w.recovery || []).length && (w.state === "failed" || w.state === "interrupted" || w.state === "waiting_for_provider")) {
+      actions.push(U.button("Resume", async function () {
+        const r = await ctx.core.resumeWork(w);
+        U.toast(r.ok ? "Resumed." : r.error.message, r.ok ? null : "error");
+        await ctx.refresh("work"); rerender();
+      }, { kind: "small" }));
+      actions.push(U.button("Ask why it failed", function () {
+        close();
+        ctx.sendMessage("Explain why \"" + w.title + "\" failed and what I can do about it.");
+      }, { kind: "small" }));
+    }
+    if (actions.length) node.append(h("div", { class: "card-actions" }, actions));
+    return node;
+  }
+
+  // Developer snapshot sharing: the exact files leave the Mac only after the
+  // user opens the snapshot, ticks the acknowledgement, and taps Share. The
+  // digest is re-checked against the full task before approving.
+  function shareCard(ctx, w, rerender) {
+    const node = h("article", { class: "card card-approval" });
+    const src = (w.share && w.share.source) || {};
+    const fileCount = Array.isArray(src.manifest) ? src.manifest.length : null;
+    node.append(h("h3", { class: "card-title", text: "Needs your approval: share a project snapshot with Claude and Codex" }));
+    node.append(h("p", { class: "card-status", text: w.title }));
+    node.append(h("p", { class: "card-status", text: (fileCount !== null ? fileCount + " files, " : "") + (src.bytes ? src.bytes + " bytes. " : "") + "Up to four subscription calls. Nothing is run, committed or pushed." }));
+    const pre = h("pre", { class: "md-code" }, [h("code", { text: "Open to load the exact snapshot." })]);
+    const details = U.disclosure("Inspect what will be shared", pre);
+    let loaded = false;
+    details.addEventListener("toggle", async function () {
+      if (!details.open || loaded) return;
+      const r = await ctx.core.get("/developer/tasks/" + encodeURIComponent(w.source_id));
+      if (!r.ok) { pre.firstChild.textContent = "Could not load: " + r.error.message; return; }
+      if (r.data.digest !== w.share.digest) { pre.firstChild.textContent = "The snapshot changed. Refusing approval."; return; }
+      pre.firstChild.textContent = JSON.stringify(r.data.payload, null, 2);
+      loaded = true;
+    });
+    const ack = h("input", { type: "checkbox", id: "ack-" + w.source_id });
+    node.append(details, h("label", { class: "switch", for: "ack-" + w.source_id }, ["I reviewed the snapshot", ack]));
+    node.append(h("div", { class: "card-actions" }, [
+      U.button("Cancel", async function () {
+        await ctx.core.post("/developer/cancel", { id: w.source_id });
+        await ctx.refresh("work"); rerender();
+      }, { kind: "quiet" }),
+      U.button("Share snapshot", async function () {
+        if (!loaded || !ack.checked) { U.toast("Open the snapshot and tick the box first.", "error"); return; }
+        const r = await ctx.core.post("/developer/approve", { id: w.source_id, digest: w.share.digest });
+        U.toast(r.ok ? "Shared. Claude and Codex are working on it." : "Not shared: " + r.error.message, r.ok ? null : "error");
+        await ctx.refresh("work"); rerender();
+      }, { kind: "primary" }),
+    ]));
+    return node;
+  }
+
+  function openNewWork(ctx) {
+    const state = ctx.store.getState();
+    const project = state.projects.find(function (p) { return p.id === state.activeProjectId; });
+    const titleId = "new-work-title";
+    const panel = h("section", { class: "sheet sheet-wide" });
+    const body = h("div", { class: "sheet-body" });
+    const repo = h("input", { class: "input", value: project ? project.path : "", "aria-label": "Repository folder" });
+    const frontend = h("input", { class: "input", value: (project && project.frontend_dir) || "frontend", "aria-label": "Frontend folder" });
+    const backend = h("input", { class: "input", value: (project && project.backend_dir) || "backend", "aria-label": "Backend folder" });
+    const brief = h("textarea", { class: "textarea", "aria-label": "What should change", placeholder: "Describe the change and how you'll know it works." });
+    body.append(
+      h("p", { class: "help", text: "Claude plans and writes the frontend, Codex the backend. You review the exact files before anything is shared, and nothing is applied, committed or pushed." }),
+      h("label", { class: "field" }, ["Repository folder", repo]),
+      h("div", { class: "row" }, [h("label", { class: "field grow" }, ["Frontend folder", frontend]), h("label", { class: "field grow" }, ["Backend folder", backend])]),
+      h("label", { class: "field" }, ["What should change", brief]),
+      h("div", { class: "card-actions" }, [
+        U.button("Cancel", close, { kind: "quiet" }),
+        U.button("Prepare proposal", async function () {
+          if (!repo.value.trim() || !brief.value.trim()) { U.toast("Repository and description are required.", "error"); return; }
+          const r = await ctx.core.post("/developer/tasks", {
+            repo: repo.value.trim(), frontend: frontend.value.trim(), backend: backend.value.trim(), brief: brief.value.trim(),
+          });
+          if (!r.ok) { U.toast(r.status === 404 || r.status === 403 ? "Developer mode is off in this April Core." : "Could not prepare: " + r.error.message, "error"); return; }
+          U.toast("Snapshot ready. Approve sharing in the inbox.");
+          await ctx.refresh("work");
+          openDrawer(ctx, "inbox");
+        }, { kind: "primary" }),
+      ]),
+    );
+    panel.append(h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "New code proposal" }), closeButton()]), body);
+    mountLayer(panel, titleId);
+    brief.focus();
+  }
+
+  // ===========================================================================
+  //  REVIEW (reuses the existing workbench unchanged)
+  // ===========================================================================
+  async function openReview(ctx, taskId) {
+    const titleId = "review-title";
+    const panel = h("section", { class: "sheet sheet-wide" });
+    const body = h("div", { class: "sheet-body" }, [U.empty("Opening review…")]);
+    panel.append(h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "Code proposal review" }), closeButton("Close review")]), body);
+    mountLayer(panel, titleId);
+    const r = await ctx.core.get("/developer/tasks/" + encodeURIComponent(taskId));
+    if (!r.ok) { body.replaceChildren(notAvailable("Review unavailable: " + r.error.message)); return; }
+    const mountHost = h("div");
+    body.replaceChildren(mountHost);
+    // The workbench expects an api(method, path, body) that throws on failure.
+    const api = async function (method, path, payload) {
+      const res = await ctx.core.request(method, path, payload);
+      if (!res.ok) throw new Error(res.error.message || res.error.code);
+      return res.data;
+    };
+    await root.AprilCodeReview.mount(mountHost, r.data, api);
+  }
+
+  // ===========================================================================
+  //  SETTINGS
+  // ===========================================================================
+  const SECTIONS = [
+    ["connections", "Connections"],
+    ["voice", "Voice"],
+    ["memory", "Memory & privacy"],
+    ["reminders", "Reminders & briefing"],
+    ["routines", "Routines"],
+    ["usage", "Usage & spending"],
+    ["diagnostics", "Diagnostics"],
+    ["advanced", "Advanced"],
+  ];
+
+  function openSettings(ctx, section) {
+    const titleId = "settings-title";
+    const panel = h("section", { class: "sheet" });
+    const nav = h("nav", { class: "sheet-nav", "aria-label": "Settings sections" });
+    const body = h("div", { class: "sheet-body", tabindex: "-1" });
+    let current = SECTIONS.some(function (s) { return s[0] === section; }) ? section : "connections";
+
+    function renderNav() {
+      nav.replaceChildren();
+      SECTIONS.forEach(function (s) {
+        nav.append(h("button", {
+          type: "button", class: "list-row", "aria-current": s[0] === current ? "true" : null,
+          onclick: function () { current = s[0]; renderNav(); renderSection(); body.focus(); },
+        }, [s[1]]));
+      });
+    }
+    async function renderSection() {
+      body.replaceChildren(h("h3", { text: SECTIONS.find(function (s) { return s[0] === current; })[1] }));
+      try {
+        await RENDERERS[current](ctx, body, renderSection);
+      } catch (err) {
+        body.append(notAvailable("This section could not load: " + (err && err.message ? err.message : "unknown error")));
+      }
+    }
+    panel.append(h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "Settings" }), closeButton("Close settings")]), nav, body);
+    renderNav();
+    mountLayer(panel, titleId);
+    renderSection();
+  }
+
+  const LANE_TONE = { connected: "ok", not_connected: null, needs_attention: "warn", disabled: null, unknown: null };
+  const LANE_WORD = { connected: "Connected", not_connected: "Not connected", needs_attention: "Needs attention", disabled: "Off", unknown: "Unknown" };
+
+  async function sectionConnections(ctx, body, rerender) {
+    const data = await ctx.core.connections();
+    ctx.store.dispatch({ type: "CONNECTIONS", data: data });
+    if (!data) { body.append(notAvailable("Connections could not be loaded.")); return; }
+    if (data.fallback) {
+      body.append(h("p", { class: "help", text: "This April Core cannot report or connect AI accounts yet. Developer sign-in for Claude Code and Codex can be checked now." }));
+    }
+    const list = h("div");
+    (data.lanes || []).forEach(function (lane) {
+      const verified = lane.verified_at ? "Verified " + U.timeOfDay(lane.verified_at) : null;
+      const kind = lane.paid === true ? "Paid API"
+        : lane.scope === "developer" ? "Subscription, developer work only"
+          : lane.scope === "chat" && lane.paid === false ? "Included in your plan" : null;
+      const row = h("div", { class: "lane" }, [
+        h("span", { class: "lane-name", text: lane.label }),
+        badge(LANE_WORD[lane.state] || "Unknown", LANE_TONE[lane.state]),
+        h("span", { class: "lane-detail", text: [kind, lane.detail, lane.model ? "Model: " + lane.model : null, verified].filter(Boolean).join(". ") }),
+      ]);
+      const actions = laneActions(ctx, lane, data, rerender);
+      if (actions.length) row.append(h("div", { class: "row", style: "grid-column: 1 / -1" }, actions));
+      list.append(row);
+    });
+    body.append(list);
+    if (data.fallback) {
+      body.append(U.button("Check Claude Code and Codex sign-in", async function () {
+        const checked = await ctx.core.checkDeveloperProviders();
+        ctx.store.dispatch({ type: "CONNECTIONS", data: checked });
+        U.toast("Checked.");
+        rerender();
+      }));
+      return;
+    }
+    const consent = h("input", { type: "checkbox", id: "paid-consent", checked: data.paid_api_allowed === true });
+    consent.addEventListener("change", async function () {
+      if (consent.checked) {
+        const ok = await U.confirmSheet({ title: "Allow paid API use?", body: "Claude and OpenAI APIs bill per request. April never switches to a paid lane without this, and your spending limits still apply.", confirm: "Allow paid use" });
+        if (!ok) { consent.checked = false; return; }
+      }
+      const r = await ctx.core.put("/connections/paid-consent", { allowed: consent.checked });
+      if (!r.ok) { consent.checked = !consent.checked; U.toast(r.error.message, "error"); }
+    });
+    body.append(h("h4", { text: "Paid API use" }), h("label", { class: "switch", for: "paid-consent" }, ["Allow paid API calls", consent]),
+      h("p", { class: "help", text: "Everyday chat with Claude uses the paid API. Claude Code and Codex subscriptions are used only for developer work." }));
+  }
+
+  function laneActions(ctx, lane, data, rerender) {
+    if (data.fallback) return [];
+    const actions = [];
+    if (lane.id === "openai_chatgpt_plan") {
+      actions.push(U.button(lane.state === "connected" ? "Reconnect" : "Connect ChatGPT", async function () {
+        const r = await ctx.core.post("/connections/chatgpt/start", { returning: lane.state === "connected" });
+        if (!r.ok) { U.toast(r.error.message, "error"); return; }
+        const url = r.data.authorization_url;
+        const opened = root.open(url, "_blank", "noopener");
+        if (!opened) U.toast("Open this sign-in link in your browser: " + url);
+        U.toast("Finish signing in to ChatGPT in your browser, then come back.");
+      }, { kind: "small" }));
+      if (lane.state === "connected") {
+        actions.push(U.button("Choose model", async function () {
+          const r = await ctx.core.get("/connections/chatgpt/models");
+          if (!r.ok) { U.toast(r.error.message, "error"); return; }
+          const select = h("select", { class: "select", "aria-label": "ChatGPT model" });
+          (r.data.models || []).forEach(function (m) { select.append(h("option", { value: m.slug, text: m.label || m.slug, selected: m.slug === lane.model })); });
+          const ok = await U.confirmSheet({ title: "ChatGPT model", body: "Models your plan currently allows.", detail: select, confirm: "Use this model" });
+          if (!ok) return;
+          const s = await ctx.core.put("/connections/chatgpt/model", { model: select.value });
+          U.toast(s.ok ? "Model saved." : s.error.message, s.ok ? null : "error");
+          rerender();
+        }, { kind: "small" }));
+      }
+    } else if (lane.id === "claude_api" || lane.id === "openai_api" || lane.id === "free_helper") {
+      actions.push(U.button(lane.state === "connected" ? "Replace key" : "Add key", async function () {
+        const secret = h("input", { class: "input", type: "password", autocomplete: "off", "aria-label": lane.label + " key" });
+        const model = h("input", { class: "input", placeholder: "Model ID", value: lane.model || "", "aria-label": "Model" });
+        const wrap = h("div", { class: "field" }, [secret, model, h("p", { class: "help", text: "Stored in your Mac's Keychain. April never shows it again." })]);
+        const ok = await U.confirmSheet({ title: lane.label, detail: wrap, confirm: "Save" });
+        const value = secret.value;
+        secret.value = "";
+        if (!ok || !value) return;
+        const r = await ctx.core.put("/connections/" + encodeURIComponent(lane.id) + "/credential", { secret: value, model: model.value.trim() || null });
+        U.toast(r.ok ? "Saved. Verifying…" : r.error.message, r.ok ? null : "error");
+        if (r.ok) await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
+        rerender();
+      }, { kind: "small" }));
+      if (lane.state === "connected") {
+        actions.push(U.button("Remove", async function () {
+          const ok = await U.confirmSheet({ title: "Remove " + lane.label + "?", body: "The stored key is deleted.", confirm: "Remove", danger: true });
+          if (!ok) return;
+          await ctx.core.del("/connections/" + encodeURIComponent(lane.id) + "/credential");
+          rerender();
+        }, { kind: "small" }));
+      }
+    }
+    if (lane.state === "connected" || lane.state === "needs_attention") {
+      actions.push(U.button("Verify", async function () {
+        const r = await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
+        U.toast(r.ok ? "Verified." : "Not verified: " + r.error.message, r.ok ? null : "error");
+        rerender();
+      }, { kind: "small" }));
+    }
+    return actions;
+  }
+
+  async function sectionVoice(ctx, body, rerender) {
+    const speech = (ctx.core.features() || {}).speech || {};
+    body.append(h("p", { class: "help", text: speech.transcribe
+      ? "Hold the orb, the mic button or Option-Space to talk. Audio is sent once to your speech provider and never stored."
+      : "Voice needs a hosted speech provider in April Core. Typing works everywhere in the meantime." }));
+    const prefs = ctx.prefs();
+    const auto = h("select", { class: "select", id: "auto-send", "aria-label": "After transcribing" }, [
+      h("option", { value: "0", text: "Wait for me to send", selected: prefs.autoSendMs === 0 }),
+      h("option", { value: "2000", text: "Send after 2 seconds", selected: prefs.autoSendMs === 2000 }),
+      h("option", { value: "4000", text: "Send after 4 seconds", selected: prefs.autoSendMs === 4000 }),
+    ]);
+    auto.addEventListener("change", function () { ctx.setPref("autoSendMs", Number(auto.value)); });
+    body.append(h("label", { class: "field" }, ["After transcribing", auto]));
+
+    const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak });
+    read.addEventListener("change", function () { ctx.setPref("readAloud", read.checked); });
+    body.append(h("label", { class: "switch", for: "read-aloud" }, ["Read replies aloud", read]));
+    if (!speech.speak) body.append(h("p", { class: "help", text: "Spoken replies need a hosted text-to-speech provider in April Core." }));
+
+    if (speech.speak) {
+      const r = await ctx.core.get("/voice/voices");
+      if (r.ok && r.data && (r.data.voices || []).length) {
+        const select = h("select", { class: "select", "aria-label": "April's voice" });
+        r.data.voices.forEach(function (v) { select.append(h("option", { value: v.id, text: v.label, selected: v.id === r.data.selected })); });
+        select.addEventListener("change", async function () {
+          const s = await ctx.core.put("/voice/settings", { voice: select.value });
+          U.toast(s.ok ? "Voice changed." : s.error.message, s.ok ? null : "error");
+        });
+        body.append(h("label", { class: "field" }, ["April's voice", select]));
+      }
+    }
+
+    const hideOrb = h("input", { type: "checkbox", id: "hide-orb", checked: prefs.orbHidden === true });
+    hideOrb.addEventListener("change", function () { ctx.setPref("orbHidden", hideOrb.checked); });
+    body.append(h("h4", { text: "Display" }), h("label", { class: "switch", for: "hide-orb" }, ["Hide the orb", hideOrb]),
+      h("p", { class: "help", text: "Status is always shown in words. Motion follows your system's Reduce Motion setting." }));
+
+    const wake = await ctx.core.get("/wake/mute");
+    if (wake.ok && wake.data) {
+      const muted = wake.data.muted === true;
+      body.append(h("h4", { text: "Wake word" }),
+        h("p", { class: "help", text: "The always-listening wake word runs an on-device model and is off in the hosted setup. This switch only mutes it if it was enabled locally." }),
+        U.button(muted ? "Unmute wake word" : "Mute wake word", async function () {
+          const r = await ctx.core.post("/wake/mute", { muted: !muted });
+          U.toast(r.ok ? (muted ? "Wake word unmuted." : "Wake word muted.") : r.error.message, r.ok ? null : "error");
+          rerender();
+        }, { kind: "small" }));
+    }
+  }
+
+  async function sectionMemory(ctx, body, rerender) {
+    const query = h("input", { class: "input grow", type: "search", placeholder: "Search memory", "aria-label": "Search memory" });
+    const results = h("div");
+    async function search() {
+      const q = query.value.trim() || "*";
+      const r = await ctx.core.get("/memory/search?q=" + encodeURIComponent(q));
+      results.replaceChildren();
+      const items = r.ok && r.data ? r.data.results || [] : [];
+      if (!r.ok) { results.append(notAvailable("Memory could not be searched: " + r.error.message)); return; }
+      if (!items.length) { results.append(U.empty("Nothing stored matches.")); return; }
+      items.forEach(function (m) {
+        results.append(h("article", { class: "card" }, [
+          h("p", { text: m.content }),
+          h("div", { class: "row" }, [
+            badge(m.kind || m.memory_type || "memory"),
+            h("span", { class: "help grow", text: m.reason ? "Why: " + m.reason : "" }),
+            U.button("Forget", async function () {
+              const ok = await U.confirmSheet({ title: "Forget this?", body: String(m.content).slice(0, 200), confirm: "Forget", danger: true });
+              if (!ok) return;
+              const d = await ctx.core.del("/memory/" + encodeURIComponent(m.id));
+              U.toast(d.ok ? "Forgotten." : d.error.message, d.ok ? null : "error");
+              search();
+            }, { kind: "small" }),
+          ]),
+        ]));
+      });
+    }
+    query.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); search(); } });
+    body.append(h("div", { class: "row" }, [query, U.button("Search", search)]), results);
+
+    const content = h("textarea", { class: "textarea", "aria-label": "Something April should remember" });
+    const type = h("select", { class: "select", "aria-label": "Kind" }, [h("option", { value: "preference", text: "Preference" }), h("option", { value: "fact", text: "Fact" })]);
+    body.append(h("h4", { text: "Teach April something" }), content, h("div", { class: "row" }, [type, U.button("Remember", async function () {
+      const text = content.value.trim();
+      if (!text) return;
+      const state = ctx.store.getState();
+      const r = await ctx.core.post("/memory", { content: text, memory_type: type.value, reason: "Added by you in Settings.", project_id: state.activeProjectId });
+      U.toast(r.ok ? "Remembered." : r.error.message, r.ok ? null : "error");
+      if (r.ok) { content.value = ""; search(); }
+    })]));
+
+    body.append(h("h4", { text: "Export" }), h("p", { class: "help", text: "Downloads everything April remembers as a JSON file. Keep it somewhere private." }),
+      U.button("Export memory", async function () {
+        const r = await ctx.core.get("/memory/export");
+        if (!r.ok) { U.toast(r.error.message, "error"); return; }
+        const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = h("a", { href: url, download: "april-memory-export.json" });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      }, { kind: "small" }));
+
+    body.append(h("h4", { text: "Activity log" }), h("p", { class: "help", text: "What April did, without message content, file contents or secrets." }));
+    const feed = h("div", { class: "feed" });
+    body.append(feed);
+    const act = await ctx.core.get("/diagnostics/activity?limit=60");
+    const D = root.AprilDashboard;
+    const events = act.ok && act.data ? act.data.events || [] : [];
+    if (!events.length) feed.append(U.empty(act.ok ? "No activity yet." : "Activity log unavailable."));
+    events.forEach(function (e) {
+      const r = D.activityRow(e);
+      const bits = [r.kind, r.agent ? "agent " + r.agent : null, r.tool ? "tool " + r.tool : null, r.permission !== null ? "level " + r.permission : null, r.outcome].filter(Boolean);
+      feed.append(h("div", { text: r.time + "  " + bits.join(", ") }));
+    });
+    await search();
+    void rerender;
+  }
+
+  function isoFromLocal(value) {
+    if (!value) return null;
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return null;
+    const pad = function (n) { return String(Math.abs(n)).padStart(2, "0"); };
+    const off = -d.getTimezoneOffset();
+    return value.length === 16 ? value + ":00" + (off >= 0 ? "+" : "-") + pad(Math.floor(Math.abs(off) / 60)) + ":" + pad(Math.abs(off) % 60) : d.toISOString();
+  }
+
+  async function sectionReminders(ctx, body, rerender) {
+    const brief = await ctx.core.get("/scheduler/briefing/preview");
+    body.append(h("h4", { text: "Today's briefing" }));
+    if (brief.ok && brief.data) {
+      body.append(h("article", { class: "card" }, [
+        h("p", { class: "card-title", text: brief.data.title || "Today" }),
+        h("div", { class: "msg-body" }, [U.renderMarkdown(brief.data.body || "")]),
+      ]));
+    } else body.append(notAvailable("Briefing unavailable."));
+
+    body.append(h("h4", { text: "Reminders" }));
+    const r = await ctx.core.get("/reminders");
+    const items = r.ok && r.data ? r.data.reminders || [] : [];
+    if (!items.length) body.append(U.empty("No reminders."));
+    items.forEach(function (rem) {
+      body.append(h("div", { class: "row card" }, [
+        h("span", { class: "grow", text: rem.content }),
+        h("span", { class: "help", text: rem.fired_at ? "Done" : rem.due_at ? U.timeOfDay(rem.due_at) : "No time set" }),
+        U.button("Delete", async function () {
+          const d = await ctx.core.del("/reminders/" + encodeURIComponent(rem.id));
+          U.toast(d.ok ? "Reminder deleted." : d.error.message, d.ok ? null : "error");
+          rerender();
+        }, { kind: "small" }),
+      ]));
+    });
+    const content = h("input", { class: "input grow", placeholder: "Call Arun", "aria-label": "Reminder" });
+    const due = h("input", { class: "input", type: "datetime-local", "aria-label": "When" });
+    body.append(h("h4", { text: "New reminder" }), h("div", { class: "row" }, [content, due, U.button("Add reminder", async function () {
+      if (!content.value.trim()) { content.focus(); return; }
+      const a = await ctx.core.post("/reminders", { content: content.value.trim(), due_at: isoFromLocal(due.value) });
+      U.toast(a.ok ? "Reminder added." : a.error.message, a.ok ? null : "error");
+      if (a.ok) rerender();
+    })]), h("p", { class: "help", text: "You can also say “remind me tomorrow at 9 to call Arun”. Notifications appear only when the scheduler is turned on in April's configuration." }));
+  }
+
+  async function sectionRoutines(ctx, body) {
+    const r = await ctx.core.get("/playbooks");
+    const list = r.ok && r.data ? r.data.playbooks || [] : [];
+    body.append(h("p", { class: "help", text: "Routines are saved step lists. Steps that change things still ask for approval." }));
+    if (!r.ok) { body.append(notAvailable("Routines could not be loaded: " + r.error.message)); return; }
+    if (!list.length) body.append(U.empty("No routines saved yet."));
+    list.forEach(function (pb) {
+      body.append(h("article", { class: "card" }, [
+        h("div", { class: "row" }, [h("h3", { class: "card-title grow", text: pb.name }), badge(pb.status || "adopted")]),
+        h("p", { class: "card-status", text: (pb.steps ? pb.steps.length : 0) + " steps. Try saying: " + ((pb.trigger_examples || [])[0] || pb.name) }),
+        h("div", { class: "card-actions" }, [U.button("Run", async function () {
+          const state = ctx.store.getState();
+          const res = await ctx.core.post("/playbooks/" + encodeURIComponent(pb.id) + "/run", { project_id: state.activeProjectId, conversation_id: null });
+          const run = res.ok && res.data ? res.data.run : null;
+          if (!res.ok) U.toast(res.error.message, "error");
+          else if (run && run.status === "pending_approval") { U.toast("A step needs your approval."); ctx.refresh("approvals"); }
+          else U.toast("Routine " + (run ? run.status : "started") + ".");
+        }, { kind: "small" })]),
+      ]));
+    });
+  }
+
+  async function sectionUsage(ctx, body, rerender) {
+    if (!ctx.core.has("usage")) {
+      body.append(notAvailable("Usage by connection is not reported by this April Core yet. Subscription limits are enforced by Claude and ChatGPT themselves; paid API use stays off unless you allow it."));
+      return;
+    }
+    const period = h("select", { class: "select", "aria-label": "Period" }, [
+      h("option", { value: "day", text: "Today" }), h("option", { value: "week", text: "This week", selected: true }), h("option", { value: "month", text: "This month" }),
+    ]);
+    const table = h("div");
+    async function load() {
+      const r = await ctx.core.get("/usage?period=" + period.value);
+      table.replaceChildren();
+      if (!r.ok) { table.append(notAvailable(r.error.message)); return; }
+      const t = h("table", { class: "table" }, [h("thead", null, [h("tr", null, ["Connection", "Kind", "Requests", "Tokens in", "Tokens out", "Cost (USD)"].map(function (x) { return h("th", { text: x }); }))])]);
+      const tb = h("tbody");
+      (r.data.lanes || []).forEach(function (l) {
+        tb.append(h("tr", null, [l.label, l.paid ? "Paid API" : "Plan / subscription", String(l.requests), String(l.input_tokens), String(l.output_tokens),
+          l.cost_usd === null || l.cost_usd === undefined ? "Not reported" : Number(l.cost_usd).toFixed(2)].map(function (x) { return h("td", { text: x }); })));
+      });
+      t.append(tb);
+      table.append(t);
+      const limits = r.data.limits || {};
+      const daily = h("input", { class: "input", type: "number", min: "0", step: "0.5", value: limits.daily_usd === null || limits.daily_usd === undefined ? "" : String(limits.daily_usd), "aria-label": "Daily limit in US dollars" });
+      const monthly = h("input", { class: "input", type: "number", min: "0", step: "1", value: limits.monthly_usd === null || limits.monthly_usd === undefined ? "" : String(limits.monthly_usd), "aria-label": "Monthly limit in US dollars" });
+      table.append(h("h4", { text: "Spending limits for paid APIs" }), h("div", { class: "row" }, [
+        h("label", { class: "field grow" }, ["Daily (USD)", daily]), h("label", { class: "field grow" }, ["Monthly (USD)", monthly]),
+        U.button("Save limits", async function () {
+          const num = function (v) { return v === "" ? null : Number(v); };
+          const s = await ctx.core.put("/usage/limits", { daily_usd: num(daily.value), monthly_usd: num(monthly.value) });
+          U.toast(s.ok ? "Limits saved." : s.error.message, s.ok ? null : "error");
+        }),
+      ]), h("p", { class: "help", text: "April stops before sending a paid request that would pass a limit." }));
+    }
+    period.addEventListener("change", load);
+    body.append(h("label", { class: "field" }, ["Period", period]), table);
+    await load();
+    void rerender;
+  }
+
+  async function sectionDiagnostics(ctx, body, rerender) {
+    if (ctx.core.has("hosted_readiness")) {
+      const r = await ctx.core.get("/readiness?profile=hosted");
+      const checks = r.ok && r.data ? r.data.checks || [] : [];
+      checks.forEach(function (c) {
+        const tone = c.status === "ok" ? "ok" : c.status === "fail" ? "bad" : c.status === "warning" ? "warn" : null;
+        body.append(h("div", { class: "lane" }, [h("span", { class: "lane-name", text: c.label }), badge(c.status.replace("_", " "), tone), h("span", { class: "lane-detail", text: c.detail || "" })]));
+      });
+      if (!r.ok) body.append(notAvailable(r.error.message));
+    } else {
+      const r = await ctx.core.get("/diagnostics");
+      if (!r.ok) { body.append(notAvailable("Diagnostics unavailable: " + r.error.message)); return; }
+      const D = root.AprilDashboard;
+      const s = D.subsystems(r.data);
+      [["Core API", s.core_api], ["Database", s.database], ["Scheduler", s.scheduler], ["Memory index", s.vector_index]].forEach(function (pair) {
+        const kind = D.statusKind(pair[1]);
+        body.append(h("div", { class: "lane" }, [h("span", { class: "lane-name", text: pair[0] }), badge(String(pair[1]), kind === "ok" ? "ok" : kind === "bad" ? "bad" : kind === "warn" ? "warn" : null)]));
+      });
+      const backend = D.backendInfo(r.data);
+      if (backend.simulated === true) {
+        body.append(h("article", { class: "card card-error" }, [
+          h("h3", { class: "card-title", text: "Answers are simulated" }),
+          h("p", { class: "card-status", text: "This April Core is running its test backend, so replies are not from Claude or ChatGPT. Connect a hosted provider once your Core supports it." }),
+        ]));
+      }
+    }
+    body.append(h("h4", { text: "Classic view" }), h("p", { class: "help", text: "The previous dashboard, including local-model controls, stays available while the new design is finished." }),
+      U.button("Open classic view", function () { ctx.openClassic(); }, { kind: "small" }));
+    void rerender;
+  }
+
+  async function sectionAdvanced(ctx, body, rerender) {
+    body.append(h("h4", { text: "Learning" }));
+    const st = await ctx.core.get("/evolution/status");
+    if (st.ok && st.data) {
+      const s = st.data.status || {};
+      body.append(h("p", { class: "help", text: "Self-learning is " + (s.enabled ? "enabled" : "disabled") + " in configuration" + (s.kill_switch_active ? ", and paused." : ".") + (s.last_run ? " Last run: " + s.last_run.date + " (" + s.last_run.status + ")." : "") }));
+      body.append(U.button(s.kill_switch_active ? "Resume self-learning" : "Pause self-learning", async function () {
+        const r = await ctx.core.post(s.kill_switch_active ? "/evolution/on" : "/evolution/off");
+        U.toast(r.ok ? "Updated." : r.error.message, r.ok ? null : "error");
+        rerender();
+      }, { kind: "small" }));
+      const pending = await ctx.core.get("/evolution/overlays/pending");
+      (pending.ok && pending.data ? pending.data.pending || [] : []).forEach(function (p) {
+        body.append(h("article", { class: "card card-approval" }, [
+          h("h3", { class: "card-title", text: "Learned guidance for " + p.agent }),
+          h("pre", { class: "md-code" }, [h("code", { text: p.preview })]),
+          p.blocked_reason ? h("p", { class: "card-status", text: "Blocked: " + p.blocked_reason }) : h("div", { class: "card-actions" }, [
+            U.button("Approve these exact words", async function () {
+              const r = await ctx.core.post("/evolution/overlays/approve", { agent: p.agent, content_hash: p.content_hash });
+              U.toast(r.ok ? "Approved." : r.error.message, r.ok ? null : "error");
+              rerender();
+            }, { kind: "primary" }),
+          ]),
+        ]));
+      });
+      const versions = await ctx.core.get("/evolution/versions");
+      const vlist = versions.ok && versions.data ? versions.data.versions || [] : [];
+      if (vlist.length) {
+        body.append(h("p", { class: "group-label", text: "Guidance versions" }));
+        vlist.forEach(function (v) {
+          body.append(h("div", { class: "row" }, [
+            h("span", { class: "grow", text: v.agent + " v" + v.version + (v.active ? " (active)" : "") }),
+            v.active ? null : U.button("Use this version", async function () {
+              const r = await ctx.core.post("/evolution/rollback", { agent: v.agent, version: v.version });
+              U.toast(r.ok ? "Switched." : r.error.message, r.ok ? null : "error");
+              rerender();
+            }, { kind: "small" }),
+          ]));
+        });
+      }
+    } else body.append(notAvailable("Learning status unavailable."));
+
+    body.append(h("h4", { text: "Developer work" }));
+    const dev = await ctx.core.get("/developer/status");
+    body.append(h("p", { class: "help", text: dev.ok ? "Developer mode is on. Claude Code and Codex use your own signed-in subscriptions, up to four calls per proposal." : "Developer mode is off in this April Core." }));
+    if (dev.ok) body.append(U.button("New code proposal", function () { openNewWork(ctx); }, { kind: "small" }));
+
+    body.append(h("h4", { text: "Classic view" }), U.button("Open classic view", function () { ctx.openClassic(); }, { kind: "small" }));
+  }
+
+  const RENDERERS = {
+    connections: sectionConnections,
+    voice: sectionVoice,
+    memory: sectionMemory,
+    reminders: sectionReminders,
+    routines: sectionRoutines,
+    usage: sectionUsage,
+    diagnostics: sectionDiagnostics,
+    advanced: sectionAdvanced,
+  };
+
+  const api = {
+    openDrawer: openDrawer,
+    openSettings: openSettings,
+    openReview: openReview,
+    openNewWork: openNewWork,
+    close: close,
+    isoFromLocal: isoFromLocal,
+    SECTIONS: SECTIONS,
+  };
+  root.AprilPanels = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof window !== "undefined" ? window : globalThis);

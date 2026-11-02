@@ -16,8 +16,14 @@ from tests.test_core_api import auth, make_container
 WEB = project_root() / "apps" / "desktop" / "web"
 
 
+CLASSIC = WEB / "classic"
+
+
 def _read(name: str) -> str:
-    return (WEB / name).read_text(encoding="utf-8")
+    # The pre-redesign desktop now lives at /desktop/classic/; shared helpers
+    # (token bridge, dashboard/adapters helpers, review workbench) stay at the root.
+    path = CLASSIC / name if (CLASSIC / name).exists() else WEB / name
+    return path.read_text(encoding="utf-8")
 
 
 # --- primary dashboard screen ---------------------------------------------

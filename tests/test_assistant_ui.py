@@ -1,0 +1,138 @@
+"""Static safety checks for the assistant shell served at /desktop/.
+
+The classic desktop keeps its own tests (test_desktop_*.py, now reading
+apps/desktop/web/classic/). These checks pin the same security rules on the
+new shell: in-memory token, no authenticated work before the token, no
+untrusted HTML, approvals only through buttons, and no external assets.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from april_common.settings import project_root
+
+WEB = project_root() / "apps" / "desktop" / "web"
+SHELL_JS = (
+    "store.js",
+    "events.js",
+    "ui.js",
+    "core_client.js",
+    "voice.js",
+    "cards.js",
+    "panels.js",
+    "assistant.js",
+)
+
+
+def _read(name: str) -> str:
+    return (WEB / name).read_text(encoding="utf-8")
+
+
+def test_assistant_shell_behaviour_under_node() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not available to run the JS behaviour tests")
+    script = project_root() / "tests" / "js" / "assistant_shell.test.cjs"
+    result = subprocess.run(
+        [node, str(script)], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_index_loads_bridge_first_and_shell_last_without_token() -> None:
+    html = _read("index.html")
+    scripts = re.findall(r'<script src="([^"]+)"', html)
+    assert scripts[0] == "token_bridge.js"
+    assert scripts[-1] == "assistant.js"
+    for name in SHELL_JS:
+        assert name in scripts, name
+    assert "token" not in html.lower().replace("token_bridge.js", "")
+
+
+def test_no_external_assets() -> None:
+    forbidden = ("http://", "https://", "//cdn", "googleapis", "@import", ".woff", "<img")
+    for name in ("index.html", "assistant.css", "review.css", *SHELL_JS):
+        text = _read(name).lower()
+        for needle in forbidden:
+            # The SVG namespace URI is an identifier, not a network fetch.
+            cleaned = text.replace("http://www.w3.org/2000/svg", "")
+            assert needle not in cleaned, f"{name} references {needle!r}"
+
+
+def test_token_stays_in_memory() -> None:
+    for name in SHELL_JS:
+        text = _read(name)
+        assert "sessionStorage" not in text, name
+        assert "document.cookie" not in text, name
+        for line in text.splitlines():
+            if "console" in line:
+                assert "TOKEN" not in line, name
+                assert "token" not in line.lower(), name
+    shell = _read("assistant.js")
+    # The only storage write is the non-secret display-preference object.
+    writes = re.findall(r"localStorage\.setItem\(([^,]+),", shell)
+    assert writes == ["PREF_KEY"]
+    assert 'const PREF_KEY = "april.prefs";' in shell
+    pref_json = shell[shell.index("function setPref") : shell.index("function applyPrefs")]
+    assert "TOKEN" not in pref_json
+
+
+def test_no_authenticated_request_before_token() -> None:
+    shell = _read("assistant.js")
+    acquire = shell.index("await root.AprilDesktopAuth.acquireToken(root)")
+    guard = shell.index("if (!TOKEN)")
+    client = shell.index("root.AprilCore.createCoreClient(")
+    polling = shell.index("startPolling();")
+    assert shell.count("startPolling();") == 1
+    assert acquire < guard < client < polling
+    assert "return;" in shell[guard:client]
+    # Controls bound before the token check never call Core without a client.
+    bound = shell[shell.index("function bindStaticControls") : shell.index("// --- boot")]
+    for line in bound.splitlines():
+        if "P.open" in line:
+            assert "if (core)" in line, line
+    start = shell.index("  function open(target)")
+    opener = shell[start : shell.index("  async function recover(")]
+    assert "if (!core) return;" in opener
+
+
+def test_no_untrusted_html_insertion() -> None:
+    for name in SHELL_JS:
+        text = _read(name)
+        assert "innerHTML" not in text, name
+        assert "insertAdjacentHTML" not in text, name
+        assert "document.write" not in text, name
+        assert "eval(" not in text, name
+
+
+def test_approval_is_a_button_only() -> None:
+    cards = _read("cards.js")
+    assert '"/tools/approve", { approval_id: ap.id }' in cards
+    # No other module approves, and the composer never sends approval phrases.
+    for name in SHELL_JS:
+        if name == "cards.js":
+            continue
+        assert "/tools/approve" not in _read(name), name
+    assert "approve " not in _read("assistant.js").lower().replace("approve.", "")
+
+
+def test_new_contracts_are_feature_gated() -> None:
+    client = _read("core_client.js")
+    shell = _read("assistant.js")
+    assert 'has("work")' in client
+    assert 'has("connections")' in client
+    assert 'core.has("chat_origin")' in shell
+    assert '"/voice/input"' in shell  # fallback keeps origin=voice on older Core
+    assert 'core.has("events")' in shell
+
+
+def test_reduced_motion_and_hidden_orb_supported() -> None:
+    css = _read("assistant.css")
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert ".app.orb-hidden .hero .orb { display: none; }" in css
+    assert "color-mix(" not in css  # keep WebKit on older macOS rendering the orb

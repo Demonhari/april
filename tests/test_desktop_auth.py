@@ -11,8 +11,14 @@ from april_common.settings import project_root
 WEB = project_root() / "apps" / "desktop" / "web"
 
 
+CLASSIC = WEB / "classic"
+
+
 def _read(name: str) -> str:
-    return (WEB / name).read_text(encoding="utf-8")
+    # The pre-redesign desktop now lives at /desktop/classic/; shared helpers
+    # (token bridge, dashboard/adapters helpers, review workbench) stay at the root.
+    path = CLASSIC / name if (CLASSIC / name).exists() else WEB / name
+    return path.read_text(encoding="utf-8")
 
 
 def test_desktop_token_bridge_behaviour_under_node() -> None:

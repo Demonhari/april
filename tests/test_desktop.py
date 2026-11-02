@@ -24,12 +24,16 @@ def test_desktop_static_mount_serves_index(settings_tmp) -> None:
     client = TestClient(create_app(container))
     response = client.get("/desktop/")
     assert response.status_code == 200
-    assert "APRIL Desktop" in response.text
+    assert "<title>April</title>" in response.text
+    assert "assistant.js" in response.text
     assert response.headers["content-type"].startswith("text/html")
+    classic = client.get("/desktop/classic/")
+    assert classic.status_code == 200
+    assert "APRIL Desktop" in classic.text
 
 
 def test_desktop_readiness_fetches_workflow_report_separately() -> None:
-    js = Path("apps/desktop/web/app.js").read_text(encoding="utf-8")
+    js = Path("apps/desktop/web/classic/app.js").read_text(encoding="utf-8")
     assert "/verification/report/latest?type=workflow" in js
     assert "renderWorkflowStatus(latestWorkflow)" in js
 

@@ -9,8 +9,8 @@ from services.api.server import create_app
 from tests.test_core_api import auth, make_container
 
 WEB = Path(__file__).resolve().parents[1] / "apps" / "desktop" / "web"
-INDEX = (WEB / "index.html").read_text(encoding="utf-8")
-APP_JS = (WEB / "app.js").read_text(encoding="utf-8")
+INDEX = (WEB / "classic" / "index.html").read_text(encoding="utf-8")
+APP_JS = (WEB / "classic" / "app.js").read_text(encoding="utf-8")
 
 
 def test_nav_exposes_v2_screens() -> None:
