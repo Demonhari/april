@@ -1,5 +1,8 @@
 """Small pure-policy tests; live OAuth, CLI and provider calls are out of scope."""
 
+# This module intentionally uses unittest.TestCase/subTest on Python 3.11+.
+# ruff: noqa: PT009, PT027
+
 from __future__ import annotations
 
 import unittest
