@@ -30,6 +30,7 @@ colibri = ["tokenizers>=0.19.0"]
 documents = ["pypdf>=4.0.0"]
 desktop = ["pywebview>=5.0"]
 security = ["cryptography>=43.0.0"]
+hosted = ["PyJWT[crypto]>=2.9.0", "mcp>=1.0.0"]
 voice = [
   "sounddevice>=0.4.7",
   "openwakeword>=0.6.0",
@@ -47,6 +48,8 @@ dev = [
 [project.scripts]
 april = "apps.cli.main:main"
 april-api = "services.api.server:main"
+april-hosted = "services.tri_triag.hosted_server:main"
+april-private-mcp = "services.tri_triag.plugin_server:main"
 april-runtime = "services.april_runtime.server:main"
 run = "apps.runner.main:app"
 april-run = "apps.runner.main:app"
