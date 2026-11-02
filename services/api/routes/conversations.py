@@ -104,12 +104,30 @@ def register_conversation_routes(app: FastAPI, authorized: Callable[..., Any]) -
             ],
         }
 
+    @app.delete("/conversations/{conversation_id}")
+    async def delete_conversation(
+        conversation_id: str,
+        active: ApiContainer = Depends(authorized),
+    ) -> dict[str, Any]:
+        old = await active.memory.get_conversation(conversation_id)
+        if old is None or old.actor != "local-user":
+            raise HTTPException(404, "conversation_not_found")
+        await active.database.execute(
+            "DELETE FROM conversations WHERE id=? AND actor='local-user'",
+            (conversation_id,),
+        )
+        active.approvals.audit.write({
+            "event_type": "conversation_deleted",
+            "actor": "local-user", "conversation_id": conversation_id,
+        })
+        return {"deleted": True, "id": conversation_id}
+
     @app.get("/session/active-project")
     async def active_project(active: ApiContainer = Depends(authorized)) -> dict[str, Any]:
         project_id = await active.memory.get_scheduler_state(_ACTIVE_PROJECT_KEY)
         if project_id and await active.memory.get_project(project_id) is None:
             return {"project_id": None}
-        return {"project_id": project_id}
+        return {"project_id": project_id or None}
 
     @app.put("/session/active-project")
     async def set_active_project(
