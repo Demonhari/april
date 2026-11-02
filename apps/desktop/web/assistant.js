@@ -534,6 +534,22 @@
     U.toast("This needs a newer April Core.", "error");
   }
 
+  function guardNativeNavigation() {
+    // Never render an external website inside the privileged desktop WebView.
+    // Packaged UI navigation uses buttons; links open only via system browser.
+    root.document.addEventListener("click", function (event) {
+      const target = event.target;
+      const anchor = target && typeof target.closest === "function"
+        ? target.closest("a[href]") : null;
+      if (!anchor) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (/^https:\/\//i.test(anchor.href)) {
+        root.pywebview.api.open_external(anchor.href).catch(function () {});
+      }
+    }, true);
+  }
+
   function openClassic() {
     if (tokenSource === "native") {
       U.toast("The classic server dashboard is only available in legacy developer mode.");
@@ -751,6 +767,7 @@
     }
     TOKEN = result.token;
     tokenSource = result.source;
+    if (tokenSource === "native") guardNativeNavigation();
     if (!TOKEN) {
       showLocked(result.source);
       return;
