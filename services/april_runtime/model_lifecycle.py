@@ -368,7 +368,13 @@ class ModelLifecycle:
             generations=state.generations,
             input_tokens=state.input_tokens,
             output_tokens=state.output_tokens,
-            missing_path=state.model.backend != "cloudflare" and not path.exists(),
+            # Hosted roles have no local artifact, even when a legacy GGUF
+            # declaration remains in the registry for CLI compatibility.
+            missing_path=(
+                self.root_backend != "hosted"
+                and state.model.backend not in {"hosted", "cloudflare"}
+                and not path.exists()
+            ),
             active_requests=state.active_requests,
             generation_errors=state.generation_errors,
             recent_latency_ms=state.recent_latency_ms,
