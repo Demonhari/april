@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 from apps.macos_preview.locking import owner_application_lock
@@ -54,14 +52,14 @@ def main() -> None:
     env["APRIL_HOME"] = str(home)
     env["APRIL_ENV"] = "development"
     env["APRIL_DEVELOPER_ENABLED"] = "1"
+    # Local modules use the app-owned APRIL_HOME and the installed runtime.
+    # There is no Uvicorn listener, desktop URL or separate model server.
+    os.environ.clear()
+    os.environ.update(env)
+    from apps.desktop.native_app import launch_native
+
     with owner_application_lock(home):
-        result = subprocess.run(
-            [sys.executable, "-m", "apps.runner.main", "april", "desktop", "--native"],
-            env=env,
-            cwd=APP_SOURCE,
-            check=False,
-        )
-    raise SystemExit(result.returncode)
+        launch_native()
 
 
 if __name__ == "__main__":
