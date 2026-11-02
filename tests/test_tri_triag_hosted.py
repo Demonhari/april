@@ -41,8 +41,7 @@ async def test_chatgpt_pkce_scope_identity_and_private_credentials(tmp_path: Pat
             json={
                 "token_type": "Bearer",
                 "scope": (
-                    "openid profile email offline_access resource.invoke "
-                    "chatgpt.tokens.use.direct"
+                    "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
                 ),
                 "id_token": "signed-test-id",
                 "access_token": "access-test",
@@ -127,9 +126,9 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
                     "access_token": "access",
                     "refresh_token": "refresh",
                     "scope": (
-                    "openid profile email offline_access resource.invoke "
-                    "chatgpt.tokens.use.direct"
-                ),
+                        "openid profile email offline_access resource.invoke "
+                        "chatgpt.tokens.use.direct"
+                    ),
                     "expires_in": 3600,
                 },
             )
