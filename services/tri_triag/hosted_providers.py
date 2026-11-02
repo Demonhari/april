@@ -260,7 +260,8 @@ class HostedProviders:
             model = self.env.get("APRIL_CHATGPT_MODEL", "")
             if model not in permitted:
                 raise HostedInferenceError(
-                    "Selected ChatGPT model unavailable to this account; choose one from /hosted/chatgpt/models."
+                    "Selected ChatGPT model unavailable to this account; "
+                    "choose one from /hosted/chatgpt/models."
                 )
             lane = ConnectionLane.OPENAI_CHATGPT_PLAN
         else:
@@ -289,7 +290,8 @@ class HostedProviders:
             ) as response:
                 if response.status_code != 200:
                     raise HostedInferenceError(
-                        f"OpenAI unavailable (HTTP {response.status_code}); no paid/browser fallback."
+                        f"OpenAI unavailable (HTTP {response.status_code}); "
+                        "no paid/browser fallback."
                     )
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
