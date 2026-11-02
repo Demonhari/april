@@ -117,8 +117,10 @@ def create_hosted_application(
             return JSONResponse({"detail": "Local preview only."}, status_code=403)
         if request.url.hostname not in {"127.0.0.1", "::1", "testserver"}:
             return JSONResponse({"detail": "Invalid local Host header."}, status_code=403)
-        if (request.headers.get("content-length", "0").isdigit()
-            and int(request.headers.get("content-length", "0")) > 100000):
+        if (
+            request.headers.get("content-length", "0").isdigit()
+            and int(request.headers.get("content-length", "0")) > 100000
+        ):
             return JSONResponse({"detail": "Request too large."}, status_code=413)
         if request.headers.get("origin"):
             return JSONResponse({"detail": "Cross-origin API access disabled."}, status_code=403)
