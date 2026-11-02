@@ -26,7 +26,10 @@ from services.tri_triag.policy import Role
 class HostedBackend(RuntimeBackend):
     """Keep the model-routing call shape, replace model execution entirely."""
 
-    def __init__(self, providers: HostedProviders | None = None) -> None:
+    def __init__(
+        self, providers: HostedProviders | None = None, *, allow_root_override: bool = False
+    ) -> None:
+        self.allow_root_override = allow_root_override
         self.providers = providers
         self.model: ModelDefinition | None = None
         self.last_usage: dict[str, object] = {}
@@ -35,7 +38,7 @@ class HostedBackend(RuntimeBackend):
         # This is a no-I/O contract handshake, not a model load.
         if model.adapter_path is not None or model.role == "embedding":
             raise RuntimeUnavailableError("Local adapters/embeddings are unavailable in hosted mode.")
-        if model.backend != "hosted":
+        if model.backend != "hosted" and not self.allow_root_override:
             raise RuntimeUnavailableError("Hosted Runtime requires hosted role declarations.")
         self.model = model
         if self.providers is None:
