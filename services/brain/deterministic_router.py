@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from agents.schemas import AgentName
+from services.brain.reminder_intents import parse_reminder_intent
 from services.brain.schemas import BrainDecision, PlannedToolCall
 from services.permissions.schemas import RiskLevel
 
@@ -185,6 +186,21 @@ class DeterministicRouter:
                 summary="Cancel the identified local reminder.",
                 rule="reminder.cancel_exact_id",
             )
+        structured_reminder = parse_reminder_intent(text)
+        if structured_reminder is not None:
+            content, due_at = structured_reminder
+            return self._tool_match(
+                intent="reminder_create",
+                agent="general_agent",
+                model_id="april-brain",
+                tool="create_reminder",
+                args={"content": content, "due_at": due_at},
+                level=2,
+                risk="safe_write",
+                summary="Create the scheduled local reminder.",
+                rule="reminder.create_structured_due",
+            )
+
         reminder_create = re.fullmatch(
             r"(?:create\s+(?:a\s+)?reminder(?:\s+to|\s+for)?|remind\s+me\s+to)\s+"
             r"(?P<content>.+)",
@@ -193,7 +209,13 @@ class DeterministicRouter:
         )
         if reminder_create:
             content = reminder_create.group("content").strip()
-            if content:
+            # A time-like sentence must not be saved as the entire reminder.
+            # An ambiguous time is routed to the brain for clarification.
+            has_time = bool(re.search(
+                r"\\b(?:today|tomorrow|at\\s+\\d{1,2}(?::\\d{2})?|"
+                r"\\d{4}-\\d{2}-\\d{2})\\b", content, re.I
+            ))
+            if content and not has_time:
                 return self._tool_match(
                     intent="reminder_create",
                     agent="general_agent",
