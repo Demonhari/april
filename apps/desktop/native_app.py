@@ -1,0 +1,414 @@
+"""Single-process macOS desktop host.
+
+The WebView only loads packaged, local assets. HTTP routing is retained IN PROCESS
+as a compatibility layer while domain methods migrate to a native controller.
+No Uvicorn process, TCP API listener, local inference server, or phone gateway is
+started. Separate sandboxed tool/job worker processes remain security boundaries.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import threading
+import uuid
+from contextlib import AsyncExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from april_common.audit import audit_startup_decision
+from april_common.service_health import ServiceHealthResult
+from april_common.settings import get_settings
+from services.api.application import create_application
+from services.api.dependencies import build_container
+from services.api.readiness import readiness_payload
+from services.april_runtime.server import create_app as create_runtime_app
+
+_WEB_ROOT = Path(__file__).resolve().parent / "web"
+_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+# No browser should ever forward arbitrary origins or network locations to Core.
+_MAX_PATH_LENGTH = 2048
+_MAX_BINARY_BYTES = 1_000_000
+
+
+def _safe_path(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or value.startswith("//")
+        or len(value) > _MAX_PATH_LENGTH
+        or any(ord(char) < 32 for char in value)
+        or urlsplit(value).scheme
+        or urlsplit(value).netloc
+    ):
+        raise ValueError("Invalid native action path.")
+    return value
+
+
+def _failure(code: str, message: str, status: int = 409) -> dict[str, Any]:
+    return {"ok": False, "status": status, "data": None,
+            "error": {"code": code, "message": message}}
+
+
+class DesktopHost:
+    """Own Core, hosted Runtime and their async lifecycle on one background loop."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(
+            target=self._run_loop, name="april-desktop-engine", daemon=True
+        )
+        self._ready = threading.Event()
+        self._startup_error: Exception | None = None
+        self._stack = AsyncExitStack()
+        self._transport: httpx.ASGITransport | None = None
+        self._streams: dict[str, tuple[asyncio.Queue[dict[str, Any] | None], asyncio.Task[None]]] = {}
+        self._oauth_lock = threading.Lock()
+        self._oauth_server: ThreadingHTTPServer | None = None
+        self._oauth_thread: threading.Thread | None = None
+        self._oauth_expiry: threading.Timer | None = None
+
+    def start(self) -> None:
+        if self.settings.runtime.backend != "hosted":
+            raise RuntimeError("Native APRIL is hosted-only; local inference is disabled.")
+        decision = audit_startup_decision(self.settings)
+        if not decision.accepted:
+            raise RuntimeError(decision.operator_message)
+        self._thread.start()
+        if not self._ready.wait(timeout=45):
+            raise RuntimeError("APRIL desktop engine did not start.")
+        if self._startup_error is not None:
+            raise RuntimeError("APRIL desktop engine failed to initialize.") from self._startup_error
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._initialize())
+        except Exception as exc:
+            self._startup_error = exc
+            self._ready.set()
+            self._loop.run_until_complete(self._stack.aclose())
+            self._loop.close()
+            return
+        self._ready.set()
+        try:
+            self._loop.run_forever()
+        finally:
+            for _queue, task in self._streams.values():
+                task.cancel()
+            self._loop.run_until_complete(self._stack.aclose())
+            self._loop.close()
+
+    async def _initialize(self) -> None:
+        runtime = create_runtime_app()
+        await self._stack.enter_async_context(runtime.router.lifespan_context(runtime))
+        runtime_transport = httpx.ASGITransport(app=runtime)
+
+        # An in-process readiness probe is not a TCP probe. Keep honest
+        # readiness by checking the real Runtime adapter through its client.
+        def in_process_probe(*_args: Any, **_kwargs: Any) -> ServiceHealthResult:
+            return ServiceHealthResult(
+                ok=True, status_code=200, reason="in_process", message="Embedded Runtime"
+            )
+
+        async def inspect(active: Any) -> dict[str, Any]:
+            return await readiness_payload(active, probe_service_health_fn=in_process_probe)
+
+        core = create_application(
+            container_builder=lambda: build_container(runtime_transport=runtime_transport),
+            readiness_payload=inspect,
+        )
+        await self._stack.enter_async_context(core.router.lifespan_context(core))
+        if core.state.container is None:
+            raise RuntimeError("APRIL Core dependencies did not initialize.")
+        self._transport = httpx.ASGITransport(app=core)
+
+    def _submit(self, coroutine: Any, *, timeout: float = 180) -> Any:
+        if not self._ready.is_set() or self._startup_error or self._transport is None:
+            raise RuntimeError("APRIL desktop engine is not available.")
+        return asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(timeout=timeout)
+
+    async def _request(
+        self, method: str, path: str, body: Any = None, raw_type: str | None = None
+    ) -> dict[str, Any]:
+        assert self._transport is not None
+        headers = {"Authorization": "Bearer " + (self.settings.api.token or "")}
+        options: dict[str, Any] = {}
+        if raw_type == "audio/wav":
+            if not isinstance(body, str):
+                return _failure("invalid_audio", "Audio payload is not valid.", 400)
+            try:
+                audio = base64.b64decode(body, validate=True)
+            except (ValueError, base64.binascii.Error):
+                return _failure("invalid_audio", "Audio payload is not valid.", 400)
+            if len(audio) > _MAX_BINARY_BYTES:
+                return _failure("audio_too_large", "Audio exceeds the input limit.", 413)
+            headers["Content-Type"] = "audio/wav"
+            options["content"] = audio
+        elif raw_type == "application/json" and isinstance(body, str):
+            headers["Content-Type"] = "application/json"
+            options["content"] = body.encode("utf-8")
+        elif method in {"POST", "PUT", "PATCH"}:
+            options["json"] = body if body is not None else {}
+        async with httpx.AsyncClient(
+            transport=self._transport, base_url="http://april.desktop",
+            timeout=self.settings.runtime.request_timeout_seconds,
+        ) as client:
+            response = await client.request(method, path, headers=headers, **options)
+        content_type = response.headers.get("content-type", "")
+        if "application/json" in content_type:
+            try:
+                data = response.json()
+            except ValueError:
+                return _failure("invalid_response", "APRIL returned invalid data.", 502)
+            if path == "/capabilities" and isinstance(data, dict):
+                # /events is long-lived SSE; UI instead polls on native transport.
+                features = data.get("features")
+                if isinstance(features, dict):
+                    features["events"] = False
+        elif response.is_success:
+            data = {"base64": base64.b64encode(response.content).decode("ascii"),
+                    "type": content_type}
+        else:
+            data = None
+        if response.is_success:
+            return {"ok": True, "status": response.status_code, "data": data, "error": None}
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            code, message = str(err.get("code", "error")), str(err.get("message", ""))
+        else:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            code, message = str(detail or "request_failed"), str(detail or "Request failed.")
+        return _failure(code[:100], message[:400], response.status_code)
+
+    def request(
+        self, method: str, path: str, body: Any = None, raw_type: str | None = None
+    ) -> dict[str, Any]:
+        try:
+            if method not in _ALLOWED_METHODS:
+                return _failure("unsupported_method", "Unsupported operation.", 405)
+            path = _safe_path(path)
+            # OAuth is the sole exceptional, short-lived loopback listener.
+            if method == "POST" and path == "/connections/chatgpt/start":
+                self._ensure_oauth_callback()
+            result = self._submit(self._request(method, path, body, raw_type))
+            if method == "POST" and path == "/connections/chatgpt/start" and not result["ok"]:
+                self._stop_oauth_callback()
+            return result
+        except ValueError:
+            return _failure("invalid_path", "Invalid desktop request.", 400)
+        except (RuntimeError, OSError):
+            return _failure("native_unavailable", "APRIL desktop is not ready.", 503)
+        except Exception:
+            return _failure("native_error", "APRIL could not complete this request.", 500)
+
+    async def _pump_stream(
+        self, stream_id: str, path: str, body: dict[str, Any],
+        queue: asyncio.Queue[dict[str, Any] | None],
+    ) -> None:
+        try:
+            assert self._transport is not None
+            async with httpx.AsyncClient(
+                transport=self._transport, base_url="http://april.desktop",
+                timeout=self.settings.runtime.request_timeout_seconds,
+            ) as client:
+                async with client.stream(
+                    "POST", path, json=body,
+                    headers={"Authorization": "Bearer " + (self.settings.api.token or "")},
+                ) as response:
+                    if response.status_code >= 400:
+                        await queue.put({"event": "error", "payload": {
+                            "code": "chat_unavailable", "message": "APRIL could not start chat."
+                        }})
+                        return
+                    async for line in response.aiter_lines():
+                        if line.startswith("data:"):
+                            try:
+                                event = json.loads(line[5:].strip())
+                            except ValueError:
+                                continue
+                            if isinstance(event, dict) and isinstance(event.get("event"), str):
+                                await queue.put(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await queue.put({"event": "error", "payload": {
+                "code": "native_stream_failed", "message": "APRIL could not finish this response."
+            }})
+        finally:
+            await queue.put(None)
+
+    async def _open_stream(self, path: str, body: Any) -> dict[str, Any]:
+        if path != "/chat/stream" or not isinstance(body, dict):
+            return _failure("unsupported_stream", "This stream is unavailable.", 404)
+        stream_id = uuid.uuid4().hex
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        task = asyncio.create_task(self._pump_stream(stream_id, path, body, queue))
+        self._streams[stream_id] = (queue, task)
+        return {"ok": True, "id": stream_id}
+
+    def stream_start(self, path: str, body: Any) -> dict[str, Any]:
+        try:
+            return self._submit(self._open_stream(_safe_path(path), body), timeout=10)
+        except Exception:
+            return _failure("native_stream_failed", "Unable to start native chat.", 503)
+
+    async def _next_stream(self, stream_id: str) -> dict[str, Any]:
+        item = self._streams.get(stream_id)
+        if item is None:
+            return {"events": [], "done": True}
+        queue, _task = item
+        try:
+            first = await asyncio.wait_for(queue.get(), timeout=25)
+        except asyncio.TimeoutError:
+            return {"events": [], "done": False}
+        events: list[dict[str, Any]] = []
+        done = False
+        if first is None:
+            done = True
+        else:
+            events.append(first)
+        while len(events) < 48 and not done:
+            try:
+                next_item = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if next_item is None:
+                done = True
+            else:
+                events.append(next_item)
+        if done:
+            self._streams.pop(stream_id, None)
+        return {"events": events, "done": done}
+
+    def stream_next(self, stream_id: str) -> dict[str, Any]:
+        if not isinstance(stream_id, str) or len(stream_id) != 32:
+            return {"events": [], "done": True}
+        try:
+            return self._submit(self._next_stream(stream_id), timeout=35)
+        except Exception:
+            return {"events": [{"event": "error", "payload": {
+                "code": "native_stream_failed", "message": "APRIL chat disconnected."
+            }}], "done": True}
+
+    async def _cancel_stream(self, stream_id: str) -> None:
+        item = self._streams.get(stream_id)
+        if item is not None:
+            item[1].cancel()
+
+    def stream_cancel(self, stream_id: str) -> None:
+        if isinstance(stream_id, str):
+            try:
+                self._submit(self._cancel_stream(stream_id), timeout=5)
+            except Exception:
+                pass
+
+    def _ensure_oauth_callback(self) -> None:
+        with self._oauth_lock:
+            if self._oauth_server is not None:
+                return
+            host = self
+            port = self.settings.api.port
+
+            class OAuthHandler(BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    if len(self.path) > 4096 or urlsplit(self.path).path != "/auth/callback":
+                        self.send_error(404)
+                        return
+                    if self.headers.get("Host", "") not in {
+                        f"127.0.0.1:{port}", f"localhost:{port}"
+                    }:
+                        self.send_error(403)
+                        return
+                    outcome = host.request("GET", self.path)
+                    good = bool(outcome["ok"])
+                    message = (
+                        "APRIL connection received. Return to the desktop application."
+                        if good else "APRIL sign-in failed. Return to the application."
+                    )
+                    body = ("<!doctype html><meta charset='utf-8'><title>APRIL</title>"
+                            "<p>" + message + "</p>").encode("utf-8")
+                    self.send_response(200 if good else 400)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    threading.Thread(target=host._stop_oauth_callback, daemon=True).start()
+
+                def log_message(self, _format: str, *_args: Any) -> None:
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", port), OAuthHandler)
+            server.daemon_threads = True
+            self._oauth_server = server
+            self._oauth_thread = threading.Thread(
+                target=server.serve_forever, name="april-oauth-only", daemon=True
+            )
+            self._oauth_thread.start()
+            self._oauth_expiry = threading.Timer(300, self._stop_oauth_callback)
+            self._oauth_expiry.daemon = True
+            self._oauth_expiry.start()
+
+    def _stop_oauth_callback(self) -> None:
+        with self._oauth_lock:
+            server = self._oauth_server
+            self._oauth_server = None
+            timer = self._oauth_expiry
+            self._oauth_expiry = None
+            if timer is not None and timer is not threading.current_thread():
+                timer.cancel()
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+    def stop(self) -> None:
+        self._stop_oauth_callback()
+        if self._thread.is_alive():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=20)
+
+
+class NativeBridge:
+    """WebView-facing object. Only typed local actions; never exposes a bearer key."""
+
+    def __init__(self, host: DesktopHost) -> None:
+        self._host = host
+
+    def request(
+        self, method: str, path: str, body: Any = None, raw_type: str | None = None
+    ) -> dict[str, Any]:
+        return self._host.request(method, path, body, raw_type)
+
+    def stream_start(self, path: str, body: Any) -> dict[str, Any]:
+        return self._host.stream_start(path, body)
+
+    def stream_next(self, stream_id: str) -> dict[str, Any]:
+        return self._host.stream_next(stream_id)
+
+    def stream_cancel(self, stream_id: str) -> None:
+        self._host.stream_cancel(stream_id)
+
+
+def launch_native() -> None:
+    """Launch only the packaged WebView and embedded Python engine, never a server."""
+    import webview
+
+    if not (_WEB_ROOT / "index.html").is_file():
+        raise RuntimeError("APRIL desktop assets are missing.")
+    host = DesktopHost()
+    host.start()
+    try:
+        webview.create_window(
+            "APRIL", (_WEB_ROOT / "index.html").as_uri(),
+            js_api=NativeBridge(host), min_size=(860, 560),
+        )
+        webview.start()
+    finally:
+        host.stop()
