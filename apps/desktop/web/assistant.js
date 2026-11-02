@@ -535,6 +535,10 @@
   }
 
   function openClassic() {
+    if (tokenSource === "native") {
+      U.toast("The classic server dashboard is only available in legacy developer mode.");
+      return;
+    }
     if (tokenSource === "fragment") root.location.assign("classic/#token=" + encodeURIComponent(TOKEN));
     else root.location.assign("classic/");
   }
