@@ -135,10 +135,44 @@
     const base = options.base || "";
     const token = options.token;
     const fetchImpl = options.fetch || root.fetch.bind(root);
+    const native = token === "native" && root.pywebview && root.pywebview.api &&
+      typeof root.pywebview.api.request === "function" ? root.pywebview.api : null;
     const onOnline = options.onOnline || function () {};
+
+    function asBase64(value) {
+      const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+      let data = "";
+      for (let i = 0; i < bytes.length; i += 4096) {
+        data += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+      }
+      return root.btoa(data);
+    }
+
+    function asBlob(value) {
+      const binary = root.atob(value.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new Blob([bytes], { type: value.type || "application/octet-stream" });
+    }
     let features = null;
 
     async function request(method, path, body, extra) {
+      if (native) {
+        try {
+          const kind = extra && extra.raw ? extra.contentType || "application/octet-stream" : null;
+          const value = kind === "audio/wav" ? asBase64(body) : body;
+          const reply = await native.request(method, path, value === undefined ? null : value, kind);
+          if (!reply || typeof reply.ok !== "boolean") throw new Error("Invalid desktop reply");
+          onOnline(reply.status !== 503 && reply.status !== 0);
+          if (reply.ok && extra && extra.blob && reply.data && reply.data.base64) {
+            return { ok: true, status: reply.status, data: asBlob(reply.data), error: null };
+          }
+          return reply;
+        } catch (_error) {
+          onOnline(false);
+          return { ok: false, status: 0, data: null, error: { code: "native_unavailable", message: "APRIL desktop is not reachable." } };
+        }
+      }
       const headers = { Authorization: "Bearer " + token };
       let payload;
       if (extra && extra.raw) {
@@ -174,6 +208,36 @@
 
     // Streams SSE from Core. onEvent receives parsed events; resolves when done.
     async function stream(path, body, onEvent, signal) {
+      if (native) {
+        let streamId = null;
+        let interrupted = false;
+        const abort = function () {
+          interrupted = true;
+          if (streamId) native.stream_cancel(streamId).catch(function () {});
+        };
+        if (signal && signal.aborted) return { ok: true, status: 499, aborted: true };
+        if (signal) signal.addEventListener("abort", abort, { once: true });
+        try {
+          const started = await native.stream_start(path, body);
+          if (!started.ok) return { ok: false, status: started.status || 503, error: started.error };
+          streamId = started.id;
+          if (interrupted) abort();
+          for (;;) {
+            if (interrupted) return { ok: true, status: 499, aborted: true };
+            const batch = await native.stream_next(streamId);
+            if (interrupted) return { ok: true, status: 499, aborted: true };
+            (batch.events || []).forEach(onEvent);
+            if (batch.done) break;
+          }
+          onOnline(true);
+          return { ok: true, status: 200 };
+        } catch (_error) {
+          onOnline(false);
+          return { ok: false, status: 0, error: { code: "native_stream_failed", message: "APRIL desktop chat is unavailable." } };
+        } finally {
+          if (signal) signal.removeEventListener("abort", abort);
+        }
+      }
       let res;
       const isGet = body === null;
       const headers = { Authorization: "Bearer " + token, Accept: "text/event-stream" };
