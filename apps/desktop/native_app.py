@@ -69,7 +69,9 @@ class DesktopHost:
         self._startup_error: Exception | None = None
         self._stack = AsyncExitStack()
         self._transport: httpx.ASGITransport | None = None
-        self._streams: dict[str, tuple[asyncio.Queue[dict[str, Any] | None], asyncio.Task[None]]] = {}
+        self._streams: dict[
+            str, tuple[asyncio.Queue[dict[str, Any] | None], asyncio.Task[None]]
+        ] = {}
         self._oauth_lock = threading.Lock()
         self._oauth_server: ThreadingHTTPServer | None = None
         self._oauth_thread: threading.Thread | None = None
@@ -85,7 +87,9 @@ class DesktopHost:
         if not self._ready.wait(timeout=45):
             raise RuntimeError("APRIL desktop engine did not start.")
         if self._startup_error is not None:
-            raise RuntimeError("APRIL desktop engine failed to initialize.") from self._startup_error
+            raise RuntimeError(
+                "APRIL desktop engine failed to initialize."
+            ) from self._startup_error
 
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self._loop)
