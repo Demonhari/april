@@ -134,10 +134,11 @@ def submit_review(task_id: str, decision: str, notes: str = "") -> dict[str, Any
     )
 
 
-def main() -> None:
+def create_private_mcp():
+    """Construct scoped MCP tools for isolated discovery and authorization tests."""
     from mcp.server.fastmcp import FastMCP
 
-    _backend()  # Fail closed before creating the MCP endpoint.
+    _backend()  # Fail closed before advertising any owner-scoped tool.
     mcp = FastMCP(
         "april-personal",
         instructions=(
@@ -152,7 +153,11 @@ def main() -> None:
     mcp.tool()(get_status)
     mcp.tool()(get_result)
     mcp.tool()(submit_review)
-    mcp.run(transport="streamable-http")
+    return mcp
+
+
+def main() -> None:
+    create_private_mcp().run(transport="streamable-http")
 
 
 if __name__ == "__main__":
