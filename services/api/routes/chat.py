@@ -33,7 +33,7 @@ def register_chat_routes(
                 project_id=request.project_id,
                 repo_path=request.repo_path,
                 mode=request.mode,
-                request_context=RequestContext.from_origin("text", active.settings),
+                request_context=RequestContext.from_origin(request.origin, active.settings),
             )
         return ChatResponse(request_id=request_id, result=result)
 
