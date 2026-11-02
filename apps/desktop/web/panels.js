@@ -467,8 +467,10 @@
         const r = await ctx.core.post("/connections/chatgpt/start", { returning: lane.state === "connected" });
         if (!r.ok) { U.toast(r.error.message, "error"); return; }
         const url = r.data.authorization_url;
-        const opened = root.open(url, "_blank", "noopener");
-        if (!opened) U.toast("Open this sign-in link in your browser: " + url);
+        const api = root.pywebview && root.pywebview.api;
+        const opened = api && typeof api.open_external === "function"
+          ? await api.open_external(url) : root.open(url, "_blank", "noopener");
+        if (!opened) U.toast("Could not open the system browser for ChatGPT sign-in.");
         U.toast("Finish signing in to ChatGPT in your browser, then come back.");
       }, { kind: "small" }));
       if (lane.state === "connected") {
