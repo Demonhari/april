@@ -121,7 +121,7 @@ class ChatGPTAccount:
         scopes = set(value.get("scopes", []))
         return {
             "connected": True,
-            "plan_usage_enabled": SCOPE_REQUIRED <= scopes,
+            "plan_usage_enabled": scopes >= SCOPE_REQUIRED,
             "access_token_valid": float(value.get("expires_at", 0)) > time.time() + 60,
             "email": value.get("email"),
         }
@@ -138,8 +138,13 @@ class ChatGPTAccount:
         nonce = secrets.token_urlsafe(32)
         redirect = f"http://127.0.0.1:{port}/auth/callback"
         self.pending = PendingAuthorization(
-            state, nonce, verifier, redirect, client_id,
-            str(existing["subject"]) if existing else None, time.monotonic() + 600,
+            state,
+            nonce,
+            verifier,
+            redirect,
+            client_id,
+            str(existing["subject"]) if existing else None,
+            time.monotonic() + 600,
         )
         params = {
             "client_id": client_id,
@@ -215,7 +220,7 @@ class ChatGPTAccount:
             if pending.expected_subject is not None and claims["sub"] != pending.expected_subject:
                 raise ChatGPTConnectionError("ChatGPT account identity changed.")
             scopes = set(str(payload.get("scope", "")).split())
-            if not SCOPE_REQUIRED <= scopes:
+            if not scopes >= SCOPE_REQUIRED:
                 raise ChatGPTConnectionError("ChatGPT plan inference consent is missing.")
             if payload.get("token_type", "").lower() != "bearer":
                 raise ChatGPTConnectionError("Unexpected ChatGPT token type.")
@@ -248,12 +253,17 @@ class ChatGPTAccount:
             try:
                 import jwt
                 from jwt import PyJWKClient
+
                 # JWKS is obtained from OpenAI's issuer; never from token headers.
                 jwks = PyJWKClient(AUTH_ORIGIN + "/.well-known/jwks.json")
                 key = jwks.get_signing_key_from_jwt(token).key
                 value = jwt.decode(
-                    token, key, algorithms=["RS256"], audience=client_id,
-                    issuer=AUTH_ORIGIN, options={"require": ["sub", "iss", "aud", "exp"]},
+                    token,
+                    key,
+                    algorithms=["RS256"],
+                    audience=client_id,
+                    issuer=AUTH_ORIGIN,
+                    options={"require": ["sub", "iss", "aud", "exp"]},
                 )
             except Exception as exc:
                 raise ChatGPTConnectionError("ChatGPT identity verification failed.") from exc
@@ -265,7 +275,7 @@ class ChatGPTAccount:
 
     async def access_token(self) -> str:
         record = self.read()
-        if not record or not SCOPE_REQUIRED <= set(record.get("scopes", [])):
+        if not record or not set(record.get("scopes", [])) >= SCOPE_REQUIRED:
             raise ChatGPTConnectionError("Sign in with ChatGPT and enable plan usage first.")
         if float(record.get("expires_at", 0)) > time.time() + 60:
             return str(record["access_token"])
@@ -288,7 +298,7 @@ class ChatGPTAccount:
                 raise ChatGPTConnectionError("ChatGPT session expired; sign in again.")
             payload = response.json()
             scopes = set(str(payload.get("scope", "")).split())
-            if not SCOPE_REQUIRED <= scopes:
+            if not scopes >= SCOPE_REQUIRED:
                 raise ChatGPTConnectionError("ChatGPT plan usage permission was revoked.")
             if not payload.get("access_token") or not payload.get("refresh_token"):
                 raise ChatGPTConnectionError("ChatGPT refresh tokens are incomplete.")
@@ -300,12 +310,14 @@ class ChatGPTAccount:
                 if claims["sub"] != record["subject"]:
                     raise ChatGPTConnectionError("ChatGPT account changed during refresh.")
                 record["id_token"] = payload["id_token"]
-            record.update({
-                "access_token": payload["access_token"],
-                "refresh_token": payload["refresh_token"],
-                "scopes": sorted(scopes),
-                "expires_at": time.time() + max(0, int(payload.get("expires_in", 0))),
-            })
+            record.update(
+                {
+                    "access_token": payload["access_token"],
+                    "refresh_token": payload["refresh_token"],
+                    "scopes": sorted(scopes),
+                    "expires_at": time.time() + max(0, int(payload.get("expires_in", 0))),
+                }
+            )
             _write_private_json(self.identity_path, record)
             return str(record["access_token"])
         except (ValueError, TypeError) as exc:

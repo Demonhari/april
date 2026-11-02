@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import stat
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -39,14 +36,17 @@ async def test_chatgpt_pkce_scope_identity_and_private_credentials(tmp_path: Pat
         assert request.url.path == "/api/accounts/oauth/token"
         assert b"code_verifier=" in request.content
         assert b"dynamic_agent_client" not in request.content
-        return httpx.Response(200, json={
-            "token_type": "Bearer",
-            "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-            "id_token": "signed-test-id",
-            "access_token": "access-test",
-            "refresh_token": "refresh-test",
-            "expires_in": 3600,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "token_type": "Bearer",
+                "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+                "id_token": "signed-test-id",
+                "access_token": "access-test",
+                "refresh_token": "refresh-test",
+                "expires_in": 3600,
+            },
+        )
 
     async def validate(_token: str, audience: str, nonce: str | None):
         assert audience == "oaiapp_testclient"
@@ -77,10 +77,16 @@ async def test_chatgpt_login_rejects_bad_state_and_missing_scope(tmp_path: Path)
         return {"sub": "subscriber-1", "nonce": nonce}
 
     def exchange(_request: httpx.Request):
-        return httpx.Response(200, json={
-            "id_token": "signed", "token_type": "Bearer", "access_token": "test",
-            "scope": "openid profile email", "expires_in": 3600,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id_token": "signed",
+                "token_type": "Bearer",
+                "access_token": "test",
+                "scope": "openid profile email",
+                "expires_in": 3600,
+            },
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as client:
         account = ChatGPTAccount(tmp_path, http=client, id_token_validator=validate)
@@ -104,30 +110,40 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
         url = account.begin(port=8792)
         await account.finish(
             state=parse_qs(urlsplit(url).query)["state"][0],
-            code="x", returned_client_id="oaiapp_ok",
+            code="x",
+            returned_client_id="oaiapp_ok",
         )
 
     def handler(request: httpx.Request):
         if request.url.host == "auth.openai.com":
-            return httpx.Response(200, json={
-                "id_token": "signed", "token_type": "Bearer", "access_token": "access",
-                "refresh_token": "refresh",
-                "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-                "expires_in": 3600,
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "id_token": "signed",
+                    "token_type": "Bearer",
+                    "access_token": "access",
+                    "refresh_token": "refresh",
+                    "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+                    "expires_in": 3600,
+                },
+            )
         if request.method == "GET":
-            return httpx.Response(200, json={
-                "models": [
-                    {"slug": "test-model", "display_name": "Test", "visibility": "list"},
-                    {"slug": "hidden-model", "visibility": "internal"},
-                ]
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"slug": "test-model", "display_name": "Test", "visibility": "list"},
+                        {"slug": "hidden-model", "visibility": "internal"},
+                    ]
+                },
+            )
         assert request.url.path == "/v1/responses"
         request_body = json.loads(request.content)
         assert request_body["store"] is False and request_body["stream"] is True
         assert request_body["model"] == "test-model"
         return httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"},
+            200,
+            headers={"Content-Type": "text/event-stream"},
             text=(
                 'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n'
                 'data: {"type":"response.output_text.delta","delta":" April"}\n\n'
@@ -141,9 +157,7 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
         providers = HostedProviders(
             account=account, http=client, env={"APRIL_CHATGPT_MODEL": "test-model"}
         )
-        assert await providers.chatgpt_models() == [
-            {"slug": "test-model", "display_name": "Test"}
-        ]
+        assert await providers.chatgpt_models() == [{"slug": "test-model", "display_name": "Test"}]
         response = await providers.generate(
             role=Role.BACKEND, system="Backend guidance", prompt="Implement API"
         )
@@ -163,11 +177,10 @@ async def test_chatgpt_interrupted_sse_is_not_success(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request):
         if request.method == "GET":
-            return httpx.Response(200, json={"models": [
-                {"slug": "model", "visibility": "list"}
-            ]})
+            return httpx.Response(200, json={"models": [{"slug": "model", "visibility": "list"}]})
         return httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"},
+            200,
+            headers={"Content-Type": "text/event-stream"},
             text='data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
         )
 
@@ -187,14 +200,18 @@ async def test_claude_paid_api_is_explicit_and_returns_usage() -> None:
 
     def handler(request: httpx.Request):
         assert request.url.host == "api.anthropic.com"
-        return httpx.Response(200, json={
-            "content": [{"type": "text", "text": "Claude plan"}],
-            "usage": {"input_tokens": 20, "output_tokens": 10},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "Claude plan"}],
+                "usage": {"input_tokens": 20, "output_tokens": 10},
+            },
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         providers = HostedProviders(
-            account=Account(), http=client,
+            account=Account(),
+            http=client,
             env={"ANTHROPIC_API_KEY": "paid", "APRIL_CLAUDE_MODEL": "configured"},
         )
         with pytest.raises(HostedInferenceError, match="No approved"):
@@ -213,8 +230,11 @@ async def test_free_pool_checks_actual_routing_label() -> None:
             return {"plan_usage_enabled": False}
 
     def handler(request: httpx.Request):
-        return httpx.Response(200, headers={"x-routed-via": "paid-provider/model"},
-                              json={"choices": [{"message": {"content": "answer"}}]})
+        return httpx.Response(
+            200,
+            headers={"x-routed-via": "paid-provider/model"},
+            json={"choices": [{"message": {"content": "answer"}}]},
+        )
 
     env = {
         "APRIL_FREE_POOL_CONFIRMED": "1",
@@ -267,8 +287,11 @@ async def test_personal_cli_lanes_are_used_only_for_development(tmp_path: Path) 
 def test_task_store_recovers_running_without_replay(tmp_path: Path) -> None:
     store = HostedTaskStore(tmp_path / "tasks.db")
     record = store.create(
-        kind=WorkKind.BACKEND, brief="Build an API", developer=False,
-        ask_second=False, free_helper=False,
+        kind=WorkKind.BACKEND,
+        brief="Build an API",
+        developer=False,
+        ask_second=False,
+        free_helper=False,
     )
     store.update(record["id"], state="running")
     new_store = HostedTaskStore(tmp_path / "tasks.db")
@@ -283,28 +306,37 @@ def test_hosted_api_owner_auth_and_mock_run(tmp_path: Path) -> None:
             return {"connected": False, "plan_usage_enabled": False}
 
     class FakeProviders:
-        async def generate(self, *, role, system, prompt, developer=False, opinion_provider=Provider.OPENAI):
+        async def generate(
+            self, *, role, system, prompt, developer=False, opinion_provider=Provider.OPENAI
+        ):
             actual = (
-                Provider.OPENAI if role is Role.BACKEND
+                Provider.OPENAI
+                if role is Role.BACKEND
                 or (role is Role.SECOND_OPINION and opinion_provider is Provider.OPENAI)
                 else Provider.CLAUDE
             )
             return InferenceResult(
-                "proposal from " + actual.value, actual, "mock", "none",
+                "proposal from " + actual.value,
+                actual,
+                "mock",
+                "none",
                 {"known": False},
             )
 
     settings = HostedSettings(home=tmp_path, owner_token="x" * 48)
-    app = create_hosted_application(
-        settings, account=Account(), providers=FakeProviders()
-    )
+    app = create_hosted_application(settings, account=Account(), providers=FakeProviders())
     headers = {"Authorization": "Bearer " + settings.owner_token}
     with TestClient(app) as client:
         assert client.get("/health").json()["local_inference"] is False
         assert client.get("/hosted/tasks").status_code == 401
-        created = client.post("/hosted/tasks", headers=headers, json={
-            "kind": "fullstack", "brief": "Build a frontend and backend dashboard",
-        })
+        created = client.post(
+            "/hosted/tasks",
+            headers=headers,
+            json={
+                "kind": "fullstack",
+                "brief": "Build a frontend and backend dashboard",
+            },
+        )
         assert created.status_code == 202, created.text
         task_id = created.json()["id"]
         final = {}
@@ -318,11 +350,16 @@ def test_hosted_api_owner_auth_and_mock_run(tmp_path: Path) -> None:
         assert final["output"]["backend_proposal"].startswith("proposal")
         assert final["output"]["frontend_proposal"].startswith("proposal")
         assert final["output"]["verification"]["status"] == "not_run"
-        review = client.post("/hosted/tasks/" + task_id + "/review", headers=headers,
-                             json={"decision": "reviewed", "notes": "looks good"})
+        review = client.post(
+            "/hosted/tasks/" + task_id + "/review",
+            headers=headers,
+            json={"decision": "reviewed", "notes": "looks good"},
+        )
         assert review.status_code == 200
         assert review.json()["execution_approved"] is False
-        assert client.post("/hosted/tasks/" + task_id + "/resume", headers=headers).status_code == 409
+        assert (
+            client.post("/hosted/tasks/" + task_id + "/resume", headers=headers).status_code == 409
+        )
 
 
 def test_hosted_setting_prevents_network_bind(monkeypatch: pytest.MonkeyPatch) -> None:

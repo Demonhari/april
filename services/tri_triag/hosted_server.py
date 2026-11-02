@@ -8,7 +8,6 @@ remote access is a later authenticated deployment stage.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -37,9 +36,7 @@ class HostedSettings:
         root = Path(os.getenv("APRIL_HOME", str(Path.home() / ".april"))).expanduser()
         token = os.getenv("APRIL_HOSTED_OWNER_TOKEN", "")
         if len(token) < 32 or len(token) > 512:
-            raise RuntimeError(
-                "Set APRIL_HOSTED_OWNER_TOKEN to a random 32+ character secret."
-            )
+            raise RuntimeError("Set APRIL_HOSTED_OWNER_TOKEN to a random 32+ character secret.")
         port = int(os.getenv("APRIL_HOSTED_PORT", "8792"))
         if not 1024 <= port <= 65535:
             raise RuntimeError("APRIL_HOSTED_PORT must be a non-privileged port.")
@@ -106,13 +103,15 @@ def create_hosted_application(
             )
         ):
             raise HTTPException(
-                status_code=401, detail="Owner authentication required.",
+                status_code=401,
+                detail="Owner authentication required.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
     @app.middleware("http")
     async def local_only(request: Request, call_next: Any):
         from starlette.responses import JSONResponse
+
         host = request.client.host if request.client is not None else ""
         if host not in {"127.0.0.1", "::1", "testclient"}:
             return JSONResponse({"detail": "Local preview only."}, status_code=403)
@@ -203,6 +202,7 @@ def create_hosted_application(
             raise HTTPException(404, "Task not found.") from exc
         # Separate review record avoids replacing model-created task evidence.
         from services.memory.database import connect_sqlite
+
         with connect_sqlite(task_store.path) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS hosted_reviews("
@@ -216,7 +216,8 @@ def create_hosted_application(
             )
             connection.commit()
         return {
-            "task_id": task_id, "decision": note.decision,
+            "task_id": task_id,
+            "decision": note.decision,
             "execution_approved": False,
         }
 
@@ -227,6 +228,7 @@ def create_hosted_application(
         except KeyError as exc:
             raise HTTPException(404, "Task not found.") from exc
         from services.memory.database import connect_sqlite
+
         with connect_sqlite(task_store.path) as connection:
             exists = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_reviews'"
@@ -235,7 +237,8 @@ def create_hosted_application(
                 connection.execute(
                     "SELECT decision,notes FROM hosted_reviews WHERE task_id=?", (task_id,)
                 ).fetchone()
-                if exists else None
+                if exists
+                else None
             )
         return {
             "task_id": task_id,
@@ -247,16 +250,18 @@ def create_hosted_application(
     @app.post("/hosted/chatgpt/start", dependencies=[Depends(owner)])
     async def oauth_start(payload: OAuthStart) -> dict[str, str]:
         try:
-            return {"authorization_url": chatgpt.begin(
-                port=settings.port, returning=payload.returning
-            )}
+            return {
+                "authorization_url": chatgpt.begin(port=settings.port, returning=payload.returning)
+            }
         except ChatGPTConnectionError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/auth/callback")
     async def oauth_callback(
-        state: str = "", code: str | None = None,
-        client_id: str | None = None, error: str | None = None,
+        state: str = "",
+        code: str | None = None,
+        client_id: str | None = None,
+        error: str | None = None,
     ) -> dict[str, object]:
         try:
             return await chatgpt.finish(

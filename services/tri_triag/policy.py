@@ -8,9 +8,9 @@ still enforce task scope, tool approval and allowed data destinations.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Iterable
 
 
 class WorkKind(str, Enum):
@@ -83,9 +83,7 @@ def assign_tri_triag(kind: WorkKind, *, second_opinion: bool = False) -> TriageP
 
     frontend = Provider.CLAUDE if kind in (WorkKind.FRONTEND, WorkKind.FULLSTACK) else None
     backend = Provider.OPENAI if kind in (WorkKind.BACKEND, WorkKind.FULLSTACK) else None
-    independent = (
-        (Provider.CLAUDE if backend else Provider.OPENAI) if second_opinion else None
-    )
+    independent = (Provider.CLAUDE if backend else Provider.OPENAI) if second_opinion else None
     return TriagePlan(
         kind=kind,
         brain=Provider.CLAUDE,
@@ -123,13 +121,7 @@ def choose_connection(
     if not all(isinstance(lane, ConnectionLane) for lane in lanes):
         raise TypeError("available contains an unknown lane")
 
-    if role is Role.BRAIN:
-        preferred = (
-            (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CLAUDE_API)
-            if development_task
-            else (ConnectionLane.CLAUDE_API,)
-        )
-    elif role is Role.FRONTEND:
+    if role is Role.BRAIN or role is Role.FRONTEND:
         preferred = (
             (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CLAUDE_API)
             if development_task
@@ -137,8 +129,11 @@ def choose_connection(
         )
     elif role is Role.BACKEND:
         preferred = (
-            (ConnectionLane.CODEX_CLI, ConnectionLane.OPENAI_CHATGPT_PLAN,
-             ConnectionLane.OPENAI_API)
+            (
+                ConnectionLane.CODEX_CLI,
+                ConnectionLane.OPENAI_CHATGPT_PLAN,
+                ConnectionLane.OPENAI_API,
+            )
             if development_task
             else (ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.OPENAI_API)
         )

@@ -55,11 +55,7 @@ def _free_endpoint(url: str) -> str:
         raise HostedInferenceError("Invalid FreeLLMAPI base URL.")
     if parts.scheme == "https" and parts.hostname and parts.port in (None, 443):
         return url.rstrip("/")
-    if (
-        parts.scheme == "http"
-        and parts.hostname in ("127.0.0.1", "::1")
-        and parts.port is not None
-    ):
+    if parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1") and parts.port is not None:
         return url.rstrip("/")
     raise HostedInferenceError("FreeLLMAPI needs HTTPS or explicit loopback HTTP.")
 
@@ -107,9 +103,10 @@ class HostedProviders:
             active.add(ConnectionLane.OPENAI_CHATGPT_PLAN)
         if developer and self.env.get("APRIL_PERSONAL_CLI_ENABLED") == "1":
             from services.developer.providers import Providers
-            cli = self.cli or Providers(Path(self.env.get(
-                "APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")
-            )))
+
+            cli = self.cli or Providers(
+                Path(self.env.get("APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")))
+            )
             self.cli = cli
             for name, lane in (
                 ("claude", ConnectionLane.CLAUDE_CODE_CLI),
@@ -150,13 +147,12 @@ class HostedProviders:
             system, prompt, chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN
         )
 
-    async def _cli(
-        self, lane: ConnectionLane, system: str, prompt: str
-    ) -> InferenceResult:
+    async def _cli(self, lane: ConnectionLane, system: str, prompt: str) -> InferenceResult:
         from services.developer.providers import Providers
-        cli = self.cli or Providers(Path(self.env.get(
-            "APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")
-        )))
+
+        cli = self.cli or Providers(
+            Path(self.env.get("APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")))
+        )
         self.cli = cli
         name = "claude" if lane is ConnectionLane.CLAUDE_CODE_CLI else "codex"
         schema = {
@@ -174,8 +170,11 @@ class HostedProviders:
         answer = result.get("answer") if isinstance(result, dict) else None
         _valid_text(answer, name="CLI output", limit=MAX_REPLY_CHARS)
         return InferenceResult(
-            answer, Provider.CLAUDE if name == "claude" else Provider.OPENAI,
-            lane, "official-cli", {"known": False}
+            answer,
+            Provider.CLAUDE if name == "claude" else Provider.OPENAI,
+            lane,
+            "official-cli",
+            {"known": False},
         )
 
     async def _claude(self, system: str, prompt: str) -> InferenceResult:
@@ -214,7 +213,10 @@ class HostedProviders:
             except (KeyError, ValueError, TypeError) as exc:
                 raise HostedInferenceError("Claude response schema was invalid.") from exc
             return InferenceResult(
-                answer, Provider.CLAUDE, ConnectionLane.CLAUDE_API, model,
+                answer,
+                Provider.CLAUDE,
+                ConnectionLane.CLAUDE_API,
+                model,
                 body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False},
             )
         except httpx.HTTPError as exc:
@@ -248,9 +250,7 @@ class HostedProviders:
             if self.http is None:
                 await client.aclose()
 
-    async def _openai(
-        self, system: str, prompt: str, *, chatgpt_plan: bool
-    ) -> InferenceResult:
+    async def _openai(self, system: str, prompt: str, *, chatgpt_plan: bool) -> InferenceResult:
         if chatgpt_plan:
             try:
                 key = await self.account.access_token()
@@ -323,7 +323,11 @@ class HostedProviders:
             answer = "".join(chunks)
             _valid_text(answer, name="OpenAI response", limit=MAX_REPLY_CHARS)
             return InferenceResult(
-                answer, Provider.OPENAI, lane, model, usage,
+                answer,
+                Provider.OPENAI,
+                lane,
+                model,
+                usage,
             )
         except httpx.HTTPError as exc:
             raise HostedInferenceError("OpenAI network failure; task is preserved.") from exc
@@ -343,8 +347,8 @@ class HostedProviders:
             raise HostedInferenceError("FreeLLMAPI free-only pool has not been confirmed.")
         model = self.env.get("APRIL_FREE_MODEL", "")
         allowed = {
-            value.strip() for value in
-            self.env.get("APRIL_FREE_ALLOWED_ROUTES", "").split(",")
+            value.strip()
+            for value in self.env.get("APRIL_FREE_ALLOWED_ROUTES", "").split(",")
             if value.strip()
         }
         if not model or not allowed or not self.env.get("APRIL_FREE_LLM_KEY"):
@@ -373,7 +377,10 @@ class HostedProviders:
             content = body["choices"][0]["message"]["content"]
             _valid_text(content, name="free helper response", limit=MAX_REPLY_CHARS)
             return InferenceResult(
-                content, "approved-free-helper", "freellmapi", model,
+                content,
+                "approved-free-helper",
+                "freellmapi",
+                model,
                 body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False},
                 routed_via=routed,
             )

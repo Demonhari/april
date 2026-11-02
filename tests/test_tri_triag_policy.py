@@ -57,9 +57,7 @@ class TriTriagPolicyTests(unittest.TestCase):
             ConnectionLane.OPENAI_CHATGPT_PLAN,
         )
         self.assertEqual(
-            choose_connection(
-                Role.BACKEND, {ConnectionLane.OPENAI_API}, paid_api_authorized=True
-            ),
+            choose_connection(Role.BACKEND, {ConnectionLane.OPENAI_API}, paid_api_authorized=True),
             ConnectionLane.OPENAI_API,
         )
 
@@ -67,15 +65,11 @@ class TriTriagPolicyTests(unittest.TestCase):
         with self.assertRaises(ConnectionUnavailable):
             choose_connection(Role.BRAIN, {ConnectionLane.CLAUDE_CODE_CLI})
         self.assertEqual(
-            choose_connection(
-                Role.BRAIN, {ConnectionLane.CLAUDE_CODE_CLI}, development_task=True
-            ),
+            choose_connection(Role.BRAIN, {ConnectionLane.CLAUDE_CODE_CLI}, development_task=True),
             ConnectionLane.CLAUDE_CODE_CLI,
         )
         self.assertEqual(
-            choose_connection(
-                Role.BACKEND, {ConnectionLane.CODEX_CLI}, development_task=True
-            ),
+            choose_connection(Role.BACKEND, {ConnectionLane.CODEX_CLI}, development_task=True),
             ConnectionLane.CODEX_CLI,
         )
         with self.assertRaises(ConnectionUnavailable):

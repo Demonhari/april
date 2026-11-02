@@ -38,7 +38,8 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[st
     with httpx.Client(timeout=30, trust_env=False, follow_redirects=False) as client:
         try:
             response = client.request(
-                method, base + path,
+                method,
+                base + path,
                 headers={"Authorization": "Bearer " + token},
                 json=body,
             )
@@ -56,9 +57,7 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[st
         return result
 
 
-def start_task(
-    brief: str, kind: str = "chat", ask_second_opinion: bool = False
-) -> dict[str, Any]:
+def start_task(brief: str, kind: str = "chat", ask_second_opinion: bool = False) -> dict[str, Any]:
     """Submit an explicitly requested APRIL task (no shell or code modification)."""
     if os.environ.get("APRIL_PLUGIN_ALLOW_TASK_START") != "1":
         raise AprilPluginError("Task creation from ChatGPT is disabled by the owner.")
@@ -66,13 +65,17 @@ def start_task(
         raise AprilPluginError("Unsupported task type.")
     if not isinstance(brief, str) or not 1 <= len(brief) <= 12000:
         raise AprilPluginError("Task brief exceeds the limit.")
-    return _call("POST", "/hosted/tasks", {
-        "kind": kind,
-        "brief": brief,
-        "developer": False,
-        "ask_second_opinion": ask_second_opinion,
-        "use_free_helper": os.getenv("APRIL_PLUGIN_FREE_HELPER") == "1",
-    })
+    return _call(
+        "POST",
+        "/hosted/tasks",
+        {
+            "kind": kind,
+            "brief": brief,
+            "developer": False,
+            "ask_second_opinion": ask_second_opinion,
+            "use_free_helper": os.getenv("APRIL_PLUGIN_FREE_HELPER") == "1",
+        },
+    )
 
 
 def get_status(task_id: str) -> dict[str, Any]:
@@ -85,8 +88,11 @@ def get_status(task_id: str) -> dict[str, Any]:
         raise AprilPluginError("Invalid task ID.") from exc
     task = _call("GET", "/hosted/tasks/" + task_id)
     return {
-        "id": task["id"], "kind": task["kind"], "state": task["state"],
-        "error": task.get("error"), "trace": task.get("trace", []),
+        "id": task["id"],
+        "kind": task["kind"],
+        "state": task["state"],
+        "error": task.get("error"),
+        "trace": task.get("trace", []),
     }
 
 
@@ -100,8 +106,10 @@ def get_result(task_id: str) -> dict[str, Any]:
         raise AprilPluginError("Invalid task ID.") from exc
     task = _call("GET", "/hosted/tasks/" + task_id)
     return {
-        "id": task["id"], "state": task["state"],
-        "output": task.get("output"), "error": task.get("error"),
+        "id": task["id"],
+        "state": task["state"],
+        "output": task.get("output"),
+        "error": task.get("error"),
     }
 
 
@@ -120,7 +128,8 @@ def submit_review(task_id: str, decision: str, notes: str = "") -> dict[str, Any
     if os.environ.get("APRIL_PLUGIN_ALLOW_REVIEW") != "1":
         raise AprilPluginError("ChatGPT review notes are disabled by the owner.")
     return _call(
-        "POST", "/hosted/tasks/" + task_id + "/review",
+        "POST",
+        "/hosted/tasks/" + task_id + "/review",
         {"decision": decision, "notes": notes},
     )
 

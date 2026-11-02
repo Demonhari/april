@@ -80,8 +80,12 @@ class HostedTaskStore:
 
     def create(
         self,
-        *, kind: WorkKind, brief: str, developer: bool,
-        ask_second: bool, free_helper: bool,
+        *,
+        kind: WorkKind,
+        brief: str,
+        developer: bool,
+        ask_second: bool,
+        free_helper: bool,
     ) -> dict[str, Any]:
         if not isinstance(kind, WorkKind) or not isinstance(brief, str):
             raise ValueError("Invalid task.")
@@ -95,8 +99,16 @@ class HostedTaskStore:
             conn.execute(
                 "INSERT INTO hosted_tasks(id,kind,brief,developer,ask_second,free_helper,"
                 "state,trace,created,updated) VALUES(?,?,?,?,?,?,'queued','[]',?,?)",
-                (task_id, kind.value, brief, int(developer), int(ask_second),
-                 int(free_helper), now, now),
+                (
+                    task_id,
+                    kind.value,
+                    brief,
+                    int(developer),
+                    int(ask_second),
+                    int(free_helper),
+                    now,
+                    now,
+                ),
             )
             conn.commit()
         return self.get(task_id)
@@ -105,9 +117,7 @@ class HostedTaskStore:
         if not isinstance(task_id, str) or len(task_id) > 64:
             raise KeyError("Task not found.")
         with self.lock, self._db() as conn:
-            row = conn.execute(
-                "SELECT * FROM hosted_tasks WHERE id=?", (task_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM hosted_tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
             raise KeyError("Task not found.")
         return _task_row(row)
@@ -130,8 +140,13 @@ class HostedTaskStore:
         error: str | None = None,
     ) -> dict[str, Any]:
         valid = {
-            "queued", "running", "completed", "failed",
-            "cancelled", "waiting_for_provider", "interrupted",
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "waiting_for_provider",
+            "interrupted",
         }
         if state not in valid:
             raise ValueError("Unknown task state.")
@@ -168,7 +183,8 @@ class HostedTaskStore:
                 raise ValueError("Only failed/interrupted/waiting tasks can resume.")
             conn.execute(
                 "UPDATE hosted_tasks SET state='queued',trace='[]',output=NULL,error=NULL,"
-                "updated=? WHERE id=?", (time.time(), task_id),
+                "updated=? WHERE id=?",
+                (time.time(), task_id),
             )
             conn.commit()
         return self.get(task_id)
@@ -236,10 +252,12 @@ class HostedTaskRunner:
                     helper_note = helper.content[:2500]
                     trace.append(_receipt("free_helper", helper))
                 except HostedInferenceError:
-                    trace.append({
-                        "stage": "free_helper_unavailable",
-                        "detail": "Optional free route failed; no paid fallback.",
-                    })
+                    trace.append(
+                        {
+                            "stage": "free_helper_unavailable",
+                            "detail": "Optional free route failed; no paid fallback.",
+                        }
+                    )
                 self.store.update(task_id, state="running", trace=trace)
 
             system = (
@@ -283,7 +301,10 @@ class HostedTaskRunner:
                         "not claim a file was written, built or tested."
                     ),
                     prompt=(
-                        "Task:\n" + brief + "\n\nPlan:\n" + brain.content[:8000]
+                        "Task:\n"
+                        + brief
+                        + "\n\nPlan:\n"
+                        + brain.content[:8000]
                         + "\n\nBackend proposal:\n"
                         + str(output.get("backend_proposal", ""))[:8000]
                     ),
@@ -302,7 +323,9 @@ class HostedTaskRunner:
                         "security or API mismatches. Do not assert that tests ran."
                     ),
                     prompt=(
-                        "Task:\n" + brief + "\n\nCandidate result:\n"
+                        "Task:\n"
+                        + brief
+                        + "\n\nCandidate result:\n"
                         + json.dumps(output, ensure_ascii=False)[:14000]
                     ),
                     developer=developer,
@@ -333,6 +356,9 @@ class HostedTaskRunner:
             self.store.update(task_id, state=state, trace=trace, output=output, error=error)
         except Exception:
             self.store.update(
-                task_id, state="failed", trace=trace, output=output,
+                task_id,
+                state="failed",
+                trace=trace,
+                output=output,
                 error="Unexpected APRIL task error; inspect private diagnostics.",
             )
