@@ -60,10 +60,10 @@ jobs:
         continue-on-error: true
         run: |
           set +e
+          status=0
           for f in apps/desktop/web/*.js apps/cloud_web/*.js; do
-            node --check "$f" || break
-          done > "$RUNNER_TEMP/april-js.log" 2>&1
-          status=$?
+            node --check "$f" >> "$RUNNER_TEMP/april-js.log" 2>&1 || status=1
+          done
           tail -n 80 "$RUNNER_TEMP/april-js.log"
           echo "$status" > "$RUNNER_TEMP/april-js.rc"
           exit "$status"
