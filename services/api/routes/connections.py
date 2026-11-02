@@ -104,9 +104,20 @@ async def _lane(
         elif name in _KEYS:
             configured = store.exists(_KEYS[name])
         else:
-            # CLI authentication is never inferred from configuration alone.
+            # A verified CLI result remains a persisted receipt, not a login token.
             configured = False
         verified = await active.memory.get_scheduler_state(_VERIFIED_STATE + name)
+        if name in {"claude_code_cli", "codex_cli"} and verified:
+            from services.developer.providers import Providers
+
+            try:
+                status = await asyncio.to_thread(
+                    Providers(active.settings.home / "data" / "developer-preview" / "cli").status,
+                    "claude" if name == "claude_code_cli" else "codex",
+                )
+                configured = bool(status.get("subscription_authenticated"))
+            except Exception:
+                configured = False
         model = await active.memory.get_scheduler_state(_MODEL_STATE + name)
     except (CredentialStoreError, ChatGPTConnectionError):
         configured, verified, model = False, None, None
@@ -227,7 +238,7 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
             elif lane == "openai_chatgpt_plan":
                 await provider._openai("APRIL connection check.", "Reply: ready", chatgpt_plan=True)
             elif lane in {"claude_code_cli", "codex_cli"}:
-                env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
+                provider.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
                 await provider.generate(
                     role=Role.BRAIN if lane == "claude_code_cli" else Role.BACKEND,
                     system="APRIL personal coding connection check.",
