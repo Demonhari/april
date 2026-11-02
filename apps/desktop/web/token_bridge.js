@@ -45,11 +45,14 @@
     if (fragmentToken) return { token: fragmentToken, source: "fragment" };
     // Otherwise attempt the native bridge once it is ready.
     const ready = await waitForPywebviewBridge(win, 2000);
-    if (
-      !ready ||
-      !win.pywebview.api ||
-      typeof win.pywebview.api.get_token !== "function"
-    ) {
+    if (!ready || !win.pywebview.api) return { token: "", source: "none" };
+    // The native desktop has no bearer credential in JavaScript. Python owns
+    // authorization and transports every action within the application process.
+    if (typeof win.pywebview.api.request === "function" &&
+        typeof win.pywebview.api.stream_start === "function") {
+      return { token: "native", source: "native" };
+    }
+    if (typeof win.pywebview.api.get_token !== "function") {
       return { token: "", source: "none" };
     }
     try {
