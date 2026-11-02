@@ -193,16 +193,16 @@ class Providers:
                     and remote.get("provider") == "claude"
                     and isinstance(remote.get("subscription_authenticated"), bool)
                 ):
-                    result = dict(remote)
-                    result["execution_context"] = "terminal_worker"
-                    result["action"] = (
+                    bridge_status = dict(remote)
+                    bridge_status["execution_context"] = "terminal_worker"
+                    bridge_status["action"] = (
                         "Claude is authenticated in the APRIL Terminal worker. "
                         "Keep its Terminal session open while using Developer Mode."
-                        if result["subscription_authenticated"]
+                        if bridge_status["subscription_authenticated"]
                         else "Sign in to the official Claude CLI from Terminal. "
                         "Do not export or paste OAuth tokens."
                     )
-                    return result
+                    return bridge_status
         env = cli_environment()
         try:
             binary = command_path(name, env)
