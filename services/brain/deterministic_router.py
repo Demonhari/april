@@ -212,8 +212,8 @@ class DeterministicRouter:
             # A time-like sentence must not be saved as the entire reminder.
             # An ambiguous time is routed to the brain for clarification.
             has_time = bool(re.search(
-                r"\\b(?:today|tomorrow|at\\s+\\d{1,2}(?::\\d{2})?|"
-                r"\\d{4}-\\d{2}-\\d{2})\\b", content, re.I
+                r"\b(?:today|tomorrow|at\s+\d{1,2}(?::\d{2})?|"
+                r"\d{4}-\d{2}-\d{2})\b", content, re.I
             ))
             if content and not has_time:
                 return self._tool_match(
