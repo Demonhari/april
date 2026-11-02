@@ -10,6 +10,7 @@ from april_common.errors import PermissionDeniedError
 from april_common.path_security import PathPolicy, normalize_existing_path
 from april_common.settings import AprilSettings
 from services.api.dependencies import ApiContainer
+from services.api.routes.project_edits import parse_project_metadata, project_metadata_key
 from services.api.schemas import DocumentCreateRequest, ProjectCreateRequest
 
 
@@ -26,7 +27,17 @@ def register_project_routes(
     @app.get("/projects")
     async def projects(active: ApiContainer = Depends(authorized)) -> object:
         return {
-            "projects": [project.model_dump() for project in await active.memory.list_projects()]
+            "projects": [
+                {
+                    **project.model_dump(),
+                    **parse_project_metadata(
+                        await active.memory.get_scheduler_state(
+                            project_metadata_key(project.id)
+                        )
+                    ),
+                }
+                for project in await active.memory.list_projects()
+            ]
         }
 
     @app.post("/projects")
