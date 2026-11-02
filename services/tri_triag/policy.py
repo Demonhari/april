@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class WorkKind(str, Enum):
+class WorkKind(StrEnum):
     CHAT = "chat"
     RESEARCH = "research"
     FRONTEND = "frontend"
@@ -21,19 +21,19 @@ class WorkKind(str, Enum):
     FULLSTACK = "fullstack"
 
 
-class Provider(str, Enum):
+class Provider(StrEnum):
     CLAUDE = "claude"
     OPENAI = "openai"
 
 
-class Role(str, Enum):
+class Role(StrEnum):
     BRAIN = "brain"
     FRONTEND = "frontend"
     BACKEND = "backend"
     SECOND_OPINION = "second_opinion"
 
 
-class ConnectionLane(str, Enum):
+class ConnectionLane(StrEnum):
     """Known external inference/authentication lanes, not model identities.
 
     A ChatGPT chat tab is *not* an API. OPENAI_CHATGPT_PLAN denotes only the
