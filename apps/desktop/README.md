@@ -5,9 +5,44 @@ Node, no npm, no build step) served by the Core API over authenticated loopback
 HTTP. The UI never imports model bindings, runtime internals, tool executors, or
 SQLite repositories — it only talks to the existing Core API endpoints.
 
-## Cockpit dashboard
+## Assistant shell (default, `/desktop/`)
 
-The default screen is a wide **cockpit dashboard** — a dark cyan/terminal layout
+The default UI is a single conversation with April: an orb that shows what
+April is doing (always with a word beside it), one composer with push-to-talk,
+and cards in the conversation for approvals, work, results and errors.
+Everything else lives in one drawer (Conversations, Projects, Inbox) and one
+Settings sheet (Connections, Voice, Memory & privacy, Reminders, Routines,
+Usage, Diagnostics, Advanced).
+
+| File | Role |
+| --- | --- |
+| `index.html`, `assistant.css` | Shell layout and design tokens |
+| `store.js` | Single state store, orb derivation (pure, Node-tested) |
+| `events.js` | SSE parsing and event-to-action mapping (pure, Node-tested) |
+| `core_client.js` | Authenticated Core client; feature discovery and fallbacks |
+| `ui.js` | DOM primitives, safe Markdown subset, approval descriptions |
+| `voice.js` | Push-to-talk capture (16 kHz WAV, 30 s / 1 MB cap) and playback |
+| `cards.js` | Approval, work, result, needs-input and error cards |
+| `panels.js` | Drawer, Settings, new code proposal, review view |
+| `assistant.js` | Boot, composer, timeline, voice flow, polling |
+| `review.css` + `developer_review.js` | The unchanged code-review workbench |
+
+Backend contracts the shell uses are in `docs/assistant-ui-contracts.md`. The
+shell reads `GET /capabilities` and only uses a contract that Core advertises;
+otherwise it falls back to existing endpoints and says what is missing.
+
+Security rules are the same as before: the token stays in memory, nothing is
+requested before it is acquired, model and server text is only inserted as
+text, and approvals happen only through the card's Approve button.
+
+## Classic dashboard (`/desktop/classic/`)
+
+The previous cockpit lives in `classic/` and stays reachable from Settings ›
+Diagnostics until the redesign's final phase. It shares `token_bridge.js`,
+`dashboard_helpers.js`, `adapters_helpers.js` and `developer_review.js` with
+the new shell.
+
+The classic screen is a wide **cockpit dashboard** — a dark cyan/terminal layout
 optimised for a landscape MacBook screen, with a narrow/stacked fallback. It is
 built with CSS grid and pure HTML/CSS (no canvas, no SVG namespace, no external
 assets):

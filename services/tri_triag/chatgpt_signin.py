@@ -23,6 +23,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from april_common.credentials import CredentialKey, CredentialStore
+
 AUTH_ORIGIN = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
@@ -78,6 +80,7 @@ class ChatGPTAccount:
         id_token_validator: (
             Callable[[str, str, str | None], Awaitable[dict[str, object]]] | None
         ) = None,
+        credential_store: CredentialStore | None = None,
     ) -> None:
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -85,6 +88,7 @@ class ChatGPTAccount:
         self.host_path = self.directory / "chatgpt-host.json"
         self.http = http
         self.id_token_validator = id_token_validator
+        self.credential_store = credential_store
         self.pending: PendingAuthorization | None = None
 
     def _host_id(self) -> str:
@@ -102,7 +106,28 @@ class ChatGPTAccount:
         _write_private_json(self.host_path, {"ext_agent_host_id": value})
         return value
 
+    def _save_record(self, record: dict[str, object]) -> None:
+        if self.credential_store is not None:
+            self.credential_store.set(
+                CredentialKey.CHATGPT_OAUTH,
+                json.dumps(record, sort_keys=True, separators=(",", ":")),
+            )
+        else:
+            # Isolated preview and test compatibility only. Core injects Keychain.
+            _write_private_json(self.identity_path, record)
+
     def read(self) -> dict[str, object] | None:
+        if self.credential_store is not None:
+            raw = self.credential_store.get(CredentialKey.CHATGPT_OAUTH)
+            if raw is None:
+                return None
+            try:
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
+                return data
+            except ValueError as exc:
+                raise ChatGPTConnectionError("Invalid ChatGPT account record.") from exc
         try:
             if self.identity_path.is_symlink():
                 raise ChatGPTConnectionError("Refusing symbolic-link credential file.")
@@ -254,7 +279,7 @@ class ChatGPTAccount:
                 "scopes": sorted(scopes),
                 "expires_at": time.time() + max(0, int(payload.get("expires_in", 0))),
             }
-            _write_private_json(self.identity_path, record)
+            self._save_record(record)
             return self.status()
         finally:
             if self.http is None:
@@ -335,7 +360,7 @@ class ChatGPTAccount:
                     "expires_at": time.time() + max(0, int(payload.get("expires_in", 0))),
                 }
             )
-            _write_private_json(self.identity_path, record)
+            self._save_record(record)
             return str(record["access_token"])
         except (ValueError, TypeError) as exc:
             raise ChatGPTConnectionError("ChatGPT token refresh returned invalid data.") from exc

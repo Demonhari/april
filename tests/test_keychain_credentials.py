@@ -203,7 +203,9 @@ def test_macos_production_fails_closed_when_keychain_is_unavailable(
 
 def test_runtime_credential_is_absent_from_frontend_sources() -> None:
     web = Path.cwd() / "apps" / "desktop" / "web"
-    rendered = "\n".join(path.read_text(encoding="utf-8") for path in web.iterdir())
+    rendered = "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted(web.rglob("*")) if path.is_file()
+    )
     assert "APRIL_RUNTIME_TOKEN" not in rendered
     assert "runtime-auth-token" not in rendered
 

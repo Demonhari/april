@@ -1,21 +1,42 @@
 # APRIL Development Rules
 
-APRIL is a private, local-first AI assistant for a MacBook Pro. The project is CLI-first, desktop-ready, voice-capable, and designed around local GGUF models served through April Runtime.
+APRIL is a private personal AI assistant with an original Mac, web and phone
+interface. **The active AI profile is hosted-only**: APRIL Core owns task state,
+conversation context, tool permissions, approvals, audit and durable memory,
+while independently authorized external providers perform all model inference.
 
 ## Permanent Architecture Rules
 
-- The only component allowed to import or call `llama_cpp` is `services/april_runtime/llama_cpp_backend.py`.
-- Agents must communicate with April Runtime through typed clients. They must never call model bindings directly.
-- APRIL must not use Ollama.
-- Local mode must not call cloud AI APIs, add telemetry, or silently access the network.
-- Owner-authorized Cloud Edition is opt-in through `APRIL_CLOUD_CONFIG`. Only its reviewed Workers AI adapter may call the configured external model service. Preserve all local defaults, exact-action approvals, no-paid-fallback policy, and fail-closed device capability gates. See `docs/cloud-edition.md`.
-- GGUF or other model binaries must never be committed.
-- Missing local model files must not crash startup. They must produce degraded health and actionable load-time errors.
-- Runtime and core API services bind to `127.0.0.1` by default.
-- CORS is disabled by default.
-- Public functions and classes should use type annotations.
-- Use `pathlib` for filesystem paths.
-- Use dependency injection so tests can run with fake backends and temporary databases.
+- **No AI models run locally or on APRIL-managed servers.** Never start or load
+  GGUF/llama.cpp, Colibri, Whisper.cpp, Piper, openWakeWord, MLX, ONNX inference,
+  local embeddings, learned rerankers or training processes in any new path.
+  Legacy modules remain for compatibility and isolated tests but must not be
+  selected or automatically started by a hosted profile.
+- Claude is the coordinator/brain and frontend specialist. OpenAI/ChatGPT/Codex
+  is the backend specialist and optional second opinion. Select eligible
+  external connections through `services/tri_triag` and `choose_connection()`;
+  never scrape the ChatGPT website or reuse browser tokens.
+- The hosted profile must fail closed without a verified, authorized provider:
+  `connection_required`, `paid_consent_required`, or `spend_cap_reached`.
+  A paid API lane requires durable explicit consent **and** an enforceable
+  spending limit before a request. Subscription/CLI lanes and API billing
+  remain separate. No silent paid fallback, including through FreeLLMAPI.
+- An independently reviewed, free-only FreeLLMAPI profile may be used as an
+  optional helper. Catalog marketing and a routed-provider header do not prove
+  an upstream request is free; enforce provider-side billing restrictions.
+- APRIL Core is the one authoritative app for conversation state, actions,
+  permissions and audit. A hosted compatibility server must not add a second
+  source of truth. New provider adapters are injectable to support networkless
+  tests. Deterministic UI actions should not require model inference.
+- Agents communicate through typed runtime/provider interfaces. Model output
+  never selects an unreviewed tool, data destination or billing lane.
+- Runtime and Core services bind to `127.0.0.1` by default. Public deployments
+  require separately reviewed authentication and explicit device boundaries.
+- CORS is disabled by default; minimize network access and telemetry.
+- No model files or credentials may be committed; preserve pre-existing user
+  profiles, .env files, Keychain entries, memory and installed data on updates.
+- Public functions and classes use type annotations, pathlib for paths, and
+  dependency injection for fake backends and temporary data stores.
 
 ## Security Rules
 
@@ -40,15 +61,15 @@ APRIL is a private, local-first AI assistant for a MacBook Pro. The project is C
 ## Implementation Rules
 
 - Tests must not require network access, GGUF files, microphones, speakers, whisper.cpp, Piper, openWakeWord, or `llama-cpp-python`.
-- Fake runtime backends are valid in tests and local development.
-- Optional voice and llama.cpp dependencies must be isolated behind adapters.
+- Fake runtime backends are valid in isolated tests only; a hosted profile must never serve a simulated answer.
+- Hosted speech adapters must remain isolated and must never activate a local inference binary. Legacy llama.cpp and local voice modules are inactive in the hosted profile.
 - Active runtime policy comes from `configs/agents.yaml`, `configs/tools.yaml`,
   and `configs/permissions.yaml`; tests should exercise the same loaders used by
   startup and `run april config validate`.
 - Use `constraints-dev.txt` for reproducible base/dev installs. Do not add
   `llama-cpp-python`, audio, wake-word, or model artifacts to the base
   constraints file.
-- Do not install Homebrew packages, run `sudo`, download models automatically, push Git branches, or commit secrets.
+- Do not install Homebrew packages, run `sudo`, download models automatically, or commit secrets. For this backend assignment only, Hari authorized pushes to `feat/assistant-backend` and one PR into `feat/assistant-ui`; never push to main or force-push.
 - Do not commit generated verification reports under `data/verification/`,
   generated app stubs under `dist/` or `*.app/`, or `.april_tmp/` contents.
 - Do not implement unrestricted shell execution.

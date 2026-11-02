@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
+from services.tri_triag.paid_ledger import PaidUsageLedger, SpendCapReached
 from services.tri_triag.policy import (
     ConnectionLane,
     ConnectionUnavailable,
@@ -94,7 +95,48 @@ class HostedProviders:
 
     @property
     def paid_allowed(self) -> bool:
+        if self.env.get("APRIL_ENV") == "test":
+            return self.env.get("APRIL_ALLOW_PAID_AI") == "1"
+        home = self.env.get("APRIL_HOME")
+        if home:
+            policy = PaidUsageLedger(Path(home) / "data" / "hosted" / "usage.db").policy()
+            return bool(policy["allowed"] and policy["daily_usd"] > 0
+                        and policy["monthly_usd"] > 0)
+        # Isolated mocked provider tests specify only an explicit environment.
         return self.env.get("APRIL_ALLOW_PAID_AI") == "1"
+
+    def _reserve_paid(self, lane: str) -> int | None:
+        if self.env.get("APRIL_ENV") == "test" or not self.env.get("APRIL_HOME"):
+            return None
+        raw = self.env.get("APRIL_MAX_SINGLE_PAID_REQUEST_USD", "")
+        try:
+            budget = float(raw)
+            if budget != budget or budget <= 0 or budget > 1000:
+                raise ValueError("bad budget")
+            return PaidUsageLedger(
+                Path(self.env["APRIL_HOME"]) / "data" / "hosted" / "usage.db"
+            ).reserve(lane, budget)
+        except (ValueError, SpendCapReached) as exc:
+            raise HostedInferenceError(
+                str(exc) if isinstance(exc, SpendCapReached) else "spend_cap_reached"
+            ) from exc
+
+    def _record_usage(
+        self, lane: str, reservation: int | None, usage: dict[str, object]
+    ) -> None:
+        if reservation is None or not self.env.get("APRIL_HOME"):
+            return
+        record = PaidUsageLedger(
+            Path(self.env["APRIL_HOME"]) / "data" / "hosted" / "usage.db"
+        )
+        tokens_in = usage.get("input_tokens")
+        tokens_out = usage.get("output_tokens")
+        record.record(
+            lane, paid=True,
+            input_tokens=tokens_in if isinstance(tokens_in, int) else None,
+            output_tokens=tokens_out if isinstance(tokens_out, int) else None,
+            reservation_id=reservation,
+        )
 
     async def _client(self) -> httpx.AsyncClient:
         if self.http is not None:
@@ -195,6 +237,7 @@ class HostedProviders:
         model = self.env.get("APRIL_CLAUDE_MODEL", "")
         if not self.paid_allowed or not key or not model:
             raise HostedInferenceError("Claude API billing/model is not authorized.")
+        reservation = self._reserve_paid("claude_api")
         client = await self._client()
         try:
             response = await client.post(
@@ -225,12 +268,10 @@ class HostedProviders:
                 _valid_text(answer, name="Claude response", limit=MAX_REPLY_CHARS)
             except (KeyError, ValueError, TypeError) as exc:
                 raise HostedInferenceError("Claude response schema was invalid.") from exc
+            usage = body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False}
+            self._record_usage("claude_api", reservation, usage)
             return InferenceResult(
-                answer,
-                Provider.CLAUDE,
-                ConnectionLane.CLAUDE_API,
-                model,
-                body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False},
+                answer, Provider.CLAUDE, ConnectionLane.CLAUDE_API, model, usage,
             )
         except httpx.HTTPError as exc:
             raise HostedInferenceError("Claude network error; task is preserved.") from exc
@@ -285,6 +326,7 @@ class HostedProviders:
             if not key or not model:
                 raise HostedInferenceError("OpenAI API credentials or model missing.")
             lane = ConnectionLane.OPENAI_API
+        reservation = None if chatgpt_plan else self._reserve_paid("openai_api")
         client = await self._client()
         complete = False
         chunks: list[str] = []

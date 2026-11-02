@@ -420,7 +420,12 @@ class ContextFlow:
         approval_tool = planned_calls[0].tool if planned_calls else None
         if approval_tool in {"approve_action", "reject_action"}:
             approval_id = str(planned_calls[0].args["approval_id"])
-            if approval_tool == "approve_action":
+            if approval_tool == "approve_action" and active_request_context.origin in {"voice", "wake"}:
+                final_message = (
+                    "Voice and wake commands cannot approve actions. "
+                    "Use the exact Approve button on the pending approval card."
+                )
+            elif approval_tool == "approve_action":
                 approval_result = await self.approve_tool(
                     approval_id=approval_id,
                     actor=actor,

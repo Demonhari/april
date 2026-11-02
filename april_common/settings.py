@@ -50,7 +50,7 @@ class RuntimeSettings(BaseModel):
     port: int = 8766
     url: str = "http://127.0.0.1:8766"
     token: str | None = Field(default=None, repr=False)
-    backend: Literal["llama_cpp", "colibri", "fake", "cloudflare"] = "llama_cpp"
+    backend: Literal["llama_cpp", "colibri", "fake", "cloudflare", "hosted"] = "hosted"
     preload_keep_loaded: bool = True
     request_timeout_seconds: float = 120.0
     max_loaded_specialist_models: int = 2

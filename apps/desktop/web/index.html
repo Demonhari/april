@@ -2,62 +2,80 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
-    <title>APRIL Desktop</title>
-    <link rel="stylesheet" href="styles.css" />
+    <meta name="color-scheme" content="dark" />
+    <title>April</title>
+    <link rel="stylesheet" href="assistant.css" />
+    <link rel="stylesheet" href="review.css" />
   </head>
   <body>
-    <noscript>APRIL Desktop requires JavaScript. It runs entirely on 127.0.0.1.</noscript>
-    <div id="app" class="booting">
-      <!-- Top system rail. Brand + compact cockpit nav + live system status.
-           All status values are rendered by the SPA from authenticated API data
-           after the local credential is acquired; nothing here is pre-filled. -->
-      <header id="topbar" role="banner">
+    <noscript>April needs JavaScript to run.</noscript>
+    <div id="app" class="app is-booting" data-mode="idle" data-orb="idle">
+      <header class="topbar">
+        <button id="drawer-toggle" class="icon-btn" type="button" aria-label="Conversations, projects and inbox" aria-expanded="false" aria-controls="drawer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
         <div class="brand">
-          <span class="brand-mark">APRIL</span>
-          <span class="brand-sub">local-first assistant</span>
+          <span class="orb orb-mini" aria-hidden="true"><span class="orb-core"></span></span>
+          <span class="brand-name">April</span>
+          <span id="state-label" class="state-label">Ready</span>
         </div>
-        <nav id="nav" aria-label="Sections">
-          <button class="navitem" data-screen="dashboard">Dashboard</button>
-          <button class="navitem" data-screen="chat">Chat</button>
-          <button class="navitem" data-screen="sessions">Sessions</button>
-          <button class="navitem" data-screen="projects">Projects</button>
-          <button class="navitem" data-screen="developer">Developer</button>
-          <button class="navitem" data-screen="approvals">Approvals</button>
-          <button class="navitem" data-screen="playbooks">Playbooks</button>
-          <button class="navitem" data-screen="evolution">Evolution</button>
-          <button class="navitem" data-screen="adapters">Adapters</button>
-          <button class="navitem" data-screen="memory">Memory</button>
-          <button class="navitem" data-screen="reminders">Reminders</button>
-          <button class="navitem" data-screen="readiness">Readiness</button>
-          <button class="navitem" data-screen="status">Status</button>
-          <button class="navitem" data-screen="activity">Activity</button>
-        </nav>
-        <div id="rail" class="rail" aria-live="polite">
-          <span class="rail-item" id="rail-systems"><span class="dot"></span><span class="rail-label">systems</span><span class="rail-val">connecting…</span></span>
-          <span class="rail-item" id="rail-backend"><span class="rail-label">backend</span><span class="rail-val">—</span></span>
-          <span class="rail-item" id="rail-project"><span class="rail-label">project</span><span class="rail-val">—</span></span>
-          <span class="rail-item" id="rail-conv"><span class="rail-label">conv</span><span class="rail-val">—</span></span>
-          <span class="rail-item" id="rail-wake"><span class="dot"></span><span class="rail-label">wake</span><span class="rail-val">—</span></span>
-          <span class="rail-item rail-local" id="rail-local"><span class="dot ok"></span><span class="rail-val">127.0.0.1 · offline-capable</span></span>
+        <div class="topbar-right">
+          <button id="project-chip" class="chip" type="button" aria-label="Switch project"><span id="project-name">General</span><span class="chip-caret" aria-hidden="true">&#9662;</span></button>
+          <button id="attention" class="attention" type="button" hidden>0</button>
+          <button id="connection" class="conn" type="button" data-state="neutral" aria-label="Connections">
+            <span class="conn-dot" aria-hidden="true"></span><span id="connection-text" class="conn-text">Checking</span>
+          </button>
+          <button id="settings-open" class="icon-btn" type="button" aria-label="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          </button>
         </div>
       </header>
 
-      <div class="banner" id="banner">
-        <span id="banner-text"></span>
-        <button id="banner-dismiss" type="button">dismiss</button>
-      </div>
+      <main id="main" class="main">
+        <section id="hero" class="hero" aria-labelledby="greeting">
+          <button id="orb" class="orb" type="button" aria-label="Hold to talk to April" aria-describedby="hero-state">
+            <span class="orb-halo"></span>
+            <span class="orb-core"></span>
+            <span class="orb-band b1"></span>
+            <span class="orb-band b2"></span>
+            <span class="orb-band b3"></span>
+          </button>
+          <p id="hero-state" class="hero-state" aria-live="polite">Ready</p>
+          <h1 id="greeting" class="greeting">Hello. What would you like to work on?</h1>
+          <div id="suggestions" class="suggestions"></div>
+        </section>
+        <ol id="timeline" class="timeline" aria-label="Conversation" aria-live="polite" aria-relevant="additions"></ol>
+      </main>
 
-      <!-- Active screen renders here. Default screen is the cockpit Dashboard,
-           mounted by the SPA only after authentication succeeds. -->
-      <main id="screen" aria-live="polite"></main>
+      <footer class="composer-wrap">
+        <form id="composer" class="composer" autocomplete="off">
+          <label class="sr-only" for="input">Message April</label>
+          <textarea id="input" rows="1" placeholder="Ask April anything" enterkeyhint="send"></textarea>
+          <button id="mic" class="icon-btn mic" type="button" aria-label="Hold to talk" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button id="send" class="icon-btn send" type="submit" aria-label="Send" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </form>
+        <p id="composer-hint" class="composer-hint" aria-live="polite">Hold Option-Space to talk</p>
+      </footer>
+
+      <div id="layers"></div>
+      <div id="toasts" class="toasts"></div>
     </div>
     <script src="token_bridge.js"></script>
     <script src="dashboard_helpers.js"></script>
-    <script src="adapters_helpers.js"></script>
     <script src="developer_review.js"></script>
-    <script src="developer.js"></script>
-    <script src="app.js"></script>
+    <script src="store.js"></script>
+    <script src="events.js"></script>
+    <script src="ui.js"></script>
+    <script src="core_client.js"></script>
+    <script src="voice.js"></script>
+    <script src="cards.js"></script>
+    <script src="panels.js"></script>
+    <script src="assistant.js"></script>
   </body>
 </html>

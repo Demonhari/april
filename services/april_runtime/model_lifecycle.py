@@ -16,11 +16,10 @@ from typing import Any, Literal, Protocol
 from april_common.errors import AprilError, ModelUnavailableError, NotFoundError
 from april_common.time import utc_now_iso
 from services.april_runtime.backend import RuntimeBackend
-from services.april_runtime.colibri_backend import ColibriBackend, colibri_manifest_digest
+from services.april_runtime.colibri_backend import colibri_manifest_digest
 from services.april_runtime.context_manager import ContextManager
 from services.april_runtime.fake_backend import FakeBackend
 from services.april_runtime.generation import effective_generation_options
-from services.april_runtime.llama_cpp_backend import LlamaCppBackend
 from services.april_runtime.model_registry import ModelDefinition, ModelRegistry
 from services.april_runtime.prompt_templates import render_prompt
 from services.april_runtime.schemas import (
@@ -144,11 +143,15 @@ class ModelLifecycle:
         self._backend_factory = backend_factory or self._default_backend_factory
 
     def _initial_state(self, model: ModelDefinition) -> ModelState:
-        if self.root_backend in {"fake", "cloudflare"} or model.backend == "cloudflare":
+        if self.root_backend in {"fake", "cloudflare", "hosted"} or model.backend in {"cloudflare", "hosted"}:
             return "unloaded"
         return "unloaded" if model.resolved_path(self.registry.root).exists() else "unavailable"
 
     def _default_backend_factory(self, model: ModelDefinition) -> RuntimeBackend:
+        if self.root_backend == "hosted" or model.backend == "hosted":
+            from services.april_runtime.hosted_backend import HostedBackend
+
+            return HostedBackend(allow_root_override=self.root_backend == "hosted")
         if self.root_backend == "fake" or model.backend == "fake":
             return FakeBackend()
         backend_name = self.root_backend or model.backend
@@ -157,6 +160,8 @@ class ModelLifecycle:
 
             return CloudflareBackend()
         if backend_name == "colibri":
+            from services.april_runtime.colibri_backend import ColibriBackend
+
             tokenizer_path = model.colibri_tokenizer_path
             if tokenizer_path is not None and not tokenizer_path.is_absolute():
                 tokenizer_path = model.resolved_path(self.registry.root) / tokenizer_path
@@ -165,6 +170,8 @@ class ModelLifecycle:
                 model_name=model.colibri_model_name,
                 tokenizer_path=tokenizer_path,
             )
+        from services.april_runtime.llama_cpp_backend import LlamaCppBackend
+
         return LlamaCppBackend(prefix_cache_enabled=self.prefix_cache_enabled)
 
     def _is_specialist(self, model: ModelDefinition) -> bool:
@@ -193,7 +200,7 @@ class ModelLifecycle:
         return self.get_state(instance_id)
 
     def candidate_capability(self) -> dict[str, object]:
-        if self.root_backend == "cloudflare":
+        if self.root_backend in {"cloudflare", "hosted"}:
             return {
                 "supported": False,
                 "reason": "cloud_lora_and_promotion_disabled",
@@ -459,7 +466,7 @@ class ModelLifecycle:
         )
 
     def _projected_model_load_gb(self, state: ModelRuntimeState) -> float | None:
-        if self.root_backend == "fake":
+        if self.root_backend in {"fake", "hosted"}:
             return 0.0
         return state.model.projected_resident_gb(self.registry.root)
 
@@ -481,11 +488,21 @@ class ModelLifecycle:
         self, model_id: str, *, generation_threads: int | None = None
     ) -> ModelRuntimeState:
         state = self.get_state(model_id)
+        # Existing user configuration is preserved on disk, but cannot activate
+        # a local inference process outside an explicitly isolated test run.
+        from april_common.settings import get_settings
+
+        configured = self.root_backend or state.model.backend
+        if configured in {"llama_cpp", "colibri"} and get_settings().environment != "test":
+            raise ModelUnavailableError(
+                model_id,
+                "Local model inference is disabled. Select the hosted backend.",
+            )
         if generation_threads is not None and generation_threads < 1:
             raise ValueError("generation_threads must be positive")
         if (
             state.model.backend == "colibri"
-            and self.root_backend != "fake"
+            and self.root_backend not in {"fake", "hosted"}
             and state.model.projected_resident_gb(self.registry.root) is None
         ):
             raise ModelUnavailableError(
@@ -513,7 +530,7 @@ class ModelLifecycle:
                 return state
             if state.state == "loading":
                 return state
-            if state.state == "unavailable" and self.root_backend != "fake":
+            if state.state == "unavailable" and self.root_backend not in {"fake", "hosted"}:
                 raise ModelUnavailableError(
                     model_id,
                     "Configured model path is missing.",
@@ -533,7 +550,10 @@ class ModelLifecycle:
             update["threads"] = effective_threads
             update["threads_batch"] = effective_threads_batch
             try:
-                resolved_adapter = state.model.resolved_adapter_path(self.registry.root)
+                resolved_adapter = (
+                    None if self.root_backend == "hosted"
+                    else state.model.resolved_adapter_path(self.registry.root)
+                )
             except (OSError, ValueError) as exc:
                 state.state = "error"
                 state.load_error = str(exc)

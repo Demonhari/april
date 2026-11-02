@@ -59,3 +59,39 @@ models:
     use_mmap: true
     prefix_cache_mb: 512
     prefix_cache_min_tokens: 128
+  hosted_brain:
+    id: april-hosted-brain
+    name: claude-remote
+    path: models/hosted-no-artifact
+    artifact_kind: none
+    backend: hosted
+    role: brain
+    threads: 1
+    context_size: 8192
+    temperature: 0.3
+    max_output_tokens: 2048
+    keep_loaded: false
+  hosted_coding:
+    id: april-hosted-coding
+    name: openai-remote
+    path: models/hosted-no-artifact
+    artifact_kind: none
+    backend: hosted
+    role: coding
+    threads: 1
+    context_size: 8192
+    temperature: 0.2
+    max_output_tokens: 2048
+    keep_loaded: false
+  hosted_reading:
+    id: april-hosted-reading
+    name: claude-remote
+    path: models/hosted-no-artifact
+    artifact_kind: none
+    backend: hosted
+    role: reading
+    threads: 1
+    context_size: 8192
+    temperature: 0.2
+    max_output_tokens: 1024
+    keep_loaded: false

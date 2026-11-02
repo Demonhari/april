@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from april_common.errors import AprilError
 from april_common.settings import AprilSettings
 from services.api.dependencies import ApiContainer
+from services.api.routes.connections import _lane
 from services.voice.health import voice_health
 from services.wake.status import read_wake_status
 
@@ -79,7 +80,37 @@ def register_diagnostic_routes(
         return {"events": events, "count": len(events)}
 
     @app.get("/readiness")
-    async def readiness(active: ApiContainer = Depends(authorized)) -> object:
+    async def readiness(
+        profile: str | None = None,
+        active: ApiContainer = Depends(authorized),
+    ) -> object:
+        if profile == "hosted":
+            checks: list[dict[str, str]] = []
+            for identifier, label in (
+                ("claude_api", "Claude connection"),
+                ("openai_chatgpt_plan", "ChatGPT connection"),
+                ("codex_cli", "Codex developer connection"),
+                ("speech_stt", "Hosted speech"),
+            ):
+                item = await _lane(app, active, identifier)
+                checks.append({
+                    "id": "claude" if identifier == "claude_api" else identifier,
+                    "label": label,
+                    "status": (
+                        "ok" if item["state"] == "connected"
+                        else "warning" if item["state"] == "needs_attention"
+                        else "not_configured"
+                    ),
+                    "detail": item["detail"],
+                })
+            checks.append({
+                "id": "memory", "label": "Durable SQLite memory",
+                "status": "ok" if active.database.is_connected else "fail",
+                "detail": "Application-managed storage; no model inference required.",
+            })
+            return {"checks": checks}
+        if profile is not None:
+            raise HTTPException(400, "unknown_readiness_profile")
         return await readiness_payload(active)
 
     @app.get("/verification/report/latest")

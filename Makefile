@@ -43,10 +43,10 @@ desktop-js:
 		node tests/js/desktop_token_bridge.test.cjs; \
 		node tests/js/desktop_dashboard.test.cjs; \
 		node tests/js/desktop_adapters.test.cjs; \
-		node --check apps/desktop/web/app.js; \
-		node --check apps/desktop/web/token_bridge.js; \
-		node --check apps/desktop/web/dashboard_helpers.js; \
-		node --check apps/desktop/web/adapters_helpers.js; \
+		node tests/js/assistant_shell.test.cjs; \
+		node --check apps/desktop/web/classic/app.js; \
+		node --check apps/desktop/web/classic/developer.js; \
+		for f in apps/desktop/web/*.js apps/cloud_web/*.js; do node --check "$$f"; done; \
 	else \
 		echo "Skipping desktop JS checks: node not found."; \
 	fi
