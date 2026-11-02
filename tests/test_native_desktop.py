@@ -63,6 +63,11 @@ def test_native_host_uses_embedded_apps_and_no_listening_ports() -> None:
         try:
             bridge = NativeBridge(host)
             assert not hasattr(bridge, "get_token")
+            with patch("apps.desktop.native_app.webbrowser.open", return_value=True) as browser:
+                assert bridge.open_external("https://example.com/oauth")
+                assert not bridge.open_external("http://localhost:8765/")
+                assert not bridge.open_external("javascript:alert(1)")
+                browser.assert_called_once_with("https://example.com/oauth", new=2)
             assert bridge.request("GET", "/probe")["data"]["auth"] == (
                 "Bearer secret-on-python-side"
             )
