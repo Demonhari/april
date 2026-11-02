@@ -7,10 +7,36 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header
 from fastapi.responses import StreamingResponse
 
+from april_common.credentials import CredentialKey, CredentialStoreError
+from april_common.errors import AprilError
 from services.api.dependencies import ApiContainer
+from services.api.routes.connections import _store
 from services.api.schemas import ChatRequest, ChatResponse
 from services.capabilities.navigation import resolve_navigation
+from services.tri_triag.paid_ledger import PaidUsageLedger
 from services.brain.request_context import RequestContext
+
+
+async def _hosted_gate(app: FastAPI, active: ApiContainer) -> str | None:
+    if active.settings.runtime.backend != "hosted":
+        return None
+    try:
+        if not _store(app, active).exists(CredentialKey.CLAUDE_API_KEY):
+            return "connection_required"
+    except CredentialStoreError:
+        return "connection_required"
+    policy = PaidUsageLedger(
+        active.settings.home / "data" / "hosted" / "usage.db"
+    ).policy()
+    if not policy["allowed"]:
+        return "paid_consent_required"
+    if policy["daily_usd"] <= 0 or policy["monthly_usd"] <= 0:
+        return "spend_cap_reached"
+    if not await active.memory.get_scheduler_state(
+        "assistant.connection.verified.claude_api"
+    ):
+        return "connection_required"
+    return None
 
 
 def register_chat_routes(
@@ -26,6 +52,13 @@ def register_chat_routes(
         x_request_id: str | None = Header(default=None),
     ) -> ChatResponse:
         request_id = x_request_id or str(uuid.uuid4())
+        connection_error = await _hosted_gate(app, active)
+        if connection_error is not None:
+            raise AprilError(
+                code=connection_error,
+                message="Hosted Claude connection or paid usage permission is unavailable.",
+                status_code=409,
+            )
         async with active.require_session_manager().interaction(request.conversation_id):
             result = await active.orchestrator.chat(
                 request.message,
@@ -98,6 +131,15 @@ def register_chat_routes(
                 yield sse_event("done", request_id, {"conversation_id": conversation_id})
 
             return StreamingResponse(navigation_events(), media_type="text/event-stream")
+        connection_error = await _hosted_gate(app, active)
+        if connection_error is not None:
+            async def connection_events() -> AsyncIterator[str]:
+                yield sse_event("error", request_id, {
+                    "code": connection_error,
+                    "message": "Hosted Claude connection or paid usage permission is unavailable.",
+                })
+
+            return StreamingResponse(connection_events(), media_type="text/event-stream")
         interaction = active.require_session_manager().interaction(request.conversation_id)
         await interaction.__aenter__()
 
