@@ -35,11 +35,13 @@ class RuntimeClient:
         timeout: float = 120.0,
         token: str | None = None,
         generation_thread_provider: Callable[[], int | Awaitable[int]] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.token = token
         self.generation_thread_provider = generation_thread_provider
+        self.transport = transport
 
     async def _generation_threads(self) -> int | None:
         if self.generation_thread_provider is None:
@@ -77,7 +79,7 @@ class RuntimeClient:
             request_id=request_id,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/chat",
                     json=request.model_dump(),
@@ -96,7 +98,7 @@ class RuntimeClient:
     async def embed(self, text: str, *, model_id: str | None = None) -> list[float]:
         request = EmbedRequest(text=text, model_id=model_id)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/embed",
                     json=request.model_dump(),
@@ -115,7 +117,7 @@ class RuntimeClient:
     async def count_message_tokens(self, *, model_id: str, messages: list[ChatMessage]) -> int:
         request = TokenCountRequest(model_id=model_id, messages=messages)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/tokenize",
                     json=request.model_dump(),
@@ -145,7 +147,7 @@ class RuntimeClient:
             request_id=request_id,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/embed/batch",
                     json=request.model_dump(),
@@ -180,7 +182,7 @@ class RuntimeClient:
 
     async def models(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.get(f"{self.base_url}/runtime/models", headers=self.headers)
         except httpx.HTTPError as exc:
             raise RuntimeUnavailableError(
@@ -194,7 +196,7 @@ class RuntimeClient:
 
     async def health(self, *, timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, transport=self.transport) as client:
                 response = await client.get(f"{self.base_url}/runtime/health", headers=self.headers)
         except httpx.HTTPError as exc:
             raise RuntimeUnavailableError(
@@ -281,7 +283,7 @@ class RuntimeClient:
         self, operation: str, request: CandidateRuntimeRequest
     ) -> CandidateRuntimeResponse:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/candidates/{operation}",
                     json=request.model_dump(),
@@ -316,7 +318,7 @@ class RuntimeClient:
             request_id=request_id,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/models/{operation}",
                     json=request.model_dump(),
@@ -351,7 +353,7 @@ class RuntimeClient:
         )
         try:
             async with (
-                httpx.AsyncClient(timeout=self.timeout) as client,
+                httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client,
                 client.stream(
                     "POST",
                     f"{self.base_url}/runtime/stream",
