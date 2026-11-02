@@ -22,7 +22,9 @@ git checkout -b feat/assistant-backend origin/feat/assistant-ui
 ```
 
 Commit per gap (G1, G14, …) with a clear message. Open **one pull request into
-`feat/assistant-ui`** when done. Never push to `main`, never force-push, never
+`feat/assistant-ui`** when done. Hari authorises pushing this one branch and
+opening that pull request, which overrides the "do not push Git branches" line
+in `AGENTS.md` for this task only. Never push to `main`, never force-push, never
 commit secrets, tokens, model files or generated reports.
 
 ## Read first, in this order
