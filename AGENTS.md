@@ -1,11 +1,18 @@
 # APRIL Development Rules
 
-APRIL is a private personal AI assistant with an original Mac, web and phone
-interface. **The active AI profile is hosted-only**: APRIL Core owns task state,
+APRIL is a private Mac-only personal AI assistant. The installed desktop app
+contains the Core and hosted Runtime in one process. **The active AI profile
+is hosted-only**: APRIL Core owns task state,
 conversation context, tool permissions, approvals, audit and durable memory,
 while independently authorized external providers perform all model inference.
 
 ## Permanent Architecture Rules
+
+- Installed Mac startup must use the native JS/Python bridge and embedded Core
+  and hosted Runtime, without permanent HTTP listeners or phone/cloud gateways.
+  The existing FastAPI router is in-process legacy compatibility only; keep its
+  business logic authoritative until each typed desktop service replaces it.
+  Preserve macOS Keychain, local SQLite, audits and permissioned worker isolation.
 
 - **No AI models run locally or on APRIL-managed servers.** Never start or load
   GGUF/llama.cpp, Colibri, Whisper.cpp, Piper, openWakeWord, MLX, ONNX inference,
