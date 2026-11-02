@@ -121,6 +121,7 @@ def choose_connection(
     if not all(isinstance(lane, ConnectionLane) for lane in lanes):
         raise TypeError("available contains an unknown lane")
 
+    preferred: tuple[ConnectionLane, ...]
     if role is Role.BRAIN or role is Role.FRONTEND:
         preferred = (
             (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CLAUDE_API)
