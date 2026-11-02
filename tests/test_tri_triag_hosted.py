@@ -363,9 +363,8 @@ def test_hosted_api_owner_auth_and_mock_run(tmp_path: Path) -> None:
         )
         assert review.status_code == 200
         assert review.json()["execution_approved"] is False
-        assert (
-            client.post("/hosted/tasks/" + task_id + "/resume", headers=headers).status_code == 409
-        )
+        resume_response = client.post("/hosted/tasks/" + task_id + "/resume", headers=headers)
+        assert resume_response.status_code == 409
 
 
 def test_hosted_setting_prevents_network_bind(monkeypatch: pytest.MonkeyPatch) -> None:
