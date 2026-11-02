@@ -196,7 +196,9 @@ class RuntimeClient:
 
     async def health(self, *, timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout or self.timeout, transport=self.transport
+            ) as client:
                 response = await client.get(f"{self.base_url}/runtime/health", headers=self.headers)
         except httpx.HTTPError as exc:
             raise RuntimeUnavailableError(
