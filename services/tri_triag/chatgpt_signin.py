@@ -16,6 +16,7 @@ import secrets
 import tempfile
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
@@ -74,7 +75,9 @@ class ChatGPTAccount:
         directory: Path,
         *,
         http: httpx.AsyncClient | None = None,
-        id_token_validator: object | None = None,
+        id_token_validator: (
+            Callable[[str, str, str | None], Awaitable[dict[str, object]]] | None
+        ) = None,
     ) -> None:
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -114,15 +117,29 @@ class ChatGPTAccount:
             raise ChatGPTConnectionError("Invalid ChatGPT credential record.")
         return value
 
+    @staticmethod
+    def _stored_scopes(record: dict[str, object]) -> set[str]:
+        raw = record.get("scopes")
+        if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+            raise ChatGPTConnectionError("Stored ChatGPT scopes are invalid.")
+        return set(raw)
+
+    @staticmethod
+    def _expires_at(record: dict[str, object]) -> float:
+        expiry = record.get("expires_at")
+        if not isinstance(expiry, (int, float)):
+            raise ChatGPTConnectionError("Stored ChatGPT token expiry is invalid.")
+        return float(expiry)
+
     def status(self) -> dict[str, object]:
         value = self.read()
         if value is None:
             return {"connected": False, "plan_usage_enabled": False}
-        scopes = set(value.get("scopes", []))
+        scopes = self._stored_scopes(value)
         return {
             "connected": True,
             "plan_usage_enabled": scopes >= SCOPE_REQUIRED,
-            "access_token_valid": float(value.get("expires_at", 0)) > time.time() + 60,
+            "access_token_valid": self._expires_at(value) > time.time() + 60,
             "email": value.get("email"),
         }
 
@@ -275,9 +292,9 @@ class ChatGPTAccount:
 
     async def access_token(self) -> str:
         record = self.read()
-        if not record or not set(record.get("scopes", [])) >= SCOPE_REQUIRED:
+        if not record or not self._stored_scopes(record) >= SCOPE_REQUIRED:
             raise ChatGPTConnectionError("Sign in with ChatGPT and enable plan usage first.")
-        if float(record.get("expires_at", 0)) > time.time() + 60:
+        if self._expires_at(record) > time.time() + 60:
             return str(record["access_token"])
         if not record.get("refresh_token"):
             raise ChatGPTConnectionError("ChatGPT connection expired; sign in again.")
