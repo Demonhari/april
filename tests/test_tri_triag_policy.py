@@ -81,6 +81,24 @@ class TriTriagPolicyTests(unittest.TestCase):
         with self.assertRaises(ConnectionUnavailable):
             choose_connection(Role.BACKEND, {ConnectionLane.CODEX_CLI})
 
+    def test_claude_review_for_openai_backend_is_routed_to_claude(self) -> None:
+        self.assertEqual(
+            choose_connection(
+                Role.SECOND_OPINION,
+                {ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.OPENAI_CHATGPT_PLAN},
+                development_task=True,
+                second_opinion_provider=Provider.CLAUDE,
+            ),
+            ConnectionLane.CLAUDE_CODE_CLI,
+        )
+        with self.assertRaises(ConnectionUnavailable):
+            choose_connection(
+                Role.SECOND_OPINION,
+                {ConnectionLane.OPENAI_CHATGPT_PLAN},
+                development_task=True,
+                second_opinion_provider=Provider.CLAUDE,
+            )
+
     def test_unknown_input_rejected(self) -> None:
         with self.assertRaises(TypeError):
             assign_tri_triag("backend")  # type: ignore[arg-type]
