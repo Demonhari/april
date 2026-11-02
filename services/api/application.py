@@ -26,7 +26,9 @@ from services.api.reporting import (
     _verification_report_detail,
     _verification_report_history,
 )
+from services.api.routes.capabilities import register_capability_routes
 from services.api.routes.chat import register_chat_routes
+from services.api.routes.conversations import register_conversation_routes
 from services.api.routes.developer import register_developer_routes
 from services.api.routes.diagnostics import register_diagnostic_routes
 from services.api.routes.evolution import register_evolution_routes
@@ -165,6 +167,8 @@ def create_application(
         browser_report_types=_BROWSER_REPORT_TYPES,
     )
 
+    register_capability_routes(app, authorized)
+    register_conversation_routes(app, authorized)
     register_chat_routes(app, authorized, sse_event=sse_event)
     register_voice_routes(app, authorized, wake_handler=_handle_wake_event)
     register_tool_routes(app, authorized)
