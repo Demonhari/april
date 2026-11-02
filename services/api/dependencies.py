@@ -4,6 +4,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from agents.registry import AgentRegistry
 from april_common.audit import audit_logger_for_settings
 from april_common.config_validation import validate_configuration
@@ -118,7 +120,11 @@ def select_archive_model_id(agent_registry: AgentRegistry, settings: AprilSettin
     return settings.brain.model_id
 
 
-async def build_container(settings: AprilSettings | None = None) -> ApiContainer:
+async def build_container(
+    settings: AprilSettings | None = None,
+    *,
+    runtime_transport: httpx.AsyncBaseTransport | None = None,
+) -> ApiContainer:
     active_settings = settings or get_settings()
     errors = validate_configuration(active_settings.home)
     if errors:
@@ -126,14 +132,21 @@ async def build_container(settings: AprilSettings | None = None) -> ApiContainer
     database = Database(active_settings.database_path)
     await database.connect()
     try:
-        return await _assemble_container(active_settings, database)
+        return await _assemble_container(
+            active_settings, database, runtime_transport=runtime_transport
+        )
     except BaseException:
         # A failure partway through assembly must not leak the open connection.
         await database.close()
         raise
 
 
-async def _assemble_container(active_settings: AprilSettings, database: Database) -> ApiContainer:
+async def _assemble_container(
+    active_settings: AprilSettings,
+    database: Database,
+    *,
+    runtime_transport: httpx.AsyncBaseTransport | None = None,
+) -> ApiContainer:
     await run_migrations(database)
     audit = audit_logger_for_settings(active_settings)
     await AdapterLifecycleManager(
@@ -161,6 +174,7 @@ async def _assemble_container(active_settings: AprilSettings, database: Database
         timeout=active_settings.runtime.request_timeout_seconds,
         token=active_settings.runtime.token,
         generation_thread_provider=governor.generation_thread_budget_async,
+        transport=runtime_transport,
     )
     await RolloutService(
         active_settings,
