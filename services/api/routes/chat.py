@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from services.api.dependencies import ApiContainer
 from services.api.schemas import ChatRequest, ChatResponse
+from services.capabilities.navigation import resolve_navigation
 from services.brain.request_context import RequestContext
 
 
@@ -44,6 +45,59 @@ def register_chat_routes(
         x_request_id: str | None = Header(default=None),
     ) -> StreamingResponse:
         request_id = x_request_id or str(uuid.uuid4())
+        navigation = resolve_navigation(request.message)
+        if navigation is not None:
+            # Navigation is model-free UI state selection, not a tool approval.
+            async def navigation_events() -> AsyncIterator[str]:
+                conversation_id = request.conversation_id or await active.memory.create_conversation(
+                    project_id=request.project_id,
+                )
+                if request.conversation_id is not None:
+                    await active.memory.ensure_conversation(
+                        conversation_id, project_id=request.project_id,
+                    )
+                await active.memory.add_message(conversation_id, "user", request.message)
+                yield sse_event("meta", request_id, {"conversation_id": conversation_id})
+                target = navigation.target
+                message = "Opened " + target.replace("/", " ").replace("drawer ", "") + "."
+                if navigation.project_name is not None:
+                    projects = await active.memory.list_projects()
+                    found = [
+                        project for project in projects
+                        if project.name.casefold() == navigation.project_name
+                        or project.path.rstrip("/").split("/")[-1].casefold()
+                        == navigation.project_name
+                    ]
+                    if len(found) != 1:
+                        message = (
+                            "I could not uniquely find that project. "
+                            "Open Projects and choose the intended project."
+                        )
+                        yield sse_event("action_failed", request_id, {
+                            "capability": "projects.switch",
+                            "reason": "project_not_found" if not found else "project_ambiguous",
+                            "message": message, "recovery": [],
+                        })
+                    else:
+                        selected = found[0]
+                        await active.memory.set_scheduler_state(
+                            "assistant_ui.active_project.local-user", selected.id
+                        )
+                        active.approvals.audit.write({
+                            "event_type": "active_project_changed",
+                            "actor": "local-user", "project_id": selected.id,
+                        })
+                        message = "Opened project " + selected.name + "."
+                        yield sse_event("action_completed", request_id, {
+                            "capability": "projects.switch",
+                            "evidence": {"kind": "project", "id": selected.id},
+                        })
+                yield sse_event("ui_open", request_id, {"target": target})
+                await active.memory.add_message(conversation_id, "assistant", message)
+                yield sse_event("final_answer", request_id, {"message": message})
+                yield sse_event("done", request_id, {"conversation_id": conversation_id})
+
+            return StreamingResponse(navigation_events(), media_type="text/event-stream")
         interaction = active.require_session_manager().interaction(request.conversation_id)
         await interaction.__aenter__()
 
