@@ -59,6 +59,8 @@ def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -
     for value in (
         ".env",
         "apps/.env.local",
+        "apps/cloud_web/app.js",
+        "services/cloud/server.py",
         "models/secret.gguf",
         "data/april.db",
         ".git/config",
@@ -150,7 +152,7 @@ def test_first_run_generates_tokens_without_overwriting_settings(tmp_path: Path)
     initial = env.read_text()
     assert "APRIL_API_TOKEN=" in initial
     assert "APRIL_RUNTIME_TOKEN=" in initial
-    assert "APRIL_RUNTIME_BACKEND=fake" in initial
+    assert "APRIL_RUNTIME_BACKEND=hosted" in initial
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     (state / "configs/sample.txt").write_text("custom")
     bootstrap(source, state)
