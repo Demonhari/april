@@ -488,6 +488,16 @@ class ModelLifecycle:
         self, model_id: str, *, generation_threads: int | None = None
     ) -> ModelRuntimeState:
         state = self.get_state(model_id)
+        # Existing user configuration is preserved on disk, but cannot activate
+        # a local inference process outside an explicitly isolated test run.
+        from april_common.settings import get_settings
+
+        configured = self.root_backend or state.model.backend
+        if configured in {"llama_cpp", "colibri"} and get_settings().environment != "test":
+            raise ModelUnavailableError(
+                model_id,
+                "Local model inference is disabled. Select the hosted backend.",
+            )
         if generation_threads is not None and generation_threads < 1:
             raise ValueError("generation_threads must be positive")
         if (
