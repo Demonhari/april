@@ -21,7 +21,7 @@ jobs:
           uv lock --check
       - name: Lint hosted code
         run: |
-          ruff check services/tri_triag tests/test_tri_triag_policy.py tests/test_tri_triag_hosted.py
+          ruff check services/tri_triag tests/test_tri_triag_policy.py tests/test_tri_triag_hosted.py tests/test_tri_triag_plugin.py
           ruff format --check services/tri_triag tests/test_tri_triag_policy.py tests/test_tri_triag_hosted.py
       - name: Compile and run focused tests
         run: |
