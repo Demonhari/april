@@ -95,9 +95,19 @@ async def _runner(app: FastAPI, active: ApiContainer) -> tuple[HostedTaskStore,H
 
 async def _developer(app: FastAPI, active: ApiContainer) -> list[dict[str,Any]]:
     flow=getattr(app.state,"developer_workflow",None)
-    if flow is None:
+    if flow is not None:
+        return [dict(task) for task in await asyncio.to_thread(flow.store.list)]
+    try:
+        from pathlib import Path
+
+        from services.developer.store import Store
+
+        directory = active.settings.resolve_path(Path("data/developer-preview"))
+        store = Store(directory)
+        return [dict(task) for task in await asyncio.to_thread(store.list)]
+    except Exception:
+        # Developer Preview remains unavailable until explicitly enabled.
         return []
-    return [dict(task) for task in await asyncio.to_thread(flow.store.list)]
 
 
 async def _jobs(active: ApiContainer,limit: int) -> list[dict[str,Any]]:
