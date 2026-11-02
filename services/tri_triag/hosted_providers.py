@@ -11,6 +11,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass
+from typing import Any, Protocol
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -60,6 +61,16 @@ def _free_endpoint(url: str) -> str:
     raise HostedInferenceError("FreeLLMAPI needs HTTPS or explicit loopback HTTP.")
 
 
+class CodingCLI(Protocol):
+    """Only the reviewed subscription CLI surfaces this adapter calls."""
+
+    def status(self, name: str) -> dict[str, Any]: ...
+
+    def generate(
+        self, name: str, prompt: str, schema: dict[str, Any], cancelled: threading.Event
+    ) -> dict[str, Any]: ...
+
+
 class HostedProviders:
     """Provider calls are typed by *actual* authorization/billing lane.
 
@@ -74,7 +85,7 @@ class HostedProviders:
         account: ChatGPTAccount,
         http: httpx.AsyncClient | None = None,
         env: dict[str, str] | None = None,
-        cli: object | None = None,
+        cli: CodingCLI | None = None,
     ) -> None:
         self.account = account
         self.env = dict(os.environ if env is None else env)
@@ -168,6 +179,8 @@ class HostedProviders:
         except Exception as exc:
             raise HostedInferenceError(f"{name} CLI generation failed or was unavailable.") from exc
         answer = result.get("answer") if isinstance(result, dict) else None
+        if not isinstance(answer, str):
+            raise HostedInferenceError("CLI output must contain text.")
         _valid_text(answer, name="CLI output", limit=MAX_REPLY_CHARS)
         return InferenceResult(
             answer,
