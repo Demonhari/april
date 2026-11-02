@@ -58,9 +58,10 @@ class FakeElement {
 global.document = {createElement: tag => new FakeElement(tag)};
 global.window = {alert: message => {throw Error("Unexpected alert: " + message);}};
 const clipboard = [];
-global.navigator = {
-  clipboard: {writeText: async text => {clipboard.push(text);}}
-};
+Object.defineProperty(global, "navigator", {
+  configurable: true,
+  value: {clipboard: {writeText: async text => {clipboard.push(text);}}}
+});
 
 const task = {
   id: "a".repeat(32),

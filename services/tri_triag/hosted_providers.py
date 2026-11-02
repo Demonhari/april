@@ -1,0 +1,406 @@
+"""Hosted inference and approved personal CLI lanes for APRIL TRI-TRIAG.
+
+No model loader, inference package, browser scraping or implicit paid fallback.
+FreeLLMAPI is an OPTIONAL helper, never a replacement for the Claude brain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+import httpx
+
+from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
+from services.tri_triag.policy import (
+    ConnectionLane,
+    ConnectionUnavailable,
+    Provider,
+    Role,
+    choose_connection,
+)
+
+MAX_PROMPT_CHARS = 24000
+MAX_REPLY_CHARS = 50000
+
+
+class HostedInferenceError(RuntimeError):
+    """An inference request failed without exposing credentials or raw prompts."""
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceResult:
+    content: str
+    provider: Provider | str
+    lane: ConnectionLane | str
+    model: str
+    usage: dict[str, object]
+    routed_via: str | None = None
+
+
+def _valid_text(value: str, *, name: str, limit: int) -> None:
+    if not isinstance(value, str) or not 0 < len(value) <= limit:
+        raise HostedInferenceError(f"{name} must contain 1..{limit} characters.")
+
+
+def _free_endpoint(url: str) -> str:
+    """Allow an explicitly chosen HTTPS gateway or a loopback-only HTTP one."""
+    parts = urlsplit(url)
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise HostedInferenceError("Invalid FreeLLMAPI base URL.")
+    if parts.scheme == "https" and parts.hostname and parts.port in (None, 443):
+        return url.rstrip("/")
+    if parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1") and parts.port is not None:
+        return url.rstrip("/")
+    raise HostedInferenceError("FreeLLMAPI needs HTTPS or explicit loopback HTTP.")
+
+
+class CodingCLI(Protocol):
+    """Only the reviewed subscription CLI surfaces this adapter calls."""
+
+    def status(self, name: str) -> dict[str, Any]: ...
+
+    def generate(
+        self, name: str, prompt: str, schema: dict[str, Any], cancelled: threading.Event
+    ) -> dict[str, Any]: ...
+
+
+class HostedProviders:
+    """Provider calls are typed by *actual* authorization/billing lane.
+
+    Paid API availability requires APRIL_ALLOW_PAID_AI=1. The approved CLI
+    surface uses the repository's existing reviewed subscription CLI bridge.
+    FreeLLMAPI requires a separately curated, free-only routing profile.
+    """
+
+    def __init__(
+        self,
+        *,
+        account: ChatGPTAccount,
+        http: httpx.AsyncClient | None = None,
+        env: dict[str, str] | None = None,
+        cli: CodingCLI | None = None,
+    ) -> None:
+        self.account = account
+        self.env = dict(os.environ if env is None else env)
+        self.http = http
+        self.cli = cli
+
+    @property
+    def paid_allowed(self) -> bool:
+        return self.env.get("APRIL_ALLOW_PAID_AI") == "1"
+
+    async def _client(self) -> httpx.AsyncClient:
+        if self.http is not None:
+            return self.http
+        # A fresh client per operation is deliberately simple and cannot retain
+        # an accidental provider credential from a previous lane.
+        return httpx.AsyncClient(timeout=90, trust_env=False, follow_redirects=False)
+
+    async def _available(self, *, developer: bool) -> set[ConnectionLane]:
+        active: set[ConnectionLane] = set()
+        if self.paid_allowed and self.env.get("ANTHROPIC_API_KEY"):
+            active.add(ConnectionLane.CLAUDE_API)
+        if self.paid_allowed and self.env.get("OPENAI_API_KEY"):
+            active.add(ConnectionLane.OPENAI_API)
+        if self.account.status().get("plan_usage_enabled"):
+            # Access may need refresh; exact allowance is checked by provider.
+            active.add(ConnectionLane.OPENAI_CHATGPT_PLAN)
+        if developer and self.env.get("APRIL_PERSONAL_CLI_ENABLED") == "1":
+            from services.developer.providers import Providers
+
+            cli = self.cli or Providers(
+                Path(self.env.get("APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")))
+            )
+            self.cli = cli
+            for name, lane in (
+                ("claude", ConnectionLane.CLAUDE_CODE_CLI),
+                ("codex", ConnectionLane.CODEX_CLI),
+            ):
+                status = await asyncio.to_thread(cli.status, name)
+                if status.get("subscription_authenticated"):
+                    active.add(lane)
+        return active
+
+    async def generate(
+        self,
+        *,
+        role: Role,
+        system: str,
+        prompt: str,
+        developer: bool = False,
+        opinion_provider: Provider = Provider.OPENAI,
+    ) -> InferenceResult:
+        _valid_text(prompt, name="prompt", limit=MAX_PROMPT_CHARS)
+        _valid_text(system, name="system", limit=8000)
+        available = await self._available(developer=developer)
+        try:
+            lane = choose_connection(
+                role,
+                available,
+                development_task=developer,
+                paid_api_authorized=self.paid_allowed,
+                second_opinion_provider=opinion_provider,
+            )
+        except ConnectionUnavailable as exc:
+            raise HostedInferenceError(str(exc)) from exc
+        if lane in (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CODEX_CLI):
+            return await self._cli(lane, system, prompt)
+        if lane is ConnectionLane.CLAUDE_API:
+            return await self._claude(system, prompt)
+        return await self._openai(
+            system, prompt, chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN
+        )
+
+    async def _cli(self, lane: ConnectionLane, system: str, prompt: str) -> InferenceResult:
+        from services.developer.providers import Providers
+
+        cli = self.cli or Providers(
+            Path(self.env.get("APRIL_HOSTED_CLI_DIR", str(Path.home() / ".april" / "cli")))
+        )
+        self.cli = cli
+        name = "claude" if lane is ConnectionLane.CLAUDE_CODE_CLI else "codex"
+        schema = {
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+            "additionalProperties": False,
+        }
+        try:
+            result = await asyncio.to_thread(
+                cli.generate, name, system + "\n\n" + prompt, schema, threading.Event()
+            )
+        except Exception as exc:
+            raise HostedInferenceError(f"{name} CLI generation failed or was unavailable.") from exc
+        answer = result.get("answer") if isinstance(result, dict) else None
+        if not isinstance(answer, str):
+            raise HostedInferenceError("CLI output must contain text.")
+        _valid_text(answer, name="CLI output", limit=MAX_REPLY_CHARS)
+        return InferenceResult(
+            answer,
+            Provider.CLAUDE if name == "claude" else Provider.OPENAI,
+            lane,
+            "official-cli",
+            {"known": False},
+        )
+
+    async def _claude(self, system: str, prompt: str) -> InferenceResult:
+        key = self.env.get("ANTHROPIC_API_KEY", "")
+        model = self.env.get("APRIL_CLAUDE_MODEL", "")
+        if not self.paid_allowed or not key or not model:
+            raise HostedInferenceError("Claude API billing/model is not authorized.")
+        client = await self._client()
+        try:
+            response = await client.post(
+                "https://api.anthropic.com/v1/messages",
+                headers={
+                    "x-api-key": key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "max_tokens": 2048,
+                    "system": system,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            if response.status_code != 200 or len(response.content) > 512000:
+                raise HostedInferenceError(
+                    f"Claude unavailable (HTTP {response.status_code}); no silent fallback."
+                )
+            try:
+                body = response.json()
+                answer = "".join(
+                    part["text"]
+                    for part in body["content"]
+                    if part.get("type") == "text" and isinstance(part.get("text"), str)
+                )
+                _valid_text(answer, name="Claude response", limit=MAX_REPLY_CHARS)
+            except (KeyError, ValueError, TypeError) as exc:
+                raise HostedInferenceError("Claude response schema was invalid.") from exc
+            return InferenceResult(
+                answer,
+                Provider.CLAUDE,
+                ConnectionLane.CLAUDE_API,
+                model,
+                body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False},
+            )
+        except httpx.HTTPError as exc:
+            raise HostedInferenceError("Claude network error; task is preserved.") from exc
+        finally:
+            if self.http is None:
+                await client.aclose()
+
+    async def chatgpt_models(self) -> list[dict[str, str]]:
+        token = await self.account.access_token()
+        client = await self._client()
+        try:
+            response = await client.get(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": "Bearer " + token},
+            )
+            if response.status_code != 200 or len(response.content) > 400000:
+                raise HostedInferenceError("ChatGPT model discovery unavailable.")
+            payload = response.json()
+            models = payload.get("models", []) if isinstance(payload, dict) else []
+            return [
+                {"slug": row["slug"], "display_name": row.get("display_name", row["slug"])}
+                for row in models
+                if isinstance(row, dict)
+                and row.get("visibility") == "list"
+                and isinstance(row.get("slug"), str)
+            ][:100]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise HostedInferenceError("ChatGPT model discovery failed.") from exc
+        finally:
+            if self.http is None:
+                await client.aclose()
+
+    async def _openai(self, system: str, prompt: str, *, chatgpt_plan: bool) -> InferenceResult:
+        if chatgpt_plan:
+            try:
+                key = await self.account.access_token()
+                permitted = {row["slug"] for row in await self.chatgpt_models()}
+            except ChatGPTConnectionError as exc:
+                raise HostedInferenceError(str(exc)) from exc
+            model = self.env.get("APRIL_CHATGPT_MODEL", "")
+            if model not in permitted:
+                raise HostedInferenceError(
+                    "Selected ChatGPT model unavailable to this account; "
+                    "choose one from /hosted/chatgpt/models."
+                )
+            lane = ConnectionLane.OPENAI_CHATGPT_PLAN
+        else:
+            if not self.paid_allowed:
+                raise HostedInferenceError("OpenAI paid API is not authorized.")
+            key = self.env.get("OPENAI_API_KEY", "")
+            model = self.env.get("APRIL_OPENAI_MODEL", "")
+            if not key or not model:
+                raise HostedInferenceError("OpenAI API credentials or model missing.")
+            lane = ConnectionLane.OPENAI_API
+        client = await self._client()
+        complete = False
+        chunks: list[str] = []
+        usage: dict[str, object] = {"known": False}
+        try:
+            async with client.stream(
+                "POST",
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "input": [{"role": "user", "content": system + "\n\n" + prompt}],
+                    "store": False,
+                    "stream": True,
+                },
+            ) as response:
+                if response.status_code != 200:
+                    raise HostedInferenceError(
+                        f"OpenAI unavailable (HTTP {response.status_code}); "
+                        "no paid/browser fallback."
+                    )
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(data)
+                    except ValueError as exc:
+                        raise HostedInferenceError("OpenAI returned malformed SSE.") from exc
+                    kind = event.get("type")
+                    if kind == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if not isinstance(delta, str):
+                            raise HostedInferenceError("OpenAI delta was invalid.")
+                        chunks.append(delta)
+                        if sum(len(part) for part in chunks) > MAX_REPLY_CHARS:
+                            raise HostedInferenceError("OpenAI response exceeded APRIL's limit.")
+                    elif kind == "response.completed":
+                        complete = True
+                        body = event.get("response", {})
+                        if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+                            usage = body["usage"]
+                    elif kind in {"response.failed", "response.incomplete", "error"}:
+                        raise HostedInferenceError(
+                            "OpenAI response failed or allowance exhausted; task is preserved."
+                        )
+            if not complete:
+                raise HostedInferenceError("OpenAI stream ended without response.completed.")
+            answer = "".join(chunks)
+            _valid_text(answer, name="OpenAI response", limit=MAX_REPLY_CHARS)
+            return InferenceResult(
+                answer,
+                Provider.OPENAI,
+                lane,
+                model,
+                usage,
+            )
+        except httpx.HTTPError as exc:
+            raise HostedInferenceError("OpenAI network failure; task is preserved.") from exc
+        finally:
+            if self.http is None:
+                await client.aclose()
+
+    async def free_helper(self, query: str) -> InferenceResult:
+        """One explicit helper call to an operator-curated free-only pool.
+
+        FreeLLMAPI's aggregate catalog is not a guaranteed quota or spending
+        limit. The operator must first configure a free-only chain/keys and
+        configure expected routed-via values; no auto-discovered model is trusted.
+        """
+        _valid_text(query, name="helper query", limit=MAX_PROMPT_CHARS)
+        if self.env.get("APRIL_FREE_POOL_CONFIRMED") != "1":
+            raise HostedInferenceError("FreeLLMAPI free-only pool has not been confirmed.")
+        model = self.env.get("APRIL_FREE_MODEL", "")
+        allowed = {
+            value.strip()
+            for value in self.env.get("APRIL_FREE_ALLOWED_ROUTES", "").split(",")
+            if value.strip()
+        }
+        if not model or not allowed or not self.env.get("APRIL_FREE_LLM_KEY"):
+            raise HostedInferenceError("FreeLLMAPI model, key or route allowlist is missing.")
+        url = _free_endpoint(self.env.get("APRIL_FREE_LLM_URL", "http://127.0.0.1:3001/v1"))
+        client = await self._client()
+        try:
+            response = await client.post(
+                url + "/chat/completions",
+                headers={"Authorization": "Bearer " + self.env["APRIL_FREE_LLM_KEY"]},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": query}],
+                    "max_tokens": 512,
+                    "stream": False,
+                },
+            )
+            if response.status_code != 200 or len(response.content) > 150000:
+                raise HostedInferenceError("FreeLLMAPI free route unavailable.")
+            routed = response.headers.get("x-routed-via")
+            if routed not in allowed:
+                raise HostedInferenceError(
+                    "FreeLLMAPI returned an unapproved routed provider; disable this profile."
+                )
+            body = response.json()
+            content = body["choices"][0]["message"]["content"]
+            _valid_text(content, name="free helper response", limit=MAX_REPLY_CHARS)
+            return InferenceResult(
+                content,
+                "approved-free-helper",
+                "freellmapi",
+                model,
+                body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False},
+                routed_via=routed,
+            )
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+            raise HostedInferenceError("FreeLLMAPI helper request failed.") from exc
+        finally:
+            if self.http is None:
+                await client.aclose()

@@ -153,10 +153,7 @@ def review_summary(task: dict[str, Any], home: Path) -> dict[str, Any]:
             key: str(plan.get(key, ""))
             for key in ("plan", "api_contract", "frontend_task", "backend_task")
         },
-        "review": {
-            key: str(review.get(key, ""))
-            for key in ("review", "test_instructions")
-        },
+        "review": {key: str(review.get(key, "")) for key in ("review", "test_instructions")},
         "agent_summaries": {
             "Codex": str(summaries[0]) if len(summaries) > 0 else "",
             "Claude": str(summaries[1]) if len(summaries) > 1 else "",
