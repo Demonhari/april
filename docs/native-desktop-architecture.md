@@ -1,0 +1,87 @@
+# APRIL Native Desktop Architecture
+
+**Active installed Mac path:** `apps.macos_preview.launch` calls
+`apps.desktop.native_app.launch_native()`. No mobile client, permanent local
+HTTP listener, Uvicorn daemon or separate model-server process is launched.
+
+```mermaid
+flowchart TD
+    UI[APRIL.app local WebView] --> BR[Typed pywebview JS/Python bridge]
+    BR --> CORE[Embedded Core application + permission engine]
+    CORE --> RUNTIME[Embedded hosted Runtime adapter]
+    CORE --> MEMORY[(SQLite + lexical/vector index)]
+    CORE --> TOOLS[Sandboxed local tool + job workers]
+    CORE --> KEYCHAIN[macOS Keychain]
+    RUNTIME --> PROVIDERS[Authorized Claude / OpenAI providers]
+    CORE --> WORK[Hosted TRI-TRIAG task runner]
+    WORK --> PROVIDERS
+```
+
+## What runs, and what does not
+
+- The installed application renders `apps/desktop/web/index.html` from a
+  `file://` URL. Packaged assets are the only content loaded in its WebView.
+- The native JS bridge exposes bounded Core requests and chat stream control.
+  The API token remains in Python; it is never returned via `get_token` or
+  placed in the window URL. Any unknown external URL/HTTP destination is rejected.
+- Existing Core route definitions and April Runtime are **embedded in-process**
+  using `httpx.ASGITransport` as a transitional compatibility layer. FastAPI
+  is therefore still a Python dependency for the embedded router, **not a
+  listening server**. Domain handlers can gradually replace these routes with
+  direct Python calls without changing the desktop UI again.
+- Only the permissioned tool/job workers may be independent local processes.
+  Native startup does not start an inference child process or download models.
+  Provider inference remains hosted-only; paid lanes require explicit consent
+  and enforced spend caps.
+- A **temporary** owner-only OAuth callback listener may bind to
+  `127.0.0.1:<configured API port>` when the user explicitly starts ChatGPT
+  sign-in. It accepts only `GET /auth/callback`, forwards to the state/PKCE-
+  validated Core handler, closes after a callback, and times out after five
+  minutes. It is not a general API endpoint.
+- The desktop uses existing approval cards and deterministic tool policy.
+  Generated code proposals do not automatically modify files or commit to Git.
+- The existing private phone gateway, device workers and browser desktop path
+  are legacy compatibility code. They are **not** started or bundled by the
+  installed native Mac preview. Delete them only after independent migration
+  and regression review.
+
+## Data and updates
+
+The installed application uses the same private APRIL home:
+`~/Library/Application Support/APRIL/personal-preview`. Existing SQLite
+records, credentials, custom settings and audit history are preserved. The
+single-owner lock continues to prevent running/updating two installed copies.
+
+`./install.sh` builds the personal-Mac DMG. `./update.sh` fast-forwards
+the checkout and rebuilds/installs the app. Signing, notarization and real
+microphone/provider sign-in still require Mac/operator acceptance.
+
+## Current bridge compatibility limits
+
+- `/capabilities`, conversations, approvals, projects, work, connections,
+  usage, chat and remaining legacy Core endpoints keep their existing response
+  shapes. The UI's Core client routes requests through the native bridge.
+- `GET /events` uses polling in the native app, not a permanent SSE channel.
+  The native bridge explicitly advertises `features.events=false`.
+- HTTPX's in-process ASGI transport buffers streaming responses. Chat event
+  framing is retained, but native chat currently delivers buffered chunks
+  when the provider finishes; it does not claim true upstream token streaming.
+- Voice capture stays in the Mac WebView. Optional Cloudflare STT uses the
+  embedded Core route; hosted TTS is not currently configured.
+- The standalone CLI, legacy dev browser and old API tests still use the
+  existing server launcher. The installed native application does not.
+
+## Verification
+
+```bash
+python -m pytest tests/test_native_desktop.py tests/test_macos_preview.py -q
+node tests/js/native_desktop.test.cjs
+node tests/js/assistant_shell.test.cjs
+python -m pytest -q
+# On the target Mac, manually verify packaged startup and provider connections:
+./install.sh --install
+```
+
+Future cleanup: split domain operations out of HTTP route functions, replace
+the compatibility ASGI dispatcher with those typed methods, and remove FastAPI
+and Uvicorn from the native app's dependency graph only after parity is proven.
