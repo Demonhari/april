@@ -134,7 +134,7 @@ def submit_review(task_id: str, decision: str, notes: str = "") -> dict[str, Any
     )
 
 
-def create_private_mcp():
+def create_private_mcp() -> Any:
     """Construct scoped MCP tools for isolated discovery and authorization tests."""
     from mcp.server.fastmcp import FastMCP
 
