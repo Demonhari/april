@@ -26,6 +26,11 @@ class CredentialKey(StrEnum):
     RUNTIME_TOKEN = "runtime-auth-token"
     AUDIT_ANCHOR = "audit-terminal-anchor"
     MEMORY_ENCRYPTION_KEY = "memory-encryption-key"
+    CLAUDE_API_KEY = "april-claude-api"
+    OPENAI_API_KEY = "april-openai-api"
+    FREE_HELPER_KEY = "april-free-helper"
+    CHATGPT_OAUTH = "april-chatgpt-oauth"
+    SPEECH_API_KEY = "april-speech-api"
 
 
 KEYCHAIN_ACCOUNTS = {
@@ -33,6 +38,11 @@ KEYCHAIN_ACCOUNTS = {
     CredentialKey.RUNTIME_TOKEN: "april.runtime",
     CredentialKey.AUDIT_ANCHOR: "april.audit-anchor",
     CredentialKey.MEMORY_ENCRYPTION_KEY: "april.memory-encryption",
+    CredentialKey.CLAUDE_API_KEY: "april.claude-api",
+    CredentialKey.OPENAI_API_KEY: "april.openai-api",
+    CredentialKey.FREE_HELPER_KEY: "april.free-helper",
+    CredentialKey.CHATGPT_OAUTH: "april.chatgpt-oauth",
+    CredentialKey.SPEECH_API_KEY: "april.speech-api",
 }
 
 
