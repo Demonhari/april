@@ -8,6 +8,7 @@ This coordinator does not expose an arbitrary shell or implicitly approve work.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import json
 import sqlite3
 import threading
@@ -18,7 +19,7 @@ from typing import Any
 
 from services.memory.database import connect_sqlite
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
-from services.tri_triag.policy import Provider, Role, WorkKind, assign_tri_triag
+from services.tri_triag.policy import ConnectionLane, Provider, Role, WorkKind, assign_tri_triag
 
 MAX_USER_CHARS = 12000
 MAX_TASKS_PER_LIST = 50
@@ -135,7 +136,7 @@ class HostedTaskStore:
         task_id: str,
         *,
         state: str,
-        trace: list[dict[str, Any]] | None = None,
+        trace: builtins.list[dict[str, Any]] | None = None,
         output: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -196,7 +197,7 @@ def _receipt(stage: str, outcome: Any, *, detail: str = "") -> dict[str, Any]:
     return {
         "stage": stage,
         "provider": provider.value if isinstance(provider, Provider) else str(provider),
-        "lane": lane.value if hasattr(lane, "value") else str(lane),
+        "lane": lane.value if isinstance(lane, ConnectionLane) else str(lane),
         "model": outcome.model,
         "usage": outcome.usage,
         "routed_via": outcome.routed_via,
