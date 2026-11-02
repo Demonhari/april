@@ -323,11 +323,16 @@ def desktop(
         help="Resolve services and the local URL but do not open anything.",
     ),
 ) -> None:
-    """Launch the local Desktop UI over authenticated loopback HTTP.
+    """Launch APRIL desktop natively or the legacy development browser UI.
 
-    Never starts voice, wake-word, or the microphone. The API token is passed via
-    the URL fragment (browser) or the JS bridge (native), never as a query string.
+    Native mode embeds Core and Runtime in the desktop process with no HTTP ports.
+    The browser preview is retained separately for developer compatibility.
     """
+    if native and not no_open:
+        from apps.desktop.native_app import launch_native
+
+        launch_native()
+        return
     _composition_api._ensure_services(_composition_api._effective_fake(ctx, fake))
     manager = _composition_api._manager()
     token = manager.settings.api.token
