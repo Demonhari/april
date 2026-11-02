@@ -21,6 +21,9 @@ def test_plugin_refuses_to_start_without_owner_token(
 async def test_plugin_registers_exactly_four_scoped_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # MCP is an optional runtime extra; base/dev CI does not install it.
+    # The dedicated hosted verification workflow does install and test it.
+    pytest.importorskip("mcp.server.fastmcp")
     monkeypatch.setenv("APRIL_HOSTED_OWNER_TOKEN", "x" * 48)
     mcp = plugin_server.create_private_mcp()
     tools = await mcp.list_tools()
