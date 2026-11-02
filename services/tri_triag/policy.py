@@ -102,6 +102,7 @@ def choose_connection(
     *,
     development_task: bool = False,
     paid_api_authorized: bool = False,
+    second_opinion_provider: Provider = Provider.OPENAI,
 ) -> ConnectionLane:
     """Choose an already-authorized connection without silent paid fallback.
 
@@ -116,6 +117,8 @@ def choose_connection(
         raise TypeError("role must be a Role")
     if not isinstance(development_task, bool) or not isinstance(paid_api_authorized, bool):
         raise TypeError("connection policy flags must be booleans")
+    if not isinstance(second_opinion_provider, Provider):
+        raise TypeError("second_opinion_provider must be Provider")
     lanes = set(available)
     if not all(isinstance(lane, ConnectionLane) for lane in lanes):
         raise TypeError("available contains an unknown lane")
@@ -138,6 +141,12 @@ def choose_connection(
              ConnectionLane.OPENAI_API)
             if development_task
             else (ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.OPENAI_API)
+        )
+    elif second_opinion_provider is Provider.CLAUDE:
+        preferred = (
+            (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CLAUDE_API)
+            if development_task
+            else (ConnectionLane.CLAUDE_API,)
         )
     else:
         preferred = (ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.OPENAI_API)
