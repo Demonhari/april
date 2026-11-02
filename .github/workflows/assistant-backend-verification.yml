@@ -51,7 +51,8 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          node tests/js/assistant_shell.test.cjs > "$RUNNER_TEMP/april-node.log" 2>&1
+          node tests/js/assistant_shell.test.cjs > "$RUNNER_TEMP/april-node.log" 2>&1 && \
+          node tests/js/native_desktop.test.cjs >> "$RUNNER_TEMP/april-node.log" 2>&1
           status=$?
           tail -n 80 "$RUNNER_TEMP/april-node.log"
           echo "$status" > "$RUNNER_TEMP/april-node.rc"
