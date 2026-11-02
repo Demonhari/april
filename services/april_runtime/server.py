@@ -67,7 +67,7 @@ def create_app(lifecycle: ModelLifecycle | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if settings.runtime.preload_keep_loaded:
+        if settings.runtime.preload_keep_loaded and settings.runtime.backend != "hosted":
             await active_lifecycle.preload()
         try:
             yield

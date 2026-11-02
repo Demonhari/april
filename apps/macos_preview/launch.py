@@ -40,7 +40,7 @@ def bootstrap(source: Path = APP_SOURCE, home: Path = USER_HOME) -> Path:
             handle.write("APRIL_API_PORT=18765\n")
             handle.write("APRIL_RUNTIME_PORT=18766\n")
             handle.write("APRIL_RUNTIME_URL=http://127.0.0.1:18766\n")
-            handle.write("APRIL_RUNTIME_BACKEND=fake\n")
+            handle.write("APRIL_RUNTIME_BACKEND=hosted\n")
             handle.write("APRIL_RUNTIME_PREFIX_PREWARM=false\n")
             handle.flush()
             os.fsync(handle.fileno())

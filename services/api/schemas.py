@@ -14,6 +14,7 @@ class ChatRequest(BaseModel):
     project_id: str | None = None
     repo_path: str | None = None
     mode: Literal["standard", "deep", "council"] = "standard"
+    origin: Literal["text", "voice"] = "text"
 
 
 class ChatResponse(BaseModel):

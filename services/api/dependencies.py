@@ -202,10 +202,15 @@ async def _assemble_container(active_settings: AprilSettings, database: Database
     # reranker reports failure and retrieval falls back to its deterministic
     # ranking with an audit event — reranking is never faked.
     reading_agent = agent_registry.get("reading_agent")
-    reranker = RuntimeMemoryReranker(
-        runtime_client,
-        model_id=(reading_agent.model_id if reading_agent else None)
-        or active_settings.brain.model_id,
+    # Hosted mode keeps deterministic lexical/project-scoped memory retrieval.
+    # It must not spend paid Claude tokens on implicit background reranking.
+    reranker = (
+        None if active_settings.runtime.backend == "hosted"
+        else RuntimeMemoryReranker(
+            runtime_client,
+            model_id=(reading_agent.model_id if reading_agent else None)
+            or active_settings.brain.model_id,
+        )
     )
     memory_retriever = MemoryRetriever(memory, vector_memory, reranker=reranker, audit=audit)
     tool_registry = build_configured_tool_registry(active_settings.home, agent_registry)

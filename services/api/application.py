@@ -26,18 +26,26 @@ from services.api.reporting import (
     _verification_report_detail,
     _verification_report_history,
 )
+from services.api.routes.capabilities import register_capability_routes
 from services.api.routes.chat import register_chat_routes
+from services.api.routes.conversations import register_conversation_routes
+from services.api.routes.connections import register_connection_routes
 from services.api.routes.developer import register_developer_routes
 from services.api.routes.diagnostics import register_diagnostic_routes
+from services.api.routes.events import register_event_routes
 from services.api.routes.evolution import register_evolution_routes
 from services.api.routes.health import register_health_routes
 from services.api.routes.jobs import register_job_routes
 from services.api.routes.memory import register_memory_routes
 from services.api.routes.models import register_model_routes
+from services.api.routes.project_edits import register_project_edit_routes
 from services.api.routes.projects import register_project_routes
 from services.api.routes.scheduler import register_scheduler_routes
+from services.api.routes.speech import register_speech_routes
 from services.api.routes.tools import register_tool_routes
+from services.api.routes.usage import register_usage_routes
 from services.api.routes.voice import register_voice_routes
+from services.api.routes.work import register_work_routes
 from services.api.streaming import sse_event
 from services.api.wake_events import _handle_wake_event
 from services.brain.model_routing import build_routing_request, routing_user_context
@@ -68,7 +76,8 @@ def create_application(
             # start() is a no-op unless scheduler.enabled, so this is safe in tests.
             await active.scheduler.start()
         prewarm_task: asyncio.Task[None] | None = None
-        if active is not None and active.settings.runtime.prefix_prewarm:
+        if (active is not None and active.settings.runtime.prefix_prewarm
+                and active.settings.runtime.backend != "hosted"):
             prewarm_task = _schedule_router_prewarm(active)
         app.state.router_prewarm_task = prewarm_task
         wake_bus: WakeBus | None = None
@@ -93,6 +102,9 @@ def create_application(
         if app.state.developer_workflow is not None:
             await asyncio.to_thread(app.state.developer_workflow.close)
             app.state.developer_workflow = None
+        hosted_runner = getattr(app.state, "assistant_hosted_runner", None)
+        if hosted_runner is not None:
+            await hosted_runner.stop()
         if app.state.container is not None:
             await app.state.container.aclose()
 
@@ -165,6 +177,14 @@ def create_application(
         browser_report_types=_BROWSER_REPORT_TYPES,
     )
 
+    register_capability_routes(app, authorized)
+    register_conversation_routes(app, authorized)
+    register_connection_routes(app, authorized)
+    register_event_routes(app, authorized)
+    register_usage_routes(app, authorized)
+    register_work_routes(app, authorized)
+    register_speech_routes(app, authorized)
+    register_project_edit_routes(app, authorized)
     register_chat_routes(app, authorized, sse_event=sse_event)
     register_voice_routes(app, authorized, wake_handler=_handle_wake_event)
     register_tool_routes(app, authorized)

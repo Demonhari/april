@@ -38,7 +38,7 @@ UniqueKeyLoader.add_constructor(
 
 
 class ModelDefinition(BaseModel):
-    VALID_BACKENDS: ClassVar[set[str]] = {"llama_cpp", "colibri", "fake", "cloudflare"}
+    VALID_BACKENDS: ClassVar[set[str]] = {"llama_cpp", "colibri", "fake", "cloudflare", "hosted"}
     VALID_ROLES: ClassVar[set[str]] = {
         "brain",
         "router",
@@ -93,12 +93,15 @@ class ModelDefinition(BaseModel):
         backend = normalized.get("backend")
         if "artifact_kind" not in normalized:
             normalized["artifact_kind"] = (
-                "colibri_model_directory" if backend == "colibri" else "gguf_file"
+                "colibri_model_directory" if backend == "colibri" else
+                "none" if backend == "hosted" else "gguf_file"
             )
         return normalized
 
     @model_validator(mode="after")
     def _validate_artifact_configuration(self) -> ModelDefinition:
+        if self.backend == "hosted" and self.artifact_kind != "none":
+            raise ValueError("hosted models must declare artifact_kind=none")
         if self.backend == "cloudflare" and self.artifact_kind != "none":
             raise ValueError("cloudflare models must declare artifact_kind=none")
         if self.backend == "colibri" and self.artifact_kind != "colibri_model_directory":
@@ -174,7 +177,7 @@ class ModelDefinition(BaseModel):
     def projected_resident_gb(self, root: Path, *, overhead_factor: float = 1.25) -> float | None:
         if self.resident_gb is not None:
             return self.resident_gb
-        if self.backend in {"fake", "cloudflare"}:
+        if self.backend in {"fake", "cloudflare", "hosted"}:
             return 0.0
         if self.backend == "colibri":
             # Colibri streams model weights from a directory.  Directory

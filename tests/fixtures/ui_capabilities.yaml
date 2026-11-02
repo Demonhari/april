@@ -1,0 +1,52 @@
+# Source inventory of every visible April assistant capability across desktop,
+# classic desktop, cloud phone and the April conversational shell.
+# Availability is provided by the trusted registry, never by the model.
+# Retired rows must explain their explicit hosted-only replacement.
+capabilities:
+  - {id: conversations.open, endpoint: "GET /conversations", examples: ["show conversations"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: conversations.new, endpoint: "POST /chat", examples: ["new conversation"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: conversations.delete, endpoint: "DELETE /conversations/{id}", examples: ["delete this conversation"], confirmation: confirm_card, surfaces: [desktop, web]}
+  - {id: projects.open, endpoint: "GET /projects", examples: ["show projects"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: projects.switch, endpoint: "PUT /session/active-project", examples: ["open my Swico project"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: projects.create, endpoint: "POST /projects", examples: ["add a project"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: projects.edit, endpoint: "PATCH /projects/{id}", examples: ["edit project settings"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: developer.open, endpoint: "GET /developer/tasks", examples: ["show developer tasks"], confirmation: none, surfaces: [desktop]}
+  - {id: developer.review, endpoint: "GET /developer/tasks/{id}/review", examples: ["review code changes"], confirmation: none, surfaces: [desktop]}
+  - {id: work.open, endpoint: "GET /work", examples: ["show ongoing work"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: work.start, endpoint: "POST /work", examples: ["start a research task"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: work.cancel, endpoint: "POST /work/{id}/cancel", examples: ["cancel this task"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: work.resume, endpoint: "POST /work/{id}/resume", examples: ["resume that task"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: work.explain_failure, endpoint: "GET /work/{id}", examples: ["why did the last task fail"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: approvals.open, endpoint: "GET /approvals", examples: ["show pending approvals"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: approvals.approve, endpoint: "POST /tools/approve", examples: ["approve exact action"], confirmation: exact_approval, surfaces: [desktop]}
+  - {id: approvals.reject, endpoint: "POST /tools/deny", examples: ["reject exact action"], confirmation: exact_approval, surfaces: [desktop]}
+  - {id: memory.open, endpoint: "GET /memory/search", examples: ["show my memory"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: memory.add, endpoint: "POST /memory", examples: ["remember this"], confirmation: undo_card, surfaces: [desktop]}
+  - {id: memory.export, endpoint: "GET /memory/export", examples: ["export my memory"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: reminders.open, endpoint: "GET /reminders", examples: ["show reminders"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: reminders.create, endpoint: "POST /reminders", examples: ["remind me tomorrow at 9 to call Arun"], confirmation: undo_card, surfaces: [desktop, web, android]}
+  - {id: reminders.cancel, endpoint: "DELETE /reminders/{id}", examples: ["cancel reminder"], confirmation: undo_card, surfaces: [desktop]}
+  - {id: reminders.edit, endpoint: "PATCH /reminders/{id}", examples: ["reschedule reminder"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: sessions.open, endpoint: "GET /sessions", examples: ["show active sessions"], confirmation: none, surfaces: [desktop]}
+  - {id: playbooks.open, endpoint: "GET /playbooks", examples: ["show playbooks"], confirmation: none, surfaces: [desktop]}
+  - {id: playbooks.run, endpoint: "POST /playbooks/{id}/run", examples: ["run a playbook"], confirmation: exact_approval, surfaces: [desktop]}
+  - {id: evolution.open, endpoint: "GET /evolution/status", examples: ["show evolution status"], confirmation: none, surfaces: [desktop]}
+  - {id: evolution.toggle, endpoint: "POST /evolution/off", examples: ["disable evolution"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: adapters.manage, endpoint: "POST /evolution/adapters", examples: ["manage local adapters"], confirmation: none, surfaces: [classic], retired: "Local model adapters are disabled by the hosted-only policy."}
+  - {id: models.load, endpoint: "POST /runtime/models/load", examples: ["load a GGUF"], confirmation: none, surfaces: [classic], retired: "Local model loading is prohibited; use Connections."}
+  - {id: models.unload, endpoint: "POST /runtime/models/unload", examples: ["unload model"], confirmation: none, surfaces: [classic], retired: "No model runs on April infrastructure."}
+  - {id: voice.local_setup, endpoint: "POST /setup/voice", examples: ["install Whisper or Piper"], confirmation: none, surfaces: [classic], retired: "Local voice engines are prohibited; use hosted speech."}
+  - {id: settings.open, endpoint: "GET /capabilities", examples: ["open settings"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: connections.open, endpoint: "GET /connections", examples: ["show AI connections"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: connections.verify, endpoint: "POST /connections/{lane}/verify", examples: ["check Claude sign-in"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: connections.paid_consent, endpoint: "PUT /connections/paid-consent", examples: ["change paid AI consent"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: usage.open, endpoint: "GET /usage", examples: ["show AI usage"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: usage.limits, endpoint: "PUT /usage/limits", examples: ["set spending limits"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: voice.transcribe, endpoint: "POST /voice/transcribe", examples: ["transcribe my recording"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: voice.speak, endpoint: "POST /voice/speak", examples: ["read the reply aloud"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: files.search, endpoint: "GET /documents/search", examples: ["search documents"], confirmation: none, surfaces: [desktop]}
+  - {id: files.index, endpoint: "POST /documents", examples: ["index my documents"], confirmation: confirm_card, surfaces: [desktop]}
+  - {id: system.status, endpoint: "GET /readiness", examples: ["show system status"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: system.activity, endpoint: "GET /diagnostics/activity", examples: ["show activity"], confirmation: none, surfaces: [desktop]}
+  - {id: system.devices, endpoint: "GET /v1/devices", examples: ["show devices"], confirmation: none, surfaces: [web, android]}
+  - {id: system.emergency_stop, endpoint: "POST /v1/emergency-stop", examples: ["stop device actions"], confirmation: confirm_card, surfaces: [web, android]}
