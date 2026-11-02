@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import secrets
 from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -85,7 +86,7 @@ def create_hosted_application(
     runner = HostedTaskRunner(task_store, gateway)
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
         await runner.stop()
 
@@ -109,7 +110,7 @@ def create_hosted_application(
             )
 
     @app.middleware("http")
-    async def local_only(request: Request, call_next: Any):
+    async def local_only(request: Request, call_next: Any) -> Any:
         from starlette.responses import JSONResponse
 
         host = request.client.host if request.client is not None else ""
