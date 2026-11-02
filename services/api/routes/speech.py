@@ -71,7 +71,7 @@ def register_speech_routes(app:FastAPI,authorized:Callable[...,Any])->None:
         if provider is None:
             # The already-reviewed Cloudflare hosted STT adapter is opt-in;
             # do not load local Whisper/Piper even when legacy voice.enabled.
-            if not getattr(active.settings.cloud,"enabled",False):
+            if not getattr(getattr(active.settings,"cloud",None),"enabled",False):
                 return _unconfigured()
             try:
                 from services.april_runtime.cloudflare_backend import CloudflareClient
