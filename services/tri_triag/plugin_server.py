@@ -136,9 +136,9 @@ def submit_review(task_id: str, decision: str, notes: str = "") -> dict[str, Any
 
 def create_private_mcp() -> Any:
     """Construct scoped MCP tools for isolated discovery and authorization tests."""
+    # Fail closed before importing optional dependencies or advertising tools.
+    _backend()
     from mcp.server.fastmcp import FastMCP
-
-    _backend()  # Fail closed before advertising any owner-scoped tool.
     mcp = FastMCP(
         "april-personal",
         instructions=(
