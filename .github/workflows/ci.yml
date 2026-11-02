@@ -123,6 +123,7 @@ jobs:
           node tests/js/desktop_adapters.test.cjs
           node tests/js/desktop_developer_review.test.cjs
           node tests/js/assistant_shell.test.cjs
+          node tests/js/native_desktop.test.cjs
 
       - name: Desktop JavaScript syntax checks
         run: |
