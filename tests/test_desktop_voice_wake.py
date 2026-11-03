@@ -99,6 +99,7 @@ def test_opt_in_persists_0600_without_enabling_system_microphone(tmp_path: Path)
     )
     with (
         patch("apps.desktop.voice_wake._mac_available", return_value=True),
+        patch("apps.desktop.voice_wake.quiet_wake_available", return_value=True),
         patch.object(wake, "_schedule_listening"),
         patch.object(
             wake, "_agent_path",
@@ -127,6 +128,7 @@ def test_explicit_login_opt_in_writes_owner_approved_agent(tmp_path: Path) -> No
     )
     with (
         patch("apps.desktop.voice_wake._mac_available", return_value=True),
+        patch("apps.desktop.voice_wake.quiet_wake_available", return_value=True),
         patch.object(wake, "_schedule_listening"),
         patch.object(wake, "_agent_path", return_value=launch_agent),
         patch.object(wake, "_app_executable", return_value=fake_executable),
@@ -152,6 +154,7 @@ def test_unrelated_login_item_is_never_overwritten_or_deleted(tmp_path: Path) ->
     )
     with (
         patch("apps.desktop.voice_wake._mac_available", return_value=True),
+        patch("apps.desktop.voice_wake.quiet_wake_available", return_value=True),
         patch.object(wake, "_schedule_listening"),
         patch.object(wake, "_agent_path", return_value=launch_agent),
     ):
