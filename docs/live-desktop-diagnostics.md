@@ -87,11 +87,27 @@ and reconnect while April is running.
 
 ## Privacy and reliability
 
-The fixed event schema **discards** arbitrary identifiers, raw CoreAudio UIDs,
-names, file paths, prompt messages, OAuth URLs, transcript text, model output,
-passwords, access tokens, and Python exception messages. Only fixed event/action
-names, bounded counts, booleans, a fixed reason vocabulary, and HTTP statuses
-are accepted. Sensitive input values are never passed to the logger.
+The **default** fixed event schema discards arbitrary identifiers, raw
+CoreAudio UIDs, names, file paths, prompt messages, OAuth URLs, transcripts,
+model outputs, passwords, access tokens and Python exception messages.
+Only fixed event/action names, bounded counts, booleans, a fixed reason
+vocabulary, and HTTP statuses are accepted.
+
+The only exception is an **explicit opt-in** in **Settings → Diagnostics →
+Include completed April replies in live logs**. With this enabled, the
+native desktop writes an `assistant.reply` JSON event containing the finalized
+assistant response text (at most 8,000 characters per reply), once per
+successful turn, including voice-origin conversations. No user questions,
+partial streaming tokens, failed/cancelled replies, microphone recordings
+or transcriptions are captured. Known-looking API tokens and credentials are
+redacted on a best-effort basis, **not guaranteed**. A reply can still include
+personal or confidential material: review this file before sharing it.
+Consent starts **off**, is saved in an owner-only preference file and can be
+disabled at any time. The **Clear saved reply text from logs** control removes
+old `assistant.reply` entries from `live.log` and `live.log.1`, retaining
+ordinary diagnostic events and all actual conversation history. New replies
+appear in the same Terminal `tail -F` view if enabled. Private reply text is
+not echoed to April's Python stdout.
 
 If diagnostics itself cannot write safely (symlink, ownership failure, disk
 error), it fails closed without blocking the desktop. Confirm event delivery
