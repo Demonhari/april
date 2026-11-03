@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
+from apps.desktop.diagnostics import event
 from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
@@ -103,6 +104,7 @@ class DesktopHost:
         try:
             self._loop.run_until_complete(self._initialize())
         except Exception as exc:
+            event("app.failed", state="failed", reason="app_exception")
             self._startup_error = exc
             self._ready.set()
             self._loop.run_until_complete(self._stack.aclose())
@@ -140,6 +142,7 @@ class DesktopHost:
         if core.state.container is None:
             raise RuntimeError("APRIL Core dependencies did not initialize.")
         self._transport = httpx.ASGITransport(app=core)
+        event("app.ready", state="ready")
 
     def _submit(self, coroutine: Any, *, timeout: float = 180) -> Any:
         if not self._ready.is_set() or self._startup_error or self._transport is None:
@@ -398,7 +401,24 @@ class NativeBridge:
     def request(
         self, method: str, path: str, body: Any = None, raw_type: str | None = None
     ) -> dict[str, Any]:
-        return self._host.request(method, path, body, raw_type)
+        result = self._host.request(method, path, body, raw_type)
+        if method != "GET" or (isinstance(result, dict) and not result.get("ok", True)):
+            # No request body, URL, identifiers or server message is logged.
+            pathname = urlsplit(path).path if isinstance(path, str) else ""
+            action = (
+                "voice" if pathname.startswith("/voice/")
+                else "connections" if pathname.startswith("/connections")
+                else "projects" if pathname.startswith("/projects")
+                else "chat" if pathname.startswith("/chat")
+                else "inbox" if pathname.startswith("/work")
+                else "other"
+            )
+            event(
+                "core.request" if result.get("ok") else "core.failed",
+                action=action, success=bool(result.get("ok")),
+                http_status=result.get("status"),
+            )
+        return result
 
     def stream_start(self, path: str, body: Any) -> dict[str, Any]:
         return self._host.stream_start(path, body)
@@ -437,13 +457,26 @@ class NativeBridge:
 
     def ui_status(self, stage: str) -> bool:
         """Log only a fixed boot stage; no prompts, tokens, or file paths."""
-        allowed = frozenset({
-            "bridge_ready", "ui_ready", "ui_locked", "ui_boot_failed",
-        })
-        if not isinstance(stage, str) or stage not in allowed:
+        mapping = {
+            "bridge_ready": "webview.bridge_ready",
+            "ui_ready": "webview.ui_ready",
+            "ui_locked": "webview.ui_locked",
+            "ui_boot_failed": "webview.ui_boot_failed",
+        }
+        if not isinstance(stage, str) or stage not in mapping:
             return False
-        print(f"APRIL desktop UI: {stage}", flush=True)
+        event(mapping[stage])
         return True
+
+    def ui_event(self, kind: str, action: str) -> bool:
+        """Native HTML reports only fixed UI action codes, never field values."""
+        names = {
+            "click": "ui.click", "change": "ui.change",
+            "section": "ui.section", "error": "ui.error",
+        }
+        if not isinstance(kind, str) or kind not in names:
+            return False
+        return event(names[kind], action=action)
 
     def open_external(self, url: str) -> bool:
         """OAuth links may open only in the system browser, never the WebView."""
@@ -464,7 +497,7 @@ def launch_native(*, start_hidden: bool = False) -> None:
     # macOS. Assemble the fixed audited asset manifest directly into the HTML
     # passed to pywebview, with no local HTTP server or filesystem origin.
     document = bundled_desktop_html(_WEB_ROOT)
-    print("APRIL desktop: bundled UI assets verified", flush=True)
+    event("webview.assets_ready")
     host = DesktopHost()
     host.start()
     try:
@@ -473,19 +506,18 @@ def launch_native(*, start_hidden: bool = False) -> None:
             js_api=NativeBridge(host), min_size=(860, 560),
             hidden=start_hidden,
         )
-        print("APRIL desktop: native window starting", flush=True)
+        event("webview.window_created", state="started")
 
         def after_window_start() -> None:
             host.voice_wake.start(window)
             try:
                 loaded = window.events.loaded.wait(timeout=15)
-                print(
-                    "APRIL desktop: WebView document "
-                    + ("loaded" if loaded else "load timeout"),
-                    flush=True,
-                )
+                if loaded:
+                    event("webview.loaded", state="ready")
+                else:
+                    event("webview.load_failed", state="failed", reason="webview_timeout")
             except Exception:
-                print("APRIL desktop: WebView load state unavailable", flush=True)
+                event("webview.load_failed", state="failed", reason="unknown")
 
         webview.start(after_window_start)
     finally:
