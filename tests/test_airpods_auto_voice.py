@@ -205,7 +205,7 @@ def test_greeting_is_sent_only_to_selected_airpods_device(tmp_path: Path) -> Non
         monitor._greet(MY_AIRPODS, activate=True)
     assert len(commands) == 1
     assert commands[0] == [
-        "/usr/bin/say", "-v", "Serena", "-r", "175",
+        "/usr/bin/say", "-v", "Serena", "-r", "170",
         "-a", str(MY_AIRPODS.id), "Welcome back sir",
     ]
     assert monitor.status()["ready_seq"] == 1
