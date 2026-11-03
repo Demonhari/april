@@ -216,33 +216,32 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             cwd=source,
         )
     env = dict(os.environ, PYTHONPATH=str(source))
+    # Use the *bundled* runtime to prove all mandatory startup components.
+    # Optional quiet-wake PyObjC imports must never block an otherwise
+    # functional AirPods/desktop installation. The staged smoke check reports
+    # only fixed labels, without printing raw exceptions or private paths.
     check = subprocess.run(
-        [
-            str(python),
-            "-c",
-            "import apps.macos_preview.launch; import apps.runner.main; "
-            "import apps.desktop.native_app; import apps.desktop.airpods_auto_voice; "
-            "import apps.desktop.voice_wake; import apps.desktop.voice_style; "
-            "import apps.desktop.silent_wake; "
-            "import sys; "
-            "__import__('Speech') if sys.platform == 'darwin' else None; "
-            "__import__('AVFoundation') if sys.platform == 'darwin' else None; "
-            "from pathlib import Path; "
-            "from apps.desktop.web_assets import bundled_desktop_html; "
-            "bundled_desktop_html(Path('apps/desktop/web')); "
-            "from scripts.check_native_desktop_routes import check_routes, "
-            "check_live_diagnostics; check_routes(); check_live_diagnostics()",
-        ],
+        [str(python), "-m", "scripts.check_mac_bundle"],
         env=env,
         cwd=source,
         capture_output=True,
+        text=True,
         timeout=60,
         check=False,
     )
     if check.returncode:
+        markers = [
+            line.strip()
+            for line in check.stdout.splitlines()
+            if line.startswith("APRIL_BUNDLE_CHECK_FAILED ")
+        ]
+        detail = markers[-1] if markers else "APRIL_BUNDLE_CHECK_FAILED stage=unknown"
         raise PreviewError(
-            "Bundled Python, Core routes or live diagnostic checks failed; no DMG published."
+            f"{detail}; previous app preserved, no DMG published."
         )
+    for line in check.stdout.splitlines():
+        if line.startswith(("APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ")):
+            print(line)
 
 
 def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
