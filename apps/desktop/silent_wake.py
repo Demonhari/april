@@ -41,11 +41,12 @@ def available() -> bool:
     if sys.platform != "darwin":
         return False
     try:
-        return (
-            importlib.util.find_spec("Speech") is not None
-            and importlib.util.find_spec("AVFoundation") is not None
-        )
-    except (ImportError, ValueError):
+        # Presence on disk is not enough: an incompatible PyObjC bridge may
+        # have an import spec but fail when macOS loads the native framework.
+        importlib.import_module("Speech")
+        importlib.import_module("AVFoundation")
+        return True
+    except Exception:
         return False
 
 
