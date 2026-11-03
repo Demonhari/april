@@ -32,7 +32,7 @@ def test_friday_style_is_default_and_prefers_installed_irish_voice(
 ) -> None:
     profile = voice_style(tmp_path, "moira", "serena", "samantha")
     assert profile.choice().id == "friday_inspired"
-    assert profile.speech() == ("Moira", 170)
+    assert profile.speech() == ("Moira", 154)
     result = profile.status()
     assert result["selected"] == "friday_inspired"
     assert result["voice"] == "Moira"
@@ -58,12 +58,12 @@ def test_missing_irish_voice_falls_back_only_to_installed_female_voice(
     tmp_path: Path,
 ) -> None:
     profile = voice_style(tmp_path, "serena", "unknown-male")
-    assert profile.speech() == ("Serena", 170)
+    assert profile.speech() == ("Serena", 154)
     assert profile.status()["fallback"] is True
     assert profile.status()["preferred_voice"] == "Moira"
 
     unavailable = voice_style(tmp_path, "unknown-male")
-    assert unavailable.speech() == (None, 170)
+    assert unavailable.speech() == (None, 154)
     assert unavailable.status()["voice_installed"] is False
 
 
@@ -148,7 +148,7 @@ def test_active_airpods_greeting_and_replies_follow_shared_voice_style(
     with patch("apps.desktop.airpods_auto_voice.subprocess.Popen", side_effect=spawn):
         airpods._greet(AIRPODS, activate=True)
         assert commands[-1] == [
-            "/usr/bin/say", "-v", "Moira", "-r", "170",
+            "/usr/bin/say", "-v", "Moira", "-r", "154",
             "-a", str(AIRPODS.id), "Welcome back sir",
         ]
         with patch("apps.desktop.voice_style.event"):
@@ -176,7 +176,7 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     wake._enabled = True
     assert wake.recognized("April wake up")
     assert commands[-1] == [
-        "/usr/bin/say", "-v", "Moira", "-r", "170",
+        "/usr/bin/say", "-v", "Moira", "-r", "154",
         "-a", str(SPEAKER.id), "Welcome back sir",
     ]
     with patch("apps.desktop.voice_style.event"):
