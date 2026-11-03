@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from scripts.check_native_desktop_routes import check_routes
+from scripts.check_native_desktop_routes import check_live_diagnostics, check_routes
 from services.api.application import create_application
 from services.api.routes.capabilities import hosted_speech_available
 from services.api.routes.speech import register_speech_routes
@@ -57,6 +57,7 @@ def test_native_core_can_register_all_routes_without_starting_a_server(
 
 def test_packaging_route_registration_check() -> None:
     assert check_routes() >= 5
+    check_live_diagnostics()
 
 
 def test_hosted_cloudflare_speech_is_discoverable_without_local_models() -> None:
