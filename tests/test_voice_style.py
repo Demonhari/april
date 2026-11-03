@@ -87,6 +87,77 @@ def test_voice_choice_persists_privately_and_does_not_change_airpods(
     assert again.speech() == ("Serena", 166)
 
 
+def test_owner_can_tune_installed_voice_and_speech_pace(tmp_path: Path) -> None:
+    style = voice_style(tmp_path, "moira", "serena", "samantha")
+    with patch("apps.desktop.voice_style.event"):
+        updated = style.configure_delivery(voice="Serena", rate=145)
+    assert updated["ok"]
+    assert style.speech() == ("Serena", 145)
+    assert stat.S_IMODE(style.path.stat().st_mode) == 0o600
+    stored = json.loads(style.path.read_text(encoding="utf-8"))
+    assert stored == {
+        "version": 1, "preset": "friday_inspired",
+        "voice_override": "Serena", "rate": 145,
+    }
+    loaded = voice_style(tmp_path, "moira", "serena")
+    assert loaded.speech() == ("Serena", 145)
+    assert loaded.status()["installed_voices"] == ["Moira", "Serena"]
+
+
+def test_delivery_rejects_uninstalled_voice_and_unsafe_rate(tmp_path: Path) -> None:
+    style = voice_style(tmp_path, "moira")
+    assert style.configure_delivery(voice="Unknown") == {
+        "ok": False, "error": "invalid_voice_choice",
+    }
+    assert style.configure_delivery(voice="Serena") == {
+        "ok": False, "error": "voice_not_installed",
+    }
+    assert style.configure_delivery(rate=999) == {
+        "ok": False, "error": "invalid_voice_rate",
+    }
+    assert style.configure_delivery(rate=True) == {
+        "ok": False, "error": "invalid_voice_rate",
+    }
+    assert style.speech() == ("Moira", 154)
+    assert not style.path.exists()
+
+
+def test_native_preview_is_fixed_phrase_and_output_pinned(tmp_path: Path) -> None:
+    style = voice_style(tmp_path, "moira")
+    output = AudioSnapshot((SPEAKER,), SPEAKER.uid)
+    airpods = SimpleNamespace(
+        _read_snapshot=lambda: output,
+        status=lambda: {"active": False},
+    )
+    bridge = NativeBridge(SimpleNamespace(voice_style=style, airpods=airpods))
+    with (
+        patch("apps.desktop.native_app.subprocess.Popen") as popen,
+        patch("apps.desktop.native_app.event"),
+    ):
+        assert bridge.voice_style_preview()["ok"]
+        argv = popen.call_args.args[0]
+        assert argv[:7] == [
+            "/usr/bin/say", "-v", "Moira", "-r", "154", "-a", str(SPEAKER.id),
+        ]
+        assert argv[-1] == "Good evening, sir. All systems are ready."
+        assert popen.call_args.kwargs.get("shell") is None
+
+
+def test_native_preview_blocks_unenrolled_bluetooth_device(tmp_path: Path) -> None:
+    style = voice_style(tmp_path, "moira")
+    output = AudioSnapshot((AIRPODS,), AIRPODS.uid)
+    airpods = SimpleNamespace(
+        _read_snapshot=lambda: output,
+        status=lambda: {"active": False},
+    )
+    bridge = NativeBridge(SimpleNamespace(voice_style=style, airpods=airpods))
+    with patch("apps.desktop.native_app.subprocess.Popen") as popen:
+        assert bridge.voice_style_preview() == {
+            "ok": False, "error": "selected_airpods_not_active",
+        }
+        popen.assert_not_called()
+
+
 def test_invalid_preset_and_symlink_fail_closed_without_losing_old_style(
     tmp_path: Path,
 ) -> None:
