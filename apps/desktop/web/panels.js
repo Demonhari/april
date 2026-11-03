@@ -400,16 +400,18 @@
     async function renderSection() {
       body.replaceChildren(h("h3", { text: SECTIONS.find(function (s) { return s[0] === current; })[1] }));
       const api = root.pywebview && root.pywebview.api;
-      if (api && typeof api.ui_event === "function") {
-        // current is one of the fixed SECTIONS identifiers; no user text.
-        Promise.resolve(api.ui_event("section", current)).catch(function () {});
+      function trace(kind) {
+        if (!api || typeof api.ui_event !== "function") return;
+        try {
+          // current is one of the fixed SECTIONS identifiers; no user text.
+          Promise.resolve(api.ui_event(kind, current)).catch(function () {});
+        } catch (_error) { /* Diagnostic failures must not block settings. */ }
       }
+      trace("section");
       try {
         await RENDERERS[current](ctx, body, renderSection);
       } catch (err) {
-        if (api && typeof api.ui_event === "function") {
-          Promise.resolve(api.ui_event("error", current)).catch(function () {});
-        }
+        trace("error");
         body.append(notAvailable("This section could not load: " + (err && err.message ? err.message : "unknown error")));
       }
     }
