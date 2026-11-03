@@ -613,6 +613,7 @@
     const old = handsFreeRecorder;
     handsFreeRecorder = null;
     if (old) await old.cancel();
+    if (!recorder) store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
     els.orb.style.setProperty("--level", "0");
   }
 
@@ -639,7 +640,11 @@
         },
       });
       if (!handsFreeEnabled) await current.cancel();
-      else handsFreeRecorder = current;
+      else {
+        handsFreeRecorder = current;
+        store.dispatch({ type: "VOICE", patch: { mic: "listening" } });
+        idleHint();
+      }
     } catch (err) {
       handsFreeFailed = true;
       setHint(err && err.name === "NotAllowedError"
