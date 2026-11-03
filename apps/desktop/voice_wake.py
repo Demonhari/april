@@ -316,7 +316,8 @@ class DesktopVoiceWake:
                 return
             if self._recognizer is not None:
                 if self._recognizer_mode == self._mode:
-                    return
+                    if self._mode != "quiet" or self._quiet.listening:
+                        return
                 self._stop_recognizer()
 
             if self._mode == "quiet":
