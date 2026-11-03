@@ -303,6 +303,10 @@ class DesktopVoiceWake:
             return None
         try:
             snapshot = self._snapshot()
+            # Scenario 2 must not speak on Mac speakers if Bluetooth
+            # headphones are connected but not selected as the output.
+            if any(device.bluetooth for device in snapshot.devices):
+                return None
             device = snapshot.by_uid(snapshot.output_uid or "")
             if device is None or device.bluetooth:
                 return None
