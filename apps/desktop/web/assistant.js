@@ -353,6 +353,7 @@
     const turn = newId();
     const assistantId = "a-" + turn;
     let replyFinished = false;
+    let replyFailed = false;
     store.dispatch({ type: "CLEAR_ERROR" });
     store.dispatch({ type: "TIMELINE_ADD", item: { id: "u-" + turn, kind: "message", role: "user", text: message, origin: origin, status: "done" } });
     store.dispatch({ type: "TIMELINE_ADD", item: { id: assistantId, kind: "message", role: "assistant", text: "", status: "streaming" } });
@@ -374,11 +375,18 @@
         if (core.has("chat_origin")) body.origin = origin;
         streamAbort = new AbortController();
         const res = await core.stream("/chat/stream", body, function (evt) {
-          if (evt && evt.event === "done") replyFinished = true;
-          if (evt && evt.event === "error") replyFinished = false;
+          if (evt && evt.event === "error") {
+            replyFailed = true;
+            replyFinished = false;
+          }
+          if (evt && !replyFailed &&
+              (evt.event === "done" || evt.event === "final_answer")) {
+            replyFinished = true;
+          }
           handleEvent(evt, assistantId);
         }, streamAbort.signal);
         if (!res.ok || res.aborted) {
+          replyFailed = true;
           replyFinished = false;
           if (!res.ok) applyStreamFailure(assistantId, res.error);
         }
@@ -390,7 +398,7 @@
       store.dispatch({ type: "STREAMING", streaming: false });
       // Write the final assistant answer exactly once, never individual
       // streaming tokens, user text, an aborted turn, or failed replies.
-      if (replyFinished) recordFinishedReply(assistantId);
+      if (replyFinished && !replyFailed) recordFinishedReply(assistantId);
       refresh("approvals");
       await maybeSpeak(assistantId);
     }
