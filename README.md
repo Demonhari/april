@@ -30,6 +30,8 @@ flowchart TD
 
 See [Native Desktop Architecture](docs/native-desktop-architecture.md) for the
 actual implementation, compatibility boundaries and verification commands.
+The opt-in [AirPods-only automatic voice](docs/airpods-auto-voice.md) feature
+recognizes one enrolled Bluetooth audio UID and greets through that headset.
 Run `./install.sh` on macOS to build a `.dmg`, or `./update.sh` to update
 an installed copy. Older sections of this README document retained legacy
 CLI/local-model development workflows; they are **not** the active desktop profile.
