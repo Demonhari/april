@@ -495,6 +495,15 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "error": "voice_settings_unavailable"}
 
+    def voice_emotion_configure(
+        self, emotion: str, intensity: str
+    ) -> dict[str, object]:
+        """Only owner-selected, fixed emotional delivery profiles."""
+        try:
+            return self._host.voice_style.configure_emotion(emotion, intensity)
+        except Exception:
+            return {"ok": False, "error": "voice_settings_unavailable"}
+
     def voice_style_preview(self) -> dict[str, object]:
         """Play only a fixed demo phrase through an explicitly checked route."""
         try:
@@ -510,9 +519,12 @@ class NativeBridge:
             if not device.bluetooth and any(d.bluetooth for d in snapshot.devices):
                 return {"ok": False, "error": "headphones_connected"}
             # No actor audio clips. No text from the user, provider or chat.
+            spoken, rate = self._host.voice_style.delivery(
+                "Good evening, sir. All systems are ready."
+            )
             command = [
                 "/usr/bin/say", "-v", voice, "-r", str(rate), "-a",
-                str(device.id), "Good evening, sir. All systems are ready.",
+                str(device.id), spoken,
             ]
             subprocess.Popen(
                 command, stdout=subprocess.DEVNULL,
