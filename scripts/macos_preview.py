@@ -197,7 +197,12 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
     )
     env = dict(os.environ, PYTHONPATH=str(source))
     check = subprocess.run(
-        [str(python), "-c", "import apps.macos_preview.launch; import apps.runner.main"],
+        [
+            str(python),
+            "-c",
+            "import apps.macos_preview.launch; import apps.runner.main; "
+            "from scripts.check_native_desktop_routes import check_routes; check_routes()",
+        ],
         env=env,
         cwd=source,
         capture_output=True,
@@ -205,7 +210,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         check=False,
     )
     if check.returncode:
-        raise PreviewError("Bundled Python import test failed; no DMG published.")
+        raise PreviewError("Bundled Python import or Core route check failed; no DMG published.")
 
 
 def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
