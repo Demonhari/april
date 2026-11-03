@@ -923,6 +923,7 @@
     "project-chip": "projects", "attention": "inbox",
     "connection": "connections", "mic": "mic", "orb": "mic",
     "send": "send", "wake-login": "wake_login",
+    "april-voice-style": "voice_style",
     "read-aloud": "read_aloud", "auto-send": "auto_send",
     "hide-orb": "hide_orb",
   };
