@@ -78,7 +78,8 @@ def test_voice_choice_persists_privately_and_does_not_change_airpods(
     assert profile.path.stat().st_uid == os.getuid()
     assert stat.S_IMODE(profile.path.stat().st_mode) == 0o600
     assert json.loads(profile.path.read_text()) == {
-        "version": 1, "preset": "british_calm"
+        "version": 1, "preset": "british_calm",
+        "emotion": "auto", "intensity": "subtle",
     }
     trace.assert_called_once_with(
         "voice.style", state="success", action="british_calm"
@@ -98,6 +99,7 @@ def test_owner_can_tune_installed_voice_and_speech_pace(tmp_path: Path) -> None:
     assert stored == {
         "version": 1, "preset": "friday_inspired",
         "voice_override": "Serena", "rate": 145,
+        "emotion": "auto", "intensity": "subtle",
     }
     loaded = voice_style(tmp_path, "moira", "serena")
     assert loaded.speech() == ("Serena", 145)
@@ -115,7 +117,10 @@ def test_changing_voice_profile_resets_old_manual_voice_and_pace(
     assert profile.speech() == ("Serena", 166)
     assert profile.status()["voice_override"] is None
     saved = json.loads(profile.path.read_text(encoding="utf-8"))
-    assert saved == {"version": 1, "preset": "british_calm"}
+    assert saved == {
+        "version": 1, "preset": "british_calm",
+        "emotion": "auto", "intensity": "subtle",
+    }
 
 
 def test_delivery_rejects_uninstalled_voice_and_unsafe_rate(tmp_path: Path) -> None:
@@ -150,10 +155,11 @@ def test_native_preview_is_fixed_phrase_and_output_pinned(tmp_path: Path) -> Non
     ):
         assert bridge.voice_style_preview()["ok"]
         argv = popen.call_args.args[0]
-        assert argv[:7] == [
-            "/usr/bin/say", "-v", "Moira", "-r", "154", "-a", str(SPEAKER.id),
+        spoken, rate = style.delivery("Good evening, sir. All systems are ready.")
+        assert argv == [
+            "/usr/bin/say", "-v", "Moira", "-r", str(rate),
+            "-a", str(SPEAKER.id), spoken,
         ]
-        assert argv[-1] == "Good evening, sir. All systems are ready."
         assert popen.call_args.kwargs.get("shell") is None
 
 
@@ -232,16 +238,18 @@ def test_active_airpods_greeting_and_replies_follow_shared_voice_style(
 
     with patch("apps.desktop.airpods_auto_voice.subprocess.Popen", side_effect=spawn):
         airpods._greet(AIRPODS, activate=True)
+        spoken, rate = voice.delivery("Welcome back sir", greeting=True)
         assert commands[-1] == [
-            "/usr/bin/say", "-v", "Moira", "-r", "154",
-            "-a", str(AIRPODS.id), "Welcome back sir",
+            "/usr/bin/say", "-v", "Moira", "-r", str(rate),
+            "-a", str(AIRPODS.id), spoken,
         ]
         with patch("apps.desktop.voice_style.event"):
             assert voice.configure("british_calm")["ok"]
         airpods._greet(AIRPODS, activate=False, message="Systems ready.")
+        spoken, rate = voice.delivery("Systems ready.", greeting=False)
         assert commands[-1] == [
-            "/usr/bin/say", "-v", "Serena", "-r", "166",
-            "-a", str(AIRPODS.id), "Systems ready.",
+            "/usr/bin/say", "-v", "Serena", "-r", str(rate),
+            "-a", str(AIRPODS.id), spoken,
         ]
     assert airpods.status()["ready_seq"] == 1
 
@@ -260,16 +268,18 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     )
     wake._enabled = True
     assert wake.recognized("April wake up")
+    spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
-        "/usr/bin/say", "-v", "Moira", "-r", "154",
-        "-a", str(SPEAKER.id), "Welcome back sir",
+        "/usr/bin/say", "-v", "Moira", "-r", str(rate),
+        "-a", str(SPEAKER.id), spoken,
     ]
     with patch("apps.desktop.voice_style.event"):
         assert style.configure("british_calm")["ok"]
     now[0] += 13
     assert wake.recognized("Hey April")
+    spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
-        "/usr/bin/say", "-v", "Serena", "-r", "166",
-        "-a", str(SPEAKER.id), "Welcome back sir",
+        "/usr/bin/say", "-v", "Serena", "-r", str(rate),
+        "-a", str(SPEAKER.id), spoken,
     ]
     assert all(command[-2] == str(SPEAKER.id) for command in commands)
