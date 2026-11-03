@@ -13,8 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
-
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, AudioDevice, AudioSnapshot
 from apps.desktop.voice_style import AprilVoiceStyle, installed_system_voices
 from apps.desktop.voice_wake import DesktopVoiceWake
@@ -94,10 +92,7 @@ def test_invalid_preset_and_symlink_fail_closed_without_losing_old_style(
     assert target.read_text() == '{"important": true}'
 
 
-def test_mac_say_voice_discovery_does_not_speak(
-    tmp_path: Path,
-) -> None:
-    del tmp_path
+def test_mac_say_voice_discovery_does_not_speak() -> None:
     with (
         patch("apps.desktop.voice_style.sys.platform", "darwin"),
         patch("apps.desktop.voice_style.subprocess.run") as run,
