@@ -70,6 +70,7 @@ REASONS = frozenset({
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
+    "enrolled_active", "reenroll_needed",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -137,7 +138,10 @@ class LiveDiagnostics:
         for key, value in metadata.items():
             if key not in _FIELDS:
                 continue
-            if key in {"enabled", "active", "mic_ready", "supported", "success"}:
+            if key in {
+                "enabled", "active", "mic_ready", "supported", "success",
+                "enrolled_active", "reenroll_needed",
+            }:
                 if type(value) is bool:
                     clean[key] = value
             elif key in {"count", "ready_seq", "http_status"}:
