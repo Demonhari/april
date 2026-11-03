@@ -11,7 +11,7 @@ import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from apps.desktop.diagnostics import LiveDiagnostics
 from apps.desktop.native_app import NativeBridge
