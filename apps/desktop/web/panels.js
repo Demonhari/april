@@ -672,7 +672,8 @@
               "Automatic mode adjusts April's delivery using simple cues in its own response. " +
               "Choose warm, cheerful, reassuring or focused for a fixed tone. " +
               "This stays on your Mac; no emotion model or paid API is used. " +
-              "Some Apple voices may ignore pitch and pause instructions." }),
+              "April adjusts speaking pace only; macOS cannot reliably apply emotion tags. " +
+              "No bracketed speech codes will be sent or spoken." }),
             U.button("Preview voice — no alert", async function () {
               const result = await native.voice_style_preview();
               U.toast(result.ok
