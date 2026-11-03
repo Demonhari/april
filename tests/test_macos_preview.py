@@ -218,6 +218,7 @@ def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
         patch("apps.macos_preview.launch.bootstrap", return_value=state),
         patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
         patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
+        patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
         patch("sys.argv", ["APRIL"]),
         patch.dict(
             os.environ,
@@ -231,6 +232,7 @@ def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
         "home": str(state),
         "developer": "1",
     }
+    logs.assert_called_once_with()
 
 
 
@@ -240,10 +242,12 @@ def test_voice_wake_login_launch_starts_hidden(tmp_path: Path) -> None:
         patch("apps.macos_preview.launch.bootstrap", return_value=state),
         patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
         patch("apps.desktop.native_app.launch_native") as native,
+        patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
         patch("sys.argv", ["APRIL", "--background"]),
     ):
         main()
     native.assert_called_once_with(start_hidden=True)
+    logs.assert_not_called()
 
 
 def test_native_launcher_tolerates_macos_process_serial_number(tmp_path: Path) -> None:
@@ -252,10 +256,12 @@ def test_native_launcher_tolerates_macos_process_serial_number(tmp_path: Path) -
         patch("apps.macos_preview.launch.bootstrap", return_value=state),
         patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
         patch("apps.desktop.native_app.launch_native") as native,
+        patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
         patch("sys.argv", ["APRIL", "-psn_0_1234567"]),
     ):
         main()
     native.assert_called_once_with()
+    logs.assert_called_once_with()
 
 
 def test_native_launcher_rejects_unknown_arguments(tmp_path: Path) -> None:
