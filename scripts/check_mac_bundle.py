@@ -15,15 +15,6 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-# Fixed stage identifiers; never print exception contents or user paths.
-STAGES = (
-    "desktop_imports",
-    "webview_assets",
-    "core_routes",
-    "owner_private_diagnostics",
-)
-
-
 def native_speech_available(
     import_module: Callable[[str], object] = importlib.import_module,
 ) -> bool:
@@ -48,13 +39,13 @@ def run_smoke(
     current = "desktop_imports"
     try:
         # Deferred imports allow errors to report this known stage reliably.
+        import apps.desktop.airpods_auto_voice  # noqa: F401
+        import apps.desktop.native_app  # noqa: F401
+        import apps.desktop.silent_wake  # noqa: F401
+        import apps.desktop.voice_style  # noqa: F401
+        import apps.desktop.voice_wake  # noqa: F401
         import apps.macos_preview.launch  # noqa: F401
         import apps.runner.main  # noqa: F401
-        import apps.desktop.native_app  # noqa: F401
-        import apps.desktop.airpods_auto_voice  # noqa: F401
-        import apps.desktop.voice_wake  # noqa: F401
-        import apps.desktop.voice_style  # noqa: F401
-        import apps.desktop.silent_wake  # noqa: F401
 
         current = "webview_assets"
         from apps.desktop.web_assets import bundled_desktop_html
