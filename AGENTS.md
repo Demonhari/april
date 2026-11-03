@@ -87,6 +87,14 @@ while independently authorized external providers perform all model inference.
   AirPods greetings and replies plus the macOS wake greeting. Only fixed,
   installed female Apple voices may be selected; speech must stay routed to the
   explicitly permitted output without surprise audio or new inference models.
+  Voice previews use a fixed phrase and must never accept AI-generated text,
+  unknown Bluetooth devices, or unapproved local routes.
+- Prefer the explicit, consent-based on-device Apple Speech quiet wake mode
+  to deprecated NSSpeechRecognizer UI, which may display a speech feedback
+  microphone or audible command alert. Quiet wake is an OS service, not an
+  APRIL-installed model, and requires on-device recognition availability;
+  deny/fail closed rather than using Apple cloud ASR or a noisy fallback.
+  Do not hide or manipulate Apple's system microphone privacy indicator.
 - Active runtime policy comes from `configs/agents.yaml`, `configs/tools.yaml`,
   and `configs/permissions.yaml`; tests should exercise the same loaders used by
   startup and `run april config validate`.
