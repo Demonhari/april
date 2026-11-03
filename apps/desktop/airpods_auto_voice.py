@@ -199,6 +199,7 @@ class AirPodsAutoVoice:
         self._active = False
         self._primed = False
         self._ready_seq = 0
+        self._speech_done_seq = 0
         self._last_auto_greeting = 0.0
         self._error = ""
         self._snapshot = AudioSnapshot()
@@ -329,6 +330,7 @@ class AirPodsAutoVoice:
                 "active": active,
                 "mic_ready": active and self._can_use_mic(snapshot),
                 "ready_seq": self._ready_seq,
+                "speech_done_seq": self._speech_done_seq,
                 "greeting": self._speech_gate.locked(),
                 "error": self._error,
             }
@@ -404,6 +406,8 @@ class AirPodsAutoVoice:
                 elif returncode:
                     self._error = "Unable to play the greeting through the selected AirPods."
         finally:
+            with self._lock:
+                self._speech_done_seq += 1
             self._speech_gate.release()
 
     def speak_reply(self, text: str) -> dict[str, object]:
