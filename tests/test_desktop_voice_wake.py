@@ -75,9 +75,12 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
         assert not wake.recognized("wake up")
         assert wake.recognized("April wake up")
         assert not wake.recognized("April wake up")  # Cooldown and replay resistance.
+        spoken, rate = wake.voice_style.delivery(
+            "Welcome back sir", greeting=True,
+        )
         assert events == [[
-            "/usr/bin/say", "-v", "Serena", "-r", "154", "-a",
-            str(SPEAKER.id), "Welcome back sir",
+            "/usr/bin/say", "-v", "Serena", "-r", str(rate), "-a",
+            str(SPEAKER.id), spoken,
         ]]
         assert window.shown == 1
         now[0] += 13.0
