@@ -140,7 +140,7 @@ class DesktopVoiceWake:
             if not self.path.is_file():
                 return
             blob = json.loads(self.path.read_text(encoding="utf-8"))
-            if blob.get("version") != 1:
+            if not isinstance(blob, dict) or blob.get("version") != 1:
                 return
             self._enabled = blob.get("enabled") is True
             self._at_login = blob.get("at_login") is True
@@ -172,7 +172,7 @@ class DesktopVoiceWake:
             if path.exists():
                 with path.open("rb") as stream:
                     current = plistlib.load(stream)
-                if current.get("Label") != LAUNCH_AGENT_LABEL:
+                if not isinstance(current, dict) or current.get("Label") != LAUNCH_AGENT_LABEL:
                     raise ValueError("Unrelated login item cannot be removed.")
                 path.unlink()
             return
@@ -182,7 +182,7 @@ class DesktopVoiceWake:
         if path.exists():
             with path.open("rb") as stream:
                 existing = plistlib.load(stream)
-            if existing.get("Label") != LAUNCH_AGENT_LABEL:
+            if not isinstance(existing, dict) or existing.get("Label") != LAUNCH_AGENT_LABEL:
                 raise ValueError("Unrelated login item cannot be replaced.")
         plist = {
             "Label": LAUNCH_AGENT_LABEL,
