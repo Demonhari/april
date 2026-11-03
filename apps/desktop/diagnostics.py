@@ -95,13 +95,26 @@ class LiveDiagnostics:
         # world-readable logs or following symlinks.
         if self.path.is_symlink():
             raise OSError("Unsafe diagnostics file.")
-        if self.path.exists() and self.path.stat().st_size > MAX_LOG_BYTES:
-            backup = self.path.with_name("live.log.1")
-            if backup.is_symlink():
-                raise OSError("Unsafe diagnostics backup.")
-            os.replace(self.path, backup)
+        if self.path.exists():
+            metadata = self.path.stat()
+            if (
+                metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1
+                or not stat.S_ISREG(metadata.st_mode)
+            ):
+                raise OSError("Unsafe diagnostics file ownership.")
+            # An older tee-created log may be 0644. Restrict it *before*
+            # rotating, so backup copies never expose activity metadata.
+            self.path.chmod(0o600)
+            if metadata.st_size > MAX_LOG_BYTES:
+                backup = self.path.with_name("live.log.1")
+                if backup.is_symlink():
+                    raise OSError("Unsafe diagnostics backup.")
+                os.replace(self.path, backup)
         fd = os.open(
-            self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600
+            self.path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
         )
         try:
             metadata = os.fstat(fd)
