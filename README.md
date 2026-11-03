@@ -34,8 +34,14 @@ The opt-in [AirPods-only automatic voice](docs/airpods-auto-voice.md) feature
 recognizes one enrolled Bluetooth audio UID and greets through that headset.
 April's **FRIDAY-inspired** voice profile uses an original, measured female
 macOS system voice (preferring Irish Moira when installed), shared by AirPods
-greetings, replies, and Mac wake greetings. Choose a different profile in
-**Settings → Voice**; no film samples or voice models are downloaded.
+greetings, replies, and Mac wake greetings. **Settings → Voice** offers a
+preview, an installed-voice chooser and a speaking-rate control. Wake mode
+defaults to a quiet, on-device macOS Speech listener (no legacy floating
+command window or app-generated wake chime). The microphone privacy indicator
+remains an operating-system control. See
+[Quiet wake and voice delivery](docs/quiet-wake-and-voice-delivery.md) for
+macOS Voice Control sound and overlay settings. No actor audio or APRIL AI
+speech models are downloaded.
 For interactive debugging, see
 [April's live desktop diagnostics](docs/live-desktop-diagnostics.md):
 every native UI click, device scan, route change, greeting, and wake operation
