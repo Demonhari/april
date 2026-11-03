@@ -29,6 +29,7 @@ EVENTS = frozenset({
     "ui.click", "ui.change", "ui.section", "ui.error",
     "core.request", "core.failed", "voice.transcription", "voice.style",
     "voice.preview", "voice.emotion", "wake.permission",
+    "assistant.reply_logging",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
@@ -43,7 +44,8 @@ ACTIONS = frozenset({
     "airpods_disable", "handsfree_on", "handsfree_off", "handsfree_error",
     "wake_enable", "wake_update", "wake_disable",
     "wake_login", "read_aloud", "auto_send", "hide_orb",
-    "voice_style", "voice_emotion", "friday_inspired",
+    "voice_style", "voice_emotion", "reply_logging", "reply_clear",
+    "friday_inspired",
     "british_calm", "classic_female",
     "chat", "approve", "deny", "open", "new", "click", "change",
 })
