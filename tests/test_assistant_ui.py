@@ -161,10 +161,12 @@ def test_completed_assistant_reply_logging_is_single_opt_in_final_event() -> Non
     shell = _read("assistant.js")
     panels = _read("panels.js")
     assert 'let replyFinished = false;' in shell
-    assert 'if (evt && evt.event === "done") replyFinished = true;' in shell
-    assert 'if (evt && evt.event === "error") replyFinished = false;' in shell
+    assert 'let replyFailed = false;' in shell
+    assert 'if (evt && evt.event === "error")' in shell
+    assert 'replyFailed = true;' in shell
+    assert 'evt.event === "done" || evt.event === "final_answer"' in shell
     assert 'if (!res.ok || res.aborted)' in shell
-    assert 'if (replyFinished) recordFinishedReply(assistantId);' in shell
+    assert 'if (replyFinished && !replyFailed) recordFinishedReply(assistantId);' in shell
     assert 'item.status !== "done"' in shell
     assert 'x.id === messageId && x.role === "assistant"' in shell
     assert 'api.reply_logging_record(String(item.text).slice(0, 8001))' in shell
