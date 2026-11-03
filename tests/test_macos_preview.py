@@ -246,6 +246,18 @@ def test_voice_wake_login_launch_starts_hidden(tmp_path: Path) -> None:
     native.assert_called_once_with(start_hidden=True)
 
 
+def test_native_launcher_tolerates_macos_process_serial_number(tmp_path: Path) -> None:
+    state = tmp_path / "april-profile"
+    with (
+        patch("apps.macos_preview.launch.bootstrap", return_value=state),
+        patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
+        patch("apps.desktop.native_app.launch_native") as native,
+        patch("sys.argv", ["APRIL", "-psn_0_1234567"]),
+    ):
+        main()
+    native.assert_called_once_with()
+
+
 def test_native_launcher_rejects_unknown_arguments(tmp_path: Path) -> None:
     with (
         patch("sys.argv", ["APRIL", "--bad-option"]),
