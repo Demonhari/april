@@ -169,7 +169,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
                 "NSMicrophoneUsageDescription": (
-                    "Microphone access is optional and requires explicit setup."
+                    "April listens for your wake phrase only after you enable it."
+                ),
+                "NSSpeechRecognitionUsageDescription": (
+                    "Use macOS speech recognition for the optional April wake command."
                 ),
             },
             stream,
@@ -202,6 +205,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             "-c",
             "import apps.macos_preview.launch; import apps.runner.main; "
             "import apps.desktop.native_app; import apps.desktop.airpods_auto_voice; "
+            "import apps.desktop.voice_wake; "
             "from scripts.check_native_desktop_routes import check_routes; check_routes()",
         ],
         env=env,
