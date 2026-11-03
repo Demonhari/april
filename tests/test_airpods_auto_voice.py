@@ -204,9 +204,10 @@ def test_greeting_is_sent_only_to_selected_airpods_device(tmp_path: Path) -> Non
     ):
         monitor._greet(MY_AIRPODS, activate=True)
     assert len(commands) == 1
+    spoken, rate = monitor.voice_style.delivery("Welcome back sir", greeting=True)
     assert commands[0] == [
-        "/usr/bin/say", "-v", "Serena", "-r", "154",
-        "-a", str(MY_AIRPODS.id), "Welcome back sir",
+        "/usr/bin/say", "-v", "Serena", "-r", str(rate),
+        "-a", str(MY_AIRPODS.id), spoken,
     ]
     assert monitor.status()["ready_seq"] == 1
     reader.current = snap(output=MAC_SPEAKERS.uid)
