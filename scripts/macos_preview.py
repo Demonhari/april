@@ -201,6 +201,20 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         ],
         cwd=source,
     )
+    if platform.system() == "Darwin":
+        # Installed Apple framework bindings for the optional quiet wake mode.
+        # Pin to the exact PyObjC version already resolved for pywebview in
+        # uv.lock. No local ASR model or additional inference service.
+        command(
+            [
+                str(python), "-m", "pip", "install",
+                "--disable-pip-version-check", "--no-input",
+                "--only-binary=:all:",
+                "pyobjc-framework-Speech==12.2.1",
+                "pyobjc-framework-AVFoundation==12.2.1",
+            ],
+            cwd=source,
+        )
     env = dict(os.environ, PYTHONPATH=str(source))
     check = subprocess.run(
         [
@@ -209,6 +223,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             "import apps.macos_preview.launch; import apps.runner.main; "
             "import apps.desktop.native_app; import apps.desktop.airpods_auto_voice; "
             "import apps.desktop.voice_wake; import apps.desktop.voice_style; "
+            "import apps.desktop.silent_wake; "
             "from pathlib import Path; "
             "from apps.desktop.web_assets import bundled_desktop_html; "
             "bundled_desktop_html(Path('apps/desktop/web')); "
