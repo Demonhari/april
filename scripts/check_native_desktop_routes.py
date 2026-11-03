@@ -6,9 +6,12 @@ No API listener, provider credentials, model, user database or worker starts.
 
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 
+from apps.desktop.diagnostics import LiveDiagnostics
 from services.api.application import create_application
 
 
@@ -53,5 +56,17 @@ def check_routes() -> int:
     return len(available)
 
 
+def check_live_diagnostics() -> None:
+    """Verify the actual package can append owner-private events immediately."""
+    with TemporaryDirectory(prefix="april-log-smoke-") as temporary:
+        path = Path(temporary) / "logs" / "live.log"
+        reporter = LiveDiagnostics(path, echo=False)
+        if not reporter.emit("app.launch", state="started"):
+            raise RuntimeError("Bundled APRIL diagnostics could not write.")
+        if '"event":"app.launch"' not in path.read_text(encoding="utf-8"):
+            raise RuntimeError("Bundled APRIL diagnostics did not flush.")
+
+
 if __name__ == "__main__":
     print(f"APRIL embedded Core route registration OK ({check_routes()} routes)")
+    check_live_diagnostics()
