@@ -104,6 +104,99 @@
     };
   }
 
+  // Opt-in, AirPods-only hands-free turn detection. Audio is held in RAM.
+  // RMS is a simple signal level threshold, NOT a wake-word or identity model.
+  // Silence is discarded locally; only detected utterances reach hosted STT.
+  // The caller must first verify the exact CoreAudio UID and microphone route.
+  async function startHandsFree(opts) {
+    const o = opts || {};
+    const media = root.navigator && root.navigator.mediaDevices;
+    if (!media || typeof media.getUserMedia !== "function") {
+      throw Object.assign(new Error("Microphone unavailable"), { code: "mic_unavailable" });
+    }
+    const stream = await media.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      video: false,
+    });
+    const Ctx = root.AudioContext || root.webkitAudioContext;
+    if (!Ctx) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      throw new Error("Audio capture is not supported by this WebView.");
+    }
+    let ctx;
+    try {
+      ctx = new Ctx();
+      await ctx.resume();
+    } catch (err) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      if (ctx) await ctx.close().catch(function () {});
+      throw err;
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const preroll = [];
+    const chunks = [];
+    let finished = false;
+    let hearingSpeech = false;
+    let hotFrames = 0;
+    let quietFrames = 0;
+    let frames = 0;
+
+    async function teardown() {
+      finished = true;
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      try { node.disconnect(); source.disconnect(); } catch (_err) { /* stopped */ }
+      await ctx.close().catch(function () {});
+    }
+    async function finishUtterance() {
+      if (finished) return;
+      await teardown();
+      if (frames < ctx.sampleRate * 0.35 || !o.onUtterance) return;
+      const samples = new Float32Array(Math.min(frames, ctx.sampleRate * MAX_SECONDS));
+      let offset = 0;
+      chunks.forEach(function (chunk) {
+        if (offset >= samples.length) return;
+        const count = Math.min(chunk.length, samples.length - offset);
+        samples.set(chunk.subarray(0, count), offset);
+        offset += count;
+      });
+      o.onUtterance(encodeWav(samples, ctx.sampleRate));
+    }
+    node.onaudioprocess = function (event) {
+      if (finished) return;
+      const block = event.inputBuffer.getChannelData(0).slice();
+      const level = rms(block);
+      if (o.onLevel) o.onLevel(Math.min(1, level * 6));
+      if (!hearingSpeech) {
+        preroll.push(block);
+        if (preroll.length > 4) preroll.shift();
+        hotFrames = level >= 0.018 ? hotFrames + 1 : 0;
+        if (hotFrames >= 2) {
+          hearingSpeech = true;
+          preroll.forEach(function (part) { chunks.push(part); frames += part.length; });
+          preroll.length = 0;
+        }
+        return;
+      }
+      chunks.push(block);
+      frames += block.length;
+      quietFrames = level < 0.012 ? quietFrames + block.length : 0;
+      if (
+        (quietFrames >= ctx.sampleRate * 0.9 && frames >= ctx.sampleRate * 0.5) ||
+        frames >= ctx.sampleRate * MAX_SECONDS
+      ) {
+        finishUtterance().catch(function () { if (o.onError) o.onError(); });
+      }
+    };
+    source.connect(node);
+    node.connect(ctx.destination);
+    return {
+      cancel: async function () {
+        if (!finished) await teardown();
+      },
+    };
+  }
+
   // One reply plays at a time; stop() is idempotent.
   function createPlayer() {
     let audio = null;
@@ -133,6 +226,7 @@
     encodeWav: encodeWav,
     rms: rms,
     startRecording: startRecording,
+    startHandsFree: startHandsFree,
     createPlayer: createPlayer,
   };
   root.AprilVoice = api;
