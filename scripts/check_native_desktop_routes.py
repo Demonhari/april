@@ -46,9 +46,7 @@ def check_routes() -> int:
     if missing:
         raise RuntimeError("Bundled APRIL Core has missing desktop routes.")
 
-    speech = next(
-        route for route in app.routes if route.path == "/voice/transcribe"
-    )
+    speech = next(route for route in app.routes if route.path == "/voice/transcribe")
     if speech.response_model is not None:
         raise RuntimeError("Bundled speech route has an invalid response model.")
 
