@@ -89,6 +89,10 @@ while independently authorized external providers perform all model inference.
   explicitly permitted output without surprise audio or new inference models.
   Voice previews use a fixed phrase and must never accept AI-generated text,
   unknown Bluetooth devices, or unapproved local routes.
+  Emotional delivery uses owner-approved bounded pitch/rate/pause controls;
+  never log response text, infer the owner's mood from mic audio, or execute
+  untrusted embedded `say` commands. Presets may be altered only through
+  fixed enum values and the owner-private Mac voice settings.
 - Prefer the explicit, consent-based on-device Apple Speech quiet wake mode
   to deprecated NSSpeechRecognizer UI, which may display a speech feedback
   microphone or audible command alert. Quiet wake is an OS service, not an
