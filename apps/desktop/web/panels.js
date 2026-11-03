@@ -551,6 +551,84 @@
       }
     }
 
+    const native = root.pywebview && root.pywebview.api;
+    if (native && typeof native.airpods_devices === "function") {
+      const response = await native.airpods_devices();
+      const state = response.status || {};
+      body.append(h("h4", { text: "My AirPods — automatic voice" }),
+        h("p", { class: "help", text:
+          "Select your exact Bluetooth headphones once. When they become your Mac's audio output, April says 'Welcome back sir' using a female Mac voice, then offers hands-free conversation. Not an in-ear sensor. Voice capture requires your AirPods microphone and hosted speech transcription." }));
+      if (!response.supported) {
+        body.append(notAvailable("CoreAudio headphone discovery is unavailable on this Mac."));
+      } else {
+        const devices = Array.isArray(response.devices) ? response.devices : [];
+        const selection = h("select", { class: "select", "aria-label": "Your Bluetooth headphones" });
+        if (!devices.length) {
+          selection.append(h("option", { value: "", text: "Connect your AirPods to this Mac first" }));
+        }
+        devices.forEach(function (device) {
+          selection.append(h("option", {
+            value: device.uid,
+            text: device.name + (device.active_output ? " — active Mac output" : ""),
+            selected: device.active_output,
+          }));
+        });
+        body.append(h("label", { class: "field" }, ["Select the exact AirPods", selection]));
+        body.append(h("p", { class: "help", text: state.enabled
+          ? "Enabled for " + (state.name || "your selected AirPods") + "."
+          : "Off. No automatic greeting, microphone or cloud transcription." }));
+        if (state.enabled && state.active && !state.mic_ready) {
+          body.append(h("p", { class: "help", text:
+            "Greeting is available, but hands-free conversation is paused. Set your AirPods as the Mac's microphone input and select them here again." }));
+        }
+        if (state.error) body.append(h("p", { class: "help", text: String(state.error) }));
+        const buttons = h("div", { class: "row" }, [
+          U.button(state.enabled ? "Update selected AirPods" : "Enable for selected AirPods", async function () {
+            if (!selection.value) return;
+            if (!state.enabled) {
+              const approved = await U.confirmSheet({
+                title: "Enable automatic AirPods voice?",
+                body: "Only this exact Bluetooth audio device can trigger April. When it connects and becomes your Mac audio output, April will speak a greeting and hands-free mode may record spoken utterances and send them to your configured hosted speech service. Nothing is recorded while disconnected. Use Disable to revoke access.",
+                confirm: "Enable for my AirPods",
+              });
+              if (!approved) return;
+            }
+            const result = await native.airpods_configure(selection.value, true);
+            U.toast(result.ok
+              ? "AirPods registered. Reconnect them, or test the greeting below."
+              : "Could not register these headphones: " + result.error,
+              result.ok ? null : "error");
+            if (result.ok) {
+              ctx.refreshHeadphones();
+              rerender();
+            }
+          }, { kind: "small" }),
+        ]);
+        if (state.enabled) {
+          buttons.append(
+            U.button("Greet and start voice now", async function () {
+              const result = await native.airpods_test_greeting();
+              U.toast(result.ok
+                ? "Greeting sent to the selected AirPods."
+                : "Could not greet: " + result.error,
+                result.ok ? null : "error");
+              ctx.refreshHeadphones();
+              rerender();
+            }, { kind: "small" }),
+            U.button("Disable automatic voice", async function () {
+              const result = await native.airpods_configure("", false);
+              U.toast(result.ok ? "Automatic AirPods voice disabled." : "Could not disable.");
+              ctx.refreshHeadphones();
+              rerender();
+            }, { kind: "small" }),
+          );
+        }
+        body.append(buttons);
+        body.append(h("p", { class: "help", text:
+          "This works while April is running. Mac microphone permission and a configured hosted speech provider are needed for conversation. Voice capture stops when the selected AirPods are no longer active." }));
+      }
+    }
+
     const hideOrb = h("input", { type: "checkbox", id: "hide-orb", checked: prefs.orbHidden === true });
     hideOrb.addEventListener("change", function () { ctx.setPref("orbHidden", hideOrb.checked); });
     body.append(h("h4", { text: "Display" }), h("label", { class: "switch", for: "hide-orb" }, ["Hide the orb", hideOrb]),
