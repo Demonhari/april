@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from services.api.application import create_application
 from services.api.routes.speech import register_speech_routes
+from scripts.check_native_desktop_routes import check_routes
 
 
 def _wav_sample() -> bytes:
@@ -50,6 +51,10 @@ def test_native_core_can_register_all_routes_without_starting_a_server(
     assert ("POST", "/voice/transcribe") in routes
     assert ("POST", "/chat/stream") in routes
     assert ("GET", "/capabilities") in routes
+
+
+def test_packaging_route_registration_check() -> None:
+    assert check_routes() >= 5
 
 
 def test_hosted_speech_success_and_error_responses_register() -> None:
