@@ -536,7 +536,7 @@
     const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak });
     read.addEventListener("change", function () { ctx.setPref("readAloud", read.checked); });
     body.append(h("label", { class: "switch", for: "read-aloud" }, ["Read replies aloud", read]));
-    if (!speech.speak) body.append(h("p", { class: "help", text: "Spoken replies need a hosted text-to-speech provider in April Core." }));
+    if (!speech.speak) body.append(h("p", { class: "help", text: "General spoken replies need hosted text-to-speech. Enrolled AirPods hands-free mode can use a female macOS system voice for its greeting and replies." }));
 
     if (speech.speak) {
       const r = await ctx.core.get("/voice/voices");
