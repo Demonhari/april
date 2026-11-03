@@ -869,6 +869,25 @@
   }
 
   async function sectionDiagnostics(ctx, body, rerender) {
+    const native = root.pywebview && root.pywebview.api;
+    if (native && typeof native.ui_event === "function") {
+      body.append(
+        h("h4", { text: "Live desktop logs" }),
+        h("p", { class: "help", text:
+          "April writes redacted events to ~/Library/Logs/APRIL/live.log. " +
+          "A second Terminal can follow this file while you use the desktop." }),
+        U.button("Write test log entry", async function () {
+          try {
+            const ok = await native.ui_event("click", "diagnostics");
+            U.toast(ok ? "Diagnostic event written. Check your live log."
+              : "The native diagnostic logger did not accept the event.",
+              ok ? null : "error");
+          } catch (_error) {
+            U.toast("Desktop diagnostic logging is unavailable.", "error");
+          }
+        }, { kind: "small" })
+      );
+    }
     if (ctx.core.has("hosted_readiness")) {
       const r = await ctx.core.get("/readiness?profile=hosted");
       const checks = r.ok && r.data ? r.data.checks || [] : [];
