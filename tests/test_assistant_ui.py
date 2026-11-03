@@ -131,6 +131,16 @@ def test_new_contracts_are_feature_gated() -> None:
     assert 'core.has("events")' in shell
 
 
+def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
+    panels = _read("panels.js")
+    assert "ACTIVE Mac audio output" in panels
+    assert "disabled: device.active_output !== true" in panels
+    assert "Re-scan audio devices" in panels
+    assert "const latest = await native.airpods_devices();" in panels
+    assert "d.uid === selection.value && d.active_output === true" in panels
+    assert 'result.error === "selected_airpods_not_active"' in panels
+
+
 def test_reduced_motion_and_hidden_orb_supported() -> None:
     css = _read("assistant.css")
     assert "@media (prefers-reduced-motion: reduce)" in css
