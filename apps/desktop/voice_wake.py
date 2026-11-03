@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
+from apps.desktop.diagnostics import event
 
 PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
@@ -207,8 +208,10 @@ class DesktopVoiceWake:
 
     def configure(self, enabled: bool, at_login: bool = False) -> dict[str, object]:
         if not isinstance(enabled, bool) or not isinstance(at_login, bool):
+            event("wake.configure", state="rejected", reason="invalid_option")
             return {"ok": False, "error": "invalid_option"}
         if enabled and not _mac_available():
+            event("wake.configure", state="rejected", reason="macos_recognizer_unavailable")
             return {"ok": False, "error": "macos_recognizer_unavailable"}
         try:
             self._sync_login_agent(enabled and at_login)
@@ -218,13 +221,19 @@ class DesktopVoiceWake:
                 self._save()
             self._schedule_listening()
         except (OSError, ValueError, RuntimeError):
+            event("wake.configure", state="failed", reason="wake_configuration_failed")
             return {"ok": False, "error": "wake_configuration_failed"}
+        event(
+            "wake.configure", enabled=enabled,
+            state="enabled" if enabled else "disabled",
+        )
         return {"ok": True, "status": self.status()}
 
     def start(self, window: Any) -> None:
         with self._lock:
             self._window = window
             self._started = True
+        event("wake.listener", enabled=self._enabled, state="started")
         self._schedule_listening()
         if self._route_thread is None and _mac_available():
             self._route_stop.clear()
@@ -264,6 +273,7 @@ class DesktopVoiceWake:
             except Exception:
                 with self._lock:
                     self._error = "The system wake recognizer could not start."
+                event("wake.error", state="failed", reason="macos_recognizer_unavailable")
 
         if threading.current_thread() is threading.main_thread():
             change()
@@ -280,6 +290,7 @@ class DesktopVoiceWake:
                     self._recognizer.stopListening()
                 self._recognizer = None
                 self._delegate = None
+                event("wake.listener", state="stopped", enabled=self._enabled)
                 return
             if self._recognizer is not None:
                 return
@@ -288,6 +299,7 @@ class DesktopVoiceWake:
             recognizer = NSSpeechRecognizer.alloc().init()
             if recognizer is None:
                 self._error = "macOS command recognition is unavailable."
+                event("wake.error", state="failed", reason="macos_recognizer_unavailable")
                 return
             recognizer.setCommands_(list(PHRASES))
             recognizer.setListensInForegroundOnly_(False)
@@ -297,6 +309,7 @@ class DesktopVoiceWake:
             self._delegate = delegate
             self._recognizer = recognizer
             self._error = ""
+            event("wake.listener", state="listening", enabled=True)
 
     def _speaker_device(self) -> Any:
         if self._snapshot is None:
@@ -327,19 +340,24 @@ class DesktopVoiceWake:
             word.casefold() for word in PHRASES
         }:
             return False
+        event("wake.detected", state="started")
         with self._lock:
             now = self._now()
             if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
+                event("wake.detected", state="rejected")
                 return False
             # The AirPods feature owns Bluetooth greetings and capture.
             if self._airpods.status().get("active"):
+                event("wake.detected", state="rejected", reason="audio_route_changed")
                 return False
             output = self._speaker_device()
             if output is None:
+                event("wake.detected", state="rejected", reason="not_selected")
                 return False
             voice = _voice_name()
             if voice is None:
                 self._error = "Install Serena or Samantha under macOS Spoken Content."
+                event("wake.error", state="failed", reason="no_female_voice")
                 return False
             self._last = now
             window = self._window
@@ -358,7 +376,9 @@ class DesktopVoiceWake:
                  str(output.id), "Welcome back sir"],
             )
         except OSError:
+            event("wake.error", state="failed", reason="say_failed")
             return False
+        event("wake.detected", state="success")
         return True
 
     def stop(self) -> None:
