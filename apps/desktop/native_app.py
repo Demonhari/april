@@ -435,6 +435,16 @@ class NativeBridge:
     ) -> dict[str, object]:
         return self._host.voice_wake.configure(enabled, at_login)
 
+    def ui_status(self, stage: str) -> bool:
+        """Log only a fixed boot stage; no prompts, tokens, or file paths."""
+        allowed = frozenset({
+            "bridge_ready", "ui_ready", "ui_locked", "ui_boot_failed",
+        })
+        if not isinstance(stage, str) or stage not in allowed:
+            return False
+        print(f"APRIL desktop UI: {stage}", flush=True)
+        return True
+
     def open_external(self, url: str) -> bool:
         """OAuth links may open only in the system browser, never the WebView."""
         if not isinstance(url, str) or len(url) > 4096:
@@ -464,6 +474,19 @@ def launch_native(*, start_hidden: bool = False) -> None:
             hidden=start_hidden,
         )
         print("APRIL desktop: native window starting", flush=True)
-        webview.start(host.voice_wake.start, window)
+
+        def after_window_start() -> None:
+            host.voice_wake.start(window)
+            try:
+                loaded = window.events.loaded.wait(timeout=15)
+                print(
+                    "APRIL desktop: WebView document "
+                    + ("loaded" if loaded else "load timeout"),
+                    flush=True,
+                )
+            except Exception:
+                print("APRIL desktop: WebView load state unavailable", flush=True)
+
+        webview.start(after_window_start)
     finally:
         host.stop()
