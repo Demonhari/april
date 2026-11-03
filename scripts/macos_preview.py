@@ -206,22 +206,26 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         # wheels are missing or incompatible with this owner's macOS, keep
         # the desktop and proven AirPods path installable. The voice settings
         # feature will fail closed and report unavailable until supported.
-        optional = subprocess.run(
-            [
-                str(python), "-m", "pip", "install",
-                "--disable-pip-version-check", "--no-input",
-                "--only-binary=:all:",
-                "pyobjc-framework-Speech==12.2.1",
-                "pyobjc-framework-AVFoundation==12.2.1",
-            ],
-            env=dict(os.environ, PYTHONPATH=str(source)),
-            cwd=source,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        if optional.returncode:
+        try:
+            optional = subprocess.run(
+                [
+                    str(python), "-m", "pip", "install",
+                    "--disable-pip-version-check", "--no-input",
+                    "--only-binary=:all:",
+                    "pyobjc-framework-Speech==12.2.1",
+                    "pyobjc-framework-AVFoundation==12.2.1",
+                ],
+                env=dict(os.environ, PYTHONPATH=str(source)),
+                cwd=source,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            optional_ok = optional.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            optional_ok = False
+        if not optional_ok:
             # Do not dump pip output: URLs and indexes can contain secrets.
             print("APRIL_QUIET_WAKE_INSTALL unavailable (desktop continues)")
     env = dict(os.environ, PYTHONPATH=str(source))
