@@ -130,6 +130,8 @@ class DesktopVoiceWake:
         self._window: Any = None
         self._lock = threading.RLock()
         self._started = False
+        self._route_stop = threading.Event()
+        self._route_thread: threading.Thread | None = None
         self._read()
 
     def _read(self) -> None:
@@ -224,6 +226,26 @@ class DesktopVoiceWake:
             self._window = window
             self._started = True
         self._schedule_listening()
+        if self._route_thread is None and _mac_available():
+            self._route_stop.clear()
+            self._route_thread = threading.Thread(
+                target=self._monitor_routes, name="april-voice-wake-audio-route",
+                daemon=True,
+            )
+            self._route_thread.start()
+
+    def _monitor_routes(self) -> None:
+        """Release the microphone while AirPods hands-free or Bluetooth is active."""
+        old: bool | None = None
+        while not self._route_stop.is_set():
+            allowed = (
+                not self._airpods.status().get("active")
+                and self._speaker_device() is not None
+            )
+            if allowed != old:
+                self._schedule_listening()
+                old = allowed
+            self._route_stop.wait(2)
 
     def _schedule_listening(self) -> None:
         if not self._started or not _mac_available():
@@ -252,7 +274,8 @@ class DesktopVoiceWake:
         from AppKit import NSSpeechRecognizer
 
         with self._lock:
-            if not self._enabled:
+            if (not self._enabled or self._airpods.status().get("active")
+                    or self._speaker_device() is None):
                 if self._recognizer is not None:
                     self._recognizer.stopListening()
                 self._recognizer = None
@@ -335,6 +358,10 @@ class DesktopVoiceWake:
         return True
 
     def stop(self) -> None:
+        self._route_stop.set()
+        if self._route_thread is not None:
+            self._route_thread.join(timeout=3)
+            self._route_thread = None
         with self._lock:
             self._started = False
             self._enabled = False  # Only in memory; the owner preference persists.
