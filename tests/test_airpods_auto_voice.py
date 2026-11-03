@@ -209,6 +209,8 @@ def test_greeting_is_sent_only_to_selected_airpods_device(tmp_path: Path) -> Non
         "/usr/bin/say", "-v", "Serena", "-r", str(rate),
         "-a", str(MY_AIRPODS.id), spoken,
     ]
+    assert commands[0][-1] == "Welcome back sir"
+    assert "[[" not in commands[0][-1]  # No audible pmod/pbas markup.
     assert monitor.status()["ready_seq"] == 1
     reader.current = snap(output=MAC_SPEAKERS.uid)
     monitor._observe(reader.snapshot())
