@@ -40,8 +40,10 @@ For more details, read [AirPods voice](airpods-auto-voice.md).
    “Hey April” and “April, wake up” are supported too.
 5. Apple's macOS `NSSpeechRecognizer` recognizes a fixed command locally in
    the application context. The window becomes visible and macOS `say` plays
-   “Welcome back sir” with an available female voice, pinned to the current
+   “Welcome back sir” with the same **FRIDAY-inspired Irish voice preset**
+   as the AirPods greeting and spoken replies, pinned to the current
    non-Bluetooth output device. It does not load an APRIL speech model.
+   If Moira isn't installed, April uses another installed female Mac voice.
 6. APRIL suspends this recognizer when Bluetooth is selected for Mac audio or
    enrolled AirPods hands-free is active. It resumes once audio is routed away.
    This avoids microphone competition and accidental playback to headphones.
