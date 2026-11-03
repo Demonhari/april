@@ -131,6 +131,16 @@ def test_new_contracts_are_feature_gated() -> None:
     assert 'core.has("events")' in shell
 
 
+def test_native_voice_style_ui_offers_original_friday_inspired_preset() -> None:
+    panels = _read("panels.js")
+    shell = _read("assistant.js")
+    assert 'native.voice_style_status()' in panels
+    assert 'native.voice_style_configure(profile.value)' in panels
+    assert "FRIDAY's calm, precise delivery" in panels
+    assert "not a recording or clone" in panels
+    assert '"april-voice-style": "voice_style"' in shell
+
+
 def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
     panels = _read("panels.js")
     assert "ACTIVE Mac audio output" in panels
