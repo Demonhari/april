@@ -97,7 +97,10 @@ while independently authorized external providers perform all model inference.
   explicitly permitted output without surprise audio or new inference models.
   Voice previews use a fixed phrase and must never accept AI-generated text,
   unknown Bluetooth devices, or unapproved local routes.
-  Emotional delivery uses owner-approved bounded pitch/rate/pause controls;
+  Emotional delivery uses owner-approved bounded speaking-rate controls;
+  NEVER insert [[pmod]], [[pbas]], [[slnc]] or other speech commands: macOS
+  may read these literal words aloud. The text sent to /usr/bin/say must
+  contain only ordinary spoken content, with rate and output in argv flags.
   never log response text, infer the owner's mood from mic audio, or execute
   untrusted embedded `say` commands. Presets may be altered only through
   fixed enum values and the owner-private Mac voice settings.
