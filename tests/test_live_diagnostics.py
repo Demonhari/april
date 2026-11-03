@@ -30,6 +30,24 @@ def test_live_log_flushes_immediately_in_fixed_private_location(tmp_path: Path) 
     assert records[0]["ts"].endswith("+00:00")
 
 
+def test_preexisting_world_readable_log_is_restricted_and_rotated(
+    tmp_path: Path,
+) -> None:
+    from apps.desktop.diagnostics import MAX_LOG_BYTES
+
+    path = tmp_path / "logs" / "live.log"
+    path.parent.mkdir(mode=0o700)
+    path.write_bytes(b" " * (MAX_LOG_BYTES + 1))
+    path.chmod(0o644)
+    log = LiveDiagnostics(path, echo=False)
+    assert log.emit("app.launch", state="started")
+    backup = path.parent / "live.log.1"
+    assert backup.is_file()
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert len(_read(path)) == 1
+
+
 def test_unknown_event_and_sensitive_values_are_never_logged(tmp_path: Path) -> None:
     path = tmp_path / "logs" / "live.log"
     log = LiveDiagnostics(path, echo=False)
