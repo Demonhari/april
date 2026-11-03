@@ -174,6 +174,9 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                 "NSSpeechRecognitionUsageDescription": (
                     "Use macOS speech recognition for the optional April wake command."
                 ),
+                "NSAppleEventsUsageDescription": (
+                    "Open a local Terminal window showing April's live diagnostics."
+                ),
             },
             stream,
         )
