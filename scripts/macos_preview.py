@@ -208,7 +208,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             "-c",
             "import apps.macos_preview.launch; import apps.runner.main; "
             "import apps.desktop.native_app; import apps.desktop.airpods_auto_voice; "
-            "import apps.desktop.voice_wake; "
+            "import apps.desktop.voice_wake; import apps.desktop.voice_style; "
             "from pathlib import Path; "
             "from apps.desktop.web_assets import bundled_desktop_html; "
             "bundled_desktop_html(Path('apps/desktop/web')); "
