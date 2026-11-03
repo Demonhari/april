@@ -22,6 +22,7 @@ from typing import Any
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
 from apps.desktop.diagnostics import event
+from apps.desktop.silent_wake import QuietMacWake, available as quiet_wake_available
 from apps.desktop.voice_style import AprilVoiceStyle
 
 PHRASES = ("April wake up", "Hey April", "April, wake up")
@@ -111,6 +112,11 @@ class DesktopVoiceWake:
         self._now = now
         self._enabled = False
         self._at_login = False
+        # Quiet is the preferred option for new installs. It does not use
+        # NSSpeechRecognizer's floating microphone feedback UI or chime.
+        self._mode = "quiet"
+        self._recognizer_mode: str | None = None
+        self._quiet = QuietMacWake(self.recognized)
         self._error = ""
         self._last = float("-inf")
         self._recognizer: Any = None
@@ -132,6 +138,13 @@ class DesktopVoiceWake:
                 return
             self._enabled = blob.get("enabled") is True
             self._at_login = blob.get("at_login") is True
+            # Legacy profiles transparently choose quiet mode. They can opt
+            # back into Apple's old recognizer from Settings if unsupported.
+            self._mode = (
+                blob.get("mode")
+                if blob.get("mode") in {"quiet", "legacy"}
+                else "quiet"
+            )
         except (OSError, ValueError, TypeError):
             self._enabled = False
             self._at_login = False
@@ -140,7 +153,10 @@ class DesktopVoiceWake:
         _atomic_write(
             self.path,
             json.dumps(
-                {"version": 1, "enabled": self._enabled, "at_login": self._at_login},
+                {
+                    "version": 1, "enabled": self._enabled,
+                    "at_login": self._at_login, "mode": self._mode,
+                },
                 sort_keys=True,
             ).encode("utf-8"),
         )
@@ -191,10 +207,18 @@ class DesktopVoiceWake:
                 "phrase": "April wake up",
                 "error": self._error,
                 "identity_verified": False,
+                "mode": self._mode,
+                "quiet_supported": quiet_wake_available(),
             }
 
-    def configure(self, enabled: bool, at_login: bool = False) -> dict[str, object]:
-        if not isinstance(enabled, bool) or not isinstance(at_login, bool):
+    def configure(
+        self, enabled: bool, at_login: bool = False,
+        mode: str | None = None,
+    ) -> dict[str, object]:
+        if (
+            not isinstance(enabled, bool) or not isinstance(at_login, bool)
+            or (mode is not None and mode not in {"quiet", "legacy"})
+        ):
             event("wake.configure", state="rejected", reason="invalid_option")
             return {"ok": False, "error": "invalid_option"}
         if enabled and not _mac_available():
@@ -205,6 +229,8 @@ class DesktopVoiceWake:
             with self._lock:
                 self._enabled = enabled
                 self._at_login = enabled and at_login
+                if mode is not None:
+                    self._mode = mode
                 self._save()
             self._schedule_listening()
         except (OSError, ValueError, RuntimeError):
@@ -267,20 +293,57 @@ class DesktopVoiceWake:
         else:
             NSOperationQueue.mainQueue().addOperationWithBlock_(change)
 
-    def _apply_listening(self) -> None:
-        from AppKit import NSSpeechRecognizer
+    def _stop_recognizer(self) -> None:
+        if self._recognizer is not None:
+            if self._recognizer_mode == "quiet":
+                self._quiet.stop()
+            else:
+                self._recognizer.stopListening()
+        self._recognizer = None
+        self._recognizer_mode = None
+        self._delegate = None
 
+    def _apply_listening(self) -> None:
         with self._lock:
-            if (not self._enabled or self._airpods.status().get("active")
-                    or self._speaker_device() is None):
+            allowed = (
+                self._enabled and not self._airpods.status().get("active")
+                and self._speaker_device() is not None
+            )
+            if not allowed:
                 if self._recognizer is not None:
-                    self._recognizer.stopListening()
-                self._recognizer = None
-                self._delegate = None
+                    self._stop_recognizer()
                 event("wake.listener", state="stopped", enabled=self._enabled)
                 return
             if self._recognizer is not None:
+                if self._recognizer_mode == self._mode:
+                    return
+                self._stop_recognizer()
+
+            if self._mode == "quiet":
+                if not quiet_wake_available():
+                    self._error = (
+                        "Quiet wake needs Apple's Speech and AVFoundation "
+                        "framework bindings. Use the installed Mac desktop app."
+                    )
+                    event("wake.error", state="failed", reason="quiet_wake_unavailable")
+                    return
+                try:
+                    started = self._quiet.start(on_authorized=self._schedule_listening)
+                except Exception:
+                    started = False
+                    self._quiet.last_error = "quiet_wake_unavailable"
+                if started:
+                    self._recognizer = self._quiet
+                    self._recognizer_mode = "quiet"
+                    self._error = ""
+                else:
+                    # Privacy permission requests may be in progress. Never
+                    # silently fall back to the floating old microphone widget.
+                    self._error = self._quiet.last_error or "Waiting for Speech permission."
                 return
+
+            from AppKit import NSSpeechRecognizer
+
             delegate = _delegate_type().alloc().init()
             delegate._april_wake_callback = self.recognized
             recognizer = NSSpeechRecognizer.alloc().init()
@@ -295,6 +358,7 @@ class DesktopVoiceWake:
             recognizer.startListening()
             self._delegate = delegate
             self._recognizer = recognizer
+            self._recognizer_mode = "legacy"
             self._error = ""
             event("wake.listener", state="listening", enabled=True)
 
@@ -382,9 +446,7 @@ class DesktopVoiceWake:
         # The WebView exits on the macOS main thread, which is also where
         # Cocoa's command recognition is owned.
         try:
-            if self._recognizer is not None:
-                self._recognizer.stopListening()
+            self._stop_recognizer()
         except Exception:
             pass
-        self._recognizer = None
-        self._delegate = None
+        self._quiet.stop()
