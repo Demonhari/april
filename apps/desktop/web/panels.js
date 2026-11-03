@@ -562,6 +562,54 @@
     }
 
     const native = root.pywebview && root.pywebview.api;
+    if (native && typeof native.voice_style_status === "function") {
+      const style = await native.voice_style_status();
+      body.append(
+        h("h4", { text: "April's assistant voice" }),
+        h("p", { class: "help", text:
+          "Choose an original female macOS voice style inspired by FRIDAY's calm, precise delivery. " +
+          "This is not a recording or clone of the film performance, and no voice model is downloaded." })
+      );
+      if (!style.ok) {
+        body.append(notAvailable("Mac speech voice preferences are unavailable."));
+      } else {
+        const options = (style.options || []).map(function (entry) {
+          return h("option", {
+            value: entry.id, text: entry.label, selected: entry.id === style.selected,
+          });
+        });
+        const profile = h("select", {
+          class: "select", id: "april-voice-style",
+          "aria-label": "April's voice profile",
+        }, options);
+        profile.addEventListener("change", async function () {
+          try {
+            const result = await native.voice_style_configure(profile.value);
+            U.toast(result.ok
+              ? "Voice profile saved. Use Greet and start voice now to hear it."
+              : "Could not save your voice preference.",
+              result.ok ? null : "error");
+            rerender();
+          } catch (_error) {
+            U.toast("The voice preference could not be updated.", "error");
+          }
+        });
+        body.append(h("label", { class: "field" }, ["Assistant voice style", profile]));
+        if (!style.voice_installed) {
+          body.append(h("p", { class: "help", text:
+            "No compatible female macOS voice is installed. Add Moira (Irish) or Serena (British) " +
+            "under macOS System Settings → Accessibility → Read & Speak → System Voice." }));
+        } else {
+          body.append(h("p", { class: "help", text:
+            "Current macOS voice: " + style.voice +
+            " · " + style.rate + " words/min." +
+            (style.fallback
+              ? " Moira is not installed; April is using an available fallback. " +
+                "Add Moira in macOS System Voice settings for the Irish accent."
+              : " This voice is used for AirPods greetings, spoken replies and wake greetings.") }));
+        }
+      }
+    }
     if (native && typeof native.airpods_devices === "function") {
       const response = await native.airpods_devices();
       const state = response.status || {};
