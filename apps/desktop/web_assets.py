@@ -43,7 +43,7 @@ def _embedded_code(source: Path, name: str, *, tag: str) -> str:
     # Escaping the literal closing HTML tag prevents an inline JavaScript or
     # stylesheet string from accidentally closing its enclosing element.
     closing = re.compile(rf"</{tag}(?=[\s>/])", flags=re.IGNORECASE)
-    return closing.sub(f"<\\/{tag}", data)
+    return closing.sub(lambda _match: f"<\\/{tag}", data)
 
 
 def bundled_desktop_html(source: Path) -> str:
@@ -76,7 +76,7 @@ def bundled_desktop_html(source: Path) -> str:
     # Inline code is intentionally allowed; all network loads and frames are
     # disabled. No user-generated HTML or data is placed into this document.
     policy = (
-        'default-src \'none\'; script-src \'unsafe-inline\'; '
+        'default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\'; '
         'style-src \'unsafe-inline\'; img-src data: blob:; '
         'connect-src \'none\'; object-src \'none\'; frame-src \'none\'; '
         'base-uri \'none\'; form-action \'none\''
