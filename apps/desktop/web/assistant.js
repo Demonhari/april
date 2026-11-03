@@ -903,7 +903,16 @@
     ]));
   }
 
+  function reportNativeUi(stage) {
+    const api = root.pywebview && root.pywebview.api;
+    if (!api || typeof api.ui_status !== "function") return;
+    try {
+      Promise.resolve(api.ui_status(stage)).catch(function () {});
+    } catch (_err) { /* Diagnostics must never block April. */ }
+  }
+
   (async function boot() {
+    try {
     applyPrefs();
     els.greeting.textContent = greetingText();
     bindStaticControls();
@@ -919,8 +928,10 @@
     if (tokenSource === "native") guardNativeNavigation();
     if (!TOKEN) {
       showLocked(result.source);
+      reportNativeUi("ui_locked");
       return;
     }
+    reportNativeUi("bridge_ready");
     // Authenticated work begins only after the token has been acquired.
     core = root.AprilCore.createCoreClient({
       token: TOKEN,
@@ -938,5 +949,15 @@
     ]);
     startPolling();
     els.input.focus();
+    reportNativeUi("ui_ready");
+    } catch (_error) {
+      // A JavaScript bootstrap failure must show a visible error, not a blank
+      // dark WebView. Only a fixed status code is reported to Python.
+      reportNativeUi("ui_boot_failed");
+      els.app.classList.remove("is-booting");
+      els.app.classList.add("is-locked");
+      els.greeting.textContent = "April could not load its desktop interface.";
+      setHint("Restart April and check the Terminal for APRIL desktop UI status.");
+    }
   })();
 })(window);
