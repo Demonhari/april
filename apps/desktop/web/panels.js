@@ -595,6 +595,57 @@
           }
         });
         body.append(h("label", { class: "field" }, ["Assistant voice style", profile]));
+        if (Array.isArray(style.installed_voices) && style.installed_voices.length) {
+          const voices = h("select", {
+            class: "select", id: "april-specific-voice",
+            "aria-label": "April's installed Mac voice",
+          }, style.installed_voices.map(function (name) {
+            return h("option", {
+              value: name, text: name,
+              selected: name === style.voice,
+            });
+          }));
+          voices.addEventListener("change", async function () {
+            const result = await native.voice_style_delivery(voices.value, null);
+            U.toast(result.ok
+              ? "System voice updated. Try Preview voice below."
+              : "Voice could not be selected. Please use an installed voice.",
+              result.ok ? null : "error");
+            rerender();
+          });
+          const rate = h("input", {
+            type: "range", id: "april-speaking-rate",
+            min: "120", max: "210", step: "5",
+            value: String(style.rate || 154),
+            "aria-label": "Speaking rate, words per minute",
+          });
+          const paceLabel = h("span", {
+            class: "help", text: (style.rate || 154) + " words/minute",
+          });
+          rate.addEventListener("input", function () {
+            paceLabel.textContent = rate.value + " words/minute";
+          });
+          rate.addEventListener("change", async function () {
+            const result = await native.voice_style_delivery(null, Number(rate.value));
+            U.toast(result.ok ? "Speaking pace saved." : "Could not save pace.",
+              result.ok ? null : "error");
+          });
+          body.append(
+            h("label", { class: "field" }, ["Installed female Mac voice", voices]),
+            h("label", { class: "field" }, ["Voice delivery pace", rate, paceLabel]),
+            U.button("Preview voice — no alert", async function () {
+              const result = await native.voice_style_preview();
+              U.toast(result.ok
+                ? "Playing a short voice sample on the selected output."
+                : "Cannot preview: " + String(result.error || "unavailable"),
+                result.ok ? null : "error");
+            }, { kind: "small" }),
+            h("p", { class: "help", text:
+              "This preview speaks directly through the approved AirPods output or Mac speakers. " +
+              "No confirmation chime or film audio is played. Installed Apple voices cannot reproduce " +
+              "the exact FRIDAY performance; try different installed voices and a slower pace." }),
+          );
+        }
         if (!style.voice_installed) {
           body.append(h("p", { class: "help", text:
             "No compatible female macOS voice is installed. Add Moira (Irish) or Serena (British) " +
@@ -761,9 +812,40 @@
         });
         body.append(h("label", { class: "switch", for: "wake-login" },
           ["Keep April running hidden at Mac login", atLogin]));
+        const wakeMode = h("select", {
+          class: "select", id: "april-wake-mode",
+          "aria-label": "April wake recognition mode",
+        }, [
+          h("option", {
+            value: "quiet", selected: wake.mode !== "legacy",
+            text: "Quiet wake — no floating command window or chime",
+          }),
+          h("option", {
+            value: "legacy", selected: wake.mode === "legacy",
+            text: "Legacy macOS commands — may show microphone overlay and sound",
+          }),
+        ]);
+        body.append(
+          h("label", { class: "field" }, ["Wake-word engine", wakeMode]),
+          h("p", { class: "help", text:
+            "Quiet wake uses Apple's on-device Speech framework with no April-managed sound or " +
+            "floating command UI. It requires microphone and speech permission, and may be unavailable " +
+            "on some Macs. The system privacy recording indicator cannot be hidden." }),
+          h("p", { class: "help", text:
+            "If a floating mic icon or alert sound still comes from macOS Voice Control, open " +
+            "System Settings → Accessibility → Voice Control. Turn off 'Play sound when command " +
+            "is recognised' and 'Show hints', set Overlay to None, or turn Voice Control off. " +
+            "April's own quiet wake setting is separate from macOS Voice Control." }),
+        );
+        if (!wake.quiet_supported) {
+          body.append(h("p", { class: "help", text:
+            "Quiet wake framework bindings are not installed in this build. Reinstall the latest April " +
+            "app before enabling quiet wake." }));
+        }
         body.append(h("p", { class: "help", text:
           wake.enabled
-            ? (wake.listening ? "Listening for: April wake up" : "Enabled. Waiting for the macOS speech service.")
+            ? (wake.listening ? "Listening for: April wake up" :
+              "Wake enabled but not listening. Check speech permissions and the status below.")
             : "Off. April does not listen for wake words. Turn it on explicitly to grant microphone access."
         }));
         if (wake.error) body.append(h("p", { class: "help", text: String(wake.error) }));
@@ -778,7 +860,9 @@
               });
               if (!approved) return;
             }
-            const result = await native.voice_wake_configure(true, atLogin.checked);
+            const result = await native.voice_wake_configure(
+              true, atLogin.checked, wakeMode.value
+            );
             U.toast(result.ok ? "Wake phrase enabled." : "Could not enable: " + result.error,
               result.ok ? null : "error");
             rerender();
