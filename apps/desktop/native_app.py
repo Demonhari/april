@@ -26,6 +26,7 @@ import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.diagnostics import ACTIONS, event
+from apps.desktop.reply_logging import ReplyLogging
 from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.voice_style import AprilVoiceStyle
 from apps.desktop.web_assets import bundled_desktop_html
@@ -70,6 +71,7 @@ class DesktopHost:
         self.settings = get_settings()
         home = Path(getattr(self.settings, "home", Path.home() / ".april"))
         self.voice_style = AprilVoiceStyle(home)
+        self.reply_logging = ReplyLogging(home)
         self.airpods = AirPodsAutoVoice(home, voice_style=self.voice_style)
         self.voice_wake = DesktopVoiceWake(
             home, self.airpods, voice_style=self.voice_style
@@ -472,6 +474,23 @@ class NativeBridge:
         except Exception:
             event("airpods.error", state="failed", reason="app_exception")
             return {"ok": False, "error": "speech_failed"}
+
+    def reply_logging_status(self) -> dict[str, Any]:
+        return self._host.reply_logging.status()
+
+    def reply_logging_configure(self, enabled: bool) -> dict[str, Any]:
+        return self._host.reply_logging.configure(enabled)
+
+    def reply_logging_record(self, text: str) -> bool:
+        """Accept only completed assistant text from trusted bundled shell.
+
+        The owner must have opted in; log writes do not echo private text to
+        Python stdout. Prompts and partial assistant tokens are never logged.
+        """
+        return self._host.reply_logging.record(text)
+
+    def reply_logging_clear(self) -> dict[str, Any]:
+        return self._host.reply_logging.clear()
 
     def voice_style_status(self) -> dict[str, object]:
         """Only public system-voice names and preset IDs cross the bridge."""
