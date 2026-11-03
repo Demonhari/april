@@ -429,7 +429,7 @@ class AirPodsAutoVoice:
                     self._speech = subprocess.Popen(
                         [
                             "/usr/bin/say", "-v", voice,
-                            "-r", str(self.voice_style.choice().rate),
+                            "-r", str(self.voice_style.speech()[1]),
                             "-a", str(device.id), message,
                         ],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
