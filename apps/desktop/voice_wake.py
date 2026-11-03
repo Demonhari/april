@@ -1,0 +1,333 @@
+"""Opt-in macOS wake phrase listener for APRIL's desktop process.
+
+Uses the system command recognizer instead of APRIL-managed AI or wake models.
+No listener is started until the owner enables it. The wake phrase is never an
+authorization credential: it can only reveal the desktop and play a greeting.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
+
+PHRASES = ("April wake up", "Hey April", "April, wake up")
+LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
+_MIN_GREET_INTERVAL = 12.0
+
+
+def _mac_available() -> bool:
+    return sys.platform == "darwin" and importlib.util.find_spec("AppKit") is not None
+
+
+def _voice_name() -> str | None:
+    """Only explicitly named female system voices; no default-voice fallback."""
+    try:
+        response = subprocess.run(
+            ["/usr/bin/say", "-v", "?"], capture_output=True,
+            text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if response.returncode:
+        return None
+    choices = {
+        line.split("#", 1)[0].strip().split()[0].casefold()
+        for line in response.stdout.splitlines()
+        if line.split("#", 1)[0].strip()
+    }
+    return next(
+        (name for name in ("Serena", "Samantha", "Karen", "Moira", "Tessa")
+         if name.casefold() in choices),
+        None,
+    )
+
+
+def _owner_file(path: Path, *, write: bool) -> None:
+    parent = path.parent
+    if parent.is_symlink() or path.is_symlink():
+        raise ValueError("Unsafe wake configuration path.")
+    if write:
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if parent.exists() and parent.stat().st_uid != os.getuid():
+        raise ValueError("Wake configuration does not belong to this Mac user.")
+    if path.exists() and path.stat().st_uid != os.getuid():
+        raise ValueError("Wake configuration owner mismatch.")
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    _owner_file(path, write=True)
+    fd, staged = tempfile.mkstemp(prefix=".april-wake-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(staged, path)
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
+
+
+class DesktopVoiceWake:
+    """Microphone command recognizer; never authenticates users or invokes tools."""
+
+    def __init__(
+        self,
+        home: Path,
+        airpods: AirPodsAutoVoice,
+        *,
+        snapshot: Callable[[], Any] | None = None,
+        speak: Callable[[list[str]], None] | None = None,
+        now: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.path = home / "data" / "desktop_wake.json"
+        self._airpods = airpods
+        self._snapshot = snapshot or CoreAudioReader().snapshot if sys.platform == "darwin" else snapshot
+        self._speak = speak or self._spawn_say
+        self._now = now
+        self._enabled = False
+        self._at_login = False
+        self._error = ""
+        self._last = float("-inf")
+        self._recognizer: Any = None
+        self._delegate: Any = None
+        self._window: Any = None
+        self._lock = threading.RLock()
+        self._started = False
+        self._read()
+
+    def _read(self) -> None:
+        try:
+            _owner_file(self.path, write=False)
+            if not self.path.is_file():
+                return
+            blob = json.loads(self.path.read_text(encoding="utf-8"))
+            if blob.get("version") != 1:
+                return
+            self._enabled = blob.get("enabled") is True
+            self._at_login = blob.get("at_login") is True
+        except (OSError, ValueError, TypeError):
+            self._enabled = False
+            self._at_login = False
+
+    def _save(self) -> None:
+        _atomic_write(
+            self.path,
+            json.dumps(
+                {"version": 1, "enabled": self._enabled, "at_login": self._at_login},
+                sort_keys=True,
+            ).encode("utf-8"),
+        )
+
+    @staticmethod
+    def _agent_path() -> Path:
+        return Path.home() / "Library" / "LaunchAgents" / (LAUNCH_AGENT_LABEL + ".plist")
+
+    @staticmethod
+    def _app_executable() -> Path:
+        return Path.home() / "Applications" / "APRIL.app" / "Contents" / "MacOS" / "APRIL"
+
+    def _sync_login_agent(self, enabled: bool) -> None:
+        path = self._agent_path()
+        _owner_file(path, write=enabled)
+        if not enabled:
+            if path.exists():
+                with path.open("rb") as stream:
+                    current = plistlib.load(stream)
+                if current.get("Label") != LAUNCH_AGENT_LABEL:
+                    raise ValueError("Unrelated login item cannot be removed.")
+                path.unlink()
+            return
+        binary = self._app_executable()
+        if not binary.is_file():
+            raise ValueError("Install APRIL.app before enabling launch at login.")
+        if path.exists():
+            with path.open("rb") as stream:
+                existing = plistlib.load(stream)
+            if existing.get("Label") != LAUNCH_AGENT_LABEL:
+                raise ValueError("Unrelated login item cannot be replaced.")
+        plist = {
+            "Label": LAUNCH_AGENT_LABEL,
+            "ProgramArguments": [str(binary), "--background"],
+            "RunAtLoad": True,
+            "KeepAlive": False,
+            "ProcessType": "Interactive",
+        }
+        _atomic_write(path, plistlib.dumps(plist))
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "supported": _mac_available(),
+                "enabled": self._enabled,
+                "listening": self._recognizer is not None,
+                "at_login": self._at_login,
+                "phrase": "April wake up",
+                "error": self._error,
+                "identity_verified": False,
+            }
+
+    def configure(self, enabled: bool, at_login: bool = False) -> dict[str, object]:
+        if not isinstance(enabled, bool) or not isinstance(at_login, bool):
+            return {"ok": False, "error": "invalid_option"}
+        if enabled and not _mac_available():
+            return {"ok": False, "error": "macos_recognizer_unavailable"}
+        try:
+            self._sync_login_agent(enabled and at_login)
+            with self._lock:
+                self._enabled = enabled
+                self._at_login = enabled and at_login
+                self._save()
+            self._schedule_listening()
+        except (OSError, ValueError, RuntimeError):
+            return {"ok": False, "error": "wake_configuration_failed"}
+        return {"ok": True, "status": self.status()}
+
+    def start(self, window: Any) -> None:
+        with self._lock:
+            self._window = window
+            self._started = True
+        self._schedule_listening()
+
+    def _schedule_listening(self) -> None:
+        if not self._started or not _mac_available():
+            return
+        try:
+            from Foundation import NSOperationQueue
+        except ImportError:
+            with self._lock:
+                self._error = "The macOS speech recognizer is not installed."
+            return
+
+        # AppKit recognition belongs to Cocoa's main run loop.
+        def change() -> None:
+            try:
+                self._apply_listening()
+            except Exception:
+                with self._lock:
+                    self._error = "The system wake recognizer could not start."
+
+        if threading.current_thread() is threading.main_thread():
+            change()
+        else:
+            NSOperationQueue.mainQueue().addOperationWithBlock_(change)
+
+    def _apply_listening(self) -> None:
+        from AppKit import NSSpeechRecognizer
+        from Foundation import NSObject
+
+        with self._lock:
+            if not self._enabled:
+                if self._recognizer is not None:
+                    self._recognizer.stopListening()
+                self._recognizer = None
+                self._delegate = None
+                return
+            if self._recognizer is not None:
+                return
+            owner = self
+
+            class WakeDelegate(NSObject):
+                def speechRecognizer_didRecognizeCommand_(self, _recognizer: Any, phrase: Any) -> None:
+                    owner.recognized(str(phrase))
+
+            delegate = WakeDelegate.alloc().init()
+            recognizer = NSSpeechRecognizer.alloc().init()
+            if recognizer is None:
+                self._error = "macOS command recognition is unavailable."
+                return
+            recognizer.setCommands_(list(PHRASES))
+            recognizer.setListensInForegroundOnly_(False)
+            recognizer.setBlocksOtherRecognizers_(False)
+            recognizer.setDelegate_(delegate)
+            recognizer.startListening()
+            self._delegate = delegate
+            self._recognizer = recognizer
+            self._error = ""
+
+    def _speaker_device(self) -> Any:
+        if self._snapshot is None:
+            return None
+        try:
+            snapshot = self._snapshot()
+            device = snapshot.by_uid(snapshot.output_uid or "")
+            if device is None or device.bluetooth:
+                return None
+            return device
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _spawn_say(arguments: list[str]) -> None:
+        subprocess.Popen(
+            arguments, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    def recognized(self, phrase: str) -> bool:
+        """A wake is not identity authentication, authorization or a tool call."""
+        if not isinstance(phrase, str) or phrase.casefold().strip() not in {
+            word.casefold() for word in PHRASES
+        }:
+            return False
+        with self._lock:
+            now = self._now()
+            if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
+                return False
+            # The AirPods feature owns Bluetooth greetings and capture.
+            if self._airpods.status().get("active"):
+                return False
+            output = self._speaker_device()
+            if output is None:
+                return False
+            voice = _voice_name()
+            if voice is None:
+                self._error = "Install Serena or Samantha under macOS Spoken Content."
+                return False
+            self._last = now
+            window = self._window
+        if window is not None:
+            try:
+                window.show()
+                window.restore()
+                from AppKit import NSApp
+                NSApp.activateIgnoringOtherApps_(True)
+            except Exception:
+                pass
+        # Explicit output ID prevents greeting through a later Bluetooth route.
+        try:
+            self._speak(
+                ["/usr/bin/say", "-v", voice, "-r", "175", "-a",
+                 str(output.id), "Welcome back sir"],
+            )
+        except OSError:
+            return False
+        return True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._started = False
+            self._enabled = False  # Only in memory; the owner preference persists.
+        self._schedule_listening()
+        # Shutdown may follow the window event-loop exit, when scheduling on
+        # Cocoa's main queue is no longer possible.
+        try:
+            if self._recognizer is not None:
+                self._recognizer.stopListening()
+        except Exception:
+            pass
+        self._recognizer = None
+        self._delegate = None
