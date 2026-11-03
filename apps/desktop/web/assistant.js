@@ -31,6 +31,16 @@
   let recorder = null;
   let recordStartedAt = 0;
   let toggleRecording = false;
+  let handsFreeRecorder = null;
+  let handsFreeStarting = false;
+  let handsFreeEnabled = false;
+  let handsFreeProcessing = false;
+  let handsFreeFailed = false;
+  let handsFreeLastSeq = 0;
+  let handsFreeStatus = null;
+  let handsFreeWaitingSpeech = false;
+  let handsFreeSpeechSeen = false;
+  let handsFreeSpeechStarted = 0;
   let pendingOrigin = "text";
   let countdownTimer = null;
   let simulated = false;
@@ -90,6 +100,7 @@
     setActiveProject: setActiveProject,
     prefs: function () { return prefs; },
     setPref: setPref,
+    refreshHeadphones: refreshHeadphones,
     openClassic: openClassic,
   };
 
@@ -369,7 +380,7 @@
       if (item && item.status === "streaming") store.dispatch({ type: "MESSAGE_STATUS", id: assistantId, status: item.text ? "done" : "error" });
       store.dispatch({ type: "STREAMING", streaming: false });
       refresh("approvals");
-      maybeSpeak(assistantId);
+      await maybeSpeak(assistantId);
     }
   }
 
@@ -392,9 +403,23 @@
   }
 
   async function maybeSpeak(messageId) {
-    if (!prefs.readAloud || !core.has("speech") || !(core.features().speech || {}).speak) return;
     const item = store.getState().conversation.timeline.find(function (i) { return i.id === messageId; });
     if (!item || !item.text || item.status !== "done") return;
+    const api = root.pywebview && root.pywebview.api;
+    if (handsFreeEnabled && handsFreeStatus && handsFreeStatus.active &&
+        api && typeof api.airpods_speak_reply === "function") {
+      handsFreeWaitingSpeech = true;
+      handsFreeSpeechSeen = false;
+      handsFreeSpeechStarted = Date.now();
+      try {
+        const result = await api.airpods_speak_reply(item.text.slice(0, 1200));
+        if (!result.ok) handsFreeWaitingSpeech = false;
+      } catch (_err) {
+        handsFreeWaitingSpeech = false;
+      }
+      return;
+    }
+    if (!prefs.readAloud || !core.has("speech") || !(core.features().speech || {}).speak) return;
     const r = await core.speak(item.text.slice(0, 4000));
     if (!r.ok) { if (r.error.code === "speech_not_configured") U.toast(C.FRIENDLY.speech_not_configured); return; }
     store.dispatch({ type: "VOICE", patch: { speaking: true } });
@@ -472,6 +497,10 @@
   }
 
   function startPolling() {
+    if (tokenSource === "native") {
+      timers.push(setInterval(refreshHeadphones, 1500));
+      refreshHeadphones();
+    }
     const events = core.has("events");
     every(events ? 60000 : 10000, function () { refresh("approvals"); });
     every(events ? 60000 : 15000, function () { refresh("work"); });
@@ -571,10 +600,121 @@
     else if (content) els.hint.append(content);
   }
 
-  function idleHint() { setHint(speechReady() ? "Hold Option-Space to talk" : "Enter to send, Shift-Enter for a new line"); }
+  function idleHint() {
+    if (handsFreeEnabled) { setHint("AirPods hands-free mode active. Speak naturally; Esc pauses it."); return; }
+    setHint(speechReady() ? "Hold Option-Space to talk" : "Enter to send, Shift-Enter for a new line");
+  }
+
+  // Exact-UID activation and greeting are native CoreAudio responsibilities.
+  // This UI never chooses devices by name, and never transcribes silence.
+  async function stopHandsFree() {
+    handsFreeEnabled = false;
+    handsFreeWaitingSpeech = false;
+    const old = handsFreeRecorder;
+    handsFreeRecorder = null;
+    if (old) await old.cancel();
+    els.orb.style.setProperty("--level", "0");
+  }
+
+  async function captureHandsFree() {
+    if (!handsFreeEnabled || handsFreeFailed || handsFreeStarting ||
+        handsFreeRecorder || handsFreeProcessing || recorder ||
+        store.getState().conversation.streaming || handsFreeWaitingSpeech) return;
+    if (!speechReady()) {
+      handsFreeFailed = true;
+      setHint("AirPods connected. Connect hosted speech-to-text to use hands-free chat.");
+      return;
+    }
+    handsFreeStarting = true;
+    try {
+      const current = await V.startHandsFree({
+        onLevel: function (level) { els.orb.style.setProperty("--level", level.toFixed(2)); },
+        onUtterance: function (wav) {
+          handsFreeRecorder = null;
+          onHandsFreeUtterance(wav);
+        },
+        onError: function () {
+          handsFreeFailed = true;
+          stopHandsFree();
+        },
+      });
+      if (!handsFreeEnabled) await current.cancel();
+      else handsFreeRecorder = current;
+    } catch (err) {
+      handsFreeFailed = true;
+      setHint(err && err.name === "NotAllowedError"
+        ? "Microphone permission is required for AirPods hands-free mode."
+        : "The AirPods microphone could not start. Check Mac microphone permissions.");
+    } finally {
+      handsFreeStarting = false;
+    }
+  }
+
+  async function onHandsFreeUtterance(wav) {
+    if (!handsFreeEnabled || !core || handsFreeProcessing) return;
+    handsFreeProcessing = true;
+    store.dispatch({ type: "VOICE", patch: { mic: "transcribing" } });
+    try {
+      const api = root.pywebview && root.pywebview.api;
+      const status = api && await api.airpods_status();
+      if (!status || !status.active || !status.mic_ready) return;
+      const result = await core.transcribe(wav);
+      if (!result.ok) {
+        handsFreeFailed = true;
+        setHint(C.FRIENDLY[result.error.code] || "Hosted transcription is unavailable.");
+        return;
+      }
+      const text = String((result.data && result.data.text) || "").trim();
+      if (text && handsFreeEnabled) await send(text, "voice");
+    } catch (_err) {
+      handsFreeFailed = true;
+      setHint("AirPods hands-free transcription could not complete.");
+    } finally {
+      handsFreeProcessing = false;
+      store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
+      refreshHeadphones();
+    }
+  }
+
+  let headphonesPolling = false;
+  async function refreshHeadphones() {
+    const api = tokenSource === "native" && root.pywebview && root.pywebview.api;
+    if (!api || typeof api.airpods_status !== "function" || headphonesPolling) return;
+    headphonesPolling = true;
+    try {
+      const status = await api.airpods_status();
+      handsFreeStatus = status;
+      if (!status.enabled || !status.active || !status.mic_ready) {
+        if (handsFreeEnabled) { await stopHandsFree(); idleHint(); }
+        return;
+      }
+      if (status.ready_seq > handsFreeLastSeq) {
+        handsFreeLastSeq = status.ready_seq;
+        handsFreeEnabled = true;
+        handsFreeFailed = false;
+        handsFreeWaitingSpeech = false;
+        idleHint();
+      }
+      if (!handsFreeEnabled) return;
+      if (handsFreeWaitingSpeech) {
+        if (status.greeting) handsFreeSpeechSeen = true;
+        if (handsFreeSpeechSeen && !status.greeting) {
+          handsFreeWaitingSpeech = false;
+        } else if (Date.now() - handsFreeSpeechStarted > 18000) {
+          handsFreeWaitingSpeech = false;
+        }
+      }
+      if (!status.greeting) await captureHandsFree();
+    } catch (_err) {
+      if (handsFreeEnabled) await stopHandsFree();
+    } finally {
+      headphonesPolling = false;
+    }
+  }
 
   async function startListening(mode) {
     if (!core || recorder) return;
+    if (handsFreeEnabled) await stopHandsFree();
     stopSpeaking();
     if (!speechReady()) {
       setHint(C.FRIENDLY.speech_not_configured);
@@ -718,7 +858,8 @@
     document.addEventListener("keydown", function (e) {
       if (e.code === "Space" && e.altKey && !e.repeat) { e.preventDefault(); startListening("hold"); }
       else if (e.key === "Escape") {
-        if (recorder) cancelListening();
+        if (handsFreeEnabled) { stopHandsFree(); idleHint(); }
+        else if (recorder) cancelListening();
         else if (store.getState().voice.speaking) stopSpeaking();
         else if (countdownTimer) cancelCountdown("Not sent. Edit, then press Enter.");
       }
@@ -731,7 +872,11 @@
       els.app.classList.toggle("is-hidden", document.hidden);
       if (document.hidden && recorder) cancelListening();
     });
-    root.addEventListener("pagehide", function () { if (recorder) cancelListening(); player.stop(); });
+    root.addEventListener("pagehide", function () {
+      if (recorder) cancelListening();
+      stopHandsFree();
+      player.stop();
+    });
 
     els.drawerToggle.addEventListener("click", function () { if (core) P.openDrawer(ctx, "conversations"); });
     els.projectChip.addEventListener("click", function () { if (core) P.openDrawer(ctx, "projects"); });
