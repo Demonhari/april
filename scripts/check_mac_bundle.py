@@ -11,6 +11,7 @@ Never inspect user configuration, credentials, audio, or the network.
 from __future__ import annotations
 
 import importlib
+import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
@@ -31,9 +32,23 @@ def native_speech_available(
         return False
 
 
+def native_speech_subprocess_probe() -> bool:
+    """Isolate optional native imports, including potential framework aborts."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        check = subprocess.run(
+            [sys.executable, "-c", "import Speech; import AVFoundation"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        return check.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def run_smoke(
     *, output: Callable[[str], None] = print,
-    native_probe: Callable[[], bool] = native_speech_available,
+    native_probe: Callable[[], bool] = native_speech_subprocess_probe,
 ) -> int:
     """Print only fixed stage codes; return 1 on a mandatory failure."""
     current = "desktop_imports"
