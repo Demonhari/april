@@ -38,12 +38,15 @@ For more details, read [AirPods voice](airpods-auto-voice.md).
    APRIL executable with `--background`. It is not a cloud service or root daemon.
 4. With headphones disconnected and April running/hidden, say **“April wake up”**.
    “Hey April” and “April, wake up” are supported too.
-5. Apple's macOS `NSSpeechRecognizer` recognizes a fixed command locally in
-   the application context. The window becomes visible and macOS `say` plays
-   “Welcome back sir” with the same **FRIDAY-inspired Irish voice preset**
-   as the AirPods greeting and spoken replies, pinned to the current
-   non-Bluetooth output device. It does not load an APRIL speech model.
-   If Moira isn't installed, April uses another installed female Mac voice.
+5. April's preferred quiet wake mode uses Apple's modern Speech framework,
+   requires explicit microphone/Speech permission and on-device availability,
+   and does **not** use the deprecated macOS floating microphone feedback UI
+   or play an APRIL command chime. If unsupported, the owner may deliberately
+   select Legacy macOS commands, which can show system overlays or sound.
+   The window becomes visible and macOS `say` plays “Welcome back sir” using
+   April's selected measured female voice through the selected non-Bluetooth
+   output device. No APRIL AI speech model is loaded. See
+   [Quiet wake and voice delivery](quiet-wake-and-voice-delivery.md).
 6. APRIL suspends this recognizer when Bluetooth is selected for Mac audio or
    enrolled AirPods hands-free is active. It resumes once audio is routed away.
    This avoids microphone competition and accidental playback to headphones.
