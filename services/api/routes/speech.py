@@ -52,7 +52,9 @@ def _validate_wav(blob:bytes)->None:
 
 
 def register_speech_routes(app:FastAPI,authorized:Callable[...,Any])->None:
-    @app.post("/voice/transcribe")
+    # Dict success and JSONResponse errors share this route; FastAPI must not
+    # synthesize a Pydantic model from their union at application registration.
+    @app.post("/voice/transcribe", response_model=None)
     async def transcribe(
         request:Request,active:ApiContainer=Depends(authorized),
     )->dict[str,str] | JSONResponse:
