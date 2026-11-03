@@ -1,0 +1,144 @@
+"""Live diagnostics are bounded, owner-only, redacted and testable offline."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import threading
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, AudioDevice, AudioSnapshot
+from apps.desktop.diagnostics import LiveDiagnostics
+from apps.desktop.native_app import NativeBridge
+
+
+def _read(path: Path) -> list[dict[str, object]]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_live_log_flushes_immediately_in_fixed_private_location(tmp_path: Path) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    assert log.emit("app.launch", state="started")
+    assert path.is_file()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    records = _read(path)
+    assert records[0]["event"] == "app.launch"
+    assert records[0]["state"] == "started"
+    assert records[0]["ts"].endswith("+00:00")
+
+
+def test_unknown_event_and_sensitive_values_are_never_logged(tmp_path: Path) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    assert not log.emit("secret:API_KEY=123", token="SECRET")
+    assert log.emit(
+        "airpods.enroll", state="success", active=True, mic_ready=False,
+        output_uid="Bluetooth-UID-secret",
+        device_name="Private AirPods",
+        transcript="private spoken words",
+        token="SECRET",
+        action="user-email@example.com",
+        reason="Bluetooth-UID-secret",
+    )
+    text = path.read_text(encoding="utf-8")
+    for secret in (
+        "SECRET", "Bluetooth-UID-secret", "Private AirPods",
+        "private spoken words", "user-email@example.com",
+    ):
+        assert secret not in text
+    assert _read(path)[0] == {
+        "ts": _read(path)[0]["ts"],
+        "event": "airpods.enroll",
+        "state": "success",
+        "active": True,
+        "mic_ready": False,
+    }
+
+
+def test_diagnostics_rejects_symlink_and_does_not_write_through_it(tmp_path: Path) -> None:
+    destination = tmp_path / "secret.txt"
+    destination.write_text("kept", encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    link = logs / "live.log"
+    link.symlink_to(destination)
+    assert not LiveDiagnostics(link, echo=False).emit("app.launch")
+    assert destination.read_text(encoding="utf-8") == "kept"
+
+
+def test_concurrent_logs_remain_one_valid_json_record_per_line(tmp_path: Path) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    workers = [
+        threading.Thread(
+            target=lambda: [log.emit("ui.click", action="settings") for _ in range(30)]
+        )
+        for _ in range(4)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert len(_read(path)) == 120
+
+
+def test_native_ui_bridge_accepts_only_fixed_event_codes() -> None:
+    with patch("apps.desktop.native_app.event") as trace:
+        bridge = NativeBridge(MagicMock())
+        assert bridge.ui_event("click", "airpods_test")
+        assert bridge.ui_event("change", "airpods_select")
+        assert not bridge.ui_event("click", "sensitive-user-input")
+        assert not bridge.ui_event("unexpected-kind", "airpods_test")
+        calls = trace.call_args_list
+        assert calls[0].args == ("ui.click",)
+        assert calls[0].kwargs == {"action": "airpods_test"}
+        assert calls[1].kwargs == {"action": "airpods_select"}
+
+
+def test_airpods_route_and_enrollment_logs_never_expose_device_uid(
+    tmp_path: Path,
+) -> None:
+    airpods = AudioDevice(10, "private-bluetooth-uid", "Private AirPods", "blue")
+    microphone = AudioDevice(11, "private-mic-uid", "Private AirPods", "blue")
+    laptop = AudioDevice(1, "laptop-speakers", "Internal", "bltn")
+
+    class Reader:
+        def __init__(self) -> None:
+            self.active = False
+
+        def snapshot(self) -> AudioSnapshot:
+            return AudioSnapshot(
+                (airpods, microphone, laptop),
+                output_uid=airpods.uid if self.active else laptop.uid,
+                input_uid=microphone.uid,
+            )
+
+    reader = Reader()
+    monitor = AirPodsAutoVoice(tmp_path, reader=reader)
+    captured: list[dict[str, object]] = []
+
+    def trace(name: str, **fields: object) -> bool:
+        captured.append({"event": name, **fields})
+        return True
+
+    with patch("apps.desktop.airpods_auto_voice.event", side_effect=trace):
+        devices = monitor.available_devices()
+        assert devices["supported"]
+        assert monitor.configure(airpods.uid, True)["ok"]
+        monitor._observe(reader.snapshot())
+        reader.active = True
+        with patch.object(monitor, "_greet") as greet:
+            monitor._observe(reader.snapshot())
+            greet.assert_not_called()  # Greeting runs on a separate thread.
+    events = [r["event"] for r in captured]
+    assert "airpods.scan" in events
+    assert "airpods.enroll" in events
+    assert "airpods.route" in events
+    blob = json.dumps(captured)
+    assert airpods.uid not in blob
+    assert microphone.uid not in blob
+    assert "Private AirPods" not in blob
