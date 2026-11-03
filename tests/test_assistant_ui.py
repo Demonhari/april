@@ -139,6 +139,12 @@ def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
     assert "const latest = await native.airpods_devices();" in panels
     assert "d.uid === selection.value && d.active_output === true" in panels
     assert 'result.error === "selected_airpods_not_active"' in panels
+    assert 'state.reenroll_needed === true' in panels
+    assert 'activeDevice.enrolled === false' in panels
+    assert 'device.enrolled ? " — saved earlier (INACTIVE)"' in panels
+    assert 'title: needsReenrollment ? "Replace the enrolled AirPods output?"' in panels
+    assert 'greetButton.disabled = !currentDeviceEnrolled;' in panels
+    assert "April will not switch its approved device automatically." in panels
 
 
 def test_reduced_motion_and_hidden_orb_supported() -> None:
