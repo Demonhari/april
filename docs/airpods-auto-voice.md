@@ -1,0 +1,80 @@
+# APRIL — AirPods-only automatic voice
+
+The installed Mac application can watch **one explicitly selected Bluetooth
+audio device** and wake into hands-free voice on that device becoming the
+active Mac audio output. Enrollment is **off by default**, requires a deliberate
+action in April's Voice settings, and stores the persistent CoreAudio **device
+UID**, not a display-name match or Bluetooth MAC address.
+
+## Set up on the Mac
+
+1. Connect your AirPods. In macOS Control Centre > Sound, set these AirPods
+   as the output. In System Settings > Sound > Input, select their microphone
+   if you want hands-free speech.
+2. Open `APRIL.app` > **Settings** > **Voice** > **My AirPods — automatic voice**.
+3. The Bluetooth-device chooser is populated from macOS CoreAudio. Pick the
+   exact pair marked **active Mac output**, then click **Enable for selected
+   AirPods** and confirm the microphone/cloud-transcription disclosure.
+4. While the AirPods are still selected, click **Greet and start voice now**
+   to test immediately, or disconnect/reconnect to test automatic activation.
+5. When the approved AirPods become the active audio output, April plays
+   exactly **"Welcome back sir"** with an installed female macOS system
+   voice (Serena first, Samantha second, then Karen/Moira/Tessa if installed).
+   The `say -a <current-device-id>` option explicitly routes audio to those
+   AirPods. No sound is deliberately routed to Mac speakers.
+6. After the greeting finishes, April enters hands-free conversation only
+   while **that exact approved Bluetooth output and its enrolled Bluetooth
+   microphone** are still the active Mac devices, microphone access is
+   permitted, and a hosted STT provider is configured.
+7. **Disable automatic voice** immediately revokes activation. Press
+   **Escape** while listening to pause hands-free voice until the next
+   qualifying reconnect.
+
+## Trigger definition and limitations
+
+macOS exposes stable per-device CoreAudio UIDs and selected audio routes, but
+not a supported, reliable public signal saying that a specific AirPod is
+**physically in the user's ear**. This feature observes audio-route connection
+transitions; it does not claim to detect skin contact or in-ear wear.
+
+For a greeting to trigger, April must **already be running**, and the chosen
+AirPods must transition from not-selected to selected Mac audio output.
+Starting April when those AirPods are already selected does not speak
+unprompted; use the test/start button or reconnect them. Multiple Bluetooth
+devices with identical names cannot trigger each other because the UID is the
+authority. Re-pairing/replacing AirPods may change the UID; re-enroll the pair.
+
+AirPods-only hands-free mode uses simple microphone amplitude/silence detection
+to segment utterances in RAM; it is **not a wake-word or speaker-authentication
+model**. Utterances may include nearby conversation, and recognized speech is
+sent to the configured hosted STT service. Nothing is written to disk. The
+existing Core consent, token/billing constraints and approvals still apply.
+Mac microphone authorization may be requested when you first start voice.
+If hosted STT isn't connected, the greeting still works, but conversation
+does not start. Mac WebView microphone behavior requires physical-device testing.
+
+Use `say -v '?'` in Terminal to list installed system voices. You may install
+a female English voice through macOS System Settings > Accessibility > Spoken
+Content > System Voice. April does not install/download AI voice models.
+
+## Privacy and implementation
+
+The selected UID, enrolled Bluetooth microphone UID, device display name, and
+on/off flag are written to:
+
+`~/Library/Application Support/APRIL/personal-preview/data/airpods_auto_voice.json`
+
+The file is created with owner-only mode `0600`, using an atomic replacement
+and symlink/owner checks. The WebView can request local devices and configure
+the preference, but it never obtains an API bearer token. No Bluetooth
+device is enrolled by default or selected by guessing its name.
+
+Components: `apps/desktop/airpods_auto_voice.py` (CoreAudio, listener,
+pinned device speech), `apps/desktop/native_app.py` (bridge), desktop Voice
+settings and `voice.js`/assistant shell (optional hands-free capture).
+
+Offline tests: `tests/test_airpods_auto_voice.py` and
+`tests/js/airpods_handsfree.test.cjs`.
+
+**Release gate:** This change is not yet verified on the target Intel Mac
+with real AirPods and the bundled pywebview microphone permissions.
