@@ -837,6 +837,12 @@
             "is recognised' and 'Show hints', set Overlay to None, or turn Voice Control off. " +
             "April's own quiet wake setting is separate from macOS Voice Control." }),
         );
+        if (typeof native.open_macos_voice_control_settings === "function") {
+          body.append(U.button("Open macOS Voice Control settings", async function () {
+            const opened = await native.open_macos_voice_control_settings();
+            if (!opened) U.toast("Could not open macOS System Settings.", "error");
+          }, { kind: "small" }));
+        }
         if (!wake.quiet_supported) {
           body.append(h("p", { class: "help", text:
             "Quiet wake framework bindings are not installed in this build. Reinstall the latest April " +
