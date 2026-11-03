@@ -58,7 +58,7 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
     headphones = FakeHeadphones()
     now = [100.0]
     events: list[list[str]] = []
-    route = [AudioSnapshot((SPEAKER, BLUETOOTH), SPEAKER.uid)]
+    route = [AudioSnapshot((SPEAKER,), SPEAKER.uid)]
     wake = DesktopVoiceWake(
         tmp_path, headphones, snapshot=lambda: route[0],
         speak=events.append, now=lambda: now[0],
@@ -82,6 +82,10 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
         headphones.active = True
         assert not wake.recognized("Hey April")
         headphones.active = False
+        # Even if Mac speakers are the selected route, a connected headset
+        # prohibits Scenario 2's open-speaker greeting.
+        route[0] = AudioSnapshot((SPEAKER, BLUETOOTH), SPEAKER.uid)
+        assert not wake.recognized("April, wake up")
         route[0] = AudioSnapshot((SPEAKER, BLUETOOTH), BLUETOOTH.uid)
         assert not wake.recognized("April, wake up")
     assert len(events) == 1  # Never speaks through another pair of headphones.
