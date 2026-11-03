@@ -77,7 +77,7 @@ def bundled_desktop_html(source: Path) -> str:
     # disabled. No user-generated HTML or data is placed into this document.
     policy = (
         'default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\'; '
-        'style-src \'unsafe-inline\'; img-src data: blob:; '
+        'style-src \'unsafe-inline\'; img-src data: blob:; media-src blob: data:; '
         'connect-src \'none\'; object-src \'none\'; frame-src \'none\'; '
         'base-uri \'none\'; form-action \'none\''
     )
