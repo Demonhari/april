@@ -1,0 +1,78 @@
+# April native desktop — live diagnostics
+
+Live diagnostics are enabled for the **installed macOS desktop** and do not
+require running April from Terminal, Uvicorn, a local HTTP server, or a
+developer console.
+
+## Live follow in a second Terminal
+
+```bash
+tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"
+```
+
+Open April normally from Finder or Dock. Events append immediately as JSON
+lines and are mirrored to stdout if April was started in the foreground.
+The file is owner-only (0600) in an owner-only directory (0700). Rotation
+limits the active log to approximately 2 MB and retains one older
+`live.log.1` file.
+
+Open **April → Settings → Diagnostics → Write test log entry**. You should see
+`ui.click` with `action=diagnostics` appear in the log. If it doesn't appear,
+the native UI-to-Python bridge or logger is failing.
+
+## AirPods troubleshooting
+
+1. Open **Settings → Voice**. Expect `ui.section` with `action=voice`,
+   then `airpods.scan`. A `count=0` scan means CoreAudio exposed no Bluetooth
+   audio devices to April. `supported=false` means the macOS audio reader
+   was unavailable, so the app cannot enrol anything.
+2. Select your AirPods in the chooser. Expect `ui.change` with
+   `action=airpods_select`. April does **not** automatically enrol a device
+   merely by selecting it.
+3. Click **Enable for selected AirPods** and approve the consent sheet.
+   Expect `ui.click` with `action=airpods_enable` and an `airpods.enroll`
+   result. `state=rejected` and `reason=bluetooth_device_not_connected`
+   means the exact device is not a currently connected CoreAudio Bluetooth
+   device. No device names or UIDs are logged.
+4. After enrolment, `airpods.route` shows whether the approved output is
+   `active` and whether `mic_ready` is true. `mic_not_ready` means the
+   Mac's input must be set to the paired AirPods microphone and re-enrolled.
+5. Click **Greet and start voice now** to test. `airpods.greeting` progresses
+   through `started` and `success` (or `failed` with a safe reason, e.g.,
+   `no_female_voice` or `say_failed`).
+6. On reconnection, the watcher emits `airpods.route` only when its
+   activation state changes. A successful greeting can lead to
+   `airpods.handsfree` with `state=active`; `state=failed` means microphone
+   or hosted speech configuration prevented automatic capture.
+
+If April starts with the AirPods already connected, it deliberately does not
+assume a new connection occurred. Test the greeting explicitly or disconnect
+and reconnect while April is running.
+
+## Event families
+
+| Event | What it tells you |
+| --- | --- |
+| `app.launch`, `app.start`, `app.ready`, `app.failed` | Python application startup state |
+| `webview.assets_ready`, `webview.loaded`, `webview.ui_ready` | Native window and frontend readiness |
+| `ui.click`, `ui.change`, `ui.section`, `ui.error` | Desktop interactions by safe action category |
+| `airpods.scan`, `airpods.enroll`, `airpods.route` | Bluetooth output and selected microphone gate |
+| `airpods.greeting`, `airpods.handsfree` | Pinned female-voice playback and capture activation |
+| `wake.configure`, `wake.listener`, `wake.detected` | Optional wake-phrase operations |
+| `core.request`, `core.failed` | Non-polling Core operations, with HTTP status but no content |
+
+## Privacy and reliability
+
+The fixed event schema **discards** arbitrary identifiers, raw CoreAudio UIDs,
+names, file paths, prompt messages, OAuth URLs, transcript text, model output,
+passwords, access tokens, and Python exception messages. Only fixed event/action
+names, bounded counts, booleans, a fixed reason vocabulary, and HTTP statuses
+are accepted. Sensitive input values are never passed to the logger.
+
+If diagnostics itself cannot write safely (symlink, ownership failure, disk
+error), it fails closed without blocking the desktop. Confirm event delivery
+using the test button before relying on the logs.
+
+The log is still local application metadata. Review it before sharing if you
+do not want to reveal activity times or which features you used. No background
+log upload or analytics service is implemented.
