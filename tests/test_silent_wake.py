@@ -1,0 +1,79 @@
+"""Offline guards for APRIL's quiet system wake recognizer.
+
+No macOS microphone is opened. Native AudioEngine callbacks are tested on
+the owner's Intel Mac during acceptance, not simulated as a hardware pass.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from apps.desktop.airpods_auto_voice import AudioDevice, AudioSnapshot
+from apps.desktop.silent_wake import QuietMacWake, is_exact_wake_phrase
+from apps.desktop.voice_wake import DesktopVoiceWake
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["Hey April", "hey, april!", "  APRIL wake up.  ", "April, wake up"],
+)
+def test_exact_wake_commands(phrase: str) -> None:
+    assert is_exact_wake_phrase(phrase)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["please hey april", "hey april send payment", "", "wake up",
+     "something about april", "April approved the tool",
+     "hey april " * 40],
+)
+def test_non_commands_never_wake_or_approve(phrase: str) -> None:
+    assert not is_exact_wake_phrase(phrase)
+
+
+def test_quiet_engine_reports_unavailable_without_accessing_audio() -> None:
+    engine = QuietMacWake(lambda _text: pytest.fail("No wake event expected"))
+    with patch("apps.desktop.silent_wake.available", return_value=False):
+        assert not engine.start(on_authorized=lambda: None)
+    assert engine.last_error == "quiet_wake_unavailable"
+    assert not engine.listening
+
+
+def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(
+    tmp_path: Path,
+) -> None:
+    speaker = AudioDevice(4, "built-in", "Mac", "bltn")
+    headphones = SimpleNamespace(status=lambda: {"active": False})
+    wake = DesktopVoiceWake(
+        tmp_path, headphones,
+        snapshot=lambda: AudioSnapshot((speaker,), speaker.uid),
+    )
+    wake._enabled = True
+    wake._started = True
+    with (
+        patch("apps.desktop.voice_wake._mac_available", return_value=True),
+        patch("apps.desktop.voice_wake.quiet_wake_available", return_value=False),
+    ):
+        wake._apply_listening()
+    assert wake.status()["mode"] == "quiet"
+    assert wake._recognizer is None
+    assert "Quiet wake" in wake.status()["error"]
+
+
+def test_legacy_engine_is_not_selected_without_explicit_mode_choice(
+    tmp_path: Path,
+) -> None:
+    wake = DesktopVoiceWake(
+        tmp_path, SimpleNamespace(status=lambda: {"active": False}),
+        snapshot=lambda: AudioSnapshot(),
+    )
+    assert wake.status()["mode"] == "quiet"
+    with patch("apps.desktop.voice_wake.quiet_wake_available", return_value=False):
+        with patch("apps.desktop.voice_wake._mac_available", return_value=True):
+            rejected = wake.configure(True, False, mode="quiet")
+    assert rejected == {"ok": False, "error": "quiet_wake_unavailable"}
+    assert not wake.status()["enabled"]
