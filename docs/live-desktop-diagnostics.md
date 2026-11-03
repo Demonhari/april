@@ -10,8 +10,18 @@ developer console.
 tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"
 ```
 
-Open April normally from Finder or Dock. Events append immediately as JSON
-lines and are mirrored to stdout if April was started in the foreground.
+Open April normally from Finder or Dock. **For every new foreground April
+launch, April opens a separate Terminal window** running the same fixed
+`tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"` command. This is also
+used when April is called "Friday"; there is no second independent app involved.
+macOS may ask permission the first time April automates Terminal. Allow this
+if you want the log window; if you deny it, April still runs and writes
+`terminal.failed` to the local log. Hidden wake-at-login launches do not open
+Terminal to avoid surprising the user. Launching an already running single
+instance does not create another log window.
+
+Events append immediately as JSON lines and are mirrored to stdout if April
+was started in the foreground.
 The file is owner-only (0600) in an owner-only directory (0700). Rotation
 limits the active log to approximately 2 MB and retains one older
 `live.log.1` file.
@@ -29,11 +39,16 @@ the native UI-to-Python bridge or logger is failing.
 2. Select your AirPods in the chooser. Expect `ui.change` with
    `action=airpods_select`. April does **not** automatically enrol a device
    merely by selecting it.
-3. Click **Enable for selected AirPods** and approve the consent sheet.
-   Expect `ui.click` with `action=airpods_enable` and an `airpods.enroll`
-   result. `state=rejected` and `reason=bluetooth_device_not_connected`
-   means the exact device is not a currently connected CoreAudio Bluetooth
-   device. No device names or UIDs are logged.
+3. Click **Enable for selected AirPods** (or **Update selected AirPods**)
+   and approve the consent sheet if prompted. Expect `ui.click` with
+   `action=airpods_enable` or `airpods_update` and an `airpods.enroll`
+   result. If the device exists but is not the current macOS audio output,
+   April refuses enrolment with `reason=selected_airpods_not_active`.
+   Select the endpoint marked **ACTIVE Mac audio output** or set it in
+   Control Centre > Sound, then choose **Re-scan audio devices**. The previous
+   enrolment is preserved when this check fails. A
+   `reason=bluetooth_device_not_connected` instead indicates that the exact
+   CoreAudio UID was not discovered. Names and UIDs are never logged.
 4. After enrolment, `airpods.route` shows whether the approved output is
    `active` and whether `mic_ready` is true. `mic_not_ready` means the
    Mac's input must be set to the paired AirPods microphone and re-enrolled.
