@@ -24,6 +24,7 @@ import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.voice_wake import DesktopVoiceWake
+from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
 from april_common.settings import get_settings
@@ -449,16 +450,20 @@ def launch_native(*, start_hidden: bool = False) -> None:
     """Launch packaged WebView; opt-in login assistant may start it hidden."""
     import webview
 
-    if not (_WEB_ROOT / "index.html").is_file():
-        raise RuntimeError("APRIL desktop assets are missing.")
+    # WKWebView's file:// origin can fail to load adjacent scripts/styles on
+    # macOS. Assemble the fixed audited asset manifest directly into the HTML
+    # passed to pywebview, with no local HTTP server or filesystem origin.
+    document = bundled_desktop_html(_WEB_ROOT)
+    print("APRIL desktop: bundled UI assets verified", flush=True)
     host = DesktopHost()
     host.start()
     try:
         window = webview.create_window(
-            "APRIL", (_WEB_ROOT / "index.html").as_uri(),
+            "APRIL", html=document,
             js_api=NativeBridge(host), min_size=(860, 560),
             hidden=start_hidden,
         )
+        print("APRIL desktop: native window starting", flush=True)
         webview.start(host.voice_wake.start, window)
     finally:
         host.stop()
