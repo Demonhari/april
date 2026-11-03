@@ -22,6 +22,7 @@ from typing import Any
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
 from apps.desktop.diagnostics import event
+from apps.desktop.voice_style import AprilVoiceStyle
 
 PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
@@ -49,27 +50,9 @@ def _mac_available() -> bool:
     return sys.platform == "darwin" and importlib.util.find_spec("AppKit") is not None
 
 
-def _voice_name() -> str | None:
-    """Only explicitly named female system voices; no default-voice fallback."""
-    try:
-        response = subprocess.run(
-            ["/usr/bin/say", "-v", "?"], capture_output=True,
-            text=True, timeout=5, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if response.returncode:
-        return None
-    choices = {
-        line.split("#", 1)[0].strip().split()[0].casefold()
-        for line in response.stdout.splitlines()
-        if line.split("#", 1)[0].strip()
-    }
-    return next(
-        (name for name in ("Serena", "Samantha", "Karen", "Moira", "Tessa")
-         if name.casefold() in choices),
-        None,
-    )
+def _voice_name(style: AprilVoiceStyle) -> str | None:
+    """Return only an installed female voice from the owner's selected style."""
+    return style.speech()[0]
 
 
 def _owner_file(path: Path, *, write: bool) -> None:
@@ -110,9 +93,13 @@ class DesktopVoiceWake:
         snapshot: Callable[[], Any] | None = None,
         speak: Callable[[list[str]], None] | None = None,
         now: Callable[[], float] = time.monotonic,
+        voice_style: AprilVoiceStyle | None = None,
     ) -> None:
         self.path = home / "data" / "desktop_wake.json"
         self._airpods = airpods
+        self.voice_style = (
+            voice_style or getattr(airpods, "voice_style", None) or AprilVoiceStyle(home)
+        )
         self._snapshot = snapshot
         if self._snapshot is None and sys.platform == "darwin":
             try:
@@ -354,9 +341,9 @@ class DesktopVoiceWake:
             if output is None:
                 event("wake.detected", state="rejected", reason="not_selected")
                 return False
-            voice = _voice_name()
+            voice = _voice_name(self.voice_style)
             if voice is None:
-                self._error = "Install Serena or Samantha under macOS Spoken Content."
+                self._error = "Install Moira or Serena in macOS speech settings."
                 event("wake.error", state="failed", reason="no_female_voice")
                 return False
             self._last = now
@@ -372,8 +359,11 @@ class DesktopVoiceWake:
         # Explicit output ID prevents greeting through a later Bluetooth route.
         try:
             self._speak(
-                ["/usr/bin/say", "-v", voice, "-r", "175", "-a",
-                 str(output.id), "Welcome back sir"],
+                [
+                    "/usr/bin/say", "-v", voice,
+                    "-r", str(self.voice_style.choice().rate),
+                    "-a", str(output.id), "Welcome back sir",
+                ],
             )
         except OSError:
             event("wake.error", state="failed", reason="say_failed")
