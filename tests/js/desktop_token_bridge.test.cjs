@@ -83,6 +83,18 @@ async function main() {
     check("delayed pywebviewready", result.source === "bridge" && result.token === "tok-delayed");
   }
 
+  // Serverless native HTML is about:blank; its History API may reject URL
+  // rewrites. No browser fragment means no history mutation is ever required.
+  {
+    const win = makeWindow({
+      pywebview: { api: { request: async () => ({}), stream_start: async () => ({}) } },
+    });
+    win.history.replaceState = function () { throw new Error("about:blank history is locked"); };
+    const result = await auth.acquireToken(win);
+    check("serverless native bridge without History API", result.source === "native" && result.token === "native");
+    check("no native URL or history rewrite", win.history.replaceCalls === 0);
+  }
+
   // Native: bridge ready immediately.
   {
     const win = makeWindow({ pywebview: { api: { get_token: async () => "tok-now" } } });
