@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import os
 import secrets
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 from apps.macos_preview.locking import owner_application_lock
