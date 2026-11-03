@@ -132,7 +132,7 @@ class ReplyLogging:
             with self.logger._lock:
                 try:
                     self.logger._write((line + "\n").encode("utf-8"))
-                except OSError:
+                except (OSError, UnicodeError):
                     return False
             return True
 
