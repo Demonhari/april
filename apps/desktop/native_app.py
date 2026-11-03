@@ -25,6 +25,7 @@ import httpx
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.diagnostics import ACTIONS, event
 from apps.desktop.voice_wake import DesktopVoiceWake
+from apps.desktop.voice_style import AprilVoiceStyle
 from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
@@ -66,8 +67,11 @@ class DesktopHost:
     def __init__(self) -> None:
         self.settings = get_settings()
         home = Path(getattr(self.settings, "home", Path.home() / ".april"))
-        self.airpods = AirPodsAutoVoice(home)
-        self.voice_wake = DesktopVoiceWake(home, self.airpods)
+        self.voice_style = AprilVoiceStyle(home)
+        self.airpods = AirPodsAutoVoice(home, voice_style=self.voice_style)
+        self.voice_wake = DesktopVoiceWake(
+            home, self.airpods, voice_style=self.voice_style
+        )
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._run_loop, name="april-desktop-engine", daemon=True
@@ -466,6 +470,20 @@ class NativeBridge:
         except Exception:
             event("airpods.error", state="failed", reason="app_exception")
             return {"ok": False, "error": "speech_failed"}
+
+    def voice_style_status(self) -> dict[str, object]:
+        """Only public system-voice names and preset IDs cross the bridge."""
+        try:
+            return self._host.voice_style.status()
+        except Exception:
+            return {"ok": False, "error": "voice_settings_unavailable"}
+
+    def voice_style_configure(self, preset_id: str) -> dict[str, object]:
+        """Persist only an enumerated voice style, never audio or user text."""
+        try:
+            return self._host.voice_style.configure(preset_id)
+        except Exception:
+            return {"ok": False, "error": "voice_settings_unavailable"}
 
     def voice_wake_status(self) -> dict[str, object]:
         return self._host.voice_wake.status()
