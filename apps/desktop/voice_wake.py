@@ -25,6 +25,23 @@ from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
 PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
 _MIN_GREET_INTERVAL = 12.0
+_DELEGATE_CLASS: Any = None
+
+
+def _delegate_type() -> Any:
+    """Create one Objective-C class name for the lifetime of this process."""
+    global _DELEGATE_CLASS
+    if _DELEGATE_CLASS is None:
+        from Foundation import NSObject
+
+        class AprilVoiceWakeDelegate(NSObject):
+            def speechRecognizer_didRecognizeCommand_(
+                self, _recognizer: Any, phrase: Any
+            ) -> None:
+                self._april_wake_callback(str(phrase))
+
+        _DELEGATE_CLASS = AprilVoiceWakeDelegate
+    return _DELEGATE_CLASS
 
 
 def _mac_available() -> bool:
@@ -95,7 +112,13 @@ class DesktopVoiceWake:
     ) -> None:
         self.path = home / "data" / "desktop_wake.json"
         self._airpods = airpods
-        self._snapshot = snapshot or CoreAudioReader().snapshot if sys.platform == "darwin" else snapshot
+        self._snapshot = snapshot
+        if self._snapshot is None and sys.platform == "darwin":
+            try:
+                self._snapshot = CoreAudioReader().snapshot
+            except OSError:
+                # A missing audio device should not prevent the desktop opening.
+                self._snapshot = None
         self._speak = speak or self._spawn_say
         self._now = now
         self._enabled = False
@@ -227,7 +250,6 @@ class DesktopVoiceWake:
 
     def _apply_listening(self) -> None:
         from AppKit import NSSpeechRecognizer
-        from Foundation import NSObject
 
         with self._lock:
             if not self._enabled:
@@ -238,13 +260,8 @@ class DesktopVoiceWake:
                 return
             if self._recognizer is not None:
                 return
-            owner = self
-
-            class WakeDelegate(NSObject):
-                def speechRecognizer_didRecognizeCommand_(self, _recognizer: Any, phrase: Any) -> None:
-                    owner.recognized(str(phrase))
-
-            delegate = WakeDelegate.alloc().init()
+            delegate = _delegate_type().alloc().init()
+            delegate._april_wake_callback = self.recognized
             recognizer = NSSpeechRecognizer.alloc().init()
             if recognizer is None:
                 self._error = "macOS command recognition is unavailable."
@@ -321,9 +338,8 @@ class DesktopVoiceWake:
         with self._lock:
             self._started = False
             self._enabled = False  # Only in memory; the owner preference persists.
-        self._schedule_listening()
-        # Shutdown may follow the window event-loop exit, when scheduling on
-        # Cocoa's main queue is no longer possible.
+        # The WebView exits on the macOS main thread, which is also where
+        # Cocoa's command recognition is owned.
         try:
             if self._recognizer is not None:
                 self._recognizer.stopListening()
