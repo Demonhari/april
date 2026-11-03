@@ -68,6 +68,32 @@ def test_airpods_disabled_until_exact_uid_is_explicitly_approved(tmp_path: Path)
     assert restarted.status()["active"] is False  # No phantom greeting at startup.
 
 
+def test_reject_inactive_airpods_endpoint_even_when_name_matches(
+    tmp_path: Path,
+) -> None:
+    reader = Reader(snap(output=MY_AIRPODS.uid))
+    monitor = AirPodsAutoVoice(tmp_path, reader=reader)
+    # Both endpoints appear connected under an identical display name.
+    # Enrolling the inactive one would silently prevent the greeting.
+    failed = monitor.configure(OTHER_AIRPODS.uid, True)
+    assert failed == {"ok": False, "error": "selected_airpods_not_active"}
+    assert monitor.status()["enabled"] is False
+    assert not (tmp_path / "data" / "airpods_auto_voice.json").exists()
+
+    assert monitor.configure(MY_AIRPODS.uid, True)["ok"]
+    original = (tmp_path / "data" / "airpods_auto_voice.json").read_bytes()
+    reader.current = snap(output=OTHER_AIRPODS.uid)
+    # A stale Voice settings view cannot re-bind an inactive endpoint.
+    failed = monitor.configure(MY_AIRPODS.uid, True)
+    assert failed == {"ok": False, "error": "selected_airpods_not_active"}
+    assert (tmp_path / "data" / "airpods_auto_voice.json").read_bytes() == original
+    assert monitor.status()["enabled"] is True
+
+    # Re-enrol the actual current Mac output to recover.
+    assert monitor.configure(OTHER_AIRPODS.uid, True)["ok"]
+    assert monitor.status()["active"] is True
+
+
 def test_earphones_with_same_name_cannot_activate_other_uid(tmp_path: Path) -> None:
     reader = Reader(snap())
     monitor = AirPodsAutoVoice(tmp_path, reader=reader)
