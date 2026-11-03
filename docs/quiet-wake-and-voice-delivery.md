@@ -55,6 +55,15 @@ FRIDAY-inspired preset uses **Moira** (Irish English) with a slower, restrained
 - **Assistant voice style**: FRIDAY-inspired, Calm British, Classic female
 - **Installed female Mac voice**: choose only among voices actually present
 - **Voice delivery pace**: 120–210 words/minute, owner controlled
+- **Emotional delivery**: automatic, warm, cheerful, reassuring, focused,
+  or neutral. Automatic selects a modest style using only fixed opening
+  cues in April's own spoken reply. It does not read your microphone to
+  infer emotion or use a new model.
+- **Expression strength**: Off, Subtle (default), or Expressive.
+  This adjusts safe pitch modulation and clause pauses using macOS speech
+  commands. It is *not* a genuine neural emotional voice; newer Apple voices
+  may ignore the older embedded commands. Turn expression Off to preserve
+  April's original speech if commands are read aloud or sound unnatural.
 - **Preview voice — no alert**: plays a fixed phrase *only* through the
   approved AirPods output or current Mac speakers, never through an unknown
   Bluetooth device. The preview does not play a confirmation chime.
