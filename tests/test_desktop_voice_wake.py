@@ -94,6 +94,10 @@ def test_opt_in_persists_0600_without_enabling_system_microphone(tmp_path: Path)
     with (
         patch("apps.desktop.voice_wake._mac_available", return_value=True),
         patch.object(wake, "_schedule_listening"),
+        patch.object(
+            wake, "_agent_path",
+            return_value=tmp_path / "LaunchAgents" / (LAUNCH_AGENT_LABEL + ".plist"),
+        ),
     ):
         result = wake.configure(True, at_login=False)
         assert result["ok"]
