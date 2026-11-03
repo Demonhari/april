@@ -35,10 +35,18 @@ the native UI-to-Python bridge or logger is failing.
 1. Open **Settings → Voice**. Expect `ui.section` with `action=voice`,
    then `airpods.scan`. A `count=0` scan means CoreAudio exposed no Bluetooth
    audio devices to April. `supported=false` means the macOS audio reader
-   was unavailable, so the app cannot enrol anything.
+   was unavailable, so the app cannot enrol anything. `active=true` means
+   **some** Bluetooth output is selected, not necessarily April's saved pair.
+   New safe flags `enrolled_active=false`, `reenroll_needed=true` show that
+   the currently active output is not the approved exact-UID endpoint. This can
+   occur when macOS exposes two same-name AirPods audio profiles.
 2. Select your AirPods in the chooser. Expect `ui.change` with
    `action=airpods_select`. April does **not** automatically enrol a device
-   merely by selecting it.
+   merely by selecting it. When an already saved endpoint differs from the
+   **ACTIVE** output, April labels the former **saved earlier (INACTIVE)**,
+   displays a warning, and disables **Greet and start voice now**. Click
+   **Update selected AirPods** and confirm that you want to replace the saved
+   device. Then test the greeting.
 3. Click **Enable for selected AirPods** (or **Update selected AirPods**)
    and approve the consent sheet if prompted. Expect `ui.click` with
    `action=airpods_enable` or `airpods_update` and an `airpods.enroll`
