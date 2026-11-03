@@ -34,7 +34,9 @@ def native_speech_available(
         import_module("Speech")
         import_module("AVFoundation")
         return True
-    except (ImportError, OSError, RuntimeError):
+    except Exception:
+        # Apple Objective-C bridges can raise errors other than ImportError
+        # when the framework binary is incompatible with the host macOS.
         return False
 
 
