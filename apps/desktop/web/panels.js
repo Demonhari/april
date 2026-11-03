@@ -1119,6 +1119,75 @@
         }, { kind: "small" })
       );
     }
+    if (native && typeof native.reply_logging_status === "function") {
+      const details = await native.reply_logging_status();
+      if (details && details.ok) {
+        body.append(
+          h("h4", { text: "Log April's completed replies" }),
+          h("p", { class: "help", text:
+            "Optional and OFF by default. When enabled, April saves its final reply text " +
+            "(up to 8,000 characters per reply) in your private live.log. Streaming " +
+            "fragments, your questions, unsuccessful replies, and microphone audio " +
+            "are not written. Replies can still contain personal details or secrets. " +
+            "Do not share this file without reviewing it first." })
+        );
+        const replyToggle = h("input", {
+          type: "checkbox", id: "april-reply-logging",
+          checked: details.enabled === true,
+        });
+        replyToggle.addEventListener("change", async function () {
+          const next = replyToggle.checked;
+          if (next) {
+            const approved = await U.confirmSheet({
+              title: "Save April's reply text to local logs?",
+              body: "Your completed April responses may contain personal or confidential information. " +
+                "Enable local logging of final replies (maximum 8,000 characters each) to " +
+                "~/Library/Logs/APRIL/live.log? The log remains on this Mac, but its contents " +
+                "will be visible in the live Terminal window and any copies you share.",
+              confirm: "Enable reply logging",
+            });
+            if (!approved) {
+              replyToggle.checked = false;
+              return;
+            }
+          }
+          try {
+            const result = await native.reply_logging_configure(next);
+            if (!result.ok) {
+              replyToggle.checked = !next;
+              U.toast("Could not update reply logging.", "error");
+            } else {
+              U.toast(next
+                ? "April's completed replies will appear in live.log."
+                : "Reply logging disabled. Existing saved replies remain until cleared.");
+            }
+          } catch (_error) {
+            replyToggle.checked = !next;
+            U.toast("Reply logging settings could not be saved.", "error");
+          }
+        });
+        body.append(
+          h("label", { class: "switch", for: "april-reply-logging" },
+            ["Include completed April replies in live logs", replyToggle]),
+          U.button("Clear saved reply text from logs", async function () {
+            const approved = await U.confirmSheet({
+              title: "Clear previously logged April replies?",
+              body: "Delete saved assistant reply text from the active and previous live logs, " +
+                "while retaining ordinary diagnostic events. This does not delete your " +
+                "conversation history or change whether future replies are logged.",
+              confirm: "Clear logged replies",
+              danger: true,
+            });
+            if (!approved) return;
+            const result = await native.reply_logging_clear();
+            U.toast(result.ok
+              ? "Saved reply text cleared from April logs."
+              : "Could not clear all saved replies.",
+              result.ok ? null : "error");
+          }, { kind: "small" })
+        );
+      }
+    }
     if (ctx.core.has("hosted_readiness")) {
       const r = await ctx.core.get("/readiness?profile=hosted");
       const checks = r.ok && r.data ? r.data.checks || [] : [];
