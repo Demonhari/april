@@ -56,6 +56,7 @@ def run_smoke(
         # Deferred imports allow errors to report this known stage reliably.
         import apps.desktop.airpods_auto_voice  # noqa: F401
         import apps.desktop.native_app  # noqa: F401
+        import apps.desktop.reply_logging  # noqa: F401
         import apps.desktop.silent_wake  # noqa: F401
         import apps.desktop.voice_style  # noqa: F401
         import apps.desktop.voice_wake  # noqa: F401
