@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
+from apps.desktop.voice_wake import DesktopVoiceWake
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
 from april_common.settings import get_settings
@@ -62,9 +63,9 @@ class DesktopHost:
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.airpods = AirPodsAutoVoice(
-            Path(getattr(self.settings, "home", Path.home() / ".april"))
-        )
+        home = Path(getattr(self.settings, "home", Path.home() / ".april"))
+        self.airpods = AirPodsAutoVoice(home)
+        self.voice_wake = DesktopVoiceWake(home, self.airpods)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._run_loop, name="april-desktop-engine", daemon=True
@@ -379,6 +380,7 @@ class DesktopHost:
             server.server_close()
 
     def stop(self) -> None:
+        self.voice_wake.stop()
         self.airpods.stop()
         self._stop_oauth_callback()
         if self._thread.is_alive():
@@ -424,6 +426,14 @@ class NativeBridge:
     def airpods_speak_reply(self, text: str) -> dict[str, object]:
         return self._host.airpods.speak_reply(text)
 
+    def voice_wake_status(self) -> dict[str, object]:
+        return self._host.voice_wake.status()
+
+    def voice_wake_configure(
+        self, enabled: bool, at_login: bool = False
+    ) -> dict[str, object]:
+        return self._host.voice_wake.configure(enabled, at_login)
+
     def open_external(self, url: str) -> bool:
         """OAuth links may open only in the system browser, never the WebView."""
         if not isinstance(url, str) or len(url) > 4096:
@@ -435,8 +445,8 @@ class NativeBridge:
         return bool(webbrowser.open(url, new=2))
 
 
-def launch_native() -> None:
-    """Launch only the packaged WebView and embedded Python engine, never a server."""
+def launch_native(*, start_hidden: bool = False) -> None:
+    """Launch packaged WebView; opt-in login assistant may start it hidden."""
     import webview
 
     if not (_WEB_ROOT / "index.html").is_file():
@@ -444,10 +454,11 @@ def launch_native() -> None:
     host = DesktopHost()
     host.start()
     try:
-        webview.create_window(
+        window = webview.create_window(
             "APRIL", (_WEB_ROOT / "index.html").as_uri(),
             js_api=NativeBridge(host), min_size=(860, 560),
+            hidden=start_hidden,
         )
-        webview.start()
+        webview.start(host.voice_wake.start, window)
     finally:
         host.stop()
