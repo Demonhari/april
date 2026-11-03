@@ -50,6 +50,11 @@ For interactive debugging, see
 [April's live desktop diagnostics](docs/live-desktop-diagnostics.md):
 every native UI click, device scan, route change, greeting, and wake operation
 is recorded using redacted, fixed event codes in `~/Library/Logs/APRIL/live.log`.
+**Optionally** enable *Include completed April replies in live logs* under
+Settings → Diagnostics to capture the final assistant answer once per turn;
+this is off by default because replies may contain personal or confidential
+information. The same settings screen can clear saved reply text from current
+and rotated logs without erasing conversation history.
 Run `./install.sh` on macOS to build a `.dmg`, or `./update.sh` to update
 an installed copy. Older sections of this README document retained legacy
 CLI/local-model development workflows; they are **not** the active desktop profile.
