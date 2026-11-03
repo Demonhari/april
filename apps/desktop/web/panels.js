@@ -604,8 +604,8 @@
             "Current macOS voice: " + style.voice +
             " · " + style.rate + " words/min." +
             (style.fallback
-              ? " Moira is not installed; April is using an available fallback. " +
-                "Add Moira in macOS System Voice settings for the Irish accent."
+              ? " Preferred voice " + style.preferred_voice + " is not installed. " +
+                "Add it under macOS System Voice settings to use this preset's intended accent."
               : " This voice is used for AirPods greetings, spoken replies and wake greetings.") }));
         }
       }
