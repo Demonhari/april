@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from apps.desktop.diagnostics import event
+from apps.desktop.live_log_terminal import start_terminal_log_window
 from apps.macos_preview.locking import owner_application_lock
 
 USER_HOME = Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
@@ -90,8 +91,12 @@ def main() -> None:
         with owner_application_lock(home):
             event("app.start", state="started")
             if start_hidden:
+                # A wake-at-login background launch must remain unobtrusive.
                 launch_native(start_hidden=True)
             else:
+                # Open one dedicated live diagnostics window. The AppleScript
+                # call runs off-thread and never holds up April's own WebView.
+                start_terminal_log_window()
                 launch_native()
     except BaseException:
         event("app.failed", state="failed", reason="app_exception")
