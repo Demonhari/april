@@ -66,6 +66,7 @@ class QuietMacWake:
         self._authorizing = False
         self._on_authorized: Callable[[], None] | None = None
         self._timer: threading.Timer | None = None
+        self._fired_session = -1
         self._lock = threading.RLock()
         self.last_error = ""
 
@@ -127,7 +128,7 @@ class QuietMacWake:
         fmt = node.outputFormatForBus_(0)
         request = Speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
         request.setRequiresOnDeviceRecognition_(True)
-        request.setShouldReportPartialResults_(False)
+        request.setShouldReportPartialResults_(True)
         self._session += 1
         session = self._session
 
@@ -140,10 +141,20 @@ class QuietMacWake:
         def result_handler(result: Any, error: Any) -> None:
             if session != self._session:
                 return
-            if result is not None and result.isFinal():
+            if result is not None:
+                # Parse in-memory only, accept the exact short wake phrase,
+                # never send/store arbitrary recognized speech.
                 words = str(result.bestTranscription().formattedString())
                 if is_exact_wake_phrase(words):
-                    self._on_command("Hey April")
+                    with self._lock:
+                        if self._fired_session == session:
+                            return
+                        self._fired_session = session
+
+                    from Foundation import NSOperationQueue
+                    NSOperationQueue.mainQueue().addOperationWithBlock_(
+                        lambda: self._on_command("Hey April")
+                    )
             if error is not None:
                 # Error objects may contain private words/paths: only fixed
                 # diagnostic codes leave this callback.
