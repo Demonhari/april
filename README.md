@@ -38,7 +38,7 @@ greetings, replies, and Mac wake greetings. **Settings → Voice** offers a
 preview, an installed-voice chooser, speaking-rate control and
 **emotional delivery** (automatic, warm, cheerful, reassuring, focused or
 neutral, with Off/Subtle/Expressive intensity). The emotional delivery is
-local macOS pitch/pacing control, not a new paid voice model, and may be ignored
+local macOS speaking-rate control, not a new paid voice model; it does not
 by some enhanced Apple voices. Wake mode
 defaults to a quiet, on-device macOS Speech listener (no legacy floating
 command window or app-generated wake chime). The microphone privacy indicator
