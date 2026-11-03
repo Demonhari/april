@@ -25,8 +25,13 @@ UID**, not a display-name match or Bluetooth MAC address.
 4. While the AirPods are still selected, click **Greet and start voice now**
    to test immediately, or disconnect/reconnect to test automatic activation.
 5. When the approved AirPods become the active audio output, April plays
-   exactly **"Welcome back sir"** with an installed female macOS system
-   voice (Serena first, Samantha second, then Karen/Moira/Tessa if installed).
+   exactly **"Welcome back sir"** using the selected macOS voice preset.
+   The default **FRIDAY-inspired** preset prefers `Moira` (Irish English) at
+   170 words per minute; if it is not installed, April chooses an installed
+   female fallback such as `Serena` (British English). The Mac Voice settings
+   let the owner choose a different preset; it also applies to spoken replies
+   and the no-headphones wake greeting. This is an original assistant style,
+   **not a recording or cloned version of the film actor's voice**.
    The `say -a <current-device-id>` option explicitly routes audio to those
    AirPods. No sound is deliberately routed to Mac speakers.
 6. After the greeting finishes, April enters hands-free conversation only
@@ -60,9 +65,12 @@ Mac microphone authorization may be requested when you first start voice.
 If hosted STT isn't connected, the greeting still works, but conversation
 does not start. Mac WebView microphone behavior requires physical-device testing.
 
-Use `say -v '?'` in Terminal to list installed system voices. You may install
-a female English voice through macOS System Settings > Accessibility > Spoken
-Content > System Voice. April does not install/download AI voice models.
+Use `say -v '?'` in Terminal to list installed system voices. On current
+macOS versions, you can download Moira or Serena using System Settings >
+Accessibility > Read & Speak > System Voice (on older macOS versions, Spoken
+Content). April never installs voice models itself. Voice presets are saved
+locally in the owner-only file
+`~/Library/Application Support/APRIL/personal-preview/data/system_voice.json`.
 
 ## Privacy and implementation
 
