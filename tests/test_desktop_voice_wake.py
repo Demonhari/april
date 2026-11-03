@@ -82,6 +82,8 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
             "/usr/bin/say", "-v", "Serena", "-r", str(rate), "-a",
             str(SPEAKER.id), spoken,
         ]]
+        assert events[0][-1] == "Welcome back sir"
+        assert "[[" not in events[0][-1]
         assert window.shown == 1
         now[0] += 13.0
         headphones.active = True
