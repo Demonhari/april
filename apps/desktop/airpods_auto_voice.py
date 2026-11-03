@@ -198,6 +198,7 @@ class AirPodsAutoVoice:
         self._active = False
         self._primed = False
         self._ready_seq = 0
+        self._last_auto_greeting = 0.0
         self._error = ""
         self._snapshot = AudioSnapshot()
         self._read_settings()
@@ -442,7 +443,12 @@ class AirPodsAutoVoice:
             if not active and previous:
                 self._cancel_speech()
             if self._primed and active and not previous:
-                greet = active_device
+                # Bluetooth audio may route-flap for a few seconds during
+                # handshake. Avoid repeated unsolicited greetings.
+                now = time.monotonic()
+                if now - self._last_auto_greeting >= 10:
+                    self._last_auto_greeting = now
+                    greet = active_device
             self._primed = True
         if greet is not None:
             threading.Thread(
