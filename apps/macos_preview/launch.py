@@ -9,6 +9,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from apps.desktop.diagnostics import event
 from apps.macos_preview.locking import owner_application_lock
 
 USER_HOME = Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
@@ -76,6 +77,7 @@ def main() -> None:
     if args not in ([], ["--background"]):
         raise SystemExit("Unknown APRIL launch option.")
     start_hidden = args == ["--background"]
+    event("app.launch", state="started")
     home = bootstrap()
     env = native_desktop_environment(home)
     # Local modules use the app-owned APRIL_HOME and the installed runtime.
@@ -84,11 +86,18 @@ def main() -> None:
     os.environ.update(env)
     from apps.desktop.native_app import launch_native
 
-    with owner_application_lock(home):
-        if start_hidden:
-            launch_native(start_hidden=True)
-        else:
-            launch_native()
+    try:
+        with owner_application_lock(home):
+            event("app.start", state="started")
+            if start_hidden:
+                launch_native(start_hidden=True)
+            else:
+                launch_native()
+    except BaseException:
+        event("app.failed", state="failed", reason="app_exception")
+        raise
+    else:
+        event("app.stop", state="stopped")
 
 
 if __name__ == "__main__":
