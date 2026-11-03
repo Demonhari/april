@@ -13,8 +13,15 @@ UID**, not a display-name match or Bluetooth MAC address.
    if you want hands-free speech.
 2. Open `APRIL.app` > **Settings** > **Voice** > **My AirPods — automatic voice**.
 3. The Bluetooth-device chooser is populated from macOS CoreAudio. Pick the
-   exact pair marked **active Mac output**, then click **Enable for selected
-   AirPods** and confirm the microphone/cloud-transcription disclosure.
+   exact endpoint marked **ACTIVE Mac audio output**, then click **Enable for
+   selected AirPods** and confirm the microphone/cloud-transcription disclosure.
+   April can see multiple Bluetooth endpoints, including a microphone profile,
+   even when their names are identical. The inactive endpoints are labelled
+   and disabled. If nothing is active, select AirPods as output under macOS
+   Control Centre > Sound, then click **Re-scan audio devices**.
+   The backend checks the current CoreAudio output UID again when saving and
+   rejects `selected_airpods_not_active`; the previous enrolled UID remains
+   unchanged if that check fails.
 4. While the AirPods are still selected, click **Greet and start voice now**
    to test immediately, or disconnect/reconnect to test automatic activation.
 5. When the approved AirPods become the active audio output, April plays
