@@ -34,6 +34,8 @@ def test_reply_logging_is_off_until_owner_explicitly_enables(tmp_path: Path) -> 
     capture, logger = _setup(tmp_path)
     assert capture.status()["enabled"] is False
     assert not capture.record("A complete private April response")
+    # Generic telemetry must never be able to log reply text, even by mistake.
+    assert not logger.emit("assistant.reply", text="Unconsented assistant reply")
     assert not logger.path.exists()
     assert not capture.path.exists()
 
@@ -55,6 +57,8 @@ def test_reply_logging_is_off_until_owner_explicitly_enables(tmp_path: Path) -> 
     }]
     assert stat.S_IMODE(logger.path.stat().st_mode) == 0o600
     assert stat.S_IMODE(logger.path.parent.stat().st_mode) == 0o700
+    restarted = ReplyLogging(tmp_path, logger=logger)
+    assert restarted.status()["enabled"] is True
 
 
 def test_only_final_reply_is_accepted_with_bounded_length_and_redaction(
