@@ -38,7 +38,8 @@ ACTIONS = frozenset({
     "conversations", "diagnostics", "advanced", "memory", "reminders",
     "routines", "usage", "mic", "send", "cancel", "close",
     "airpods_select", "airpods_enable", "airpods_update", "airpods_test",
-    "airpods_disable", "wake_enable", "wake_update", "wake_disable",
+    "airpods_disable", "handsfree_on", "handsfree_off", "handsfree_error",
+    "wake_enable", "wake_update", "wake_disable",
     "wake_login", "read_aloud", "auto_send", "hide_orb",
     "chat", "approve", "deny", "open", "new", "click", "change",
 })
