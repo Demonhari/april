@@ -45,6 +45,7 @@ desktop-js:
 		node tests/js/desktop_adapters.test.cjs; \
 		node tests/js/assistant_shell.test.cjs; \
 		node tests/js/native_desktop.test.cjs; \
+		node tests/js/airpods_handsfree.test.cjs; \
 		node --check apps/desktop/web/classic/app.js; \
 		node --check apps/desktop/web/classic/developer.js; \
 		for f in apps/desktop/web/*.js apps/cloud_web/*.js; do node --check "$$f"; done; \
