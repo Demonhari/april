@@ -32,6 +32,10 @@ See [Native Desktop Architecture](docs/native-desktop-architecture.md) for the
 actual implementation, compatibility boundaries and verification commands.
 The opt-in [AirPods-only automatic voice](docs/airpods-auto-voice.md) feature
 recognizes one enrolled Bluetooth audio UID and greets through that headset.
+April's **FRIDAY-inspired** voice profile uses an original, measured female
+macOS system voice (preferring Irish Moira when installed), shared by AirPods
+greetings, replies, and Mac wake greetings. Choose a different profile in
+**Settings → Voice**; no film samples or voice models are downloaded.
 For interactive debugging, see
 [April's live desktop diagnostics](docs/live-desktop-diagnostics.md):
 every native UI click, device scan, route change, greeting, and wake operation
