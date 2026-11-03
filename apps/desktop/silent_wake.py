@@ -114,13 +114,20 @@ class QuietMacWake:
             self.last_error = "speech_permission_denied"
             return False
 
-        # Prefer the Mac's locale; restrict speech to an on-device model.
-        locale = NSLocale.localeWithLocaleIdentifier_("en_GB")
-        recognizer = Speech.SFSpeechRecognizer.alloc().initWithLocale_(locale)
-        if recognizer is None or not recognizer.isAvailable():
-            self.last_error = "quiet_wake_unavailable"
-            return False
-        if not recognizer.supportsOnDeviceRecognition():
+        # Prefer British English, with other English locales as an on-device
+        # fallback. Never permit cloud speech recognition for the wake phrase.
+        recognizer = None
+        for language in ("en_GB", "en_US", "en_IE"):
+            locale = NSLocale.localeWithLocaleIdentifier_(language)
+            candidate = Speech.SFSpeechRecognizer.alloc().initWithLocale_(locale)
+            if (
+                candidate is not None
+                and candidate.isAvailable()
+                and candidate.supportsOnDeviceRecognition()
+            ):
+                recognizer = candidate
+                break
+        if recognizer is None:
             self.last_error = "on_device_speech_unavailable"
             return False
 
