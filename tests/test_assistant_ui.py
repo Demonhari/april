@@ -139,6 +139,14 @@ def test_native_voice_style_ui_offers_original_friday_inspired_preset() -> None:
     assert "FRIDAY's calm, precise delivery" in panels
     assert "not a recording or clone" in panels
     assert '"april-voice-style": "voice_style"' in shell
+    assert 'native.voice_style_delivery(voices.value, null)' in panels
+    assert 'native.voice_style_delivery(null, Number(rate.value))' in panels
+    assert 'native.voice_style_preview()' in panels
+    assert '"Preview voice — no alert"' in panels
+    assert '"Quiet wake — no floating command window or chime"' in panels
+    assert 'native.voice_wake_configure(' in panels
+    assert 'wakeMode.value' in panels
+    assert '"april-wake-mode": "wake_update"' in shell
 
 
 def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
