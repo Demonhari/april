@@ -37,10 +37,9 @@ def test_default_is_subtle_auto_and_greeting_is_warm(tmp_path: Path) -> None:
     assert len(status["emotion_options"]) >= 5
     assert len(status["intensity_options"]) == 3
     spoken, rate = style.delivery("Welcome back sir", greeting=True)
-    assert spoken.startswith("[[pbas ")
-    assert "Welcome back sir" in spoken
-    assert spoken.endswith("]]")
-    assert 120 <= rate <= 210
+    assert spoken == "Welcome back sir"
+    assert "[[" not in spoken
+    assert rate == 151  # Warm pace adjustment, without spoken control tags.
 
 
 @pytest.mark.parametrize("utterance,tone", [
@@ -62,10 +61,10 @@ def test_manual_modes_produce_different_bounded_delivery() -> None:
         mode: expressive_delivery(text, base_rate=154, mode=mode)
         for mode, _label in EMOTION_MODES if mode != "auto"
     }
-    assert len({output for output, rate in results.values()}) == len(results)
-    assert len({rate for output, rate in results.values()}) >= 3
-    assert all(120 <= rate <= 210 for output, rate in results.values())
-    assert "[[slnc" in results["cheerful"][0]
+    assert {spoken for spoken, _rate in results.values()} == {text}
+    assert len({rate for _text, rate in results.values()}) == len(results)
+    assert all(120 <= rate <= 210 for _text, rate in results.values())
+    assert all("[[" not in spoken for spoken, _rate in results.values())
     assert results["neutral"] == (text, 154)
 
 
@@ -86,12 +85,44 @@ def test_model_text_cannot_inject_speech_controls() -> None:
     spoken, rate = expressive_delivery(
         malicious, base_rate=150, mode="warm", intensity="expressive",
     )
-    assert "[[volm" not in spoken
-    assert "[[slnc 999999]]" not in spoken
-    assert "[volm 1; rate 500]" in spoken
+    assert "[[" not in spoken
+    assert "volm" not in spoken
+    assert "slnc" not in spoken
     assert rate <= 210
     assert len(spoken) < 300
     assert "Secret text." in spoken
+
+
+@pytest.mark.parametrize("tone", [
+    "auto", "warm", "cheerful", "reassuring", "focused", "neutral",
+])
+@pytest.mark.parametrize("level", ["off", "subtle", "expressive"])
+def test_greeting_never_speaks_internal_emotion_tags(
+    tone: str, level: str,
+) -> None:
+    spoken, rate = expressive_delivery(
+        "Welcome back sir", base_rate=154,
+        mode=tone, intensity=level, greeting=True,
+    )
+    assert spoken == "Welcome back sir"
+    assert "pmod" not in spoken
+    assert "pbas" not in spoken
+    assert "[[" not in spoken
+    assert 120 <= rate <= 210
+
+
+def test_historical_embedded_say_commands_are_removed_not_pronounced() -> None:
+    text = (
+        "[[pbas +0.40; pmod +0.80]]Welcome back sir"
+        "[[slnc 90]] All systems ready."
+        "[[pmod -0.80; pbas -0.40]]"
+    )
+    spoken, rate = expressive_delivery(
+        text, base_rate=154, mode="auto", intensity="subtle",
+    )
+    assert spoken == "Welcome back sir All systems ready."
+    assert "pmod" not in spoken and "pbas" not in spoken
+    assert 120 <= rate <= 210
 
 
 def test_disabled_inflection_keeps_speech_as_before() -> None:
@@ -152,4 +183,4 @@ def test_utterance_is_clamped_and_emphasis_cannot_runaway() -> None:
     )
     assert len(spoken) <= 1800
     assert 120 <= rate <= 210
-    assert spoken.count("[[slnc") <= 4
+    assert "[[" not in spoken
