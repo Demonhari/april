@@ -431,21 +431,41 @@ class NativeBridge:
 
     def airpods_devices(self) -> dict[str, object]:
         """List only locally connected Bluetooth audio endpoints."""
-        return self._host.airpods.available_devices()
+        try:
+            return self._host.airpods.available_devices()
+        except Exception:
+            event("airpods.error", state="failed", reason="app_exception")
+            return {"supported": False, "devices": [], "status": {}}
 
     def airpods_status(self) -> dict[str, object]:
         """Poll the exact-UID activation state; never open the microphone."""
-        return self._host.airpods.status()
+        try:
+            return self._host.airpods.status()
+        except Exception:
+            event("airpods.error", state="failed", reason="app_exception")
+            return {"enabled": False, "active": False, "mic_ready": False}
 
     def airpods_configure(self, uid: str, enabled: bool) -> dict[str, object]:
         """Explicit user enrollment or revocation from native Voice settings."""
-        return self._host.airpods.configure(uid, enabled)
+        try:
+            return self._host.airpods.configure(uid, enabled)
+        except Exception:
+            event("airpods.error", state="failed", reason="app_exception")
+            return {"ok": False, "error": "device_configuration_failed"}
 
     def airpods_test_greeting(self) -> dict[str, object]:
-        return self._host.airpods.test_greeting()
+        try:
+            return self._host.airpods.test_greeting()
+        except Exception:
+            event("airpods.error", state="failed", reason="app_exception")
+            return {"ok": False, "error": "greeting_failed"}
 
     def airpods_speak_reply(self, text: str) -> dict[str, object]:
-        return self._host.airpods.speak_reply(text)
+        try:
+            return self._host.airpods.speak_reply(text)
+        except Exception:
+            event("airpods.error", state="failed", reason="app_exception")
+            return {"ok": False, "error": "speech_failed"}
 
     def voice_wake_status(self) -> dict[str, object]:
         return self._host.voice_wake.status()
