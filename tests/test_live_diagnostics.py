@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import stat
 import threading
 from pathlib import Path
@@ -131,9 +130,9 @@ def test_airpods_route_and_enrollment_logs_never_expose_device_uid(
         assert monitor.configure(airpods.uid, True)["ok"]
         monitor._observe(reader.snapshot())
         reader.active = True
-        with patch.object(monitor, "_greet") as greet:
+        with patch("apps.desktop.airpods_auto_voice.threading.Thread") as thread:
             monitor._observe(reader.snapshot())
-            greet.assert_not_called()  # Greeting runs on a separate thread.
+            thread.assert_called_once()  # Auto-greeting was scheduled asynchronously.
     events = [r["event"] for r in captured]
     assert "airpods.scan" in events
     assert "airpods.enroll" in events
