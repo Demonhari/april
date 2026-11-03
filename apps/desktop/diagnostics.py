@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import sys
 import threading
@@ -69,8 +68,6 @@ _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
 })
-_CODES = frozenset({"app", "ui", "api", "airpods", "wake", "audio", "speech"})
-
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
 
