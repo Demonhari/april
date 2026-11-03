@@ -209,7 +209,8 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             "from pathlib import Path; "
             "from apps.desktop.web_assets import bundled_desktop_html; "
             "bundled_desktop_html(Path('apps/desktop/web')); "
-            "from scripts.check_native_desktop_routes import check_routes; check_routes()",
+            "from scripts.check_native_desktop_routes import check_routes, "
+            "check_live_diagnostics; check_routes(); check_live_diagnostics()",
         ],
         env=env,
         cwd=source,
@@ -218,7 +219,9 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         check=False,
     )
     if check.returncode:
-        raise PreviewError("Bundled Python import or Core route check failed; no DMG published.")
+        raise PreviewError(
+            "Bundled Python, Core routes or live diagnostic checks failed; no DMG published."
+        )
 
 
 def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
