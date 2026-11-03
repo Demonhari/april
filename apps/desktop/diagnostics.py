@@ -31,6 +31,7 @@ EVENTS = frozenset({
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
+    "terminal.open", "terminal.failed",
 })
 # All variable labels come only from these local, audit-reviewed identifiers.
 ACTIONS = frozenset({
@@ -64,6 +65,7 @@ REASONS = frozenset({
     "macos_recognizer_unavailable", "native_stream_failed",
     "speech_not_configured", "speech_unavailable", "invalid_audio",
     "audio_too_large", "unauthorized", "connection_required",
+    "terminal_unavailable",
 })
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
