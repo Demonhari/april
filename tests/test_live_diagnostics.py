@@ -145,7 +145,9 @@ def test_airpods_route_and_enrollment_logs_never_expose_device_uid(
     with patch("apps.desktop.airpods_auto_voice.event", side_effect=trace):
         devices = monitor.available_devices()
         assert devices["supported"]
+        reader.active = True
         assert monitor.configure(airpods.uid, True)["ok"]
+        reader.active = False
         monitor._observe(reader.snapshot())
         reader.active = True
         with patch("apps.desktop.airpods_auto_voice.threading.Thread") as thread:
