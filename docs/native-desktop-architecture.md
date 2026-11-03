@@ -19,8 +19,15 @@ flowchart TD
 
 ## What runs, and what does not
 
-- The installed application renders `apps/desktop/web/index.html` from a
-  `file://` URL. Packaged assets are the only content loaded in its WebView.
+- The installed application renders `apps/desktop/web/index.html` and its
+  fixed CSS/JavaScript manifest from a **single in-memory HTML document**
+  supplied to the native WebView. `apps/desktop/web_assets.py` validates all
+  packaged assets, embeds them in their original order, and limits network
+  resource loads. No `file://` URL or localhost static server is needed;
+  this avoids macOS WKWebView's local-file resource restrictions.
+- The Mac bundle build runs that same asset assembly before installing. Missing,
+  symlinked, or extra/unapproved scripts fail closed instead of yielding an
+  apparently successful installation and a blank desktop window.
 - The native JS bridge exposes bounded Core requests and chat stream control.
   The API token remains in Python; it is never returned via `get_token` or
   placed in the window URL. Any unknown external URL/HTTP destination is rejected.
@@ -83,7 +90,7 @@ acceptance and a configured hosted STT provider for conversations.
 ## Verification
 
 ```bash
-python -m pytest tests/test_native_desktop.py tests/test_macos_preview.py -q
+python -m pytest tests/test_native_desktop.py tests/test_native_desktop_assets.py tests/test_macos_preview.py -q
 node tests/js/native_desktop.test.cjs
 node tests/js/assistant_shell.test.cjs
 python -m pytest -q
