@@ -1,0 +1,204 @@
+"""Quiet wake phrase recognition through Apple's Speech + AVAudioEngine.
+
+Unlike deprecated NSSpeechRecognizer this does not create its speech-command
+feedback window or intentionally play a confirmation beep. Apple's OS microphone
+privacy indicator cannot and must not be hidden.
+
+The implementation is opt-in, requires macOS microphone and Speech permissions,
+and requires the Apple on-device speech recognizer. No APRIL model is installed,
+no speech audio/transcript is stored, and no speech is sent to Apple servers
+when the on-device recognizer is unavailable (fail closed).
+
+All native start/stop calls must run on macOS's main run loop. Mac hardware
+acceptance and on-device language availability remain release requirements.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import sys
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from apps.desktop.diagnostics import event
+
+_ALLOWED = frozenset({"hey april", "april wake up"})
+_WS = re.compile(r"\s+")
+_NON_WORD = re.compile(r"[^a-z\s]")
+
+
+def is_exact_wake_phrase(result_text: str) -> bool:
+    """Recognize only a complete final wake command, not arbitrary dictated text."""
+    if not isinstance(result_text, str) or len(result_text) > 180:
+        return False
+    text = _WS.sub(" ", _NON_WORD.sub(" ", result_text.lower())).strip()
+    return text in _ALLOWED
+
+
+def available() -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        return (
+            importlib.util.find_spec("Speech") is not None
+            and importlib.util.find_spec("AVFoundation") is not None
+        )
+    except (ImportError, ValueError):
+        return False
+
+
+class QuietMacWake:
+    """Own one Apple Speech recognition session and one microphone audio tap."""
+
+    def __init__(self, on_command: Callable[[str], None]) -> None:
+        self._on_command = on_command
+        self._engine: Any = None
+        self._input: Any = None
+        self._request: Any = None
+        self._task: Any = None
+        self._tap: Any = None
+        self._handler: Any = None
+        self._recognizer: Any = None
+        self._session = 0
+        self._active = False
+        self._authorizing = False
+        self._on_authorized: Callable[[], None] | None = None
+        self._lock = threading.RLock()
+        self.last_error = ""
+
+    @property
+    def listening(self) -> bool:
+        return self._active
+
+    def start(self, *, on_authorized: Callable[[], None]) -> bool:
+        """Begin only after explicit consent; never fall back to old speech UI."""
+        if not available():
+            self.last_error = "quiet_wake_unavailable"
+            return False
+        with self._lock:
+            if self._active:
+                return True
+            if self._authorizing:
+                return False
+            self._on_authorized = on_authorized
+
+        import AVFoundation
+        import Speech
+        from Foundation import NSLocale
+
+        status = int(Speech.SFSpeechRecognizer.authorizationStatus())
+        if status == 0:
+            # The owner enabled Quiet wake in April settings. Ask the operating
+            # system once; it owns the permission prompt and privacy indicator.
+            with self._lock:
+                self._authorizing = True
+
+            def authorized(value: int) -> None:
+                with self._lock:
+                    self._authorizing = False
+                if int(value) == 3:
+                    event("wake.permission", state="success")
+                    on_authorized()
+                else:
+                    self.last_error = "speech_permission_denied"
+                    event("wake.permission", state="rejected")
+
+            Speech.SFSpeechRecognizer.requestAuthorization_(authorized)
+            return False
+        if status != 3:
+            self.last_error = "speech_permission_denied"
+            return False
+
+        # Prefer the Mac's locale; restrict speech to an on-device model.
+        locale = NSLocale.localeWithLocaleIdentifier_("en_GB")
+        recognizer = Speech.SFSpeechRecognizer.alloc().initWithLocale_(locale)
+        if recognizer is None or not recognizer.isAvailable():
+            self.last_error = "quiet_wake_unavailable"
+            return False
+        if not recognizer.supportsOnDeviceRecognition():
+            self.last_error = "on_device_speech_unavailable"
+            return False
+
+        engine = AVFoundation.AVAudioEngine.alloc().init()
+        node = engine.inputNode()
+        fmt = node.outputFormatForBus_(0)
+        request = Speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
+        request.setRequiresOnDeviceRecognition_(True)
+        request.setShouldReportPartialResults_(False)
+        self._session += 1
+        session = self._session
+
+        def tap(buffer: Any, _when: Any) -> None:
+            # The temporary PCM buffer is passed directly to the Apple Speech
+            # engine; April never reads, stores or transmits microphone data.
+            if session == self._session:
+                request.appendAudioPCMBuffer_(buffer)
+
+        def result_handler(result: Any, error: Any) -> None:
+            if session != self._session:
+                return
+            if result is not None and result.isFinal():
+                words = str(result.bestTranscription().formattedString())
+                if is_exact_wake_phrase(words):
+                    self._on_command("Hey April")
+            if error is not None:
+                # Error objects may contain private words/paths: only fixed
+                # diagnostic codes leave this callback.
+                self.last_error = "quiet_wake_interrupted"
+                event("wake.error", state="failed", reason="quiet_wake_interrupted")
+
+        try:
+            node.installTapOnBus_bufferSize_format_block_(0, 1024, fmt, tap)
+            engine.prepare()
+            started = engine.startAndReturnError_(None)
+            ok = started[0] if isinstance(started, tuple) else started
+            if not ok:
+                raise RuntimeError("macOS audio engine could not start")
+            task = recognizer.recognitionTaskWithRequest_resultHandler_(
+                request, result_handler
+            )
+        except Exception:
+            try:
+                node.removeTapOnBus_(0)
+                engine.stop()
+            except Exception:
+                pass
+            self.last_error = "quiet_wake_microphone_unavailable"
+            event("wake.error", state="failed", reason="quiet_wake_microphone_unavailable")
+            return False
+
+        with self._lock:
+            self._active = True
+            self._recognizer = recognizer
+            self._engine = engine
+            self._input = node
+            self._request = request
+            self._task = task
+            self._tap = tap
+            self._handler = result_handler
+            self.last_error = ""
+        event("wake.listener", state="listening", enabled=True)
+        return True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._session += 1
+            self._active = False
+            input_node, engine = self._input, self._engine
+            request, task = self._request, self._task
+            self._input = self._engine = self._request = self._task = None
+            self._recognizer = self._tap = self._handler = None
+            self._on_authorized = None
+        try:
+            if input_node is not None:
+                input_node.removeTapOnBus_(0)
+            if engine is not None:
+                engine.stop()
+            if request is not None:
+                request.endAudio()
+            if task is not None:
+                task.cancel()
+        except Exception:
+            pass
