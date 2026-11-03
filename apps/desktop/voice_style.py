@@ -20,6 +20,13 @@ from pathlib import Path
 from typing import Callable
 
 from apps.desktop.diagnostics import event
+from apps.desktop.voice_emotion import (
+    EMOTION_MODES,
+    INTENSITIES,
+    LEVELS,
+    MODES,
+    expressive_delivery,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +93,8 @@ class AprilVoiceStyle:
         self._style = DEFAULT_PRESET
         self._selected_voice: str | None = None
         self._rate: int | None = None
+        self._emotion = "auto"
+        self._intensity = "subtle"
         self._voice_names = voice_names
         self._load()
 
@@ -109,6 +118,12 @@ class AprilVoiceStyle:
             rate = data.get("rate")
             if type(rate) is int and MIN_RATE <= rate <= MAX_RATE:
                 self._rate = rate
+            emotion = data.get("emotion")
+            if isinstance(emotion, str) and emotion in MODES:
+                self._emotion = emotion
+            intensity = data.get("intensity")
+            if isinstance(intensity, str) and intensity in LEVELS:
+                self._intensity = intensity
         except (OSError, ValueError, TypeError):
             # Bad or old preferences do not stop APRIL from starting.
             pass
@@ -128,7 +143,10 @@ class AprilVoiceStyle:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as target:
                 data: dict[str, str | int] = {
-                    "version": 1, "preset": self._style,
+                    "version": 1,
+                    "preset": self._style,
+                    "emotion": self._emotion,
+                    "intensity": self._intensity,
                 }
                 if self._selected_voice:
                     data["voice_override"] = self._selected_voice
@@ -163,6 +181,7 @@ class AprilVoiceStyle:
         actual, rate = self.speech()
         with self._lock:
             selected_voice = self._selected_voice
+            emotion, intensity = self._emotion, self._intensity
         installed = self._voice_names()
         return {
             "ok": True,
@@ -181,6 +200,14 @@ class AprilVoiceStyle:
             "voice_installed": actual is not None,
             "rate": rate,
             "options": [{"id": item.id, "label": item.label} for item in PRESETS],
+            "emotion": emotion,
+            "intensity": intensity,
+            "emotion_options": [
+                {"id": code, "label": label} for code, label in EMOTION_MODES
+            ],
+            "intensity_options": [
+                {"id": code, "label": label} for code, label in INTENSITIES
+            ],
             "description": (
                 "Original assistant style using installed macOS voices; "
                 "not the film actor's recorded voice."
@@ -232,3 +259,36 @@ class AprilVoiceStyle:
                 return {"ok": False, "error": "voice_settings_unavailable"}
         event("voice.style", state="success", action=self._style)
         return {"ok": True, "status": self.status()}
+
+    def configure_emotion(
+        self, emotion: str, intensity: str
+    ) -> dict[str, object]:
+        """Persist fixed emotional prosody settings, never a transcript."""
+        if (
+            not isinstance(emotion, str) or emotion not in MODES
+            or not isinstance(intensity, str) or intensity not in LEVELS
+        ):
+            return {"ok": False, "error": "invalid_emotion_option"}
+        with self._lock:
+            old = (self._emotion, self._intensity)
+            self._emotion, self._intensity = emotion, intensity
+            try:
+                self._save()
+            except OSError:
+                self._emotion, self._intensity = old
+                return {"ok": False, "error": "voice_settings_unavailable"}
+        event("voice.emotion", state="success")
+        return {"ok": True, "status": self.status()}
+
+    def delivery(
+        self, text: str, *, greeting: bool = False
+    ) -> tuple[str, int]:
+        """Build a speech payload for the already-authorized audio route."""
+        voice, rate = self.speech()
+        del voice  # Voice selection and routing are caller-owned.
+        with self._lock:
+            mode, intensity = self._emotion, self._intensity
+        return expressive_delivery(
+            text, base_rate=rate, mode=mode,
+            intensity=intensity, greeting=greeting,
+        )
