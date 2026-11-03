@@ -421,6 +421,9 @@ class NativeBridge:
     def airpods_test_greeting(self) -> dict[str, object]:
         return self._host.airpods.test_greeting()
 
+    def airpods_speak_reply(self, text: str) -> dict[str, object]:
+        return self._host.airpods.speak_reply(text)
+
     def open_external(self, url: str) -> bool:
         """OAuth links may open only in the system browser, never the WebView."""
         if not isinstance(url, str) or len(url) > 4096:
