@@ -202,10 +202,11 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         cwd=source,
     )
     if platform.system() == "Darwin":
-        # Installed Apple framework bindings for the optional quiet wake mode.
-        # Pin to the exact PyObjC version already resolved for pywebview in
-        # uv.lock. No local ASR model or additional inference service.
-        command(
+        # Quiet wake depends on OPTIONAL Apple framework bindings. If binary
+        # wheels are missing or incompatible with this owner's macOS, keep
+        # the desktop and proven AirPods path installable. The voice settings
+        # feature will fail closed and report unavailable until supported.
+        optional = subprocess.run(
             [
                 str(python), "-m", "pip", "install",
                 "--disable-pip-version-check", "--no-input",
@@ -213,8 +214,16 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                 "pyobjc-framework-Speech==12.2.1",
                 "pyobjc-framework-AVFoundation==12.2.1",
             ],
+            env=dict(os.environ, PYTHONPATH=str(source)),
             cwd=source,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
         )
+        if optional.returncode:
+            # Do not dump pip output: URLs and indexes can contain secrets.
+            print("APRIL_QUIET_WAKE_INSTALL unavailable (desktop continues)")
     env = dict(os.environ, PYTHONPATH=str(source))
     # Use the *bundled* runtime to prove all mandatory startup components.
     # Optional quiet-wake PyObjC imports must never block an otherwise
