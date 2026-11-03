@@ -8,14 +8,14 @@ const voice = require(path.join(__dirname, "../../apps/desktop/web/voice.js"));
 
 const stopped = [];
 let node = null;
-globalThis.navigator = {
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
   mediaDevices: {
     async getUserMedia(options) {
       assert.equal(options.video, false);
       return { getTracks() { return [{ stop() { stopped.push(true); } }]; } };
     },
   },
-};
+} });
 globalThis.AudioContext = class {
   constructor() { this.sampleRate = 48000; this.destination = {}; }
   async resume() {}
