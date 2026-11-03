@@ -201,6 +201,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             str(python),
             "-c",
             "import apps.macos_preview.launch; import apps.runner.main; "
+            "import apps.desktop.native_app; import apps.desktop.airpods_auto_voice; "
             "from scripts.check_native_desktop_routes import check_routes; check_routes()",
         ],
         env=env,
