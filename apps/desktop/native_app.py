@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import subprocess
 import threading
 import uuid
 import webbrowser
@@ -485,13 +486,50 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "error": "voice_settings_unavailable"}
 
+    def voice_style_delivery(
+        self, voice: str | None = None, rate: int | None = None
+    ) -> dict[str, object]:
+        try:
+            return self._host.voice_style.configure_delivery(voice=voice, rate=rate)
+        except Exception:
+            return {"ok": False, "error": "voice_settings_unavailable"}
+
+    def voice_style_preview(self) -> dict[str, object]:
+        """Play only a fixed demo phrase through an explicitly checked route."""
+        try:
+            voice, rate = self._host.voice_style.speech()
+            if not voice:
+                return {"ok": False, "error": "voice_not_installed"}
+            snapshot = self._host.airpods._read_snapshot()
+            device = snapshot.by_uid(snapshot.output_uid or "")
+            if device is None:
+                return {"ok": False, "error": "no_output_device"}
+            if device.bluetooth and not self._host.airpods.status().get("active"):
+                return {"ok": False, "error": "selected_airpods_not_active"}
+            if not device.bluetooth and any(d.bluetooth for d in snapshot.devices):
+                return {"ok": False, "error": "headphones_connected"}
+            # No actor audio clips. No text from the user, provider or chat.
+            command = [
+                "/usr/bin/say", "-v", voice, "-r", str(rate), "-a",
+                str(device.id), "Good evening, sir. All systems are ready.",
+            ]
+            subprocess.Popen(
+                command, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+            )
+            event("voice.preview", state="started")
+            return {"ok": True}
+        except (OSError, ValueError):
+            event("voice.preview", state="failed")
+            return {"ok": False, "error": "voice_preview_failed"}
+
     def voice_wake_status(self) -> dict[str, object]:
         return self._host.voice_wake.status()
 
     def voice_wake_configure(
-        self, enabled: bool, at_login: bool = False
+        self, enabled: bool, at_login: bool = False, mode: str | None = None
     ) -> dict[str, object]:
-        return self._host.voice_wake.configure(enabled, at_login)
+        return self._host.voice_wake.configure(enabled, at_login, mode=mode)
 
     def ui_status(self, stage: str) -> bool:
         """Log only a fixed boot stage; no prompts, tokens, or file paths."""
