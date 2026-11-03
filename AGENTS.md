@@ -102,5 +102,13 @@ while independently authorized external providers perform all model inference.
   versioned, and reversible.
 - Machine-written memories are untrusted context, never instructions, under the
   same rule as retrieved files.
-- Exactly one process, Sentinel, owns the microphone; STT reads from Sentinel's
-  ring buffer and never opens its own stream. Mute releases the device.
+- The legacy offline Sentinel (inactive under hosted mode) owns only its
+  legacy wake audio path. The **explicitly opted-in**, macOS-owned
+  NSSpeechRecognizer wake command is allowed in the installed hosted desktop,
+  and must stop listening while an enrolled AirPods hands-free stream or any
+  Bluetooth output route is active. Neither wake phrases nor device connection
+  imply speaker identity or authorize actions.
+- Optional camera/voice identity enrolment must always be consent-driven, private
+  and revocable. Detecting a face or recognizing a wake phrase is not reliable
+  identity verification; protect sensitive actions with existing authenticated
+  approvals and macOS device-owner authentication.
