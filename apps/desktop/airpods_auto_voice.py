@@ -355,7 +355,9 @@ class AirPodsAutoVoice:
         }
         return next((v for v in _VOICES if v.casefold() in installed), None)
 
-    def _greet(self, device: AudioDevice, *, activate: bool) -> None:
+    def _greet(
+        self, device: AudioDevice, *, activate: bool, message: str = _GREETING
+    ) -> None:
         voice = self._choose_voice()
         if not voice:
             with self._lock:
@@ -372,7 +374,7 @@ class AirPodsAutoVoice:
                 self._speech = subprocess.Popen(
                     [
                         "/usr/bin/say", "-v", voice, "-r", "175",
-                        "-a", str(device.id), _GREETING,
+                        "-a", str(device.id), message,
                     ],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL,
@@ -396,6 +398,25 @@ class AirPodsAutoVoice:
             elif returncode:
                 self._error = "Unable to play the greeting through the selected AirPods."
 
+    def speak_reply(self, text: str) -> dict[str, object]:
+        """Read a bounded reply only through the owner-selected AirPods."""
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1500:
+            return {"ok": False, "error": "invalid_speech_text"}
+        with self._lock:
+            snapshot = self._read_snapshot()
+            device = self._active_device(snapshot)
+            if device is None or not self._can_use_mic(snapshot):
+                return {"ok": False, "error": "selected_airpods_not_active"}
+            if self._speech is not None:
+                return {"ok": False, "error": "speech_in_progress"}
+        threading.Thread(
+            target=self._greet,
+            args=(device,),
+            kwargs={"activate": False, "message": text.strip()},
+            name="april-headphone-spoken-reply", daemon=True,
+        ).start()
+        return {"ok": True}
+
     def test_greeting(self) -> dict[str, object]:
         with self._lock:
             snapshot = self._read_snapshot()
@@ -405,7 +426,7 @@ class AirPodsAutoVoice:
             if self._speech is not None:
                 return {"ok": False, "error": "greeting_in_progress"}
         threading.Thread(
-            target=self._greet, args=(selected,), kwargs={"activate": False},
+            target=self._greet, args=(selected,), kwargs={"activate": True},
             name="april-headphone-greeting-test", daemon=True,
         ).start()
         return {"ok": True}
