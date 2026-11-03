@@ -191,13 +191,17 @@ class AprilVoiceStyle:
         if not isinstance(preset_id, str) or preset_id not in BY_ID:
             return {"ok": False, "error": "invalid_voice_preset"}
         with self._lock:
-            old = self._style
-            if old != preset_id:
+            old = (self._style, self._selected_voice, self._rate)
+            if self._style != preset_id:
+                # A new preset should sound different immediately. Clear
+                # earlier manual tuning; the owner may adjust it again.
                 self._style = preset_id
+                self._selected_voice = None
+                self._rate = None
                 try:
                     self._save()
                 except OSError:
-                    self._style = old
+                    self._style, self._selected_voice, self._rate = old
                     return {"ok": False, "error": "voice_settings_unavailable"}
         event("voice.style", state="success", action=BY_ID[preset_id].id)
         return {"ok": True, "status": self.status()}
