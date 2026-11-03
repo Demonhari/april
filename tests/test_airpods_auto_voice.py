@@ -94,6 +94,33 @@ def test_reject_inactive_airpods_endpoint_even_when_name_matches(
     assert monitor.status()["active"] is True
 
 
+def test_status_identifies_stale_saved_uid_without_exposing_it(tmp_path: Path) -> None:
+    reader = Reader(snap(output=OTHER_AIRPODS.uid))
+    monitor = AirPodsAutoVoice(tmp_path, reader=reader)
+    assert monitor.configure(OTHER_AIRPODS.uid, True)["ok"]
+
+    # An earlier version enrolled the wrong endpoint, while another same-name
+    # Bluetooth endpoint became the active output later.
+    reader.current = snap(output=MY_AIRPODS.uid)
+    scanned = monitor.available_devices()
+    assert scanned["status"]["reenroll_needed"] is True
+    assert scanned["status"]["selected_output_enrolled"] is False
+    assert sum(bool(d["active_output"]) for d in scanned["devices"]) == 1
+    assert sum(bool(d["enrolled"]) for d in scanned["devices"]) == 1
+    active = next(d for d in scanned["devices"] if d["active_output"])
+    saved = next(d for d in scanned["devices"] if d["enrolled"])
+    assert active["uid"] != saved["uid"]
+    assert "output_uid" not in scanned["status"]
+    assert "input_uid" not in scanned["status"]
+
+    # The owner explicitly approves the new active CoreAudio output.
+    assert monitor.configure(MY_AIRPODS.uid, True)["ok"]
+    updated = monitor.available_devices()
+    assert updated["status"]["reenroll_needed"] is False
+    assert updated["status"]["selected_output_enrolled"] is True
+    assert any(d["active_output"] and d["enrolled"] for d in updated["devices"])
+
+
 def test_earphones_with_same_name_cannot_activate_other_uid(tmp_path: Path) -> None:
     reader = Reader(snap())
     monitor = AirPodsAutoVoice(tmp_path, reader=reader)
