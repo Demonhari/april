@@ -634,16 +634,54 @@
     body.append(h("h4", { text: "Display" }), h("label", { class: "switch", for: "hide-orb" }, ["Hide the orb", hideOrb]),
       h("p", { class: "help", text: "Status is always shown in words. Motion follows your system's Reduce Motion setting." }));
 
-    const wake = await ctx.core.get("/wake/mute");
-    if (wake.ok && wake.data) {
-      const muted = wake.data.muted === true;
-      body.append(h("h4", { text: "Wake word" }),
-        h("p", { class: "help", text: "The always-listening wake word runs an on-device model and is off in the hosted setup. This switch only mutes it if it was enabled locally." }),
-        U.button(muted ? "Unmute wake word" : "Mute wake word", async function () {
-          const r = await ctx.core.post("/wake/mute", { muted: !muted });
-          U.toast(r.ok ? (muted ? "Wake word unmuted." : "Wake word muted.") : r.error.message, r.ok ? null : "error");
+    if (native && typeof native.voice_wake_status === "function") {
+      const wake = await native.voice_wake_status();
+      body.append(
+        h("h4", { text: "April, wake up — Mac speakers" }),
+        h("p", { class: "help", text:
+          "An optional macOS command recognizer listens only for April's wake phrase. If no Bluetooth headset is the selected output, April opens and says 'Welcome back sir' in a female voice. Voice phrases do not authenticate you or approve actions." })
+      );
+      if (!wake.supported) {
+        body.append(notAvailable("The macOS speech command recognizer is unavailable."));
+      } else {
+        const atLogin = h("input", {
+          type: "checkbox", id: "wake-login",
+          checked: wake.at_login === true,
+        });
+        body.append(h("label", { class: "switch", for: "wake-login" },
+          ["Keep April running hidden at Mac login", atLogin]));
+        body.append(h("p", { class: "help", text:
+          wake.enabled
+            ? (wake.listening ? "Listening for: April wake up" : "Enabled. Waiting for the macOS speech service.")
+            : "Off. April does not listen for wake words. Turn it on explicitly to grant microphone access."
+        }));
+        if (wake.error) body.append(h("p", { class: "help", text: String(wake.error) }));
+        const buttons = h("div", { class: "row" });
+        buttons.append(U.button(wake.enabled ? "Update wake settings" : "Enable wake phrase",
+          async function () {
+            if (!wake.enabled) {
+              const approved = await U.confirmSheet({
+                title: "Enable hands-free wake on this Mac?",
+                body: "April will listen for the phrases 'April wake up', 'April, wake up', or 'Hey April' while its app is running. macOS may use its speech services, subject to system permissions. Anyone near the microphone can trigger a greeting, but no one can approve actions using a wake phrase. Starting hidden at login is a separate opt-in.",
+                confirm: "Enable wake phrase",
+              });
+              if (!approved) return;
+            }
+            const result = await native.voice_wake_configure(true, atLogin.checked);
+            U.toast(result.ok ? "Wake phrase enabled." : "Could not enable: " + result.error,
+              result.ok ? null : "error");
+            rerender();
+          }, { kind: "small" }));
+        if (wake.enabled) buttons.append(U.button("Disable wake phrase", async function () {
+          const result = await native.voice_wake_configure(false, false);
+          U.toast(result.ok ? "Mac wake phrase disabled." : "Could not disable: " + result.error,
+            result.ok ? null : "error");
           rerender();
         }, { kind: "small" }));
+        body.append(buttons,
+          h("p", { class: "help", text:
+            "Start-at-login uses a user-owned LaunchAgent and takes effect at your next Mac login. The wake listener needs April running; quitting April stops it for this session. The microphone is never used before you enable this." }));
+      }
     }
   }
 
