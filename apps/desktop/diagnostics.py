@@ -43,7 +43,8 @@ ACTIONS = frozenset({
     "airpods_disable", "handsfree_on", "handsfree_off", "handsfree_error",
     "wake_enable", "wake_update", "wake_disable",
     "wake_login", "read_aloud", "auto_send", "hide_orb",
-    "voice_style", "friday_inspired", "british_calm", "classic_female",
+    "voice_style", "voice_emotion", "friday_inspired",
+    "british_calm", "classic_female",
     "chat", "approve", "deny", "open", "new", "click", "change",
 })
 STATES = frozenset({
