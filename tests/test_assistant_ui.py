@@ -147,6 +147,9 @@ def test_native_voice_style_ui_offers_original_friday_inspired_preset() -> None:
     assert 'native.voice_wake_configure(' in panels
     assert 'wakeMode.value' in panels
     assert '"april-wake-mode": "wake_update"' in shell
+    assert 'native.open_macos_voice_control_settings()' in panels
+    assert "Play sound when command " in panels
+    assert "set Overlay to None" in panels
 
 
 def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
