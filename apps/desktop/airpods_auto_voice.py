@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from apps.desktop.diagnostics import event
+
 _GREETING = "Welcome back sir"
 _VOICES = ("Serena", "Samantha", "Karen", "Moira", "Tessa")
 _BLUETOOTH = frozenset({"blue", "blea"})
@@ -203,6 +205,8 @@ class AirPodsAutoVoice:
         self._last_auto_greeting = 0.0
         self._error = ""
         self._snapshot = AudioSnapshot()
+        self._last_route_state: tuple[bool, bool, bool, bool] | None = None
+        self._scan_error_logged = False
         self._read_settings()
 
     def _read_settings(self) -> None:
@@ -251,8 +255,15 @@ class AirPodsAutoVoice:
         if self._reader is None:
             return AudioSnapshot()
         try:
-            return self._reader.snapshot()
+            snapshot = self._reader.snapshot()
+            if self._scan_error_logged:
+                event("airpods.scan", state="ready", supported=True)
+            self._scan_error_logged = False
+            return snapshot
         except (OSError, ValueError):
+            if not self._scan_error_logged:
+                event("airpods.error", state="failed", reason="coreaudio_scan_failed")
+                self._scan_error_logged = True
             return AudioSnapshot()
 
     def available_devices(self) -> dict[str, object]:
@@ -262,6 +273,11 @@ class AirPodsAutoVoice:
              "active_output": d.uid == snapshot.output_uid}
             for d in snapshot.devices if d.bluetooth
         ]
+        event(
+            "airpods.scan", supported=self._reader is not None,
+            count=len(items),
+            active=any(d.bluetooth and d.uid == snapshot.output_uid for d in snapshot.devices),
+        )
         return {
             "supported": self._reader is not None,
             "devices": items,
@@ -270,13 +286,19 @@ class AirPodsAutoVoice:
 
     def configure(self, uid: str, enabled: bool) -> dict[str, object]:
         if not isinstance(enabled, bool) or not isinstance(uid, str):
+            event("airpods.enroll", state="rejected", reason="invalid_selection")
             return {"ok": False, "error": "invalid_selection"}
         if enabled:
             snapshot = self._read_snapshot()
             if len(uid) > _MAX_UID:
+                event("airpods.enroll", state="rejected", reason="invalid_selection")
                 return {"ok": False, "error": "invalid_selection"}
             chosen = snapshot.by_uid(uid)
             if chosen is None or not chosen.bluetooth or not chosen.uid:
+                event(
+                    "airpods.enroll", state="rejected",
+                    reason="bluetooth_device_not_connected",
+                )
                 return {"ok": False, "error": "bluetooth_device_not_connected"}
             # Binding the microphone UID also prevents activating another mic.
             mic = snapshot.by_uid(snapshot.input_uid or "")
@@ -295,6 +317,11 @@ class AirPodsAutoVoice:
                 self._primed = True  # Enrollment never causes surprise speech.
                 self._error = ""
                 self._save()
+            event(
+                "airpods.enroll", state="success", enabled=True,
+                active=chosen.uid == snapshot.output_uid,
+                mic_ready=bool(input_uid),
+            )
         else:
             with self._lock:
                 self._enabled = False
@@ -302,6 +329,7 @@ class AirPodsAutoVoice:
                 self._error = ""
                 self._save()
                 self._cancel_speech()
+            event("airpods.disable", state="disabled", enabled=False)
         return {"ok": True, "status": self.status()}
 
     def _active_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
@@ -364,12 +392,14 @@ class AirPodsAutoVoice:
         self, device: AudioDevice, *, activate: bool, message: str = _GREETING
     ) -> None:
         if not self._speech_gate.acquire(blocking=False):
+            event("airpods.greeting", state="rejected", reason="speech_in_progress")
             return
         try:
             voice = self._choose_voice()
             if not voice:
                 with self._lock:
                     self._error = "Install a female macOS voice such as Serena or Samantha."
+                event("airpods.greeting", state="failed", reason="no_female_voice")
                 return
             with self._lock:
                 latest = self._read_snapshot()
@@ -377,6 +407,7 @@ class AirPodsAutoVoice:
                     not self._enabled or not self._active or self._active_device(latest) is None
                     or latest.output_uid != device.uid or self._stop.is_set()
                 ):
+                    event("airpods.greeting", state="rejected", reason="device_changed")
                     return
                 try:
                     self._speech = subprocess.Popen(
@@ -388,14 +419,17 @@ class AirPodsAutoVoice:
                         stdin=subprocess.DEVNULL,
                     )
                     process = self._speech
+                    event("airpods.greeting", state="started")
                 except OSError:
                     self._error = "macOS speech could not start."
+                    event("airpods.greeting", state="failed", reason="say_failed")
                     return
             try:
                 returncode = process.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 process.terminate()
                 returncode = -1
+                event("airpods.greeting", state="failed", reason="say_timeout")
             with self._lock:
                 if self._speech is process:
                     self._speech = None
@@ -405,6 +439,10 @@ class AirPodsAutoVoice:
                     self._error = ""
                 elif returncode:
                     self._error = "Unable to play the greeting through the selected AirPods."
+            if returncode == 0:
+                event("airpods.greeting", state="success", active=still_active)
+            elif returncode != -1:
+                event("airpods.greeting", state="failed", reason="say_failed")
         finally:
             with self._lock:
                 self._speech_done_seq += 1
@@ -434,8 +472,13 @@ class AirPodsAutoVoice:
             snapshot = self._read_snapshot()
             selected = self._active_device(snapshot)
             if selected is None:
+                event(
+                    "airpods.greeting", state="rejected",
+                    reason="selected_airpods_not_active",
+                )
                 return {"ok": False, "error": "selected_airpods_not_active"}
             if self._speech_gate.locked():
+                event("airpods.greeting", state="rejected", reason="greeting_in_progress")
                 return {"ok": False, "error": "greeting_in_progress"}
         threading.Thread(
             target=self._greet, args=(selected,), kwargs={"activate": True},
@@ -451,6 +494,26 @@ class AirPodsAutoVoice:
             previous = self._active
             self._snapshot = snapshot
             self._active = active
+            mic_ready = active and self._can_use_mic(snapshot)
+            connected = any(
+                device.bluetooth and device.uid == self._uid
+                for device in snapshot.devices
+            )
+            new_route_state = (self._enabled, active, mic_ready, connected)
+            if new_route_state != self._last_route_state:
+                event(
+                    "airpods.route",
+                    state="selected" if active else "unselected",
+                    enabled=self._enabled, active=active, mic_ready=mic_ready,
+                    supported=self._reader is not None,
+                    reason=(
+                        "needs_enrollment" if not self._enabled
+                        else "not_connected" if not connected
+                        else "mic_not_ready" if active and not mic_ready
+                        else "audio_route_changed"
+                    ),
+                )
+                self._last_route_state = new_route_state
             if not active and previous:
                 self._cancel_speech()
             if self._primed and active and not previous:
@@ -473,6 +536,7 @@ class AirPodsAutoVoice:
             self._stop.wait(self._interval)
 
     def start(self) -> None:
+        event("airpods.scan", supported=self._reader is not None)
         if self._reader is None or self._thread is not None:
             return
         self._stop.clear()
