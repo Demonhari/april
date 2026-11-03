@@ -352,6 +352,7 @@
     if (!state.conversation.id) store.dispatch({ type: "CONVERSATION_NEW", id: newId() });
     const turn = newId();
     const assistantId = "a-" + turn;
+    let replyFinished = false;
     store.dispatch({ type: "CLEAR_ERROR" });
     store.dispatch({ type: "TIMELINE_ADD", item: { id: "u-" + turn, kind: "message", role: "user", text: message, origin: origin, status: "done" } });
     store.dispatch({ type: "TIMELINE_ADD", item: { id: assistantId, kind: "message", role: "assistant", text: "", status: "streaming" } });
@@ -365,23 +366,49 @@
         const r = await core.post("/voice/input", body);
         if (r.ok && r.data && r.data.result) {
           store.dispatch({ type: "MESSAGE_APPEND", id: assistantId, text: String(r.data.result.final_message || "") });
+          replyFinished = true;
         } else {
           applyStreamFailure(assistantId, r.error);
         }
       } else {
         if (core.has("chat_origin")) body.origin = origin;
         streamAbort = new AbortController();
-        const res = await core.stream("/chat/stream", body, function (evt) { handleEvent(evt, assistantId); }, streamAbort.signal);
-        if (!res.ok) applyStreamFailure(assistantId, res.error);
+        const res = await core.stream("/chat/stream", body, function (evt) {
+          if (evt && evt.event === "done") replyFinished = true;
+          if (evt && evt.event === "error") replyFinished = false;
+          handleEvent(evt, assistantId);
+        }, streamAbort.signal);
+        if (!res.ok || res.aborted) {
+          replyFinished = false;
+          if (!res.ok) applyStreamFailure(assistantId, res.error);
+        }
       }
     } finally {
       streamAbort = null;
       const item = store.getState().conversation.timeline.find(function (i) { return i.id === assistantId; });
       if (item && item.status === "streaming") store.dispatch({ type: "MESSAGE_STATUS", id: assistantId, status: item.text ? "done" : "error" });
       store.dispatch({ type: "STREAMING", streaming: false });
+      // Write the final assistant answer exactly once, never individual
+      // streaming tokens, user text, an aborted turn, or failed replies.
+      if (replyFinished) recordFinishedReply(assistantId);
       refresh("approvals");
       await maybeSpeak(assistantId);
     }
+  }
+
+  function recordFinishedReply(messageId) {
+    const api = tokenSource === "native" && root.pywebview && root.pywebview.api;
+    if (!api || typeof api.reply_logging_record !== "function") return;
+    const item = store.getState().conversation.timeline.find(function (x) {
+      return x.id === messageId && x.role === "assistant";
+    });
+    if (!item || item.status !== "done" || !String(item.text || "").trim()) return;
+    // Only bundled UI code invokes this bridge method. Python additionally
+    // checks the owner's persisted opt-in before any private text is written.
+    try {
+      Promise.resolve(api.reply_logging_record(String(item.text).slice(0, 8001)))
+        .catch(function () {});
+    } catch (_error) { /* Logging is never allowed to block chat. */ }
   }
 
   function applyStreamFailure(messageId, error) {
