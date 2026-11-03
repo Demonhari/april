@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
-from apps.desktop.diagnostics import event
+from apps.desktop.diagnostics import ACTIONS, event
 from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
@@ -466,6 +466,8 @@ class NativeBridge:
         if not isinstance(stage, str) or stage not in mapping:
             return False
         event(mapping[stage])
+        # Preserve the existing console-stage diagnostics for older smoke tests.
+        print(f"APRIL desktop UI: {stage}", flush=True)
         return True
 
     def ui_event(self, kind: str, action: str) -> bool:
@@ -474,7 +476,10 @@ class NativeBridge:
             "click": "ui.click", "change": "ui.change",
             "section": "ui.section", "error": "ui.error",
         }
-        if not isinstance(kind, str) or kind not in names:
+        if (
+            not isinstance(kind, str) or kind not in names
+            or not isinstance(action, str) or action not in ACTIONS
+        ):
             return False
         return event(names[kind], action=action)
 
