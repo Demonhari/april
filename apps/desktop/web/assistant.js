@@ -911,8 +911,73 @@
     } catch (_err) { /* Diagnostics must never block April. */ }
   }
 
+  // Never send button text or a select value to the backend. These exact
+  // identifiers are audited and cannot contain user data, secrets or audio.
+  const LOGGED_UI_IDS = {
+    "settings-open": "settings", "drawer-toggle": "conversations",
+    "project-chip": "projects", "attention": "inbox",
+    "connection": "connections", "mic": "mic", "orb": "mic",
+    "send": "send", "wake-login": "wake_login",
+    "read-aloud": "read_aloud", "auto-send": "auto_send",
+    "hide-orb": "hide_orb",
+  };
+  const LOGGED_UI_LABELS = {
+    "Voice": "voice", "Connections": "connections",
+    "Projects": "projects", "Inbox": "inbox",
+    "Conversations": "conversations", "Settings": "settings",
+    "Diagnostics": "diagnostics", "Advanced": "advanced",
+    "Memory & privacy": "memory",
+    "Reminders & briefing": "reminders", "Routines": "routines",
+    "Usage & spending": "usage", "Close settings": "close",
+    "Close": "close", "Enable for selected AirPods": "airpods_enable",
+    "Update selected AirPods": "airpods_update",
+    "Greet and start voice now": "airpods_test",
+    "Disable automatic voice": "airpods_disable",
+    "Enable wake phrase": "wake_enable",
+    "Update wake settings": "wake_update",
+    "Disable wake phrase": "wake_disable",
+    "Approve": "approve", "Deny": "deny",
+  };
+
+  function reportNativeAction(kind, action) {
+    const api = root.pywebview && root.pywebview.api;
+    if (!api || typeof api.ui_event !== "function") return;
+    try {
+      Promise.resolve(api.ui_event(kind, action)).catch(function () {});
+    } catch (_err) { /* No diagnostic failure may affect the UI. */ }
+  }
+
+  function installNativeActionDiagnostics() {
+    root.document.addEventListener("click", function (ev) {
+      const target = ev.target;
+      const button = target && typeof target.closest === "function"
+        ? target.closest("button") : null;
+      if (!button) return;
+      const label = String(button.textContent || "").trim();
+      const code = LOGGED_UI_IDS[button.id] || LOGGED_UI_LABELS[label] || "other";
+      reportNativeAction("click", code);
+    }, true);
+    root.document.addEventListener("change", function (ev) {
+      const target = ev.target;
+      if (!target || !["SELECT", "INPUT"].includes(target.tagName)) return;
+      if (target.tagName === "INPUT" &&
+          !["checkbox", "radio"].includes(target.type)) return;
+      const code = LOGGED_UI_IDS[target.id] ||
+        (target.getAttribute("aria-label") === "Your Bluetooth headphones"
+          ? "airpods_select" : "other");
+      reportNativeAction("change", code);
+    }, true);
+    root.addEventListener("error", function () {
+      reportNativeAction("error", "other");
+    });
+    root.addEventListener("unhandledrejection", function () {
+      reportNativeAction("error", "other");
+    });
+  }
+
   (async function boot() {
     try {
+    installNativeActionDiagnostics();
     applyPrefs();
     els.greeting.textContent = greetingText();
     bindStaticControls();
