@@ -12,6 +12,7 @@ import asyncio
 import base64
 import json
 import subprocess
+import sys
 import threading
 import uuid
 import webbrowser
@@ -530,6 +531,20 @@ class NativeBridge:
         self, enabled: bool, at_login: bool = False, mode: str | None = None
     ) -> dict[str, object]:
         return self._host.voice_wake.configure(enabled, at_login, mode=mode)
+
+    def open_macos_voice_control_settings(self) -> bool:
+        """Open Apple's settings app; only the owner can change OS feedback."""
+        if sys.platform != "darwin":
+            return False
+        try:
+            subprocess.Popen(
+                ["/usr/bin/open", "-a", "System Settings"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            return False
 
     def ui_status(self, stage: str) -> bool:
         """Log only a fixed boot stage; no prompts, tokens, or file paths."""
