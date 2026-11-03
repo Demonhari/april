@@ -27,7 +27,7 @@ UID**, not a display-name match or Bluetooth MAC address.
 5. When the approved AirPods become the active audio output, April plays
    exactly **"Welcome back sir"** using the selected macOS voice preset.
    The default **FRIDAY-inspired** preset prefers `Moira` (Irish English) at
-   170 words per minute; if it is not installed, April chooses an installed
+   154 words per minute; if it is not installed, April chooses an installed
    female fallback such as `Serena` (British English). The Mac Voice settings
    let the owner choose a different preset; it also applies to spoken replies
    and the no-headphones wake greeting. This is an original assistant style,
