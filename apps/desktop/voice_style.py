@@ -35,7 +35,7 @@ class VoicePreset:
 PRESETS: tuple[VoicePreset, ...] = (
     VoicePreset(
         "friday_inspired", "FRIDAY-inspired · Irish, poised",
-        ("Moira", "Serena", "Samantha", "Karen", "Tessa"), 170,
+        ("Moira", "Serena", "Samantha", "Karen", "Tessa"), 154,
     ),
     VoicePreset(
         "british_calm", "Calm British assistant",
@@ -48,6 +48,10 @@ PRESETS: tuple[VoicePreset, ...] = (
 )
 BY_ID = {preset.id: preset for preset in PRESETS}
 DEFAULT_PRESET = "friday_inspired"
+# Narrow allowlist of Apple voices: voices are never supplied from AI output.
+VOICE_NAMES = tuple(dict.fromkeys(v for p in PRESETS for v in p.voices))
+MIN_RATE = 120
+MAX_RATE = 210
 
 
 def installed_system_voices() -> set[str]:
@@ -80,6 +84,8 @@ class AprilVoiceStyle:
         self.path = home / "data" / "system_voice.json"
         self._lock = threading.RLock()
         self._style = DEFAULT_PRESET
+        self._selected_voice: str | None = None
+        self._rate: int | None = None
         self._voice_names = voice_names
         self._load()
 
@@ -97,6 +103,12 @@ class AprilVoiceStyle:
             name = data.get("preset")
             if isinstance(name, str) and name in BY_ID:
                 self._style = name
+            preferred = data.get("voice_override")
+            if isinstance(preferred, str) and preferred in VOICE_NAMES:
+                self._selected_voice = preferred
+            rate = data.get("rate")
+            if type(rate) is int and MIN_RATE <= rate <= MAX_RATE:
+                self._rate = rate
         except (OSError, ValueError, TypeError):
             # Bad or old preferences do not stop APRIL from starting.
             pass
@@ -115,7 +127,14 @@ class AprilVoiceStyle:
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as target:
-                json.dump({"version": 1, "preset": self._style}, target)
+                data: dict[str, str | int] = {
+                    "version": 1, "preset": self._style,
+                }
+                if self._selected_voice:
+                    data["voice_override"] = self._selected_voice
+                if self._rate is not None:
+                    data["rate"] = self._rate
+                json.dump(data, target)
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(staged, self.path)
@@ -128,24 +147,37 @@ class AprilVoiceStyle:
             return BY_ID[self._style]
 
     def speech(self) -> tuple[str | None, int]:
-        """Return an installed *female* named voice and bounded word rate."""
-        preset = self.choice()
+        """Return an installed, approved female voice and bounded word rate."""
+        with self._lock:
+            preset = BY_ID[self._style]
+            chosen, rate = self._selected_voice, self._rate
         available = self._voice_names()
-        voice = next(
-            (v for v in preset.voices if v.casefold() in available), None,
+        voice = (
+            chosen if chosen and chosen.casefold() in available
+            else next((v for v in preset.voices if v.casefold() in available), None)
         )
-        return voice, preset.rate
+        return voice, rate if rate is not None else preset.rate
 
     def status(self) -> dict[str, object]:
         preset = self.choice()
         actual, rate = self.speech()
+        with self._lock:
+            selected_voice = self._selected_voice
+        installed = self._voice_names()
         return {
             "ok": True,
             "selected": preset.id,
             "selected_label": preset.label,
             "voice": actual,
-            "preferred_voice": preset.voices[0],
-            "fallback": actual is not None and actual != preset.voices[0],
+            "preferred_voice": selected_voice or preset.voices[0],
+            "voice_override": selected_voice,
+            "installed_voices": [
+                v for v in VOICE_NAMES if v.casefold() in installed
+            ],
+            "fallback": (
+                actual is not None and
+                actual != (selected_voice or preset.voices[0])
+            ),
             "voice_installed": actual is not None,
             "rate": rate,
             "options": [{"id": item.id, "label": item.label} for item in PRESETS],
@@ -168,4 +200,31 @@ class AprilVoiceStyle:
                     self._style = old
                     return {"ok": False, "error": "voice_settings_unavailable"}
         event("voice.style", state="success", action=BY_ID[preset_id].id)
+        return {"ok": True, "status": self.status()}
+
+    def configure_delivery(
+        self, *, voice: str | None = None, rate: int | None = None
+    ) -> dict[str, object]:
+        """Owner-selected installed system voice and speech pace only."""
+        if (voice is not None and
+                (not isinstance(voice, str) or voice not in VOICE_NAMES)):
+            return {"ok": False, "error": "invalid_voice_choice"}
+        if rate is not None and (
+            type(rate) is not int or not MIN_RATE <= rate <= MAX_RATE
+        ):
+            return {"ok": False, "error": "invalid_voice_rate"}
+        if voice is not None and voice.casefold() not in self._voice_names():
+            return {"ok": False, "error": "voice_not_installed"}
+        with self._lock:
+            old_voice, old_rate = self._selected_voice, self._rate
+            if voice is not None:
+                self._selected_voice = voice
+            if rate is not None:
+                self._rate = rate
+            try:
+                self._save()
+            except OSError:
+                self._selected_voice, self._rate = old_voice, old_rate
+                return {"ok": False, "error": "voice_settings_unavailable"}
+        event("voice.style", state="success", action=self._style)
         return {"ok": True, "status": self.status()}
