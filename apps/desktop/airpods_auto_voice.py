@@ -181,6 +181,7 @@ class AirPodsAutoVoice:
     ) -> None:
         self.path = home / "data" / "airpods_auto_voice.json"
         self._lock = threading.RLock()
+        self._speech_gate = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._speech: subprocess.Popen[bytes] | None = None
@@ -328,7 +329,7 @@ class AirPodsAutoVoice:
                 "active": active,
                 "mic_ready": active and self._can_use_mic(snapshot),
                 "ready_seq": self._ready_seq,
-                "greeting": self._speech is not None,
+                "greeting": self._speech_gate.locked(),
                 "error": self._error,
             }
 
@@ -359,45 +360,50 @@ class AirPodsAutoVoice:
     def _greet(
         self, device: AudioDevice, *, activate: bool, message: str = _GREETING
     ) -> None:
-        voice = self._choose_voice()
-        if not voice:
-            with self._lock:
-                self._error = "Install a female macOS voice such as Serena or Samantha."
+        if not self._speech_gate.acquire(blocking=False):
             return
-        with self._lock:
-            latest = self._read_snapshot()
-            if (
-                not self._enabled or not self._active or self._active_device(latest) is None
-                or latest.output_uid != device.uid or self._stop.is_set()
-            ):
-                return
-            try:
-                self._speech = subprocess.Popen(
-                    [
-                        "/usr/bin/say", "-v", voice, "-r", "175",
-                        "-a", str(device.id), message,
-                    ],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    stdin=subprocess.DEVNULL,
-                )
-                process = self._speech
-            except OSError:
-                self._error = "macOS speech could not start."
-                return
         try:
-            returncode = process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            returncode = -1
-        with self._lock:
-            if self._speech is process:
-                self._speech = None
-            still_active = self._active_device(self._read_snapshot()) is not None
-            if returncode == 0 and activate and still_active:
-                self._ready_seq += 1
-                self._error = ""
-            elif returncode:
-                self._error = "Unable to play the greeting through the selected AirPods."
+            voice = self._choose_voice()
+            if not voice:
+                with self._lock:
+                    self._error = "Install a female macOS voice such as Serena or Samantha."
+                return
+            with self._lock:
+                latest = self._read_snapshot()
+                if (
+                    not self._enabled or not self._active or self._active_device(latest) is None
+                    or latest.output_uid != device.uid or self._stop.is_set()
+                ):
+                    return
+                try:
+                    self._speech = subprocess.Popen(
+                        [
+                            "/usr/bin/say", "-v", voice, "-r", "175",
+                            "-a", str(device.id), message,
+                        ],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    process = self._speech
+                except OSError:
+                    self._error = "macOS speech could not start."
+                    return
+            try:
+                returncode = process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                returncode = -1
+            with self._lock:
+                if self._speech is process:
+                    self._speech = None
+                still_active = self._active_device(self._read_snapshot()) is not None
+                if returncode == 0 and activate and still_active:
+                    self._ready_seq += 1
+                    self._error = ""
+                elif returncode:
+                    self._error = "Unable to play the greeting through the selected AirPods."
+        finally:
+            self._speech_gate.release()
 
     def speak_reply(self, text: str) -> dict[str, object]:
         """Read a bounded reply only through the owner-selected AirPods."""
@@ -408,7 +414,7 @@ class AirPodsAutoVoice:
             device = self._active_device(snapshot)
             if device is None or not self._can_use_mic(snapshot):
                 return {"ok": False, "error": "selected_airpods_not_active"}
-            if self._speech is not None:
+            if self._speech_gate.locked():
                 return {"ok": False, "error": "speech_in_progress"}
         threading.Thread(
             target=self._greet,
@@ -424,7 +430,7 @@ class AirPodsAutoVoice:
             selected = self._active_device(snapshot)
             if selected is None:
                 return {"ok": False, "error": "selected_airpods_not_active"}
-            if self._speech is not None:
+            if self._speech_gate.locked():
                 return {"ok": False, "error": "greeting_in_progress"}
         threading.Thread(
             target=self._greet, args=(selected,), kwargs={"activate": True},
