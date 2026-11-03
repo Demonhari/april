@@ -573,6 +573,13 @@
       } else {
         const devices = Array.isArray(response.devices) ? response.devices : [];
         const activeDevice = devices.find(function (device) { return device.active_output === true; });
+        const needsReenrollment = Boolean(
+          state.enabled && activeDevice &&
+          (state.reenroll_needed === true || activeDevice.enrolled === false)
+        );
+        const currentDeviceEnrolled = Boolean(
+          state.enabled && activeDevice && activeDevice.enrolled === true
+        );
         const selection = h("select", { class: "select", "aria-label": "Your Bluetooth headphones" });
         if (!activeDevice) {
           selection.append(h("option", {
@@ -584,7 +591,8 @@
           selection.append(h("option", {
             value: device.uid,
             text: device.name + (device.active_output
-              ? " — ACTIVE Mac audio output" : " — inactive (cannot enrol)"),
+              ? (device.enrolled ? " — ACTIVE + enrolled" : " — ACTIVE Mac audio output")
+              : (device.enrolled ? " — saved earlier (INACTIVE)" : " — inactive (cannot enrol)")),
             selected: device.active_output === true,
             disabled: device.active_output !== true,
           }));
@@ -596,9 +604,17 @@
             : "Choose your AirPods under macOS Control Centre → Sound → Output, then click Re-scan audio devices." }),
           U.button("Re-scan audio devices", function () { rerender(); }, { kind: "small" }),
         );
-        body.append(h("p", { class: "help", text: state.enabled
-          ? "Enabled for " + (state.name || "your selected AirPods") + "."
-          : "Off. No automatic greeting, microphone or cloud transcription." }));
+        body.append(h("p", { class: "help", text: !state.enabled
+          ? "Off. No automatic greeting, microphone or cloud transcription."
+          : needsReenrollment
+            ? "The saved AirPods endpoint is NOT the active output. April cannot greet until you replace its saved pairing."
+            : "Enrolled for " + (state.name || "your selected AirPods") + "."
+        }));
+        if (needsReenrollment) {
+          body.append(h("p", { class: "help", text:
+            "Action required: click Update selected AirPods below to enrol the ACTIVE output. " +
+            "The greeting test is disabled until you do. April will not switch its approved device automatically." }));
+        }
         if (state.enabled && state.active && !state.mic_ready) {
           body.append(h("p", { class: "help", text:
             "Greeting is available, but hands-free conversation is paused. Set your AirPods as the Mac's microphone input and select them here again." }));
@@ -621,11 +637,13 @@
               rerender();
               return;
             }
-            if (!state.enabled) {
+            if (!state.enabled || needsReenrollment) {
               const approved = await U.confirmSheet({
-                title: "Enable automatic AirPods voice?",
-                body: "Only this exact Bluetooth audio device can trigger April. When it connects and becomes your Mac audio output, April will speak a greeting and hands-free mode may record spoken utterances and send them to your configured hosted speech service. Nothing is recorded while disconnected. Use Disable to revoke access.",
-                confirm: "Enable for my AirPods",
+                title: needsReenrollment ? "Replace the enrolled AirPods output?" : "Enable automatic AirPods voice?",
+                body: needsReenrollment
+                  ? "April previously saved a different Bluetooth audio endpoint. Replace it with the exact ACTIVE Mac audio output? This re-authorizes the selected AirPods for greetings and optional microphone capture and hosted speech transcription. Your approval is required before changing devices."
+                  : "Only this exact Bluetooth audio device can trigger April. When it connects and becomes your Mac audio output, April will speak a greeting and hands-free mode may record spoken utterances and send them to your configured hosted speech service. Nothing is recorded while disconnected. Use Disable to revoke access.",
+                confirm: needsReenrollment ? "Replace AirPods pairing" : "Enable for my AirPods",
               });
               if (!approved) return;
             }
@@ -643,16 +661,23 @@
           }, { kind: "small" }),
         ]);
         if (state.enabled) {
-          buttons.append(
-            U.button("Greet and start voice now", async function () {
-              const result = await native.airpods_test_greeting();
-              U.toast(result.ok
-                ? "Greeting sent to the selected AirPods."
+          const greetButton = U.button("Greet and start voice now", async function () {
+            const result = await native.airpods_test_greeting();
+            U.toast(result.ok
+              ? "Greeting sent to the selected AirPods."
+              : result.error === "selected_airpods_not_active"
+                ? "Saved AirPods output is inactive. Re-scan and click Update selected AirPods first."
                 : "Could not greet: " + result.error,
-                result.ok ? null : "error");
-              ctx.refreshHeadphones();
-              rerender();
-            }, { kind: "small" }),
+              result.ok ? null : "error");
+            ctx.refreshHeadphones();
+            rerender();
+          }, { kind: "small" });
+          greetButton.disabled = !currentDeviceEnrolled;
+          if (greetButton.disabled) {
+            greetButton.title = "Enrol the ACTIVE output before testing the greeting";
+          }
+          buttons.append(
+            greetButton,
             U.button("Disable automatic voice", async function () {
               const result = await native.airpods_configure("", false);
               U.toast(result.ok ? "Automatic AirPods voice disabled." : "Could not disable.");
