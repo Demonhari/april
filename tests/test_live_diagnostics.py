@@ -30,6 +30,23 @@ def test_live_log_flushes_immediately_in_fixed_private_location(tmp_path: Path) 
     assert records[0]["ts"].endswith("+00:00")
 
 
+def test_airpods_scan_logs_mismatch_flags_without_device_identifiers(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(log_path, echo=False)
+    assert log.emit(
+        "airpods.scan", active=True, count=2,
+        enrolled_active=False, reenroll_needed=True,
+        device_uid="private-device-uid",
+    )
+    record = _read(log_path)[0]
+    assert record["active"] is True
+    assert record["enrolled_active"] is False
+    assert record["reenroll_needed"] is True
+    assert "private-device-uid" not in log_path.read_text(encoding="utf-8")
+
+
 def test_preexisting_world_readable_log_is_restricted_and_rotated(
     tmp_path: Path,
 ) -> None:
