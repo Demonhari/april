@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from apps.desktop.native_app import launch_native
+from apps.desktop.native_app import NativeBridge, launch_native
 from apps.desktop.web_assets import _CSS, _JS, bundled_desktop_html
 
 ROOT = Path(__file__).resolve().parents[1] / "apps" / "desktop" / "web"
@@ -97,3 +97,14 @@ def test_mac_launcher_uses_inline_html_not_file_url() -> None:
     assert options.kwargs["hidden"] is False
     fake_webview.start.assert_called_once()
     fake_host.stop.assert_called_once()
+
+
+def test_native_ui_status_logs_only_allowlisted_boot_stages(capsys: pytest.CaptureFixture[str]) -> None:
+    bridge = NativeBridge(MagicMock())
+    assert bridge.ui_status("ui_ready")
+    assert not bridge.ui_status("token=SECRET")
+    assert not bridge.ui_status("/Users/owner/private.txt")
+    output = capsys.readouterr().out
+    assert "APRIL desktop UI: ui_ready" in output
+    assert "SECRET" not in output
+    assert "/Users" not in output
