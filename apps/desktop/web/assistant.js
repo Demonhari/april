@@ -39,7 +39,7 @@
   let handsFreeLastSeq = 0;
   let handsFreeStatus = null;
   let handsFreeWaitingSpeech = false;
-  let handsFreeSpeechSeen = false;
+  let handsFreeExpectedSpeechSeq = 0;
   let handsFreeSpeechStarted = 0;
   let pendingOrigin = "text";
   let countdownTimer = null;
@@ -409,7 +409,7 @@
     if (handsFreeEnabled && handsFreeStatus && handsFreeStatus.active &&
         api && typeof api.airpods_speak_reply === "function") {
       handsFreeWaitingSpeech = true;
-      handsFreeSpeechSeen = false;
+      handsFreeExpectedSpeechSeq = Number(handsFreeStatus.speech_done_seq || 0);
       handsFreeSpeechStarted = Date.now();
       try {
         const result = await api.airpods_speak_reply(item.text.slice(0, 1200));
@@ -697,8 +697,7 @@
       }
       if (!handsFreeEnabled) return;
       if (handsFreeWaitingSpeech) {
-        if (status.greeting) handsFreeSpeechSeen = true;
-        if (handsFreeSpeechSeen && !status.greeting) {
+        if (Number(status.speech_done_seq || 0) > handsFreeExpectedSpeechSeq) {
           handsFreeWaitingSpeech = false;
         } else if (Date.now() - handsFreeSpeechStarted > 18000) {
           handsFreeWaitingSpeech = false;
