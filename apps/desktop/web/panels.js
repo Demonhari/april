@@ -630,9 +630,49 @@
             U.toast(result.ok ? "Speaking pace saved." : "Could not save pace.",
               result.ok ? null : "error");
           });
+          const emotion = h("select", {
+            class: "select", id: "april-emotion-mode",
+            "aria-label": "April's emotional delivery",
+          }, (style.emotion_options || []).map(function (entry) {
+            return h("option", {
+              value: entry.id, text: entry.label,
+              selected: entry.id === (style.emotion || "auto"),
+            });
+          }));
+          const intensity = h("select", {
+            class: "select", id: "april-emotion-intensity",
+            "aria-label": "April's vocal expression level",
+          }, (style.intensity_options || []).map(function (entry) {
+            return h("option", {
+              value: entry.id, text: entry.label,
+              selected: entry.id === (style.intensity || "subtle"),
+            });
+          }));
+          async function saveEmotion() {
+            try {
+              const updated = await native.voice_emotion_configure(
+                emotion.value, intensity.value
+              );
+              U.toast(updated.ok
+                ? "Emotional delivery saved. Use Preview voice to hear it."
+                : "Could not change emotional delivery.",
+                updated.ok ? null : "error");
+            } catch (_error) {
+              U.toast("Emotional delivery is unavailable.", "error");
+            }
+          }
+          emotion.addEventListener("change", saveEmotion);
+          intensity.addEventListener("change", saveEmotion);
           body.append(
             h("label", { class: "field" }, ["Installed female Mac voice", voices]),
             h("label", { class: "field" }, ["Voice delivery pace", rate, paceLabel]),
+            h("label", { class: "field" }, ["Emotional delivery", emotion]),
+            h("label", { class: "field" }, ["Expression strength", intensity]),
+            h("p", { class: "help", text:
+              "Automatic mode adjusts April's delivery using simple cues in its own response. " +
+              "Choose warm, cheerful, reassuring or focused for a fixed tone. " +
+              "This stays on your Mac; no emotion model or paid API is used. " +
+              "Some Apple voices may ignore pitch and pause instructions." }),
             U.button("Preview voice — no alert", async function () {
               const result = await native.voice_style_preview();
               U.toast(result.ok
