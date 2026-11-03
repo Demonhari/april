@@ -82,6 +82,11 @@ while independently authorized external providers perform all model inference.
 - Fake runtime backends are valid in isolated tests only; a hosted profile must never serve a simulated answer.
 - Hosted speech adapters must remain isolated and must never activate a local inference binary. Legacy llama.cpp and local voice modules are inactive in the hosted profile.
 - Opt-in AirPods voice activation binds an exact persistent CoreAudio UID to a selected Bluetooth output. The owner must consent before microphone auto-capture, and route changes must revoke capture. macOS built-in say may speak only through the enrolled output (no APRIL-managed TTS model). No in-ear detection or automatic enrollment may be claimed.
+- Mac voice profiles are an original system-voice approximation, not an actor
+  voice clone or reused audio from a film. One owner-private preset controls
+  AirPods greetings and replies plus the macOS wake greeting. Only fixed,
+  installed female Apple voices may be selected; speech must stay routed to the
+  explicitly permitted output without surprise audio or new inference models.
 - Active runtime policy comes from `configs/agents.yaml`, `configs/tools.yaml`,
   and `configs/permissions.yaml`; tests should exercise the same loaders used by
   startup and `run april config validate`.
