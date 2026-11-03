@@ -12,7 +12,10 @@
     const hash = win.location.hash || "";
     const match = hash.match(/(?:^#|&)token=([^&]+)/);
     const token = match ? decodeURIComponent(match[1]) : "";
-    // Strip the fragment so the token never lingers in the address bar/history.
+    // A serverless native WebView uses about:blank (no browser token) and
+    // rejects History API URL rewrites. Only strip when a browser fragment
+    // token actually exists; the native bridge never uses a URL credential.
+    if (!token) return "";
     win.history.replaceState(null, "", win.location.pathname + win.location.search);
     return token;
   }
