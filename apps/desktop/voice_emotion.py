@@ -1,13 +1,12 @@
-"""Deterministic, on-device emotional delivery for the macOS say synthesizer.
+"""Plain-text, bounded emotional delivery for macOS system voices.
 
-This does not create a new voice or claim that Apple system speech becomes a
-neural emotional performance. Small, optional legacy speech commands adjust
-pitch modulation and insert pauses; support varies with installed voices.
-No model calls, audio uploads, cloud charges, or speaker/owner classification.
+macOS `say` can SPEAK older embedded [[pmod/pbas/slnc]] control tokens aloud
+instead of applying them. Never insert synthesizer markup into spoken text.
 
-Speech content is untrusted: strip embedded commands before inserting only
-April's known, bounded commands, so a response can never alter speech volume,
-voice or device routing by smuggling directives.
+The local system-voice path supports modest rate changes only. Some natural
+expressiveness comes from the installed voice's own sentence prosody, but it
+is not a neural emotional TTS engine. Keep voice selection, consent and
+explicit audio-device routing in the caller; no network or model calls here.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ import re
 from dataclasses import dataclass
 
 EMOTION_MODES = (
-    ("auto", "Automatic · subtle context-aware delivery"),
+    ("auto", "Automatic · subtle context-aware pacing"),
     ("warm", "Warm and welcoming"),
     ("cheerful", "Cheerful and upbeat"),
     ("reassuring", "Gentle and reassuring"),
@@ -26,38 +25,35 @@ EMOTION_MODES = (
 INTENSITIES = (
     ("off", "Off · unchanged system voice"),
     ("subtle", "Subtle · recommended"),
-    ("expressive", "Expressive · stronger emphasis"),
+    ("expressive", "Expressive · stronger pacing"),
 )
-MODES = frozenset(mode for mode, _label in EMOTION_MODES)
-LEVELS = frozenset(level for level, _label in INTENSITIES)
+MODES = frozenset(mode for mode, _ in EMOTION_MODES)
+LEVELS = frozenset(level for level, _ in INTENSITIES)
 
-# Relative pitch changes are deliberately small, keeping the installed female
-# voice recognizable. macOS enhanced voices may ignore embedded commands.
+
 @dataclass(frozen=True)
 class Inflection:
     rate_delta: int
-    pitch: float
-    modulation: float
-    pause_ms: int
 
 
+# macOS say -r is supported, while literal [[pitch/pause]] tags are not
+# reliable with enhanced system voices and are therefore forbidden.
 _TONES = {
-    "neutral": Inflection(0, 0.0, 0.0, 0),
-    "warm": Inflection(-3, 0.4, 0.8, 75),
-    "cheerful": Inflection(7, 1.2, 1.9, 90),
-    "reassuring": Inflection(-10, -0.6, 1.1, 150),
-    "focused": Inflection(-6, -0.3, 0.6, 130),
+    "neutral": Inflection(0),
+    "warm": Inflection(-3),
+    "cheerful": Inflection(7),
+    "reassuring": Inflection(-10),
+    "focused": Inflection(-6),
 }
 _ALLOWED_MAX_TEXT = 1500
-_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+# Old synthesizer directives and model-supplied [[...]] blocks must never
+# reach `say` as audible "pmod minus zero point eight" technical instructions.
+_INLINE_MARKUP = re.compile(r"\[\[[^\]\r\n]{0,1500}\]\]")
+_SPACES = re.compile(r"\s+")
 
 
 def detected_tone(text: str) -> str:
-    """Tiny deterministic cue table. Examines ONLY APRIL's response text.
-
-    It does not infer the user's mood from their words, appearance or voice.
-    No content or detected tone is written to the diagnostic log.
-    """
+    """Classify only simple leading cues in APRIL's own response, never the user."""
     beginning = text.casefold().strip()[:100]
     if beginning.startswith((
         "congratulations", "great news", "excellent news",
@@ -86,23 +82,21 @@ def expressive_delivery(
     intensity: str = "subtle",
     greeting: bool = False,
 ) -> tuple[str, int]:
-    """Return safe say text and bounded word rate for the pinned output device.
+    """Return ONLY plain speech text and a bounded rate for macOS `say`.
 
-    Legacy [[pmod/pbas/slnc]] commands are best-effort; the enhanced voices may
-    ignore them. Never let user/model text supply raw speech-control commands.
+    No embedded synthesis commands, raw markup, shell or audio output-device
+    choices. This also sanitizes old commands if stored in a historic reply.
     """
     if not isinstance(text, str):
         raise TypeError("Voice text must be a string")
-    if len(text) > _ALLOWED_MAX_TEXT:
-        text = text[:_ALLOWED_MAX_TEXT]
     if mode not in MODES or intensity not in LEVELS:
         raise ValueError("Unknown emotion setting")
     if type(base_rate) is not int or not 120 <= base_rate <= 210:
         raise ValueError("Invalid system voice speech rate")
 
-    # A model response can contain malicious or ordinary text with old Apple
-    # [[...]] directives. Prevent those directives reaching macOS unchanged.
-    clean = text.replace("[[", "[").replace("]]", "]")
+    clean = _SPACES.sub(
+        " ", _INLINE_MARKUP.sub(" ", text[:_ALLOWED_MAX_TEXT])
+    ).strip()
     if intensity == "off" or mode == "neutral":
         return clean, base_rate
 
@@ -113,14 +107,4 @@ def expressive_delivery(
     shape = _TONES[tone]
     factor = 1.0 if intensity == "subtle" else 1.75
     rate = max(120, min(210, base_rate + round(shape.rate_delta * factor)))
-    pitch = round(shape.pitch * factor, 2)
-    modulation = round(shape.modulation * factor, 2)
-    pause = min(260, round(shape.pause_ms * factor))
-    prefix = f"[[pbas {pitch:+.2f}; pmod {modulation:+.2f}]]"
-    suffix = f"[[pmod {-modulation:+.2f}; pbas {-pitch:+.2f}]]"
-
-    # Pause only between up to four sentences; never create a huge command
-    # string or unexpected audio. No newline/control injection is permitted.
-    parts = _SENTENCE_BOUNDARY.split(clean, maxsplit=4)
-    spoken = f"[[slnc {pause}]]".join(parts)
-    return prefix + spoken + suffix, rate
+    return clean, rate
