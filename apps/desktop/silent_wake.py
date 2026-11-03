@@ -65,6 +65,7 @@ class QuietMacWake:
         self._active = False
         self._authorizing = False
         self._on_authorized: Callable[[], None] | None = None
+        self._timer: threading.Timer | None = None
         self._lock = threading.RLock()
         self.last_error = ""
 
@@ -179,8 +180,24 @@ class QuietMacWake:
             self._tap = tap
             self._handler = result_handler
             self.last_error = ""
+        # Apple's streaming recognition tasks may stop after extended audio.
+        # Renew on the macOS main queue rather than silently losing wake.
+        timer = threading.Timer(42.0, self._renew)
+        timer.daemon = True
+        self._timer = timer
+        timer.start()
         event("wake.listener", state="listening", enabled=True)
         return True
+
+    def _renew(self) -> None:
+        with self._lock:
+            callback = self._on_authorized
+            running = self._active
+        if not running or callback is None:
+            return
+        self.stop()
+        # Host rechecks user consent and current selected audio output.
+        callback()
 
     def stop(self) -> None:
         with self._lock:
@@ -188,9 +205,13 @@ class QuietMacWake:
             self._active = False
             input_node, engine = self._input, self._engine
             request, task = self._request, self._task
+            timer = self._timer
+            self._timer = None
             self._input = self._engine = self._request = self._task = None
             self._recognizer = self._tap = self._handler = None
             self._on_authorized = None
+        if timer is not None:
+            timer.cancel()
         try:
             if input_node is not None:
                 input_node.removeTapOnBus_(0)
