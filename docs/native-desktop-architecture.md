@@ -71,6 +71,15 @@ microphone/provider sign-in still require Mac/operator acceptance.
 - The standalone CLI, legacy dev browser and old API tests still use the
   existing server launcher. The installed native application does not.
 
+## Optional AirPods-only automatic voice
+
+The native bridge supports opt-in CoreAudio UID enrollment, a per-device
+female macOS speech greeting, and gated hands-free capture after the active
+Bluetooth audio input/output matches the owner-enrolled pair. It does not
+assume a public in-ear sensor or send silent/idle microphone audio to AI.
+See [AirPods automatic voice](airpods-auto-voice.md). This requires real-Mac
+acceptance and a configured hosted STT provider for conversations.
+
 ## Verification
 
 ```bash
