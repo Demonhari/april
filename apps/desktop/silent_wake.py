@@ -102,11 +102,10 @@ class QuietMacWake:
                     self._authorizing = False
                 if int(value) == 3:
                     event("wake.permission", state="success")
-                    on_authorized()
                 else:
                     self.last_error = "speech_permission_denied"
                     event("wake.permission", state="rejected")
-                # Refresh status on both decisions, including denial.
+                # Refresh status once on both decisions, including denial.
                 on_authorized()
 
             Speech.SFSpeechRecognizer.requestAuthorization_(authorized)
