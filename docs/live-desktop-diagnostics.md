@@ -107,7 +107,9 @@ disabled at any time. The **Clear saved reply text from logs** control removes
 old `assistant.reply` entries from `live.log` and `live.log.1`, retaining
 ordinary diagnostic events and all actual conversation history. New replies
 appear in the same Terminal `tail -F` view if enabled. Private reply text is
-not echoed to April's Python stdout.
+not echoed to April's Python stdout. Clearing files cannot erase existing
+Terminal scrollback, screenshots, or copies of a log that have already been
+shared; close or clear those separately if needed.
 
 If diagnostics itself cannot write safely (symlink, ownership failure, disk
 error), it fails closed without blocking the desktop. Confirm event delivery
