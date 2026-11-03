@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
 from april_common.settings import get_settings
@@ -61,6 +62,9 @@ class DesktopHost:
 
     def __init__(self) -> None:
         self.settings = get_settings()
+        self.airpods = AirPodsAutoVoice(
+            Path(getattr(self.settings, "home", Path.home() / ".april"))
+        )
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._run_loop, name="april-desktop-engine", daemon=True
@@ -83,6 +87,7 @@ class DesktopHost:
         decision = audit_startup_decision(self.settings)
         if not decision.accepted:
             raise RuntimeError(decision.operator_message)
+        self.airpods.start()
         self._thread.start()
         if not self._ready.wait(timeout=45):
             raise RuntimeError("APRIL desktop engine did not start.")
@@ -374,6 +379,7 @@ class DesktopHost:
             server.server_close()
 
     def stop(self) -> None:
+        self.airpods.stop()
         self._stop_oauth_callback()
         if self._thread.is_alive():
             self._loop.call_soon_threadsafe(self._loop.stop)
@@ -399,6 +405,21 @@ class NativeBridge:
 
     def stream_cancel(self, stream_id: str) -> None:
         self._host.stream_cancel(stream_id)
+
+    def airpods_devices(self) -> dict[str, object]:
+        """List only locally connected Bluetooth audio endpoints."""
+        return self._host.airpods.available_devices()
+
+    def airpods_status(self) -> dict[str, object]:
+        """Poll the exact-UID activation state; never open the microphone."""
+        return self._host.airpods.status()
+
+    def airpods_configure(self, uid: str, enabled: bool) -> dict[str, object]:
+        """Explicit user enrollment or revocation from native Voice settings."""
+        return self._host.airpods.configure(uid, enabled)
+
+    def airpods_test_greeting(self) -> dict[str, object]:
+        return self._host.airpods.test_greeting()
 
     def open_external(self, url: str) -> bool:
         """OAuth links may open only in the system browser, never the WebView."""
