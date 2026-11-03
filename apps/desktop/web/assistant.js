@@ -924,6 +924,9 @@
     "connection": "connections", "mic": "mic", "orb": "mic",
     "send": "send", "wake-login": "wake_login",
     "april-voice-style": "voice_style",
+    "april-specific-voice": "voice_style",
+    "april-speaking-rate": "voice_style",
+    "april-wake-mode": "wake_update",
     "read-aloud": "read_aloud", "auto-send": "auto_send",
     "hide-orb": "hide_orb",
   };
