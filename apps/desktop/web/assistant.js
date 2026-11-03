@@ -927,6 +927,8 @@
     "april-specific-voice": "voice_style",
     "april-speaking-rate": "voice_style",
     "april-wake-mode": "wake_update",
+    "april-emotion-mode": "voice_emotion",
+    "april-emotion-intensity": "voice_emotion",
     "read-aloud": "read_aloud", "auto-send": "auto_send",
     "hide-orb": "hide_orb",
   };
