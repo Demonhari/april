@@ -84,7 +84,12 @@ The native bridge supports opt-in CoreAudio UID enrollment, a per-device
 female macOS speech greeting, and gated hands-free capture after the active
 Bluetooth audio input/output matches the owner-enrolled pair. It does not
 assume a public in-ear sensor or send silent/idle microphone audio to AI.
-See [AirPods automatic voice](airpods-auto-voice.md). This requires real-Mac
+See [AirPods automatic voice](airpods-auto-voice.md). The owner's original
+**FRIDAY-inspired Irish** system-voice preset is shared across AirPods greetings,
+spoken replies and the non-Bluetooth Mac wake greeting. The selected preset is
+stored under `personal-preview/data/system_voice.json` with owner-only access,
+never the actor's recorded speech or an auto-downloaded speech model. Test with
+**Settings → Voice → Greet and start voice now**. This requires real-Mac
 acceptance and a configured hosted STT provider for conversations.
 
 ## Verification
