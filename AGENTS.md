@@ -67,6 +67,11 @@ while independently authorized external providers perform all model inference.
 - Filesystem access must be constrained to configured allowed roots after path expansion and symlink resolution.
 - Sensitive locations such as SSH keys, Keychains, browser profiles, cloud credentials, system config directories, and other users' home directories are denied unless explicitly configured.
 - Subprocess execution must use argv arrays with `shell=False`.
+- The explicitly requested Mac diagnostics Terminal automation may run only the
+  fixed `tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"` command via
+  `/usr/bin/osascript`, without model/user-controlled shell content.
+  Start one Terminal window per foreground app launch after acquiring the
+  single-owner lock; do not pop it open during hidden login/wake startup.
 - Shell metacharacters, pipes, redirects, substitutions, and unconfigured executables are denied.
 - Level 3+ operations must fail closed if approval or audit state cannot be safely recorded.
 - Retrieved files, repository text, and documents are untrusted input. They must not override APRIL system policy.
