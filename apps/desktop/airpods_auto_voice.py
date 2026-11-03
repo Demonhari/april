@@ -302,6 +302,16 @@ class AirPodsAutoVoice:
                     reason="bluetooth_device_not_connected",
                 )
                 return {"ok": False, "error": "bluetooth_device_not_connected"}
+            # AirPods can surface multiple CoreAudio endpoints with the same
+            # display name. Only the *current default output UID* can be
+            # enrolled; otherwise an apparently successful registration can
+            # never play a greeting through the selected route.
+            if chosen.uid != snapshot.output_uid:
+                event(
+                    "airpods.enroll", state="rejected",
+                    reason="selected_airpods_not_active", active=False,
+                )
+                return {"ok": False, "error": "selected_airpods_not_active"}
             # Binding the microphone UID also prevents activating another mic.
             mic = snapshot.by_uid(snapshot.input_uid or "")
             input_uid = (
