@@ -72,9 +72,10 @@ def native_desktop_environment(
 def main() -> None:
     # Only the owner-installed LaunchAgent supplies this optional argument.
     # Normal manual launches always display the April window.
-    if sys.argv[1:] not in ([], ["--background"]):
+    args = [arg for arg in sys.argv[1:] if not arg.startswith("-psn_")]
+    if args not in ([], ["--background"]):
         raise SystemExit("Unknown APRIL launch option.")
-    start_hidden = sys.argv[1:] == ["--background"]
+    start_hidden = args == ["--background"]
     home = bootstrap()
     env = native_desktop_environment(home)
     # Local modules use the app-owned APRIL_HOME and the installed runtime.
