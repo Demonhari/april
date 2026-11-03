@@ -218,6 +218,7 @@ def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
         patch("apps.macos_preview.launch.bootstrap", return_value=state),
         patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
         patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
+        patch("sys.argv", ["APRIL"]),
         patch.dict(
             os.environ,
             {"APRIL_RUNTIME_BACKEND": "llama_cpp", "APRIL_HOME": "/other-profile"},
@@ -230,6 +231,27 @@ def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
         "home": str(state),
         "developer": "1",
     }
+
+
+
+def test_voice_wake_login_launch_starts_hidden(tmp_path: Path) -> None:
+    state = tmp_path / "april-profile"
+    with (
+        patch("apps.macos_preview.launch.bootstrap", return_value=state),
+        patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
+        patch("apps.desktop.native_app.launch_native") as native,
+        patch("sys.argv", ["APRIL", "--background"]),
+    ):
+        main()
+    native.assert_called_once_with(start_hidden=True)
+
+
+def test_native_launcher_rejects_unknown_arguments(tmp_path: Path) -> None:
+    with (
+        patch("sys.argv", ["APRIL", "--bad-option"]),
+        pytest.raises(SystemExit, match="Unknown APRIL launch option"),
+    ):
+        main()
 
 
 def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
