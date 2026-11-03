@@ -85,7 +85,9 @@ class AprilVoiceStyle:
 
     def _load(self) -> None:
         try:
-            if self.path.is_symlink() or not self.path.is_file():
+            if self.path.parent.is_symlink() or self.path.is_symlink():
+                return
+            if not self.path.is_file() or self.path.stat().st_size > 4096:
                 return
             if self.path.stat().st_uid != os.getuid():
                 return
@@ -106,6 +108,9 @@ class AprilVoiceStyle:
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if parent.stat().st_uid != os.getuid():
             raise OSError("APRIL voice preference directory is not owned by this user")
+        if self.path.exists() and self.path.stat().st_uid != os.getuid():
+            raise OSError("APRIL voice preference file is not owned by this user")
+        parent.chmod(0o700)
         fd, staged = tempfile.mkstemp(prefix=".april-voice-", dir=parent)
         try:
             os.fchmod(fd, 0o600)
