@@ -150,7 +150,7 @@ class AprilVoiceStyle:
             "rate": rate,
             "options": [{"id": item.id, "label": item.label} for item in PRESETS],
             "description": (
-                "Original Irish-influenced assistant style using macOS voices; "
+                "Original assistant style using installed macOS voices; "
                 "not the film actor's recorded voice."
             ),
         }
