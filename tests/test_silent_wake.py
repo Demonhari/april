@@ -64,6 +64,29 @@ def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(
     assert "Quiet wake" in wake.status()["error"]
 
 
+def test_quiet_wake_uses_apple_speech_without_starting_nsspeechrecognizer(
+    tmp_path: Path,
+) -> None:
+    speaker = AudioDevice(4, "built-in", "Mac", "bltn")
+    headphones = SimpleNamespace(status=lambda: {"active": False})
+    wake = DesktopVoiceWake(
+        tmp_path, headphones,
+        snapshot=lambda: AudioSnapshot((speaker,), speaker.uid),
+    )
+    wake._enabled = True
+    with (
+        patch("apps.desktop.voice_wake.quiet_wake_available", return_value=True),
+        patch.object(wake._quiet, "start", return_value=True) as start,
+    ):
+        wake._apply_listening()
+    start.assert_called_once()
+    assert wake.status()["mode"] == "quiet"
+    assert wake.status()["listening"] is True
+    assert wake._recognizer is wake._quiet
+    assert wake._delegate is None  # No deprecated command feedback delegate.
+    wake._stop_recognizer()
+
+
 def test_legacy_engine_is_not_selected_without_explicit_mode_choice(
     tmp_path: Path,
 ) -> None:
