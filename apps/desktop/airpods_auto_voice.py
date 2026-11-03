@@ -270,20 +270,37 @@ class AirPodsAutoVoice:
 
     def available_devices(self) -> dict[str, object]:
         snapshot = self._read_snapshot()
+        with self._lock:
+            enrolled_uid = self._uid
+            enabled = self._enabled
         items = [
-            {"uid": d.uid, "name": d.name[:120],
-             "active_output": d.uid == snapshot.output_uid}
+            {
+                "uid": d.uid,
+                "name": d.name[:120],
+                "active_output": d.uid == snapshot.output_uid,
+                # Compare *exact* CoreAudio UIDs in Python; the UI never
+                # needs the previously saved UID to explain stale enrolment.
+                "enrolled": enabled and d.uid == enrolled_uid,
+            }
             for d in snapshot.devices if d.bluetooth
         ]
+        selected = next((d for d in items if d["active_output"]), None)
+        enrolled_active = bool(
+            enabled and selected is not None and selected["enrolled"]
+        )
+        reenroll_needed = bool(enabled and selected is not None and not enrolled_active)
+        status = self.status()
+        status["selected_output_enrolled"] = enrolled_active
+        status["reenroll_needed"] = reenroll_needed
         event(
             "airpods.scan", supported=self._reader is not None,
-            count=len(items),
-            active=any(d.bluetooth and d.uid == snapshot.output_uid for d in snapshot.devices),
+            count=len(items), active=selected is not None,
+            enrolled_active=enrolled_active, reenroll_needed=reenroll_needed,
         )
         return {
             "supported": self._reader is not None,
             "devices": items,
-            "status": self.status(),
+            "status": status,
         }
 
     def configure(self, uid: str, enabled: bool) -> dict[str, object]:
