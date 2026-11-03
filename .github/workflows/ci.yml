@@ -124,6 +124,7 @@ jobs:
           node tests/js/desktop_developer_review.test.cjs
           node tests/js/assistant_shell.test.cjs
           node tests/js/native_desktop.test.cjs
+          node tests/js/airpods_handsfree.test.cjs
 
       - name: Desktop JavaScript syntax checks
         run: |
