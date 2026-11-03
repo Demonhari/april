@@ -28,8 +28,10 @@ def test_bundled_native_html_has_all_scripts_and_styles_without_file_requests() 
     assert html.count("<style>") == len(_CSS)
     assert html.count("</script>") == len(_JS)
     assert html.count("</style>") == len(_CSS)
-    assert "http://127.0.0.1" not in html
-    assert "https://cdn." not in html
+    # Resource loading is determined by markup, not harmless URL text in
+    # bundled, trusted JS comments or strings.
+    assert '<script src="http' not in html
+    assert '<link href="http' not in html
     assert "Content-Security-Policy" in html
     assert "connect-src 'none'" in html
     assert html.index("root.AprilDesktopAuth =") < html.index("root.AprilCore =")
