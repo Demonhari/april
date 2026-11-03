@@ -8,12 +8,14 @@ from __future__ import annotations
 import io
 import wave
 from typing import Any
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from scripts.check_native_desktop_routes import check_routes
 from services.api.application import create_application
+from services.api.routes.capabilities import hosted_speech_available
 from services.api.routes.speech import register_speech_routes
 
 
@@ -55,6 +57,22 @@ def test_native_core_can_register_all_routes_without_starting_a_server(
 
 def test_packaging_route_registration_check() -> None:
     assert check_routes() >= 5
+
+
+def test_hosted_cloudflare_speech_is_discoverable_without_local_models() -> None:
+    app = FastAPI()
+    with patch(
+        "services.april_runtime.cloudflare_backend.CloudflareClient.configured",
+        return_value=object(),
+    ):
+        assert hosted_speech_available(app) is True
+    with patch(
+        "services.april_runtime.cloudflare_backend.CloudflareClient.configured",
+        side_effect=RuntimeError("not configured"),
+    ):
+        assert hosted_speech_available(app) is False
+        app.state.assistant_speech_provider = object()
+        assert hosted_speech_available(app) is True
 
 
 def test_hosted_speech_success_and_error_responses_register() -> None:
