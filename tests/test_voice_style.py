@@ -243,6 +243,8 @@ def test_active_airpods_greeting_and_replies_follow_shared_voice_style(
             "/usr/bin/say", "-v", "Moira", "-r", str(rate),
             "-a", str(AIRPODS.id), spoken,
         ]
+        assert commands[-1][-1] == "Welcome back sir"
+        assert "[[" not in commands[-1][-1]
         with patch("apps.desktop.voice_style.event"):
             assert voice.configure("british_calm")["ok"]
         airpods._greet(AIRPODS, activate=False, message="Systems ready.")
