@@ -192,7 +192,7 @@ class AirPodsAutoVoice:
         if self._reader is None and sys.platform == "darwin":
             try:
                 self._reader = CoreAudioReader()
-            except OSError:
+            except (OSError, AttributeError, ValueError):
                 pass
         self._enabled = False
         self._uid = ""
@@ -260,7 +260,9 @@ class AirPodsAutoVoice:
                 event("airpods.scan", state="ready", supported=True)
             self._scan_error_logged = False
             return snapshot
-        except (OSError, ValueError):
+        except Exception:
+            # An OS audio inspection failure must never kill the watcher
+            # thread or leak hardware identifiers into user-visible logs.
             if not self._scan_error_logged:
                 event("airpods.error", state="failed", reason="coreaudio_scan_failed")
                 self._scan_error_logged = True
@@ -537,7 +539,10 @@ class AirPodsAutoVoice:
 
     def start(self) -> None:
         event("airpods.scan", supported=self._reader is not None)
-        if self._reader is None or self._thread is not None:
+        if self._reader is None:
+            event("airpods.error", state="failed", reason="coreaudio_unavailable")
+            return
+        if self._thread is not None:
             return
         self._stop.clear()
         # Prime before starting; connecting while the app was closed must
