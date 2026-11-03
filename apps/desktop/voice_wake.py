@@ -426,7 +426,7 @@ class DesktopVoiceWake:
             self._speak(
                 [
                     "/usr/bin/say", "-v", voice,
-                    "-r", str(self.voice_style.choice().rate),
+                    "-r", str(self.voice_style.speech()[1]),
                     "-a", str(output.id), "Welcome back sir",
                 ],
             )
