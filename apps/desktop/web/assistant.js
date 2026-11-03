@@ -608,6 +608,7 @@
   // Exact-UID activation and greeting are native CoreAudio responsibilities.
   // This UI never chooses devices by name, and never transcribes silence.
   async function stopHandsFree() {
+    if (handsFreeEnabled) reportNativeAction("handsfree", "handsfree_off");
     handsFreeEnabled = false;
     handsFreeWaitingSpeech = false;
     const old = handsFreeRecorder;
@@ -623,6 +624,7 @@
         store.getState().conversation.streaming || handsFreeWaitingSpeech) return;
     if (!speechReady()) {
       handsFreeFailed = true;
+      reportNativeAction("handsfree", "handsfree_error");
       setHint("AirPods connected. Connect hosted speech-to-text to use hands-free chat.");
       return;
     }
@@ -636,6 +638,7 @@
         },
         onError: function () {
           handsFreeFailed = true;
+          reportNativeAction("handsfree", "handsfree_error");
           stopHandsFree();
         },
       });
@@ -647,6 +650,7 @@
       }
     } catch (err) {
       handsFreeFailed = true;
+      reportNativeAction("handsfree", "handsfree_error");
       setHint(err && err.name === "NotAllowedError"
         ? "Microphone permission is required for AirPods hands-free mode."
         : "The AirPods microphone could not start. Check Mac microphone permissions.");
@@ -696,6 +700,7 @@
       if (status.ready_seq > handsFreeLastSeq) {
         handsFreeLastSeq = status.ready_seq;
         handsFreeEnabled = true;
+        reportNativeAction("handsfree", "handsfree_on");
         handsFreeFailed = false;
         handsFreeWaitingSpeech = false;
         idleHint();
