@@ -157,6 +157,24 @@ def test_native_voice_style_ui_offers_original_friday_inspired_preset() -> None:
     assert "set Overlay to None" in panels
 
 
+def test_completed_assistant_reply_logging_is_single_opt_in_final_event() -> None:
+    shell = _read("assistant.js")
+    panels = _read("panels.js")
+    assert 'let replyFinished = false;' in shell
+    assert 'if (evt && evt.event === "done") replyFinished = true;' in shell
+    assert 'if (evt && evt.event === "error") replyFinished = false;' in shell
+    assert 'if (!res.ok || res.aborted)' in shell
+    assert 'if (replyFinished) recordFinishedReply(assistantId);' in shell
+    assert 'item.status !== "done"' in shell
+    assert 'x.id === messageId && x.role === "assistant"' in shell
+    assert 'api.reply_logging_record(String(item.text).slice(0, 8001))' in shell
+    assert 'native.reply_logging_status()' in panels
+    assert 'native.reply_logging_configure(next)' in panels
+    assert 'native.reply_logging_clear()' in panels
+    assert 'title: "Save April\'s reply text to local logs?"' in panels
+    assert 'title: "Clear previously logged April replies?"' in panels
+
+
 def test_airpods_voice_settings_require_active_output_and_rescan() -> None:
     panels = _read("panels.js")
     assert "ACTIVE Mac audio output" in panels
