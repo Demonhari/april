@@ -28,7 +28,7 @@ EVENTS = frozenset({
     "webview.ui_locked", "webview.ui_boot_failed",
     "ui.click", "ui.change", "ui.section", "ui.error",
     "core.request", "core.failed", "voice.transcription", "voice.style",
-    "voice.preview", "wake.permission",
+    "voice.preview", "voice.emotion", "wake.permission",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
