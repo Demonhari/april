@@ -28,6 +28,7 @@ EVENTS = frozenset({
     "webview.ui_locked", "webview.ui_boot_failed",
     "ui.click", "ui.change", "ui.section", "ui.error",
     "core.request", "core.failed", "voice.transcription", "voice.style",
+    "voice.preview", "wake.permission",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
@@ -66,7 +67,9 @@ REASONS = frozenset({
     "macos_recognizer_unavailable", "native_stream_failed",
     "speech_not_configured", "speech_unavailable", "invalid_audio",
     "audio_too_large", "unauthorized", "connection_required",
-    "terminal_unavailable",
+    "terminal_unavailable", "quiet_wake_unavailable",
+    "quiet_wake_microphone_unavailable", "quiet_wake_interrupted",
+    "on_device_speech_unavailable", "speech_permission_denied",
 })
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
