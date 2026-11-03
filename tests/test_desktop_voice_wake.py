@@ -9,7 +9,9 @@ import json
 import os
 import plistlib
 import stat
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from apps.desktop.airpods_auto_voice import AudioDevice, AudioSnapshot
@@ -155,3 +157,31 @@ def test_unrelated_login_item_is_never_overwritten_or_deleted(tmp_path: Path) ->
     ):
         assert not wake.configure(False)["ok"]
     assert launch_agent.exists()
+
+
+def test_wake_listener_releases_microphone_for_connected_airpods(tmp_path: Path) -> None:
+    phones = FakeHeadphones()
+    phones.active = True
+    wake = DesktopVoiceWake(
+        tmp_path, phones, snapshot=lambda: AudioSnapshot(
+            (SPEAKER, BLUETOOTH), BLUETOOTH.uid
+        ),
+    )
+    wake._enabled = True
+
+    class FakeRecognizer:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def stopListening(self) -> None:
+            self.stopped = True
+
+    recognizer = FakeRecognizer()
+    wake._recognizer = recognizer
+    wake._delegate = object()
+
+    with patch.dict(sys.modules, {"AppKit": SimpleNamespace(NSSpeechRecognizer=object)}):
+        wake._apply_listening()
+    assert recognizer.stopped
+    assert wake._recognizer is None
+    assert wake._delegate is None
