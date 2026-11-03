@@ -35,7 +35,11 @@ recognizes one enrolled Bluetooth audio UID and greets through that headset.
 April's **FRIDAY-inspired** voice profile uses an original, measured female
 macOS system voice (preferring Irish Moira when installed), shared by AirPods
 greetings, replies, and Mac wake greetings. **Settings → Voice** offers a
-preview, an installed-voice chooser and a speaking-rate control. Wake mode
+preview, an installed-voice chooser, speaking-rate control and
+**emotional delivery** (automatic, warm, cheerful, reassuring, focused or
+neutral, with Off/Subtle/Expressive intensity). The emotional delivery is
+local macOS pitch/pacing control, not a new paid voice model, and may be ignored
+by some enhanced Apple voices. Wake mode
 defaults to a quiet, on-device macOS Speech listener (no legacy floating
 command window or app-generated wake chime). The microphone privacy indicator
 remains an operating-system control. See
