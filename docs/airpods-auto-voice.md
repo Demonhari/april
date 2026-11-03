@@ -69,7 +69,7 @@ and symlink/owner checks. The WebView can request local devices and configure
 the preference, but it never obtains an API bearer token. No Bluetooth
 device is enrolled by default or selected by guessing its name.
 
-Components: `apps/desktop/airpods_auto_voice.py` (CoreAudio, listener,
+Components: `apps/desktop/airpods_auto_voice.py` (CoreAudio, device watcher,
 pinned device speech), `apps/desktop/native_app.py` (bridge), desktop Voice
 settings and `voice.js`/assistant shell (optional hands-free capture).
 
