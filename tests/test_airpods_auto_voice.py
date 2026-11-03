@@ -91,7 +91,7 @@ def test_earphones_with_same_name_cannot_activate_other_uid(tmp_path: Path) -> N
         assert signal.wait(timeout=2)
         assert greeted == [MY_AIRPODS.uid]
         monitor._observe(reader.snapshot())
-        assert greeted == [] or len(greeted) == 1  # No replay on polling.
+        assert len(greeted) == 1  # No replay on repeated polling.
     assert len(greeted) == 1
 
 
