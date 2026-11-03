@@ -69,6 +69,18 @@ def test_manual_modes_produce_different_bounded_delivery() -> None:
     assert results["neutral"] == (text, 154)
 
 
+def test_manual_emotion_is_honored_for_welcome_greeting() -> None:
+    warm = expressive_delivery(
+        "Welcome back sir", base_rate=154, mode="auto", greeting=True,
+    )
+    cheerful = expressive_delivery(
+        "Welcome back sir", base_rate=154, mode="cheerful", greeting=True,
+    )
+    assert warm != cheerful
+    assert cheerful[1] > warm[1]
+    assert "Welcome back sir" in cheerful[0]
+
+
 def test_model_text_cannot_inject_speech_controls() -> None:
     malicious = "[[volm 1; rate 500]] Secret text. [[slnc 999999]]"
     spoken, rate = expressive_delivery(
