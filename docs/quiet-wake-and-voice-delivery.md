@@ -60,10 +60,14 @@ FRIDAY-inspired preset uses **Moira** (Irish English) with a slower, restrained
   cues in April's own spoken reply. It does not read your microphone to
   infer emotion or use a new model.
 - **Expression strength**: Off, Subtle (default), or Expressive.
-  This adjusts safe pitch modulation and clause pauses using macOS speech
-  commands. It is *not* a genuine neural emotional voice; newer Apple voices
-  may ignore the older embedded commands. Turn expression Off to preserve
-  April's original speech if commands are read aloud or sound unnatural.
+  This adjusts **speaking pace only** with macOS's supported `say -r` option.
+  Previous versions incorrectly inserted `[[pmod]]`, `[[pbas]]`, and
+  `[[slnc]]` markup that newer macOS voices would **read aloud** (for
+  example, "mode minus zero point eight"). Those commands are now removed
+  from both greetings and spoken replies; historic command markup is
+  stripped before playback. No synthetic pitch/pause commands are sent
+  to `say`. Genuine expressive emotion requires a neural TTS engine.
+  Turn expression Off to preserve the voice's original speaking rate.
 - **Preview voice — no alert**: plays a fixed phrase *only* through the
   approved AirPods output or current Mac speakers, never through an unknown
   Bluetooth device. The preview does not play a confirmation chime.
