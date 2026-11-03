@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, AudioDevice, AudioSnapshot
+from apps.desktop.native_app import NativeBridge
 from apps.desktop.voice_style import AprilVoiceStyle, installed_system_voices
 from apps.desktop.voice_wake import DesktopVoiceWake
 
@@ -38,6 +39,19 @@ def test_friday_style_is_default_and_prefers_installed_irish_voice(
     assert result["fallback"] is False
     assert len(result["options"]) == 3
     assert not profile.path.exists()  # No surprise preference creation.
+
+
+def test_native_voice_style_bridge_rejects_unlisted_profiles(tmp_path: Path) -> None:
+    style = voice_style(tmp_path, "moira", "serena")
+    bridge = NativeBridge(SimpleNamespace(voice_style=style))
+    assert bridge.voice_style_status()["selected"] == "friday_inspired"
+    assert bridge.voice_style_configure("actor-clone") == {
+        "ok": False, "error": "invalid_voice_preset",
+    }
+    assert style.choice().id == "friday_inspired"
+    with patch("apps.desktop.voice_style.event"):
+        assert bridge.voice_style_configure("british_calm")["ok"]
+    assert bridge.voice_style_status()["voice"] == "Serena"
 
 
 def test_missing_irish_voice_falls_back_only_to_installed_female_voice(
