@@ -81,6 +81,7 @@ and reconnect while April is running.
 | `ui.click`, `ui.change`, `ui.section`, `ui.error` | Desktop interactions by safe action category |
 | `airpods.scan`, `airpods.enroll`, `airpods.route` | Bluetooth output and selected microphone gate |
 | `airpods.greeting`, `airpods.handsfree` | Pinned female-voice playback and capture activation |
+| `voice.style` | The approved macOS voice-profile preset changed (preset ID only) |
 | `wake.configure`, `wake.listener`, `wake.detected` | Optional wake-phrase operations |
 | `core.request`, `core.failed` | Non-polling Core operations, with HTTP status but no content |
 
