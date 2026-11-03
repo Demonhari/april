@@ -1,0 +1,166 @@
+"""Owner-private, live diagnostic events for April's installed macOS desktop.
+
+Only predefined event names and bounded, explicitly typed metadata are allowed.
+Never log device UIDs, names, paths, OAuth links, prompt text, audio, tokens,
+model responses, user input, exception messages, or biometric information.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# Deliberately use one fixed user-private path regardless of where APRIL_HOME
+# points; Finder launches and terminal launches then share the same live log.
+DEFAULT_LOG = Path.home() / "Library" / "Logs" / "APRIL" / "live.log"
+MAX_LOG_BYTES = 2 * 1024 * 1024
+
+EVENTS = frozenset({
+    "app.launch", "app.start", "app.ready", "app.stop", "app.failed",
+    "webview.assets_ready", "webview.window_created", "webview.loaded",
+    "webview.load_failed", "webview.bridge_ready", "webview.ui_ready",
+    "webview.ui_locked", "webview.ui_boot_failed",
+    "ui.click", "ui.change", "ui.section", "ui.error",
+    "core.request", "core.failed", "voice.transcription",
+    "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
+    "airpods.greeting", "airpods.handsfree", "airpods.error",
+    "wake.configure", "wake.listener", "wake.detected", "wake.error",
+})
+# All variable labels come only from these local, audit-reviewed identifiers.
+ACTIONS = frozenset({
+    "other", "settings", "voice", "connections", "projects", "inbox",
+    "conversations", "diagnostics", "advanced", "memory", "reminders",
+    "routines", "usage", "mic", "send", "cancel", "close",
+    "airpods_select", "airpods_enable", "airpods_update", "airpods_test",
+    "airpods_disable", "wake_enable", "wake_update", "wake_disable",
+    "wake_login", "read_aloud", "auto_send", "hide_orb",
+    "chat", "approve", "deny", "open", "new", "click", "change",
+})
+STATES = frozenset({
+    "started", "ready", "stopped", "failed", "selected", "unselected",
+    "connected", "disconnected", "enabled", "disabled", "rejected",
+    "success", "error", "none", "idle", "listening", "transcribing",
+    "active", "inactive", "pending", "interrupted",
+})
+REASONS = frozenset({
+    "none", "not_supported", "not_connected", "not_selected",
+    "device_not_connected", "invalid_selection", "mic_not_ready",
+    "selected_airpods_not_active", "bluetooth_device_not_connected",
+    "greeting_in_progress", "speech_in_progress", "voice_not_installed",
+    "say_failed", "say_timeout", "coreaudio_unavailable",
+    "coreaudio_scan_failed", "audio_route_changed", "needs_enrollment",
+    "enrollment_saved", "no_female_voice", "not_configured",
+    "native_unavailable", "invalid_response", "permission_denied",
+    "microphone_unavailable", "provider_unavailable", "device_changed",
+    "app_exception", "webview_timeout", "unknown",
+    "invalid_option", "wake_configuration_failed",
+    "macos_recognizer_unavailable", "native_stream_failed",
+    "speech_not_configured", "speech_unavailable", "invalid_audio",
+    "audio_too_large", "unauthorized", "connection_required",
+})
+_FIELDS = frozenset({
+    "action", "state", "reason", "enabled", "active", "mic_ready",
+    "supported", "success", "count", "http_status", "ready_seq",
+})
+_CODES = frozenset({"app", "ui", "api", "airpods", "wake", "audio", "speech"})
+
+class LiveDiagnostics:
+    """Thread-safe, bounded, append-only JSON lines and optional console echo."""
+
+    def __init__(self, path: Path = DEFAULT_LOG, *, echo: bool = True) -> None:
+        self.path = path
+        self.echo = echo
+        self._lock = threading.RLock()
+        self._ready = False
+
+    def _open_path(self) -> None:
+        folder = self.path.parent
+        if folder.is_symlink() or self.path.is_symlink():
+            raise OSError("Unsafe diagnostics path.")
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if folder.stat().st_uid != os.getuid():
+            raise OSError("Diagnostics folder is not owned by this user.")
+        folder.chmod(0o700)
+        self._ready = True
+
+    def _write(self, content: bytes) -> None:
+        if not self._ready:
+            self._open_path()
+        # Rotation keeps local disk use bounded, without ever opening
+        # world-readable logs or following symlinks.
+        if self.path.is_symlink():
+            raise OSError("Unsafe diagnostics file.")
+        if self.path.exists() and self.path.stat().st_size > MAX_LOG_BYTES:
+            backup = self.path.with_name("live.log.1")
+            if backup.is_symlink():
+                raise OSError("Unsafe diagnostics backup.")
+            os.replace(self.path, backup)
+        fd = os.open(
+            self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            metadata = os.fstat(fd)
+            if (
+                metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1
+                or not stat.S_ISREG(metadata.st_mode)
+            ):
+                raise OSError("Unsafe diagnostics file ownership.")
+            os.fchmod(fd, 0o600)
+            os.write(fd, content)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _fields(metadata: dict[str, Any]) -> dict[str, Any]:
+        clean: dict[str, Any] = {}
+        for key, value in metadata.items():
+            if key not in _FIELDS:
+                continue
+            if key in {"enabled", "active", "mic_ready", "supported", "success"}:
+                if type(value) is bool:
+                    clean[key] = value
+            elif key in {"count", "ready_seq", "http_status"}:
+                if type(value) is int and 0 <= value <= 100_000:
+                    clean[key] = value
+            elif key == "action" and isinstance(value, str) and value in ACTIONS:
+                clean[key] = value
+            elif key == "state" and isinstance(value, str) and value in STATES:
+                clean[key] = value
+            elif key == "reason" and isinstance(value, str) and value in REASONS:
+                clean[key] = value
+        return clean
+
+    def emit(self, event: str, **metadata: Any) -> bool:
+        if not isinstance(event, str) or event not in EVENTS:
+            return False
+        payload = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "event": event,
+            **self._fields(metadata),
+        }
+        line = json.dumps(payload, separators=(",", ":"), sort_keys=False)
+        with self._lock:
+            try:
+                self._write((line + "\n").encode("utf-8"))
+            except OSError:
+                # Broken logging cannot make April crash or weaken approvals.
+                return False
+            if self.echo:
+                print("APRIL EVENT " + line, file=sys.stdout, flush=True)
+        return True
+
+
+diagnostics = LiveDiagnostics()
+
+
+def event(name: str, **metadata: Any) -> bool:
+    """Emit only fixed, public diagnostic codes; never log arbitrary user data."""
+    return diagnostics.emit(name, **metadata)
