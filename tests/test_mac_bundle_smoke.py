@@ -10,7 +10,11 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from scripts.check_mac_bundle import native_speech_available, run_smoke
+from scripts.check_mac_bundle import (
+    native_speech_available,
+    native_speech_subprocess_probe,
+    run_smoke,
+)
 
 
 def test_optional_framework_import_unavailable_is_not_a_bundle_failure() -> None:
@@ -20,6 +24,20 @@ def test_optional_framework_import_unavailable_is_not_a_bundle_failure() -> None
         "APRIL_BUNDLE_CHECK_OK mandatory=4",
         "APRIL_QUIET_WAKE_BINDINGS unavailable",
     ]
+
+
+def test_optional_framework_probe_runs_in_isolated_process() -> None:
+    with (
+        patch("scripts.check_mac_bundle.sys.platform", "darwin"),
+        patch("scripts.check_mac_bundle.subprocess.run") as run,
+    ):
+        run.return_value.returncode = -11  # A native framework may crash.
+        assert not native_speech_subprocess_probe()
+        assert run.call_args.args[0][1] == "-c"
+        assert run.call_args.kwargs["timeout"] == 20
+        assert "import Speech; import AVFoundation" in run.call_args.args[0]
+        run.return_value.returncode = 0
+        assert native_speech_subprocess_probe()
 
 
 def test_optional_framework_import_available_is_reported() -> None:
