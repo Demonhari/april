@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 import plistlib
 import stat
 import subprocess
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from apps.macos_preview.launch import bootstrap, native_desktop_environment
+from apps.macos_preview.launch import bootstrap, main, native_desktop_environment
 from apps.macos_preview.locking import owner_application_lock
 from scripts.macos_preview import (
     IDENTIFIER,
@@ -201,6 +202,34 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert effective.runtime.backend == "hosted"
     assert env_file.read_text(encoding="utf-8") == previous_env
     assert yaml_path.read_text(encoding="utf-8") == previous_yaml
+
+
+
+def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
+    state = tmp_path / "existing-april-profile"
+    seen: dict[str, str | None] = {}
+
+    def capture_native_start() -> None:
+        seen["backend"] = os.environ.get("APRIL_RUNTIME_BACKEND")
+        seen["home"] = os.environ.get("APRIL_HOME")
+        seen["developer"] = os.environ.get("APRIL_DEVELOPER_ENABLED")
+
+    with (
+        patch("apps.macos_preview.launch.bootstrap", return_value=state),
+        patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
+        patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
+        patch.dict(
+            os.environ,
+            {"APRIL_RUNTIME_BACKEND": "llama_cpp", "APRIL_HOME": "/other-profile"},
+        ),
+    ):
+        main()
+
+    assert seen == {
+        "backend": "hosted",
+        "home": str(state),
+        "developer": "1",
+    }
 
 
 def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
