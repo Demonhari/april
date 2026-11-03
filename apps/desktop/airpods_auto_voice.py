@@ -426,11 +426,14 @@ class AirPodsAutoVoice:
                     event("airpods.greeting", state="rejected", reason="device_changed")
                     return
                 try:
+                    spoken, rate = self.voice_style.delivery(
+                        message, greeting=activate
+                    )
                     self._speech = subprocess.Popen(
                         [
                             "/usr/bin/say", "-v", voice,
-                            "-r", str(self.voice_style.speech()[1]),
-                            "-a", str(device.id), message,
+                            "-r", str(rate),
+                            "-a", str(device.id), spoken,
                         ],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         stdin=subprocess.DEVNULL,
