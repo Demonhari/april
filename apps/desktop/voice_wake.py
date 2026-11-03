@@ -426,11 +426,14 @@ class DesktopVoiceWake:
                 pass
         # Explicit output ID prevents greeting through a later Bluetooth route.
         try:
+            spoken, rate = self.voice_style.delivery(
+                "Welcome back sir", greeting=True,
+            )
             self._speak(
                 [
                     "/usr/bin/say", "-v", voice,
-                    "-r", str(self.voice_style.speech()[1]),
-                    "-a", str(output.id), "Welcome back sir",
+                    "-r", str(rate),
+                    "-a", str(output.id), spoken,
                 ],
             )
         except OSError:
