@@ -224,6 +224,9 @@ class DesktopVoiceWake:
         if enabled and not _mac_available():
             event("wake.configure", state="rejected", reason="macos_recognizer_unavailable")
             return {"ok": False, "error": "macos_recognizer_unavailable"}
+        if enabled and (mode or self._mode) == "quiet" and not quiet_wake_available():
+            event("wake.configure", state="rejected", reason="quiet_wake_unavailable")
+            return {"ok": False, "error": "quiet_wake_unavailable"}
         try:
             self._sync_login_agent(enabled and at_login)
             with self._lock:
