@@ -106,8 +106,9 @@ def expressive_delivery(
     if intensity == "off" or mode == "neutral":
         return clean, base_rate
 
-    tone = "warm" if greeting else (
-        detected_tone(clean) if mode == "auto" else mode
+    tone = (
+        ("warm" if greeting else detected_tone(clean))
+        if mode == "auto" else mode
     )
     shape = _TONES[tone]
     factor = 1.0 if intensity == "subtle" else 1.75
