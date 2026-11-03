@@ -42,12 +42,20 @@ while independently authorized external providers perform all model inference.
 - CORS is disabled by default; minimize network access and telemetry.
 - No model files or credentials may be committed; preserve pre-existing user
   profiles, .env files, Keychain entries, memory and installed data on updates.
-- Installed Mac desktop diagnostics write only preapproved event/action/status
-  codes and bounded booleans/counts to the user-owned
-  `~/Library/Logs/APRIL/live.log`; no UIDs, device names, prompts,
-  transcripts, OAuth links, credentials, filesystem paths, response bodies or
-  exception messages are permitted. Always maintain 0600 file/0700 directory
-  permissions, rotate logs, and never block the app if diagnostics fail.
+- Installed Mac desktop diagnostics default to preapproved event/action/status
+  codes and bounded booleans/counts in the user-owned
+  `~/Library/Logs/APRIL/live.log`; never log UIDs, device names, prompts,
+  microphone transcripts, OAuth links, credentials, filesystem paths or
+  exception messages. One explicitly consented exception is
+  `assistant.reply`: Settings > Diagnostics may enable logging the **final**
+  completed April response (bounded to 8,000 characters) after best-effort
+  credential redaction. This setting must start OFF, must not log stream
+  fragments or user messages, must never echo reply text to application stdout,
+  and must provide a way to purge saved reply entries from active/rotated logs
+  without modifying conversation history. Reply text can still contain
+  confidential information; disclose this before enabling.
+  Maintain 0600 file/0700 directory permissions, rotate logs, and never
+  block the app if diagnostics fail.
 - Public functions and classes use type annotations, pathlib for paths, and
   dependency injection for fake backends and temporary data stores.
 
