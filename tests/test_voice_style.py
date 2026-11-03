@@ -104,6 +104,20 @@ def test_owner_can_tune_installed_voice_and_speech_pace(tmp_path: Path) -> None:
     assert loaded.status()["installed_voices"] == ["Moira", "Serena"]
 
 
+def test_changing_voice_profile_resets_old_manual_voice_and_pace(
+    tmp_path: Path,
+) -> None:
+    profile = voice_style(tmp_path, "moira", "serena", "samantha")
+    with patch("apps.desktop.voice_style.event"):
+        assert profile.configure_delivery(voice="Samantha", rate=205)["ok"]
+        assert profile.speech() == ("Samantha", 205)
+        assert profile.configure("british_calm")["ok"]
+    assert profile.speech() == ("Serena", 166)
+    assert profile.status()["voice_override"] is None
+    saved = json.loads(profile.path.read_text(encoding="utf-8"))
+    assert saved == {"version": 1, "preset": "british_calm"}
+
+
 def test_delivery_rejects_uninstalled_voice_and_unsafe_rate(tmp_path: Path) -> None:
     style = voice_style(tmp_path, "moira")
     assert style.configure_delivery(voice="Unknown") == {
