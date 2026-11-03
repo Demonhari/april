@@ -67,6 +67,24 @@ def _fail(reason: str, message: str, *, recover: bool = False) -> dict[str, Any]
     }
 
 
+def hosted_speech_available(app: FastAPI) -> bool:
+    """Advertise transcription only when a real hosted STT lane is configured.
+
+    The speech route uses this same Cloudflare client as its optional fallback.
+    Probing this constructor does not open a microphone or make AI requests.
+    """
+    if getattr(app.state, "assistant_speech_provider", None) is not None:
+        return True
+    try:
+        from services.april_runtime.cloudflare_backend import CloudflareClient
+
+        CloudflareClient.configured()
+    except Exception:
+        # Fail closed for missing credentials, billing restrictions or config.
+        return False
+    return True
+
+
 def register_capability_routes(
     app: FastAPI,
     authorized: Callable[..., Any],
@@ -80,7 +98,7 @@ def register_capability_routes(
             "work": True, "events": True, "connections": True,
             "usage": True, "hosted_readiness": True,
             "speech": {
-                "transcribe": bool(getattr(app.state, "assistant_speech_provider", None)),
+                "transcribe": hosted_speech_available(app),
                 "speak": False,
             },
         })
