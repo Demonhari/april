@@ -475,12 +475,21 @@ class NativeBridge:
         names = {
             "click": "ui.click", "change": "ui.change",
             "section": "ui.section", "error": "ui.error",
+            "handsfree": "airpods.handsfree",
         }
         if (
             not isinstance(kind, str) or kind not in names
             or not isinstance(action, str) or action not in ACTIONS
         ):
             return False
+        if kind == "handsfree":
+            if action not in {"handsfree_on", "handsfree_off", "handsfree_error"}:
+                return False
+            state = {
+                "handsfree_on": "active", "handsfree_off": "inactive",
+                "handsfree_error": "failed",
+            }[action]
+            return event(names[kind], state=state, action=action)
         return event(names[kind], action=action)
 
     def open_external(self, url: str) -> bool:
