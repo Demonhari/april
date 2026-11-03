@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Protocol
 
 from apps.desktop.diagnostics import event
+from apps.desktop.voice_style import AprilVoiceStyle
 
 _GREETING = "Welcome back sir"
-_VOICES = ("Serena", "Samantha", "Karen", "Moira", "Tessa")
 _BLUETOOTH = frozenset({"blue", "blea"})
 _MAX_UID = 512
 
@@ -179,9 +179,10 @@ class AirPodsAutoVoice:
 
     def __init__(
         self, home: Path, *, reader: DeviceReader | None = None,
-        interval: float = 1.0,
+        interval: float = 1.0, voice_style: AprilVoiceStyle | None = None,
     ) -> None:
         self.path = home / "data" / "airpods_auto_voice.json"
+        self.voice_style = voice_style or AprilVoiceStyle(home)
         self._lock = threading.RLock()
         self._speech_gate = threading.Lock()
         self._stop = threading.Event()
@@ -399,23 +400,9 @@ class AirPodsAutoVoice:
             process.terminate()
 
     def _choose_voice(self) -> str | None:
-        if sys.platform != "darwin":
-            return None
-        try:
-            result = subprocess.run(
-                ["/usr/bin/say", "-v", "?"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if result.returncode:
-            return None
-        installed = {
-            words[0].casefold()
-            for line in result.stdout.splitlines()
-            if (words := line.split("#", 1)[0].strip().split())
-        }
-        return next((v for v in _VOICES if v.casefold() in installed), None)
+        # The same explicitly selected voice style is used for greetings and
+        # assistant replies, without cloning a performer or loading an AI model.
+        return self.voice_style.speech()[0]
 
     def _greet(
         self, device: AudioDevice, *, activate: bool, message: str = _GREETING
@@ -427,7 +414,7 @@ class AirPodsAutoVoice:
             voice = self._choose_voice()
             if not voice:
                 with self._lock:
-                    self._error = "Install a female macOS voice such as Serena or Samantha."
+                    self._error = "Install a female macOS voice such as Moira or Serena."
                 event("airpods.greeting", state="failed", reason="no_female_voice")
                 return
             with self._lock:
@@ -441,7 +428,8 @@ class AirPodsAutoVoice:
                 try:
                     self._speech = subprocess.Popen(
                         [
-                            "/usr/bin/say", "-v", voice, "-r", "175",
+                            "/usr/bin/say", "-v", voice,
+                            "-r", str(self.voice_style.choice().rate),
                             "-a", str(device.id), message,
                         ],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
