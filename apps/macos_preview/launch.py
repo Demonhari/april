@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 import secrets
 import shutil
@@ -45,13 +46,31 @@ def bootstrap(source: Path = APP_SOURCE, home: Path = USER_HOME) -> Path:
     return home
 
 
+def native_desktop_environment(
+    home: Path, inherited: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Choose the installed app profile without rewriting owner configuration.
+
+    Old installed APRIL homes may have a local-model backend in .env or YAML.
+    The desktop's process environment takes precedence over both, so the
+    bundled native host always selects hosted inference. Other checkout
+    APRIL_* variables are deliberately ignored.
+    """
+    source = os.environ if inherited is None else inherited
+    env = {key: value for key, value in source.items() if not key.startswith("APRIL_")}
+    env.update({
+        "APRIL_HOME": str(home),
+        "APRIL_ENV": "development",
+        "APRIL_DEVELOPER_ENABLED": "1",
+        "APRIL_RUNTIME_BACKEND": "hosted",
+        "APRIL_RUNTIME_PREFIX_PREWARM": "false",
+    })
+    return env
+
+
 def main() -> None:
     home = bootstrap()
-    # Host APRIL_* overrides belong to other checkouts or cloud profiles, not this app.
-    env = {name: value for name, value in os.environ.items() if not name.startswith("APRIL_")}
-    env["APRIL_HOME"] = str(home)
-    env["APRIL_ENV"] = "development"
-    env["APRIL_DEVELOPER_ENABLED"] = "1"
+    env = native_desktop_environment(home)
     # Local modules use the app-owned APRIL_HOME and the installed runtime.
     # There is no Uvicorn listener, desktop URL or separate model server.
     os.environ.clear()
