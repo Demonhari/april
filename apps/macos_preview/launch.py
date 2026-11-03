@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -69,6 +70,11 @@ def native_desktop_environment(
 
 
 def main() -> None:
+    # Only the owner-installed LaunchAgent supplies this optional argument.
+    # Normal manual launches always display the April window.
+    if sys.argv[1:] not in ([], ["--background"]):
+        raise SystemExit("Unknown APRIL launch option.")
+    start_hidden = sys.argv[1:] == ["--background"]
     home = bootstrap()
     env = native_desktop_environment(home)
     # Local modules use the app-owned APRIL_HOME and the installed runtime.
@@ -78,7 +84,10 @@ def main() -> None:
     from apps.desktop.native_app import launch_native
 
     with owner_application_lock(home):
-        launch_native()
+        if start_hidden:
+            launch_native(start_hidden=True)
+        else:
+            launch_native()
 
 
 if __name__ == "__main__":
