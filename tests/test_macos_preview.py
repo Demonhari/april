@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from apps.macos_preview.launch import bootstrap
+from apps.macos_preview.launch import bootstrap, native_desktop_environment
 from apps.macos_preview.locking import owner_application_lock
 from scripts.macos_preview import (
     IDENTIFIER,
@@ -158,6 +158,49 @@ def test_first_run_generates_tokens_without_overwriting_settings(tmp_path: Path)
     bootstrap(source, state)
     assert (state / "configs/sample.txt").read_text() == "custom"
     assert env.read_text() == initial
+
+
+
+def test_native_app_overrides_legacy_backend_without_touching_user_profile(
+    tmp_path: Path,
+) -> None:
+    from april_common.settings import load_settings
+
+    # An existing installation can still contain the pre-migration llama.cpp
+    # config and .env. The native app must never edit those owner-controlled
+    # files, nor use the old local-model backend.
+    source = Path(__file__).resolve().parents[1]
+    state = bootstrap(source, tmp_path / "existing-april-profile")
+    env_file = state / ".env"
+    previous_env = env_file.read_text(encoding="utf-8").replace(
+        "APRIL_RUNTIME_BACKEND=hosted",
+        "APRIL_RUNTIME_BACKEND=llama_cpp",
+    )
+    env_file.write_text(previous_env, encoding="utf-8")
+    yaml_path = state / "configs" / "april.yaml"
+    previous_yaml = yaml_path.read_text(encoding="utf-8").replace(
+        "backend: hosted",
+        "backend: llama_cpp",
+    )
+    yaml_path.write_text(previous_yaml, encoding="utf-8")
+
+    inherited = {
+        "HOME": str(tmp_path),
+        "APRIL_RUNTIME_BACKEND": "fake",
+        "APRIL_HOME": "/unrelated-april-checkout",
+        "APRIL_ENV": "production",
+    }
+    env = native_desktop_environment(state, inherited)
+    assert env["APRIL_HOME"] == str(state)
+    assert env["APRIL_ENV"] == "development"
+    assert env["APRIL_RUNTIME_BACKEND"] == "hosted"
+    assert env["APRIL_RUNTIME_PREFIX_PREWARM"] == "false"
+    assert "APRIL_API_TOKEN" not in env
+    with patch.dict(os.environ, env, clear=True):
+        effective = load_settings(root=state)
+    assert effective.runtime.backend == "hosted"
+    assert env_file.read_text(encoding="utf-8") == previous_env
+    assert yaml_path.read_text(encoding="utf-8") == previous_yaml
 
 
 def test_first_run_refuses_symlinked_home(tmp_path: Path) -> None:
