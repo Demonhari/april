@@ -352,8 +352,9 @@ class AirPodsAutoVoice:
         if result.returncode:
             return None
         installed = {
-            line.split("#", 1)[0].strip().split()[0].casefold()
-            for line in result.stdout.splitlines() if line.strip()
+            words[0].casefold()
+            for line in result.stdout.splitlines()
+            if (words := line.split("#", 1)[0].strip().split())
         }
         return next((v for v in _VOICES if v.casefold() in installed), None)
 
