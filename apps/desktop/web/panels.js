@@ -572,18 +572,30 @@
         body.append(notAvailable("CoreAudio headphone discovery is unavailable on this Mac."));
       } else {
         const devices = Array.isArray(response.devices) ? response.devices : [];
+        const activeDevice = devices.find(function (device) { return device.active_output === true; });
         const selection = h("select", { class: "select", "aria-label": "Your Bluetooth headphones" });
-        if (!devices.length) {
-          selection.append(h("option", { value: "", text: "Connect your AirPods to this Mac first" }));
+        if (!activeDevice) {
+          selection.append(h("option", {
+            value: "", selected: true,
+            text: "No active Bluetooth output — select AirPods in macOS Sound",
+          }));
         }
         devices.forEach(function (device) {
           selection.append(h("option", {
             value: device.uid,
-            text: device.name + (device.active_output ? " — active Mac output" : ""),
-            selected: device.active_output,
+            text: device.name + (device.active_output
+              ? " — ACTIVE Mac audio output" : " — inactive (cannot enrol)"),
+            selected: device.active_output === true,
+            disabled: device.active_output !== true,
           }));
         });
-        body.append(h("label", { class: "field" }, ["Select the exact AirPods", selection]));
+        body.append(
+          h("label", { class: "field" }, ["Select the active AirPods", selection]),
+          h("p", { class: "help", text: activeDevice
+            ? "Only the ACTIVE Mac audio output can be enrolled. Other Bluetooth endpoints may have the same name, including microphone profiles."
+            : "Choose your AirPods under macOS Control Centre → Sound → Output, then click Re-scan audio devices." }),
+          U.button("Re-scan audio devices", function () { rerender(); }, { kind: "small" }),
+        );
         body.append(h("p", { class: "help", text: state.enabled
           ? "Enabled for " + (state.name || "your selected AirPods") + "."
           : "Off. No automatic greeting, microphone or cloud transcription." }));
@@ -594,7 +606,21 @@
         if (state.error) body.append(h("p", { class: "help", text: String(state.error) }));
         const buttons = h("div", { class: "row" }, [
           U.button(state.enabled ? "Update selected AirPods" : "Enable for selected AirPods", async function () {
-            if (!selection.value) return;
+            if (!selection.value) {
+              U.toast("Select your AirPods as the Mac audio output, then re-scan.", "error");
+              return;
+            }
+            // Audio routing may change while this sheet is open; revalidate
+            // the *exact* CoreAudio UID just before submitting enrollment.
+            const latest = await native.airpods_devices();
+            const current = (latest.devices || []).find(function (d) {
+              return d.uid === selection.value && d.active_output === true;
+            });
+            if (!current) {
+              U.toast("That AirPods endpoint is not the active Mac audio output. Select the active one and re-scan.", "error");
+              rerender();
+              return;
+            }
             if (!state.enabled) {
               const approved = await U.confirmSheet({
                 title: "Enable automatic AirPods voice?",
@@ -605,8 +631,10 @@
             }
             const result = await native.airpods_configure(selection.value, true);
             U.toast(result.ok
-              ? "AirPods registered. Reconnect them, or test the greeting below."
-              : "Could not register these headphones: " + result.error,
+              ? "Active AirPods output enrolled. Test the greeting below, or reconnect to trigger automatically."
+              : result.error === "selected_airpods_not_active"
+                ? "The selected Bluetooth endpoint is not your current Mac audio output. Re-scan and choose the ACTIVE output."
+                : "Could not register these headphones: " + result.error,
               result.ok ? null : "error");
             if (result.ok) {
               ctx.refreshHeadphones();
