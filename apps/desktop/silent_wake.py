@@ -106,6 +106,8 @@ class QuietMacWake:
                 else:
                     self.last_error = "speech_permission_denied"
                     event("wake.permission", state="rejected")
+                # Refresh status on both decisions, including denial.
+                on_authorized()
 
             Speech.SFSpeechRecognizer.requestAuthorization_(authorized)
             return False
@@ -201,14 +203,21 @@ class QuietMacWake:
         return True
 
     def _renew(self) -> None:
-        with self._lock:
-            callback = self._on_authorized
-            running = self._active
-        if not running or callback is None:
-            return
-        self.stop()
-        # Host rechecks user consent and current selected audio output.
-        callback()
+        # AVAudioEngine and its input tap belong to the Cocoa main run loop.
+        # Never stop the native engine from the timer's worker thread.
+        from Foundation import NSOperationQueue
+
+        def restart() -> None:
+            with self._lock:
+                callback = self._on_authorized
+                running = self._active
+            if not running or callback is None:
+                return
+            self.stop()
+            # Host rechecks owner consent and selected audio output.
+            callback()
+
+        NSOperationQueue.mainQueue().addOperationWithBlock_(restart)
 
     def stop(self) -> None:
         with self._lock:
