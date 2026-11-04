@@ -240,8 +240,8 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                     str(python), "-m", "pip", "install",
                     "--disable-pip-version-check", "--no-input",
                     "--only-binary=:all:",
-                    "pyobjc-framework-Speech==12.2.1",
-                    "pyobjc-framework-AVFoundation==12.2.1",
+                    "pyobjc-framework-Speech==12.2.2",
+                    "pyobjc-framework-AVFoundation==12.2.2",
                 ],
                 env=dict(os.environ, PYTHONPATH=str(source)),
                 cwd=source,
@@ -255,7 +255,21 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             optional_ok = False
         if not optional_ok:
             # Do not dump pip output: URLs and indexes can contain secrets.
-            print("APRIL_QUIET_WAKE_INSTALL unavailable (desktop continues)")
+            details = (
+                (optional.stdout + "\n" + optional.stderr).casefold()
+                if "optional" in locals() else ""
+            )
+            if "no matching distribution found" in details or "not a supported wheel" in details:
+                reason = "compatible_wheel_missing"
+            elif "resolutionimpossible" in details or "conflicting dependencies" in details:
+                reason = "dependency_conflict"
+            elif "timed out" in details or "connection error" in details:
+                reason = "package_index_unavailable"
+            else:
+                reason = "installation_failed"
+            print(f"APRIL_QUIET_WAKE_INSTALL unavailable reason={reason} (desktop continues)")
+        else:
+            print("APRIL_QUIET_WAKE_INSTALL packages_installed")
     env = dict(os.environ, PYTHONPATH=str(source))
     # Use the *bundled* runtime to prove all mandatory startup components.
     # Optional quiet-wake PyObjC imports must never block an otherwise
@@ -337,6 +351,59 @@ def preflight() -> None:
     print("APRIL Mac bundled preflight passed; live account/audio tests still required.")
 
 
+def voice_doctor() -> dict[str, str]:
+    """Inspect the *installed* app's Apple-framework bindings, without a microphone.
+
+    Probes run in independent child processes using the installed APRIL Python.
+    Native imports can abort, so never load them into the operator's shell.
+    Only fixed diagnostic categories are printed; no paths, keys, or stderr.
+    """
+    doctor()
+    runtime = (
+        Path.home() / "Applications" / "APRIL.app"
+        / "Contents" / "Resources" / "runtime" / "bin" / "python"
+    )
+    if not runtime.is_file() or runtime.is_symlink():
+        raise PreviewError("Installed APRIL Python is unavailable; build APRIL first.")
+    probe_source = (
+        "import importlib, sys\n"
+        "try:\n"
+        "    importlib.import_module(sys.argv[1])\n"
+        "except Exception as exc:\n"
+        "    print(type(exc).__name__)\n"
+        "    raise SystemExit(1)\n"
+    )
+    allowed = {"ModuleNotFoundError", "ImportError", "OSError", "RuntimeError"}
+    result: dict[str, str] = {}
+    for module in ("Foundation", "AppKit", "Speech", "AVFoundation"):
+        try:
+            check = subprocess.run(
+                [str(runtime), "-I", "-c", probe_source, module],
+                env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            state = "import_timeout"
+        except OSError:
+            state = "probe_failed"
+        else:
+            if check.returncode == 0:
+                state = "available"
+            elif check.returncode < 0:
+                state = "native_import_crashed"
+            else:
+                category = check.stdout.strip()
+                state = category if category in allowed else "import_failed"
+        result[module] = state
+        print(f"APRIL_VOICE_BINDING {module}={state}")
+    if all(result[name] == "available" for name in ("Speech", "AVFoundation")):
+        print("APRIL_QUIET_WAKE_BINDINGS available")
+    else:
+        print("APRIL_QUIET_WAKE_BINDINGS unavailable")
+    print("APRIL_VOICE_NOTE microphone_authorization_and_airpods_are_separate")
+    return result
+
+
 def build(install: bool = False) -> Path:
     doctor()
     if command(["/usr/bin/git", "status", "--porcelain", "--untracked-files=no"]).strip():
@@ -405,14 +472,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build the APRIL Personal Mac Preview DMG.")
     parser.add_argument("--doctor", action="store_true")
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--voice-doctor", action="store_true")
     parser.add_argument("--install", action="store_true")
     args = parser.parse_args()
     try:
         doctor()
         if args.preflight:
-            if args.install or args.doctor:
-                raise PreviewError("Use --preflight separately from --install and --doctor.")
+            if args.install or args.doctor or args.voice_doctor:
+                raise PreviewError("Use --preflight separately from other options.")
             preflight()
+        elif args.voice_doctor:
+            if args.install or args.doctor:
+                raise PreviewError("Use --voice-doctor separately from other options.")
+            voice_doctor()
         elif args.doctor:
             print("macOS preview build prerequisites are present.")
         else:
