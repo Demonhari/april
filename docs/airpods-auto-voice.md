@@ -63,7 +63,11 @@ sent to the configured hosted STT service. Nothing is written to disk. The
 existing Core consent, token/billing constraints and approvals still apply.
 Mac microphone authorization may be requested when you first start voice.
 If hosted STT isn't connected, the greeting still works, but conversation
-does not start. Mac WebView microphone behavior requires physical-device testing.
+does not start. The UI logs a hands-free error rather than claiming successful
+activation. **Saying "Hey April" while the AirPods are selected will not
+activate the separate Mac-speaker wake recognizer**, which deliberately pauses
+on Bluetooth output. Mac WebView microphone behavior requires physical-device
+testing.
 
 Use `say -v '?'` in Terminal to list installed system voices. On current
 macOS versions, you can download Moira or Serena using System Settings >
