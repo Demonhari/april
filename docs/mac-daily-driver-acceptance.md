@@ -7,8 +7,10 @@ steps below requires publishing APRIL to other people.
 
 ## 1. Rebuild from an inspected checkout
 
-Quit APRIL before installation. With Python 3.11–3.13 and APRIL's development
-dependencies installed:
+Quit APRIL before installation. Use Python 3.11–3.13; no APRIL
+packages need to be installed into your base Python environment.
+The preflight creates and removes a temporary bundled runtime with the same
+dependencies used by the installer:
 
 ```bash
 ./install.sh --doctor
@@ -24,8 +26,10 @@ Expected preflight markers:
   disables quiet wake, not the whole desktop).
 
 An error about an embedded route, asset manifest or import is a **failed**
-acceptance, not a harmless warning. The previous installed application remains
-backed up on an attempted update. Do not disable Gatekeeper globally.
+acceptance, not a harmless warning. Preflight and packaging use committed Git
+HEAD via a disposable detached worktree; existing local changes are untouched
+and never silently bundled. The previous installed application remains backed
+up on an attempted update. Do not disable Gatekeeper globally.
 
 ## 2. Real chat with an explicitly chosen connection
 
@@ -79,13 +83,14 @@ accepted on the target Mac.
 ## 5. Release decision
 
 Do not claim 'daily-driver verified' until:
-- GitHub automated checks can run and pass (including macOS packaging and
-  native JS/Python regressions).
+- On the actual Mac, a local development environment passes the focused Python
+  and JavaScript regression checks, with no dependency on GitHub Actions.
 - A newly built same-Mac DMG installs, launches and updates reliably.
 - Real provider sign-in/chat, local spoken replies, microphone and selected
   AirPods paths pass the exact target-Mac tests.
 - SQLite history and permission boundaries survive restart and update.
 
-CI can fail before steps start because of runner/account constraints. That is an
-**unresolved external CI gate**, not proof of a passing or failing Python suite.
-Never substitute a test-only simulated provider for live acceptance.
+GitHub Actions is **not** a release gate for this personal Mac installation.
+The bundled preflight verifies imports/assets/routes; the actual Mac must still
+pass the voice and provider checks above. Never substitute a test-only simulated
+provider for live acceptance.
