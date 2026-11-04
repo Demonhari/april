@@ -17,8 +17,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 if [[ -n "$(git status --porcelain)" ]]; then
-  echo "Commit or stash existing changes first. Nothing was overwritten." >&2
-  exit 1
+  echo "APRIL: local edits detected; no stash or reset will be performed." >&2
+  echo "A conflicting pull will fail safely; the installer packages committed HEAD only." >&2
 fi
 if [[ "$#" -eq 0 ]]; then
   git symbolic-ref --quiet HEAD >/dev/null || {
