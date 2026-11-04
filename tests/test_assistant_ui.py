@@ -55,6 +55,16 @@ def test_mac_native_read_aloud_uses_local_bridge_not_hosted_tts() -> None:
     assert '/connections/chat-primary' in panels
 
 
+def test_airpods_greeting_does_not_claim_handsfree_without_stt() -> None:
+    shell = _read("assistant.js")
+    assert 'if (!speechReady()) {' in shell
+    assert "AirPods greeting works. Configure speech-to-text" in shell
+    check = shell.index("if (status.ready_seq > handsFreeLastSeq)")
+    unavailable = shell.index("if (!speechReady())", check)
+    active = shell.index('reportNativeAction("handsfree", "handsfree_on")', check)
+    assert check < unavailable < active
+
+
 def test_index_loads_bridge_first_and_shell_last_without_token() -> None:
     html = _read("index.html")
     scripts = re.findall(r'<script src="([^"]+)"', html)
