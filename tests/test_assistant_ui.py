@@ -51,6 +51,8 @@ def test_mac_native_read_aloud_uses_local_bridge_not_hosted_tts() -> None:
     assert "watchNativeSpeech(api, generation)" in shell
     assert "api.mac_stop_reply()" in shell
     assert '!speech.speak && !macSpeech' in panels
+    assert 'data.chat_primary || "claude_api"' in panels
+    assert '/connections/chat-primary' in panels
 
 
 def test_index_loads_bridge_first_and_shell_last_without_token() -> None:
