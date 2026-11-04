@@ -16,10 +16,11 @@ Use a Python 3.11–3.13 environment (such as \`april-dev-312\`). From a
 \`\`\`sh
 conda activate april-dev-312
 ./install.sh --doctor
+./install.sh --preflight   # after installing development dependencies
 ./install.sh
 \`\`\`
 
-The second command builds \`dist/APRIL-<commit>-x86_64-<unique>.dmg\`, verifies it with
+The third command builds \`dist/APRIL-<commit>-x86_64-<unique>.dmg\`, verifies it with
 \`hdiutil verify\`, and writes a SHA-256 sidecar. Drag APRIL.app to the
 **Applications** link inside the DMG (the current user's \`~/Applications\`).
 
