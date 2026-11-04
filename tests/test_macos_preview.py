@@ -8,6 +8,7 @@ import stat
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -24,6 +25,7 @@ from scripts.macos_preview import (
     preflight,
     source_files,
     verify_owned_app,
+    voice_doctor,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +137,47 @@ def test_committed_source_preserves_dirty_checkout_and_packages_head(
     assert not (staging / "checkout").exists()
     assert git("status", "--porcelain").stdout == status_before
     assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
+
+
+def test_voice_doctor_probes_installed_runtime_without_microphone(
+    tmp_path: Path,
+) -> None:
+    runtime = (
+        tmp_path / "Applications" / "APRIL.app"
+        / "Contents" / "Resources" / "runtime" / "bin" / "python"
+    )
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("private fake python executable", encoding="utf-8")
+    answers = [
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=1, stdout="ModuleNotFoundError\n", stderr="private data"),
+        SimpleNamespace(returncode=-11, stdout="", stderr="private data"),
+    ]
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.Path.home", return_value=tmp_path),
+        patch("scripts.macos_preview.subprocess.run", side_effect=answers) as run,
+        patch("builtins.print") as output,
+    ):
+        result = voice_doctor()
+    assert result["Foundation"] == "available"
+    assert result["Speech"] == "ModuleNotFoundError"
+    assert result["AVFoundation"] == "native_import_crashed"
+    assert run.call_count == 4
+    assert all(call.args[0][1] == "-I" for call in run.call_args_list)
+    assert all("private data" not in str(call) for call in output.call_args_list)
+    assert any("APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call)
+               for call in output.call_args_list)
+
+
+def test_voice_doctor_does_not_touch_missing_installed_app(tmp_path: Path) -> None:
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.Path.home", return_value=tmp_path),
+        pytest.raises(PreviewError, match="installed APRIL Python"),
+    ):
+        voice_doctor()
 
 
 def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
