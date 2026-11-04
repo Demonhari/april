@@ -20,6 +20,11 @@ open "$HOME/Applications/APRIL.app"
 tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"
 ```
 
+After installing, run `./install.sh --voice-doctor` to inspect the installed
+Speech/AVFoundation modules without starting a microphone or contacting an AI
+provider. This distinguishes missing Python bindings from real hardware or
+microphone-permission problems.
+
 Expected preflight markers:
 - `APRIL_BUNDLE_CHECK_OK mandatory=4`
 - `APRIL_QUIET_WAKE_BINDINGS available` **or** `unavailable` (the latter
@@ -63,7 +68,9 @@ an explicitly configured hosted STT provider. The installed Mac currently does
 not have a verified, general-purpose offline dictation backend. Quiet wake
 requires available PyObjC Speech/AVFoundation bindings and microphone/Speech
 permissions; test the on-device `Hey April` command on the actual Mac and
-verify no unexpected legacy command overlay.
+verify no unexpected legacy command overlay. Disconnect AirPods and select
+Mac speakers when testing `Hey April`; the current Bluetooth hands-free mode
+requires configured speech-to-text and does not use that wake phrase.
 
 ## 4. Developer workflow, data and recovery
 
