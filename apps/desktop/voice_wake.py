@@ -126,6 +126,10 @@ class DesktopVoiceWake:
         self._started = False
         self._route_stop = threading.Event()
         self._route_thread: threading.Thread | None = None
+        # A failed AirPods hands-free session can hand wake ownership back
+        # to the explicitly enabled on-device recognizer. Never activate this
+        # from a greeting or route change alone.
+        self._headset_wake_fallback = False
         self._read()
 
     def _read(self) -> None:
@@ -209,6 +213,7 @@ class DesktopVoiceWake:
                 "identity_verified": False,
                 "mode": self._mode,
                 "quiet_supported": quiet_wake_available(),
+                "headset_wake_fallback": self._headset_wake_fallback,
             }
 
     def configure(
@@ -245,6 +250,44 @@ class DesktopVoiceWake:
         )
         return {"ok": True, "status": self.status()}
 
+    def set_handsfree_state(self, action: str) -> None:
+        """Transfer microphone ownership using a fixed trusted WebView event.
+
+        A successful hands-free session owns headset capture. Only an explicit
+        failure permits on-device wake on the previously enrolled headset.
+        Wake still requires the owner's separate enable setting.
+        """
+        if action not in {"handsfree_on", "handsfree_off", "handsfree_error"}:
+            return
+        fallback = action == "handsfree_error"
+        with self._lock:
+            changed = self._headset_wake_fallback != fallback
+            self._headset_wake_fallback = fallback
+        if changed:
+            self._schedule_listening()
+
+    def _wake_output_device(self) -> Any:
+        """Use Mac speakers or the enrolled AirPods only after hands-free fails."""
+        try:
+            status = self._airpods.status()
+        except (OSError, ValueError, AttributeError):
+            return None
+        if status.get("active"):
+            if not (
+                self._headset_wake_fallback
+                and status.get("enabled") is True
+                and status.get("mic_ready") is True
+                and self._snapshot is not None
+            ):
+                return None
+            try:
+                snapshot = self._snapshot()
+                output = snapshot.by_uid(snapshot.output_uid or "")
+                return output if output is not None and output.bluetooth else None
+            except (OSError, ValueError, AttributeError):
+                return None
+        return self._speaker_device()
+
     def start(self, window: Any) -> None:
         with self._lock:
             self._window = window
@@ -260,16 +303,14 @@ class DesktopVoiceWake:
             self._route_thread.start()
 
     def _monitor_routes(self) -> None:
-        """Release the microphone while AirPods hands-free or Bluetooth is active."""
-        old: bool | None = None
+        """Track permitted wake routes without interfering with hands-free audio."""
+        old: tuple[int, str] | None = None
         while not self._route_stop.is_set():
-            allowed = (
-                not self._airpods.status().get("active")
-                and self._speaker_device() is not None
-            )
-            if allowed != old:
+            device = self._wake_output_device()
+            route = (device.id, device.uid) if device is not None else None
+            if route != old:
                 self._schedule_listening()
-                old = allowed
+                old = route
             self._route_stop.wait(2)
 
     def _schedule_listening(self) -> None:
@@ -308,10 +349,7 @@ class DesktopVoiceWake:
 
     def _apply_listening(self) -> None:
         with self._lock:
-            allowed = (
-                self._enabled and not self._airpods.status().get("active")
-                and self._speaker_device() is not None
-            )
+            allowed = self._enabled and self._wake_output_device() is not None
             if not allowed:
                 if self._recognizer is not None:
                     self._stop_recognizer()
@@ -401,11 +439,15 @@ class DesktopVoiceWake:
             if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
                 event("wake.detected", state="rejected")
                 return False
-            # The AirPods feature owns Bluetooth greetings and capture.
-            if self._airpods.status().get("active"):
+            # An active hands-free session always owns the AirPods mic. Only
+            # an explicit failed session may enable enrolled-headset wake.
+            if (
+                self._airpods.status().get("active")
+                and not self._headset_wake_fallback
+            ):
                 event("wake.detected", state="rejected", reason="audio_route_changed")
                 return False
-            output = self._speaker_device()
+            output = self._wake_output_device()
             if output is None:
                 event("wake.detected", state="rejected", reason="not_selected")
                 return False
