@@ -4,8 +4,9 @@ This is a **same-Mac, unsigned, unnotarized preview**, not a production release.
 It packages APRIL source and Python dependencies, but its Python virtual
 environment still references the Python installation on the machine that built
 it. A DMG built on another Mac (including GitHub Actions) must **not** be
-assumed portable to yours. The native GUI attempts the existing pywebview
-desktop and falls back to a browser if that integration is unavailable.
+assumed portable to yours. The installed application uses pywebview and an embedded Python Core. A missing
+native WebView runtime is a startup blocker: it does not silently start a
+browser or local API listener.
 
 ## Build and install on the original Intel Mac
 
@@ -40,8 +41,9 @@ It never force-resets files or merges branches.
 
 User memory, project settings, models, and secrets are stored separately under
 \`~/Library/Application Support/APRIL/personal-preview\`. A first-run profile is
-initialized with random owner-only tokens and a **simulated** backend, so it can
-launch without GGUF files or cloud credentials. Updates never overwrite its
+initialized with random owner-only tokens and a **hosted** backend. The interface can
+open without GGUF models or cloud credentials, but live chat cannot answer
+until an authorized AI connection is verified. Updates never overwrite its
 existing configs, agent prompts, or \`.env\`.
 
 If an app is blocked by Gatekeeper, use macOS's normal **Privacy & Security**
@@ -57,8 +59,12 @@ same-Mac installer. Run the commands on the actual target Mac to verify an
 installable image for your machine.
 
 After installing, open \`~/Applications/APRIL.app\`; check for the existing
-APRIL dashboard in native mode or the browser fallback. Check the runtime
-shows **simulated**. If it does not open, inspect your private
+APRIL native assistant interface. Check that the runtime is **hosted** and
+that a verified Claude API connection or explicitly selected, verified
+Claude Code subscription is available for chat. Use Settings → Voice → Read replies aloud to play answers through the
+selected installed macOS voice without hosted TTS. Voice input still requires
+a configured STT provider and target-Mac acceptance. If it does not open,
+inspect your private
 \`~/Library/Application Support/APRIL/personal-preview\` profile without
 sharing token values. The live Claude/Codex workflows, phone/browser bridge,
 voice inference, Apple signing, and notarization remain separate release gates.
