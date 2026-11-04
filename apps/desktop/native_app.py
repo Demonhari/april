@@ -634,6 +634,13 @@ class NativeBridge:
                 "handsfree_on": "active", "handsfree_off": "inactive",
                 "handsfree_error": "failed",
             }[action]
+            # The WebView owns hands-free capture. If it cannot transcribe,
+            # the separately enabled on-device wake listener may reclaim only
+            # the already enrolled AirPods microphone (never arbitrary audio).
+            try:
+                self._host.voice_wake.set_handsfree_state(action)
+            except Exception:
+                event("wake.error", state="failed", reason="app_exception")
             return event(names[kind], state=state, action=action)
         return event(names[kind], action=action)
 
