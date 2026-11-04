@@ -52,7 +52,7 @@ class MacSpeechPlayback:
     def speak_reply(self, text: str) -> dict[str, object]:
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= _MAX_REPLY_CHARS:
             return {"ok": False, "error": "invalid_speech_text"}
-        voice, _rate = self._voice_style.speech()
+        voice, _ = self._voice_style.speech()
         if voice is None:
             return {"ok": False, "error": "voice_not_installed"}
         with self._lock:
