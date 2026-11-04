@@ -36,6 +36,12 @@ flowchart TD
   is therefore still a Python dependency for the embedded router, **not a
   listening server**. Domain handlers can gradually replace these routes with
   direct Python calls without changing the desktop UI again.
+- Personal Mac users can explicitly select a verified Claude Code CLI subscription
+  for ordinary chat instead of the Claude API. The Mac-only selector is stored
+  locally, never enables itself from model output, checks official CLI sign-in
+  and fails closed rather than falling back to paid APIs. Coding agent requests
+  in this mode require an available, verified Codex CLI subscription. Subscription
+  limits and optional Terminal bridge availability still apply.
 - Only the permissioned tool/job workers may be independent local processes.
   Native startup does not start an inference child process or download models.
   Provider inference remains hosted-only; paid lanes require explicit consent
