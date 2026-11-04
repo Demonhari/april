@@ -503,7 +503,11 @@
     nativeSpeechGeneration += 1;
     const api = root.pywebview && root.pywebview.api;
     if (api && typeof api.mac_stop_reply === "function") {
-      void api.mac_stop_reply().catch(function () { /* stop is best effort */ });
+      try {
+        void Promise.resolve(api.mac_stop_reply()).catch(function () {
+          /* Stop is best effort. */
+        });
+      } catch (_error) { /* Playback is already unavailable. */ }
     }
     player.stop();
     store.dispatch({ type: "VOICE", patch: { speaking: false } });
