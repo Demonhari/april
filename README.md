@@ -28,6 +28,8 @@ flowchart TD
     TRI --> AI
 ```
 
+See [single-owner Mac daily-driver acceptance](docs/mac-daily-driver-acceptance.md)
+for the exact installation, connection, audio and upgrade release gates.
 See [Native Desktop Architecture](docs/native-desktop-architecture.md) for the
 actual implementation, compatibility boundaries and verification commands.
 The opt-in [AirPods-only automatic voice](docs/airpods-auto-voice.md) feature
