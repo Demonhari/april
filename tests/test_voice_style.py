@@ -163,6 +163,22 @@ def test_native_preview_is_fixed_phrase_and_output_pinned(tmp_path: Path) -> Non
         assert popen.call_args.kwargs.get("shell") is None
 
 
+def test_native_preview_uses_mac_speakers_even_when_headphones_are_connected(
+    tmp_path: Path,
+) -> None:
+    style = voice_style(tmp_path, "moira")
+    output = AudioSnapshot((SPEAKER, AIRPODS), SPEAKER.uid)
+    bridge = NativeBridge(SimpleNamespace(
+        voice_style=style, airpods=SimpleNamespace(
+            _read_snapshot=lambda: output,
+            status=lambda: {"active": False},
+        ),
+    ))
+    with patch("apps.desktop.native_app.subprocess.Popen") as popen:
+        assert bridge.voice_style_preview() == {"ok": True}
+        assert popen.call_args.args[0][6] == str(SPEAKER.id)
+
+
 def test_native_preview_blocks_unenrolled_bluetooth_device(tmp_path: Path) -> None:
     style = voice_style(tmp_path, "moira")
     output = AudioSnapshot((AIRPODS,), AIRPODS.uid)
