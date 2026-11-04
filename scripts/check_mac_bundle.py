@@ -34,16 +34,41 @@ def native_speech_available(
 
 def native_speech_subprocess_probe() -> bool:
     """Isolate optional native imports, including potential framework aborts."""
+    return native_speech_subprocess_status() == "available"
+
+
+def native_speech_subprocess_status() -> str:
+    """Return a fixed failure category without exposing loader paths or text."""
     if sys.platform != "darwin":
-        return False
+        return "unsupported_platform"
     try:
         check = subprocess.run(
-            [sys.executable, "-c", "import Speech; import AVFoundation"],
+            [
+                sys.executable, "-c",
+                "import importlib, re\n"
+                "try:\n"
+                " importlib.import_module('Speech'); importlib.import_module('AVFoundation')\n"
+                "except Exception as exc:\n"
+                " text=str(exc)\n"
+                " missing=re.search(r'Library not loaded: ([^\\n]+)',text)\n"
+                " print('missing_swift_runtime' if missing and 'swift' in missing.group(1).casefold() else ('missing_native_library' if missing else type(exc).__name__))\n"
+                " raise SystemExit(1)\n"
+                "print('available')",
+            ],
             capture_output=True, text=True, timeout=20, check=False,
         )
-        return check.returncode == 0
+        if check.returncode == 0:
+            return "available"
+        if check.returncode < 0:
+            return "native_import_crashed"
+        category = check.stdout.strip()
+        allowed = {
+            "missing_swift_runtime", "missing_native_library",
+            "ModuleNotFoundError", "ImportError", "OSError", "RuntimeError",
+        }
+        return category if category in allowed else "import_failed"
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return "probe_failed"
 
 
 def run_smoke(
@@ -86,9 +111,10 @@ def run_smoke(
     output("APRIL_BUNDLE_CHECK_OK mandatory=4")
     # An unavailable optional native speech bridge must not invalidate a
     # previously working AirPods/desktop install.
+    binding_status = "available" if native_probe() else native_speech_subprocess_status()
     output(
         "APRIL_QUIET_WAKE_BINDINGS "
-        + ("available" if native_probe() else "unavailable")
+        + ("available" if binding_status == "available" else f"unavailable reason={binding_status}")
     )
     return 0
 
