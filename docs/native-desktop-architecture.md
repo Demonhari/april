@@ -75,6 +75,11 @@ microphone/provider sign-in still require Mac/operator acceptance.
   when the provider finishes; it does not claim true upstream token streaming.
 - Voice capture stays in the Mac WebView. Optional Cloudflare STT uses the
   embedded Core route; hosted TTS is not currently configured.
+- **Read replies aloud** in the installed Mac app uses the owner's selected
+  local macOS system voice. The native bridge pins `say` playback to the actual
+  selected CoreAudio output, refuses un-enrolled Bluetooth outputs, permits
+  user cancellation and never sends reply text to a speech provider. The
+  existing AirPods-only hands-free route remains separate.
 - The standalone CLI, legacy dev browser and old API tests still use the
   existing server launcher. The installed native application does not.
 
