@@ -32,8 +32,10 @@ def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
     from april_common.settings import get_settings
 
     database = get_settings().database_path
+    # A broken selection store must not cause silent paid-API fallback after
+    # Core already accepted the user's explicit subscription choice.
     if not database.is_file():
-        return False
+        raise RuntimeUnavailableError("Personal Mac chat selection is unavailable.")
     try:
         with connect_sqlite(database) as connection:
             row = connection.execute(
@@ -41,9 +43,10 @@ def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
                 ("assistant.connection.chat_primary",),
             ).fetchone()
         return bool(row and row[0] == "claude_code_cli")
-    except Exception:
-        # Missing migrations or inaccessible state must never enable CLI.
-        return False
+    except Exception as exc:
+        raise RuntimeUnavailableError(
+            "Personal Mac chat selection could not be verified."
+        ) from exc
 
 
 def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
