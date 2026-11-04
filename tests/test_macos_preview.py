@@ -8,6 +8,7 @@ import stat
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +21,7 @@ from scripts.macos_preview import (
     doctor,
     eligible_file,
     install_app,
+    preflight,
     source_files,
     verify_owned_app,
 )
@@ -49,6 +51,40 @@ def test_real_disk_image_requires_macos() -> None:
         pytest.raises(PreviewError, match="Mac"),
     ):
         doctor()
+
+
+def test_source_preflight_uses_isolated_privacy_safe_bundle_check() -> None:
+    result = SimpleNamespace(
+        returncode=0, stdout=(
+            "APRIL_BUNDLE_CHECK_OK mandatory=4\n"
+            "APRIL_QUIET_WAKE_BINDINGS unavailable\n"
+        ), stderr="private token must not appear",
+    )
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.subprocess.run", return_value=result) as run,
+        patch("builtins.print") as output,
+    ):
+        preflight()
+    assert run.call_args.args[0][1:] == ["-m", "scripts.check_mac_bundle"]
+    assert run.call_args.kwargs["capture_output"] is True
+    assert all("private token" not in str(call) for call in output.call_args_list)
+
+
+def test_source_preflight_reports_failed_stage_and_preserves_app() -> None:
+    result = SimpleNamespace(
+        returncode=1,
+        stdout="APRIL_BUNDLE_CHECK_FAILED stage=core_routes type=RuntimeError\n",
+        stderr="API_TOKEN=not-for-logs",
+    )
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.subprocess.run", return_value=result),
+        pytest.raises(PreviewError, match="stage=core_routes") as exc,
+    ):
+        preflight()
+    assert "API_TOKEN" not in str(exc.value)
+    assert "existing application untouched" in str(exc.value)
 
 
 def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
