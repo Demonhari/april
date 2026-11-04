@@ -167,6 +167,21 @@ def test_autovoice_requires_matching_approved_bluetooth_microphone(
     assert monitor.status()["mic_ready"] is False
 
 
+def test_wake_fallback_rechecks_exact_enrolled_output_and_mic(
+    tmp_path: Path,
+) -> None:
+    reader = Reader(snap())
+    monitor = AirPodsAutoVoice(tmp_path, reader=reader)
+    assert monitor.configure(MY_AIRPODS.uid, True)["ok"]
+
+    assert monitor.approved_wake_device(snap()) == MY_AIRPODS
+    # A route change can occur before the ordinary one-second watcher polls.
+    assert monitor.approved_wake_device(snap(output=OTHER_AIRPODS.uid)) is None
+    assert monitor.approved_wake_device(snap(microphone=MAC_MIC.uid)) is None
+    assert monitor.configure("", False)["ok"]
+    assert monitor.approved_wake_device(snap()) is None
+
+
 def test_disabling_revokes_pair_without_deleting_owner_data(tmp_path: Path) -> None:
     reader = Reader(snap())
     monitor = AirPodsAutoVoice(tmp_path, reader=reader)
