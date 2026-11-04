@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any
@@ -86,15 +88,23 @@ def register_diagnostic_routes(
     ) -> object:
         if profile == "hosted":
             checks: list[dict[str, str]] = []
+            selected = await active.memory.get_scheduler_state(
+                "assistant.connection.chat_primary"
+            )
+            personal_cli = (
+                os.environ.get("APRIL_PERSONAL_MAC_DESKTOP") == "1"
+                and selected == "claude_code_cli"
+            )
             for identifier, label in (
-                ("claude_api", "Claude connection"),
+                ("claude_code_cli" if personal_cli else "claude_api",
+                 "Claude Code subscription" if personal_cli else "Claude connection"),
                 ("openai_chatgpt_plan", "ChatGPT connection"),
                 ("codex_cli", "Codex developer connection"),
                 ("speech_stt", "Hosted speech"),
             ):
                 item = await _lane(app, active, identifier)
                 checks.append({
-                    "id": "claude" if identifier == "claude_api" else identifier,
+                    "id": "claude" if identifier in {"claude_api", "claude_code_cli"} else identifier,
                     "label": label,
                     "status": (
                         "ok" if item["state"] == "connected"
