@@ -68,9 +68,12 @@ an explicitly configured hosted STT provider. The installed Mac currently does
 not have a verified, general-purpose offline dictation backend. Quiet wake
 requires available PyObjC Speech/AVFoundation bindings and microphone/Speech
 permissions; test the on-device `Hey April` command on the actual Mac and
-verify no unexpected legacy command overlay. Disconnect AirPods and select
-Mac speakers when testing `Hey April`; the current Bluetooth hands-free mode
-requires configured speech-to-text and does not use that wake phrase.
+verify no unexpected legacy command overlay. First test `Hey April` with
+Mac speakers. With your exact enrolled AirPods active and hosted transcription
+unavailable, APRIL may fall back to on-device wake **only if wake was separately
+enabled**. Verify the listener reports listening, the phrase triggers exactly
+one greeting on the AirPods, and ordinary speech is never submitted as a chat
+request. The fallback is not a substitute for speech-to-text.
 
 ## 4. Developer workflow, data and recovery
 
