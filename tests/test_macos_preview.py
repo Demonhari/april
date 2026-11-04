@@ -8,7 +8,6 @@ import stat
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
