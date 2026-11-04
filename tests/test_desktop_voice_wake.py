@@ -32,6 +32,14 @@ class FakeHeadphones:
             "mic_ready": self.active and getattr(self, "mic_ready", True),
         }
 
+    def approved_wake_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
+        if not self.active or not getattr(self, "mic_ready", True):
+            return None
+        return (
+            snapshot.by_uid(BLUETOOTH.uid)
+            if snapshot.output_uid == BLUETOOTH.uid else None
+        )
+
 
 class FakeWindow:
     def __init__(self) -> None:
