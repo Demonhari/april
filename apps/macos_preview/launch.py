@@ -65,6 +65,7 @@ def native_desktop_environment(
         "APRIL_HOME": str(home),
         "APRIL_ENV": "development",
         "APRIL_DEVELOPER_ENABLED": "1",
+        "APRIL_PERSONAL_MAC_DESKTOP": "1",
         "APRIL_RUNTIME_BACKEND": "hosted",
         "APRIL_RUNTIME_PREFIX_PREWARM": "false",
     })
