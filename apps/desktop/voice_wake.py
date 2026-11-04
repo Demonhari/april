@@ -282,8 +282,9 @@ class DesktopVoiceWake:
                 return None
             try:
                 snapshot = self._snapshot()
-                output = snapshot.by_uid(snapshot.output_uid or "")
-                return output if output is not None and output.bluetooth else None
+                # Trust only the EXACT enrolled CoreAudio output+mic pair,
+                # validated again against the current route, not an older poll.
+                return self._airpods.approved_wake_device(snapshot)
             except (OSError, ValueError, AttributeError):
                 return None
         return self._speaker_device()
