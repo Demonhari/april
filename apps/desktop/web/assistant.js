@@ -777,6 +777,21 @@
       handsFreeStatus = status;
       if (!status.enabled || !status.active || !status.mic_ready) {
         if (handsFreeEnabled) { await stopHandsFree(); idleHint(); }
+        handsFreeFailed = false;
+        return;
+      }
+      if (!speechReady()) {
+        if (handsFreeEnabled) await stopHandsFree();
+        // APRIL's separately enabled on-device wake listener may reclaim only
+        // the owner-enrolled AirPods after transcription proves unavailable.
+        // Report this once even when AirPods were already active at app launch.
+        if (!handsFreeFailed && !status.greeting) {
+          handsFreeFailed = true;
+          reportNativeAction("handsfree", "handsfree_error");
+          setHint("AirPods connected. Say Hey April for the on-device greeting; " +
+            "full voice chat still needs speech-to-text.");
+        }
+        handsFreeLastSeq = Math.max(handsFreeLastSeq, Number(status.ready_seq || 0));
         return;
       }
       if (status.ready_seq > handsFreeLastSeq) {
@@ -788,7 +803,7 @@
           handsFreeEnabled = false;
           handsFreeFailed = true;
           reportNativeAction("handsfree", "handsfree_error");
-          setHint("AirPods greeting works. Configure speech-to-text before using hands-free chat.");
+          setHint("AirPods greeting works, but speech-to-text is unavailable.");
           return;
         }
         handsFreeEnabled = true;
