@@ -66,6 +66,10 @@ def native_desktop_environment(
         "APRIL_ENV": "development",
         "APRIL_DEVELOPER_ENABLED": "1",
         "APRIL_PERSONAL_MAC_DESKTOP": "1",
+        "APRIL_WAKE_HELPER": str(
+            APP_SOURCE.parents[1] / "Helpers" / "APRILWakeHelper.app"
+            / "Contents" / "MacOS" / "APRILWakeHelper"
+        ),
         "APRIL_RUNTIME_BACKEND": "hosted",
         "APRIL_RUNTIME_PREFIX_PREWARM": "false",
     })

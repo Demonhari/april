@@ -1,0 +1,208 @@
+import AVFoundation
+import Foundation
+import Speech
+
+private func emit(_ value: String) {
+    let data = Data((value + "\n").utf8)
+    FileHandle.standardOutput.write(data)
+}
+
+private func normalized(_ value: String) -> String {
+    let words = value.lowercased().split { !$0.isLetter && !$0.isNumber }
+    return words.joined(separator: " ")
+}
+
+private final class WakeListener {
+    private let queue = DispatchQueue(label: "local.april.wake.listener")
+    private let stateLock = NSLock()
+    private var engine: AVAudioEngine?
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var running = false
+    private var tapInstalled = false
+    private var lastDetection = Date.distantPast
+    private var taskGeneration = 0
+    private var wakePhraseLatched = false
+
+    func begin() {
+        requestPermissions { [weak self] in
+            guard let self else { return }
+            self.queue.async { self.startEngine() }
+        }
+    }
+
+    private func requestPermissions(completion: @escaping () -> Void) {
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        if speechStatus == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                guard let self else { return }
+                guard status == .authorized else {
+                    emit("ERROR speech_permission_denied")
+                    exit(EXIT_FAILURE)
+                }
+                self.requestMicrophone(completion: completion)
+            }
+        } else if speechStatus == .authorized {
+            requestMicrophone(completion: completion)
+        } else {
+            emit("ERROR speech_permission_denied")
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    private func requestMicrophone(completion: @escaping () -> Void) {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        if status == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                if granted {
+                    completion()
+                } else {
+                    emit("ERROR microphone_permission_denied")
+                    exit(EXIT_FAILURE)
+                }
+            }
+        } else if status == .authorized {
+            completion()
+        } else {
+            emit("ERROR microphone_permission_denied")
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    private func startEngine() {
+        let supportedLocales = ["en_GB", "en_US", "en_IE"]
+        guard let selected = supportedLocales.lazy.compactMap({
+            SFSpeechRecognizer(locale: Locale(identifier: $0))
+        }).first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition }) else {
+            emit("ERROR on_device_speech_unavailable")
+            exit(EXIT_FAILURE)
+        }
+
+        let audio = AVAudioEngine()
+        let input = audio.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0 else {
+            emit("ERROR microphone_unavailable")
+            exit(EXIT_FAILURE)
+        }
+        recognizer = selected
+        engine = audio
+        running = true
+        installTap(on: input, format: format)
+        audio.prepare()
+        do {
+            try audio.start()
+            startRecognitionTask()
+            emit("LISTENING")
+        } catch {
+            running = false
+            removeTap()
+            engine = nil
+            emit("ERROR microphone_unavailable")
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    private func installTap(on input: AVAudioInputNode, format: AVAudioFormat) {
+        guard !tapInstalled else { return }
+        tapInstalled = true
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            self.stateLock.lock()
+            let activeRequest = self.request
+            self.stateLock.unlock()
+            activeRequest?.append(buffer)
+        }
+    }
+
+    private func startRecognitionTask() {
+        guard running, let recognizer else { return }
+        taskGeneration += 1
+        let generation = taskGeneration
+        let next = SFSpeechAudioBufferRecognitionRequest()
+        next.requiresOnDeviceRecognition = true
+        next.shouldReportPartialResults = true
+        stateLock.lock()
+        request = next
+        stateLock.unlock()
+        task = recognizer.recognitionTask(with: next) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let isWake = Self.isWakePhrase(result.bestTranscription.formattedString)
+                self.stateLock.lock()
+                let now = Date()
+                let shouldEmit = isWake && !self.wakePhraseLatched
+                    && now.timeIntervalSince(self.lastDetection) >= 12
+                if isWake { self.wakePhraseLatched = true }
+                else { self.wakePhraseLatched = false }
+                if shouldEmit { self.lastDetection = now }
+                self.stateLock.unlock()
+                if shouldEmit {
+                    emit("DETECTED")
+                }
+            }
+            if error != nil {
+                self.queue.asyncAfter(deadline: .now() + 0.5) {
+                    self.restartRecognitionTask(expectedGeneration: generation)
+                }
+            }
+        }
+        queue.asyncAfter(deadline: .now() + 42) { [weak self] in
+            self?.restartRecognitionTask(expectedGeneration: generation)
+        }
+    }
+
+    private func restartRecognitionTask(expectedGeneration: Int) {
+        guard running, taskGeneration == expectedGeneration else { return }
+        taskGeneration += 1
+        let oldTask = task
+        let oldRequest = request
+        task = nil
+        stateLock.lock()
+        request = nil
+        stateLock.unlock()
+        oldRequest?.endAudio()
+        oldTask?.cancel()
+        startRecognitionTask()
+    }
+
+    private func removeTap() {
+        guard tapInstalled, let engine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+    }
+
+    static func isWakePhrase(_ text: String) -> Bool {
+        let command = normalized(text)
+        return command == "hey april" || command == "april wake up"
+    }
+}
+
+private func printStatus() {
+    let speech = SFSpeechRecognizer.authorizationStatus().rawValue
+    let microphone = AVCaptureDevice.authorizationStatus(for: .audio).rawValue
+    let recognizers = ["en_GB", "en_US", "en_IE"].compactMap { language in
+        SFSpeechRecognizer(locale: Locale(identifier: language))
+    }
+    let onDeviceSupported = recognizers.contains { $0.supportsOnDeviceRecognition }
+    let onDevice = recognizers.contains { recognizer in
+        let language = recognizer.locale.identifier
+        guard ["en_GB", "en_US", "en_IE"].contains(language) else { return false }
+        return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+    }
+    let bundleID = Bundle.main.bundleIdentifier ?? "unidentified"
+    emit("STATUS bundle=\(bundleID) speech=\(speech) microphone=\(microphone) on_device_supported=\(onDeviceSupported) on_device=\(onDevice)")
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments == ["--status"] {
+    printStatus()
+} else if arguments == ["--listen"] {
+    let listener = WakeListener()
+    listener.begin()
+    RunLoop.main.run()
+} else {
+    emit("ERROR invalid_option")
+    exit(EXIT_FAILURE)
+}

@@ -281,7 +281,11 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     now = [100.0]
     wake = DesktopVoiceWake(
         tmp_path, airpods, voice_style=style,
-        snapshot=lambda: AudioSnapshot((SPEAKER,), SPEAKER.uid),
+        snapshot=lambda: AudioSnapshot(
+            (SPEAKER, AudioDevice(102, "builtin-mic", "Mac microphone", "bltn")),
+            SPEAKER.uid,
+            "builtin-mic",
+        ),
         speak=commands.append, now=lambda: now[0],
     )
     wake._enabled = True

@@ -18,6 +18,7 @@ from apps.desktop.airpods_auto_voice import AudioDevice, AudioSnapshot
 from apps.desktop.voice_wake import DesktopVoiceWake, LAUNCH_AGENT_LABEL
 
 SPEAKER = AudioDevice(101, "built-in-speaker", "MacBook Speakers", "bltn")
+BUILTIN_MIC = AudioDevice(102, "built-in-mic", "MacBook Microphone", "bltn")
 BLUETOOTH = AudioDevice(71, "bluetooth-headphones", "Headphones", "blue")
 
 
@@ -126,7 +127,7 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
     headphones = FakeHeadphones()
     now = [100.0]
     events: list[list[str]] = []
-    route = [AudioSnapshot((SPEAKER,), SPEAKER.uid)]
+    route = [AudioSnapshot((SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid)]
     wake = DesktopVoiceWake(
         tmp_path, headphones, snapshot=lambda: route[0],
         speak=events.append, now=lambda: now[0],

@@ -47,10 +47,11 @@ def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(
     tmp_path: Path,
 ) -> None:
     speaker = AudioDevice(4, "built-in", "Mac", "bltn")
+    microphone = AudioDevice(5, "built-in-mic", "Mac microphone", "bltn")
     headphones = SimpleNamespace(status=lambda: {"active": False})
     wake = DesktopVoiceWake(
         tmp_path, headphones,
-        snapshot=lambda: AudioSnapshot((speaker,), speaker.uid),
+        snapshot=lambda: AudioSnapshot((speaker, microphone), speaker.uid, microphone.uid),
     )
     wake._enabled = True
     wake._started = True
@@ -68,10 +69,11 @@ def test_quiet_wake_uses_apple_speech_without_starting_nsspeechrecognizer(
     tmp_path: Path,
 ) -> None:
     speaker = AudioDevice(4, "built-in", "Mac", "bltn")
+    microphone = AudioDevice(5, "built-in-mic", "Mac microphone", "bltn")
     headphones = SimpleNamespace(status=lambda: {"active": False})
     wake = DesktopVoiceWake(
         tmp_path, headphones,
-        snapshot=lambda: AudioSnapshot((speaker,), speaker.uid),
+        snapshot=lambda: AudioSnapshot((speaker, microphone), speaker.uid, microphone.uid),
     )
     wake._enabled = True
     with (
@@ -79,7 +81,11 @@ def test_quiet_wake_uses_apple_speech_without_starting_nsspeechrecognizer(
         patch.object(wake._quiet, "start", return_value=True) as start,
     ):
         wake._apply_listening()
+    wake._quiet._active = True
+    wake._quiet._listening = True
     start.assert_called_once()
+    wake._quiet._active = True
+    wake._quiet._listening = True
     assert wake.status()["mode"] == "quiet"
     assert wake.status()["listening"] is True
     assert wake._recognizer is wake._quiet

@@ -22,6 +22,7 @@ def test_optional_framework_import_unavailable_is_not_a_bundle_failure() -> None
     assert run_smoke(output=messages.append, native_probe=lambda: False) == 0
     assert messages == [
         "APRIL_BUNDLE_CHECK_OK mandatory=4",
+        "APRIL_QUIET_WAKE_HELPER unavailable",
         "APRIL_QUIET_WAKE_BINDINGS unavailable reason=ModuleNotFoundError",
     ]
 

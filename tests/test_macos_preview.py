@@ -327,6 +327,9 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert env["APRIL_ENV"] == "development"
     assert env["APRIL_RUNTIME_BACKEND"] == "hosted"
     assert env["APRIL_RUNTIME_PREFIX_PREWARM"] == "false"
+    assert env["APRIL_WAKE_HELPER"].endswith(
+        "/Contents/Helpers/APRILWakeHelper.app/Contents/MacOS/APRILWakeHelper"
+    )
     assert "APRIL_API_TOKEN" not in env
     with patch.dict(os.environ, env, clear=True):
         effective = load_settings(root=state)

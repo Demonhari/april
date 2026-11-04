@@ -159,9 +159,7 @@ def verify_owned_app(path: Path) -> None:
         raise PreviewError("Another application already occupies APRIL.app.")
 
 
-def build_app(
-    repo: Path, app: Path, commit: str, *, require_quiet_wake: bool = False
-) -> None:
+def build_app(repo: Path, app: Path, commit: str) -> None:
     contents = app / "Contents"
     resources = contents / "Resources"
     source = resources / "source"
@@ -211,6 +209,55 @@ def build_app(
             },
             stream,
         )
+    helper_app = contents / "Helpers" / "APRILWakeHelper.app"
+    helper_contents = helper_app / "Contents"
+    helper_binary = helper_contents / "MacOS" / "APRILWakeHelper"
+    helper_binary.parent.mkdir(parents=True)
+    with (helper_contents / "Info.plist").open("wb") as stream:
+        plistlib.dump(
+            {
+                "CFBundleName": "APRIL",
+                "CFBundleDisplayName": "APRIL",
+                "CFBundleExecutable": "APRILWakeHelper",
+                "CFBundleIdentifier": IDENTIFIER,
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "0.1.0",
+                "CFBundleVersion": "1",
+                "LSMinimumSystemVersion": "13.0",
+                "NSMicrophoneUsageDescription": (
+                    "APRIL uses the microphone only for the wake phrase you enable."
+                ),
+                "NSSpeechRecognitionUsageDescription": (
+                    "APRIL uses Apple's on-device speech recognition for your enabled wake phrase."
+                ),
+            },
+            stream,
+        )
+    helper_source = source / "apps" / "desktop" / "APRILWakeHelper.swift"
+    module_cache = Path(tempfile.mkdtemp(prefix="april-swift-cache-", dir=app.parent))
+    try:
+        compiled = subprocess.run(
+            [
+                "xcrun", "swiftc", "-module-cache-path", str(module_cache),
+                "-O", "-target", f"{platform.machine()}-apple-macosx13.0",
+                "-framework", "AVFoundation", "-framework", "Speech",
+                str(helper_source), "-o", str(helper_binary),
+            ],
+            capture_output=True, text=True, timeout=300, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise PreviewError("APRIL native wake helper could not be compiled.") from None
+    finally:
+        shutil.rmtree(module_cache, ignore_errors=True)
+    if compiled.returncode:
+        raise PreviewError("APRIL native wake helper could not be compiled.")
+    helper_binary.chmod(0o755)
+    helper_sign = subprocess.run(
+        ["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", IDENTIFIER, str(helper_app)],
+        capture_output=True, text=True, check=False,
+    )
+    if helper_sign.returncode:
+        raise PreviewError("APRIL native wake helper could not be signed.")
     (resources / "build.txt").write_text(
         f"source_commit={commit}\nmode=personal-mac-preview\nnotarized=false\n"
     )
@@ -232,57 +279,6 @@ def build_app(
         ],
         cwd=source,
     )
-    if platform.system() == "Darwin":
-        # Quiet wake depends on OPTIONAL Apple framework bindings. If binary
-        # wheels are missing or incompatible with this owner's macOS, keep
-        # the desktop and proven AirPods path installable. The voice settings
-        # feature will fail closed and report unavailable until supported.
-        try:
-            optional = subprocess.run(
-                [
-                    str(python), "-m", "pip", "install",
-                    "--disable-pip-version-check", "--no-input",
-                    "--only-binary=:all:",
-                    # Keep every bridge package on one release. Mixing these
-                    # frameworks with the newer base Cocoa/core can leave
-                    # transitive framework wheels linked against unavailable
-                    # Swift runtime libraries on Intel macOS.
-                    "pyobjc-core==13.0",
-                    "pyobjc-framework-Cocoa==13.0",
-                    "pyobjc-framework-Speech==13.0",
-                    "pyobjc-framework-AVFoundation==13.0",
-                ],
-                env=dict(os.environ, PYTHONPATH=str(source)),
-                cwd=source,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            optional_ok = optional.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            optional_ok = False
-        if not optional_ok:
-            # Do not dump pip output: URLs and indexes can contain secrets.
-            details = (
-                (optional.stdout + "\n" + optional.stderr).casefold()
-                if "optional" in locals() else ""
-            )
-            if "no matching distribution found" in details or "not a supported wheel" in details:
-                reason = "compatible_wheel_missing"
-            elif "resolutionimpossible" in details or "conflicting dependencies" in details:
-                reason = "dependency_conflict"
-            elif "timed out" in details or "connection error" in details:
-                reason = "package_index_unavailable"
-            else:
-                reason = "installation_failed"
-            print(f"APRIL_QUIET_WAKE_INSTALL unavailable reason={reason} (desktop continues)")
-            if require_quiet_wake:
-                raise PreviewError(
-                    "Quiet wake bindings could not be installed; previous APRIL.app preserved."
-                )
-        else:
-            print("APRIL_QUIET_WAKE_INSTALL packages_installed")
     env = dict(os.environ, PYTHONPATH=str(source))
     # Use the *bundled* runtime to prove all mandatory startup components.
     # Optional quiet-wake PyObjC imports must never block an otherwise
@@ -308,12 +304,25 @@ def build_app(
             f"{detail}; previous app preserved, no DMG published."
         )
     for line in check.stdout.splitlines():
-        if line.startswith(("APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ")):
+        if line.startswith((
+            "APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ",
+            "APRIL_QUIET_WAKE_HELPER ",
+        )):
             print(line)
-    if require_quiet_wake and "APRIL_QUIET_WAKE_BINDINGS available" not in check.stdout:
+    if "APRIL_QUIET_WAKE_HELPER available" not in check.stdout:
         raise PreviewError(
-            "Quiet wake framework imports failed; previous APRIL.app preserved."
+            "APRIL native wake helper failed validation; previous APRIL.app preserved."
         )
+    signed = subprocess.run(
+        ["/usr/bin/codesign", "--force", "--deep", "--sign", "-", "--identifier", IDENTIFIER, str(app)],
+        capture_output=True, text=True, check=False,
+    )
+    verified = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
+        capture_output=True, text=True, check=False,
+    ) if signed.returncode == 0 else signed
+    if signed.returncode or verified.returncode:
+        raise PreviewError("APRIL app code signature validation failed.")
 
 
 def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
@@ -391,6 +400,30 @@ def voice_doctor() -> dict[str, str]:
         or not os.access(resolved_runtime, os.X_OK)
     ):
         raise PreviewError("Installed APRIL Python is unavailable; build APRIL first.")
+    app_bundle = runtime.parents[4]
+    info_path = app_bundle / "Contents" / "Info.plist"
+    if info_path.is_file():
+        with info_path.open("rb") as stream:
+            info = plistlib.load(stream)
+        app_identifier = info.get("CFBundleIdentifier", "unknown")
+        signature = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_bundle)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        print(
+            "APRIL_APP_SIGNATURE "
+            f"bundle_id={app_identifier} valid={str(signature.returncode == 0).lower()}"
+        )
+        identity_probe = subprocess.run(
+            [
+                str(runtime), "-I", "-c",
+                "from Foundation import NSBundle; print(NSBundle.mainBundle().bundleIdentifier() or 'none')",
+            ],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if identity_probe.returncode == 0:
+            print(f"APRIL_PYTHON_PROCESS_ID {identity_probe.stdout.strip()}")
     probe_source = (
         "import importlib, sys\n"
         "try:\n"
@@ -450,11 +483,38 @@ def voice_doctor() -> dict[str, str]:
                 print(f"APRIL_VOICE_PACKAGE {package}={version}")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         pass
-    if all(result[name] == "available" for name in ("Speech", "AVFoundation")):
-        print("APRIL_QUIET_WAKE_BINDINGS available")
-    else:
-        print("APRIL_QUIET_WAKE_BINDINGS unavailable")
-    if result["Speech"] == "available":
+    helper = (
+        runtime.parents[3] / "Helpers" / "APRILWakeHelper.app" / "Contents"
+        / "MacOS" / "APRILWakeHelper"
+    )
+    helper_available = False
+    helper_result = None
+    try:
+        if not helper.is_file() or not os.access(helper, os.X_OK):
+            raise OSError
+        helper_result = subprocess.run(
+            [str(helper), "--status"], capture_output=True, text=True,
+            timeout=20, check=False,
+        )
+        helper_available = (
+            helper_result.returncode == 0
+            and helper_result.stdout.startswith("STATUS ")
+            and "bundle=local.april.assistant.personal-preview " in helper_result.stdout
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print("APRIL_QUIET_WAKE_HELPER " + ("available" if helper_available else "unavailable"))
+    print("APRIL_QUIET_WAKE_BINDINGS " + ("available" if helper_available else "unavailable"))
+    if helper_available and helper_result is not None:
+        status = helper_result.stdout.strip().removeprefix("STATUS ")
+        fields = dict(part.split("=", 1) for part in status.split() if "=" in part)
+        if {"speech", "microphone", "on_device"}.issubset(fields):
+            print(
+                "APRIL_VOICE_AUTH "
+                f"speech={fields['speech']} microphone={fields['microphone']} "
+                f"on_device={fields['on_device']}"
+            )
+    elif result["Speech"] == "available":
         report_source = (
             "import json\n"
             "import Speech\n"
@@ -530,9 +590,7 @@ def build(install: bool = False) -> Path:
         with committed_source(stage) as (checkout, snapshot_commit):
             if snapshot_commit != commit:
                 raise PreviewError("Git HEAD changed while creating the Mac package.")
-            build_app(
-                checkout, app, snapshot_commit, require_quiet_wake=install
-            )
+            build_app(checkout, app, snapshot_commit)
         image = stage / "dmg"
         image.mkdir()
         shutil.copytree(app, image / app.name, symlinks=True)

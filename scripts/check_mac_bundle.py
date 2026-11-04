@@ -71,9 +71,45 @@ def native_speech_subprocess_status() -> str:
         return "probe_failed"
 
 
+def native_wake_helper_probe() -> bool:
+    """Verify the bundled Apple Speech/AVAudioEngine helper without a mic."""
+    if sys.platform != "darwin":
+        return False
+    source = Path(__file__).resolve().parents[1]
+    helper = (
+        source.parents[1] / "Helpers" / "APRILWakeHelper.app" / "Contents"
+        / "MacOS" / "APRILWakeHelper"
+    )
+    helper_app = helper.parents[2]
+    try:
+        signature = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(helper_app)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        identity = subprocess.run(
+            ["/usr/bin/codesign", "-dv", "--verbose=2", str(helper_app)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if signature.returncode or identity.returncode:
+            return False
+        if "Identifier=local.april.assistant.personal-preview" not in identity.stderr:
+            return False
+        result = subprocess.run(
+            [str(helper), "--status"], capture_output=True, text=True,
+            timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (
+        result.returncode == 0
+        and result.stdout.startswith("STATUS ")
+        and "bundle=local.april.assistant.personal-preview " in result.stdout
+    )
+
+
 def run_smoke(
     *, output: Callable[[str], None] = print,
-    native_probe: Callable[[], bool] = native_speech_subprocess_probe,
+    native_probe: Callable[[], bool] = native_wake_helper_probe,
 ) -> int:
     """Print only fixed stage codes; return 1 on a mandatory failure."""
     current = "desktop_imports"
@@ -109,9 +145,10 @@ def run_smoke(
         return 1
 
     output("APRIL_BUNDLE_CHECK_OK mandatory=4")
-    # An unavailable optional native speech bridge must not invalidate a
-    # previously working AirPods/desktop install.
-    binding_status = "available" if native_probe() else native_speech_subprocess_status()
+    helper_available = native_probe()
+    output("APRIL_QUIET_WAKE_HELPER " + ("available" if helper_available else "unavailable"))
+    # PyObjC's CoreMedia-linked AVFoundation module is bypassed by this helper.
+    binding_status = "available" if helper_available else native_speech_subprocess_status()
     output(
         "APRIL_QUIET_WAKE_BINDINGS "
         + ("available" if binding_status == "available" else f"unavailable reason={binding_status}")

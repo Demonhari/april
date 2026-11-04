@@ -206,10 +206,17 @@ class DesktopVoiceWake:
             return {
                 "supported": _mac_available(),
                 "enabled": self._enabled,
-                "listening": self._recognizer is not None,
+                "listening": (
+                    self._recognizer is not None
+                    and (self._recognizer_mode != "quiet" or self._quiet.listening)
+                ),
                 "at_login": self._at_login,
                 "phrase": "April wake up",
-                "error": self._error,
+                "error": self._quiet.last_error or (
+                    "waiting_for_permissions"
+                    if self._mode == "quiet" and self._quiet.running
+                    and not self._quiet.listening else self._error
+                ),
                 "identity_verified": False,
                 "mode": self._mode,
                 "quiet_supported": quiet_wake_available(),
@@ -232,6 +239,8 @@ class DesktopVoiceWake:
         if enabled and (mode or self._mode) == "quiet" and not quiet_wake_available():
             event("wake.configure", state="rejected", reason="quiet_wake_unavailable")
             return {"ok": False, "error": "quiet_wake_unavailable"}
+        if enabled and (mode or self._mode) == "quiet":
+            self._quiet.clear_error()
         try:
             self._sync_login_agent(enabled and at_login)
             with self._lock:
@@ -358,7 +367,7 @@ class DesktopVoiceWake:
                 return
             if self._recognizer is not None:
                 if self._recognizer_mode == self._mode:
-                    if self._mode != "quiet" or self._quiet.listening:
+                    if self._mode != "quiet" or self._quiet.running:
                         return
                 self._stop_recognizer()
 
@@ -415,7 +424,11 @@ class DesktopVoiceWake:
             if any(device.bluetooth for device in snapshot.devices):
                 return None
             device = snapshot.by_uid(snapshot.output_uid or "")
-            if device is None or device.bluetooth:
+            microphone = snapshot.by_uid(snapshot.input_uid or "")
+            if (
+                device is None or device.bluetooth or device.transport != "bltn"
+                or microphone is None or microphone.transport != "bltn"
+            ):
                 return None
             return device
         except (OSError, ValueError):
