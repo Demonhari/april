@@ -18,8 +18,10 @@ and recognition sound; April does not intentionally play the sound.
   trigger Apple's old microphone overlay or command recognition sound.
 
 Quiet mode runs only while April is active (including an owner-approved hidden
-login launch) and the Mac's audio output is not Bluetooth. It stops when an
-enrolled AirPods microphone has hands-free control, and resumes afterward.
+login launch) and the Mac's audio output is not Bluetooth. It stops when AirPods are the active output, whether or not hands-free
+transcription is actually available, and resumes afterward. **Hey April is
+not currently an AirPods wake phrase**: AirPods instead use their enrolled
+audio-route greeting followed by optional hands-free conversation.
 Voice commands do not authenticate anyone or override application approvals.
 
 **Important:** Apple can show a microphone privacy indicator whenever any app
@@ -42,8 +44,14 @@ System Settings), or disable voice wake.
 
 Apple's Speech framework requires `NSSpeechRecognitionUsageDescription` and
 `NSMicrophoneUsageDescription`, which April's Mac bundle supplies. The
-installer now includes pinned PyObjC Speech/AVFoundation bindings compatible
-with its existing PyObjC base.
+installer attempts reviewed pinned PyObjC Speech/AVFoundation wheels. If a
+build reports `APRIL_QUIET_WAKE_BINDINGS unavailable`, run
+`./install.sh --voice-doctor` from the checkout: it probes the **installed**
+app's Python in isolated child processes and reports missing/incompatible
+frameworks without exposing local paths, secrets, or microphone audio.
+A successful desktop installation is not proof that quiet wake works. If the
+frameworks are unavailable, choose Legacy commands explicitly with Mac speakers
+selected, or leave wake disabled.
 
 ## FRIDAY-inspired voice: more control
 
