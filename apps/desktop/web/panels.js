@@ -435,7 +435,9 @@
     (data.lanes || []).forEach(function (lane) {
       const verified = lane.verified_at ? "Verified " + U.timeOfDay(lane.verified_at) : null;
       const kind = lane.paid === true ? "Paid API"
-        : lane.scope === "developer" ? "Subscription, developer work only"
+        : lane.id === "claude_code_cli"
+          ? "Subscription, optional personal Mac chat"
+          : lane.scope === "developer" ? "Subscription, developer work only"
           : lane.scope === "chat" && lane.paid === false ? "Included in your plan" : null;
       const row = h("div", { class: "lane" }, [
         h("span", { class: "lane-name", text: lane.label }),
@@ -456,6 +458,29 @@
       }));
       return;
     }
+    if (root.pywebview && root.pywebview.api) {
+      const primary = data.chat_primary || "claude_api";
+      const chatEngine = h("select", { class: "select", "aria-label": "Personal chat engine" }, [
+        h("option", { value: "claude_api", text: "Claude API (paid)", selected: primary === "claude_api" }),
+        h("option", { value: "claude_code_cli", text: "Claude Code subscription (CLI)", selected: primary === "claude_code_cli" }),
+      ]);
+      chatEngine.addEventListener("change", async function () {
+        const r = await ctx.core.put("/connections/chat-primary", { lane: chatEngine.value });
+        if (!r.ok) {
+          chatEngine.value = primary;
+          U.toast("Verify the selected connection before using it for chat.", "error");
+          return;
+        }
+        U.toast("Personal chat engine updated.");
+        rerender();
+      });
+      body.append(h("h4", { text: "Everyday Mac chat" }),
+        h("label", { class: "field" }, ["Chat provider", chatEngine]),
+        h("p", { class: "help", text:
+          "Claude Code runs tool-free through your existing CLI subscription when explicitly selected. " +
+          "Subscription limits apply. It never silently falls back to paid API usage. " +
+          "Project actions still require April's normal approvals." }));
+    }
     const consent = h("input", { type: "checkbox", id: "paid-consent", checked: data.paid_api_allowed === true });
     consent.addEventListener("change", async function () {
       if (consent.checked) {
@@ -466,7 +491,7 @@
       if (!r.ok) { consent.checked = !consent.checked; U.toast(r.error.message, "error"); }
     });
     body.append(h("h4", { text: "Paid API use" }), h("label", { class: "switch", for: "paid-consent" }, ["Allow paid API calls", consent]),
-      h("p", { class: "help", text: "Everyday chat with Claude uses the paid API. Claude Code and Codex subscriptions are used only for developer work." }));
+      h("p", { class: "help", text: "The Claude API is charged per request. You can instead select a verified Claude Code subscription for personal Mac chat above. Paid API consent and caps remain separate." }));
   }
 
   function laneActions(ctx, lane, data, rerender) {
@@ -519,7 +544,8 @@
         }, { kind: "small" }));
       }
     }
-    if (lane.state === "connected" || lane.state === "needs_attention") {
+    if (lane.state === "connected" || lane.state === "needs_attention" ||
+        lane.id === "claude_code_cli" || lane.id === "codex_cli") {
       actions.push(U.button("Verify", async function () {
         const r = await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
         U.toast(r.ok ? "Verified." : "Not verified: " + r.error.message, r.ok ? null : "error");
