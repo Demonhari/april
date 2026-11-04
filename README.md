@@ -55,7 +55,10 @@ Settings → Diagnostics to capture the final assistant answer once per turn;
 this is off by default because replies may contain personal or confidential
 information. The same settings screen can clear saved reply text from current
 and rotated logs without erasing conversation history.
-Run `./install.sh` on macOS to build a `.dmg`, or `./update.sh` to update
+Run `./install.sh --preflight` (after installing dependencies) to check
+native imports, WebView assets and embedded Core route registration without
+accessing personal settings. Run `./install.sh` on macOS to build a `.dmg`,
+or `./update.sh` to update
 an installed copy. Older sections of this README document retained legacy
 CLI/local-model development workflows; they are **not** the active desktop profile.
 
