@@ -6,7 +6,6 @@ No account sign-in, API calls, billing or code execution is performed.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sqlite3
 from pathlib import Path
@@ -148,3 +147,5 @@ def test_mac_selector_requires_a_verified_connection(settings_tmp: object) -> No
             assert selected.json()["chat_primary"] == "claude_code_cli"
             state = client.get("/connections", headers=headers)
             assert state.json()["chat_primary"] == "claude_code_cli"
+            ready = client.get("/readiness?profile=hosted", headers=headers)
+            assert ready.json()["checks"][0]["label"] == "Claude Code subscription"
