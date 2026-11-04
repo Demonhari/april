@@ -45,8 +45,8 @@ def test_assistant_shell_behaviour_under_node() -> None:
 
 
 def test_mac_native_read_aloud_uses_local_bridge_not_hosted_tts() -> None:
-    shell = (ROOT / "apps/desktop/web/assistant.js").read_text(encoding="utf-8")
-    panels = (ROOT / "apps/desktop/web/panels.js").read_text(encoding="utf-8")
+    shell = _read("assistant.js")
+    panels = _read("panels.js")
     assert 'api.mac_speak_reply(item.text.slice(0, 1200))' in shell
     assert "watchNativeSpeech(api, generation)" in shell
     assert "api.mac_stop_reply()" in shell
