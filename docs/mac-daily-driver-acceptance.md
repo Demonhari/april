@@ -10,17 +10,17 @@ steps below requires publishing APRIL to other people.
 Quit APRIL before installation. With Python 3.11–3.13 and APRIL's development
 dependencies installed:
 
-\`\`\`bash
+```bash
 ./install.sh --doctor
 ./install.sh --preflight
 ./install.sh --install
 open "$HOME/Applications/APRIL.app"
 tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"
-\`\`\`
+```
 
 Expected preflight markers:
-- \`APRIL_BUNDLE_CHECK_OK mandatory=4\`
-- \`APRIL_QUIET_WAKE_BINDINGS available\` **or** \`unavailable\` (the latter
+- `APRIL_BUNDLE_CHECK_OK mandatory=4`
+- `APRIL_QUIET_WAKE_BINDINGS available` **or** `unavailable` (the latter
   disables quiet wake, not the whole desktop).
 
 An error about an embedded route, asset manifest or import is a **failed**
@@ -52,19 +52,19 @@ enable **Read replies aloud**, and send a text message. Confirm that it speaks
 through the currently selected Mac output; stop playback and confirm it stops.
 With an un-enrolled Bluetooth output selected, read-aloud must refuse playback.
 With the Mac speakers selected, simply having paired headphones must not block
-a fixed voice preview. Do not expect neural emotional prosody from \`say\`.
+a fixed voice preview. Do not expect neural emotional prosody from `say`.
 
 **Voice input is a separate acceptance gate**: the existing recorder needs
 an explicitly configured hosted STT provider. The installed Mac currently does
 not have a verified, general-purpose offline dictation backend. Quiet wake
 requires available PyObjC Speech/AVFoundation bindings and microphone/Speech
-permissions; test the on-device \`Hey April\` command on the actual Mac and
+permissions; test the on-device `Hey April` command on the actual Mac and
 verify no unexpected legacy command overlay.
 
 ## 4. Developer workflow, data and recovery
 
 Test projects, conversation deletion, reminders, exact-action approvals,
-relaunch and a clean \`./update.sh\` with data still present. Run one Claude
+relaunch and a clean `./update.sh` with data still present. Run one Claude
 Code/Codex Developer Mode task and inspect its generated proposal.
 
 **Developer Mode remains proposal-only**. A generated proposal is not evidence
