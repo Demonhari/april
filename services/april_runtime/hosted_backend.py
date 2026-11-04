@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
@@ -20,7 +21,32 @@ from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
-from services.tri_triag.policy import Role
+from services.tri_triag.policy import ConnectionLane, Role
+
+
+def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
+    """Read the owner choice on each request so switching needs no app restart."""
+    if env.get("APRIL_PERSONAL_MAC_DESKTOP") != "1" or not env.get("APRIL_HOME"):
+        return False
+    from services.memory.database import connect_sqlite
+
+    database = Path(env["APRIL_HOME"]) / "data" / "april.db"
+    # The configured location may differ from the default data subdirectory.
+    from april_common.settings import get_settings
+
+    database = get_settings().database_path
+    if not database.is_file():
+        return False
+    try:
+        with connect_sqlite(database) as connection:
+            row = connection.execute(
+                "SELECT value FROM scheduler_state WHERE key=?",
+                ("assistant.connection.chat_primary",),
+            ).fetchone()
+        return bool(row and row[0] == "claude_code_cli")
+    except Exception:
+        # Missing migrations or inaccessible state must never enable CLI.
+        return False
 
 
 class HostedBackend(RuntimeBackend):
@@ -159,8 +185,16 @@ class HostedBackend(RuntimeBackend):
         if len(history) > 24000:
             history = history[-24000:]
         try:
+            personal_cli = _personal_mac_cli_selected(self.providers.env)
+            if personal_cli:
+                self.providers.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
             answer = await self.providers.generate(
                 role=role, system=system, prompt=history,
+                developer=personal_cli,
+                required_lane=(
+                    ConnectionLane.CODEX_CLI if role is Role.BACKEND
+                    else ConnectionLane.CLAUDE_CODE_CLI
+                ) if personal_cli else None,
             )
         except HostedInferenceError as exc:
             raise RuntimeUnavailableError(
