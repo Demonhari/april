@@ -3,24 +3,23 @@
 This is a **same-Mac, unsigned, unnotarized preview**, not a production release.
 It packages APRIL source and Python dependencies, but its Python virtual
 environment still references the Python installation on the machine that built
-it. A DMG built on another Mac (including GitHub Actions) must **not** be
-assumed portable to yours. The installed application uses pywebview and an embedded Python Core. A missing
+it. A DMG built on another Mac must **not** be assumed portable to yours. The installed application uses pywebview and an embedded Python Core. A missing
 native WebView runtime is a startup blocker: it does not silently start a
 browser or local API listener.
 
 ## Build and install on the original Intel Mac
 
-Use a Python 3.11–3.13 environment (such as \`april-dev-312\`). From a
-**clean checkout of the reviewed feature branch**:
+Use a Python 3.11–3.13 environment (such as `april-dev-312`). From the
+reviewed feature branch (even if you have unrelated uncommitted changes):
 
 \`\`\`sh
 conda activate april-dev-312
 ./install.sh --doctor
-./install.sh --preflight   # after installing development dependencies
+./install.sh --preflight   # builds a temporary, isolated runtime
 ./install.sh
 \`\`\`
 
-The third command builds \`dist/APRIL-<commit>-x86_64-<unique>.dmg\`, verifies it with
+The third command builds `dist/APRIL-<commit>-x86_64-<unique>.dmg`, verifies it with
 \`hdiutil verify\`, and writes a SHA-256 sidecar. Drag APRIL.app to the
 **Applications** link inside the DMG (the current user's \`~/Applications\`).
 
@@ -54,10 +53,10 @@ separate verification; none are configured here.
 
 ## Acceptance evidence
 
-The GitHub Intel macOS workflow may build and verify a native DMG, but that
-artifact uses the CI builder's Python installation and is **not** the
-same-Mac installer. Run the commands on the actual target Mac to verify an
-installable image for your machine.
+GitHub Actions is not a release prerequisite for the personal Mac app. Run
+the commands on the actual Mac to verify the bundle and installation. The
+packager copies committed HEAD into a temporary detached worktree, so dirty
+local files are preserved and never silently included in the DMG.
 
 After installing, open \`~/Applications/APRIL.app\`; check for the existing
 APRIL native assistant interface. Check that the runtime is **hosted** and
