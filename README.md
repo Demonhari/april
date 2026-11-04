@@ -57,6 +57,8 @@ Settings → Diagnostics to capture the final assistant answer once per turn;
 this is off by default because replies may contain personal or confidential
 information. The same settings screen can clear saved reply text from current
 and rotated logs without erasing conversation history.
+For failed native wake, run `./install.sh --voice-doctor` to inspect the
+installed Speech/AVFoundation bindings without opening a microphone.
 Run `./install.sh --preflight` with Python 3.11–3.13 to check
 native imports, WebView assets and embedded Core route registration using
 a disposable environment with bundled dependencies; no development packages
