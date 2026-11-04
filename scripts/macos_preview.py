@@ -18,6 +18,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from apps.macos_preview.locking import owner_application_lock
@@ -78,6 +80,32 @@ def command(args: list[str], cwd: Path = ROOT, timeout: int = 1200) -> str:
         # Do not print pip/git output because it can contain credential-bearing URLs.
         raise PreviewError(f"{Path(args[0]).name} failed with exit {result.returncode}.")
     return result.stdout
+
+
+@contextmanager
+def committed_source(staging: Path, *, repo: Path = ROOT) -> Iterator[tuple[Path, str]]:
+    """Use only committed HEAD, leaving local edits and the current branch untouched.
+
+    A disposable detached Git worktree is independent of the owner's index,
+    stash and uncommitted files. The source copied into APRIL.app therefore
+    always matches the displayed build commit, even if the working tree is dirty.
+    """
+    commit = command(["/usr/bin/git", "rev-parse", "--verify", "HEAD"], cwd=repo).strip()
+    if len(commit) not in (40, 64) or any(char not in "0123456789abcdef" for char in commit):
+        raise PreviewError("Git HEAD is not a valid commit hash.")
+    checkout = staging / "checkout"
+    command(
+        ["/usr/bin/git", "-c", "core.fsmonitor=false",
+         "worktree", "add", "--detach", str(checkout), commit],
+        cwd=repo, timeout=240,
+    )
+    try:
+        yield checkout, commit
+    finally:
+        command(
+            ["/usr/bin/git", "worktree", "remove", "--force", str(checkout)],
+            cwd=repo, timeout=180,
+        )
 
 
 def eligible_file(repo: Path, value: str) -> Path | None:
@@ -295,40 +323,25 @@ def doctor() -> None:
 
 
 def preflight() -> None:
-    """Check bundled-import, asset and Core-route readiness without user data.
+    """Verify the actual desktop dependencies, never the caller's base environment.
 
-    This uses the caller's current Python environment, does not install
-    dependencies or launch April, and never opens a provider connection.
+    Stage a private temporary APRIL.app from committed HEAD and run its built-in
+    import, asset and route checks. Neither local edits nor the installed app,
+    owner settings, model files, Keychain or personal databases are touched.
     """
     doctor()
-    check = subprocess.run(
-        [sys.executable, "-m", "scripts.check_mac_bundle"],
-        cwd=ROOT,
-        env=dict(os.environ, PYTHONPATH=str(ROOT)),
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
-    markers = [
-        line.strip()
-        for line in check.stdout.splitlines()
-        if line.startswith("APRIL_BUNDLE_CHECK_FAILED ")
-    ]
-    if check.returncode:
-        reason = markers[-1] if markers else "APRIL_BUNDLE_CHECK_FAILED stage=unknown"
-        raise PreviewError(reason + "; existing application untouched.")
-    for line in check.stdout.splitlines():
-        if line.startswith(("APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ")):
-            print(line)
-    print("APRIL Mac source preflight succeeded; live account/audio checks still required.")
+    with tempfile.TemporaryDirectory(prefix="april-preflight-") as temporary:
+        stage = Path(temporary)
+        with committed_source(stage) as (checkout, commit):
+            build_app(checkout, stage / "APRIL.app", commit)
+    print("APRIL Mac bundled preflight passed; live account/audio tests still required.")
 
 
 def build(install: bool = False) -> Path:
     doctor()
     if command(["/usr/bin/git", "status", "--porcelain", "--untracked-files=no"]).strip():
-        raise PreviewError("Tracked source changes exist. Commit or stash before building.")
-    commit = command(["/usr/bin/git", "rev-parse", "HEAD"]).strip()
+        print("Building committed Git HEAD only; your local changes remain untouched.")
+    commit = command(["/usr/bin/git", "rev-parse", "--verify", "HEAD"]).strip()
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     dmg = dist / (
@@ -339,7 +352,10 @@ def build(install: bool = False) -> Path:
     with tempfile.TemporaryDirectory(prefix=".april-", dir=dist) as temporary:
         stage = Path(temporary)
         app = stage / "APRIL.app"
-        build_app(ROOT, app, commit)
+        with committed_source(stage) as (checkout, snapshot_commit):
+            if snapshot_commit != commit:
+                raise PreviewError("Git HEAD changed while creating the Mac package.")
+            build_app(checkout, app, snapshot_commit)
         image = stage / "dmg"
         image.mkdir()
         shutil.copytree(app, image / app.name, symlinks=True)
