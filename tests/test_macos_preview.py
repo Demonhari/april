@@ -19,6 +19,7 @@ from scripts.macos_preview import (
     IDENTIFIER,
     PreviewError,
     doctor,
+    committed_source,
     eligible_file,
     install_app,
     preflight,
@@ -53,38 +54,79 @@ def test_real_disk_image_requires_macos() -> None:
         doctor()
 
 
-def test_source_preflight_uses_isolated_privacy_safe_bundle_check() -> None:
-    result = SimpleNamespace(
-        returncode=0, stdout=(
-            "APRIL_BUNDLE_CHECK_OK mandatory=4\n"
-            "APRIL_QUIET_WAKE_BINDINGS unavailable\n"
-        ), stderr="private token must not appear",
-    )
+def test_preflight_uses_temporary_bundled_python_not_base_environment(
+    tmp_path: Path,
+) -> None:
+    checkout = tmp_path / "committed-source"
+    commit = "a" * 40
     with (
         patch("scripts.macos_preview.doctor"),
-        patch("scripts.macos_preview.subprocess.run", return_value=result) as run,
+        patch(
+            "scripts.macos_preview.committed_source",
+            return_value=nullcontext((checkout, commit)),
+        ),
+        patch("scripts.macos_preview.build_app") as bundle,
         patch("builtins.print") as output,
     ):
         preflight()
-    assert run.call_args.args[0][1:] == ["-m", "scripts.check_mac_bundle"]
-    assert run.call_args.kwargs["capture_output"] is True
-    assert all("private token" not in str(call) for call in output.call_args_list)
+    assert bundle.call_count == 1
+    source, destination, identity = bundle.call_args.args
+    assert source == checkout
+    assert destination.name == "APRIL.app"
+    assert identity == commit
+    assert not destination.parent.exists()  # Disposable runtime cleaned up.
+    assert any("preflight passed" in str(call) for call in output.call_args_list)
 
 
-def test_source_preflight_reports_failed_stage_and_preserves_app() -> None:
-    result = SimpleNamespace(
-        returncode=1,
-        stdout="APRIL_BUNDLE_CHECK_FAILED stage=core_routes type=RuntimeError\n",
-        stderr="API_TOKEN=not-for-logs",
-    )
+def test_preflight_fails_safely_if_bundled_import_check_fails(tmp_path: Path) -> None:
     with (
         patch("scripts.macos_preview.doctor"),
-        patch("scripts.macos_preview.subprocess.run", return_value=result),
-        pytest.raises(PreviewError, match="stage=core_routes") as exc,
+        patch(
+            "scripts.macos_preview.committed_source",
+            return_value=nullcontext((tmp_path / "checkout", "a" * 40)),
+        ),
+        patch(
+            "scripts.macos_preview.build_app",
+            side_effect=PreviewError(
+                "APRIL_BUNDLE_CHECK_FAILED stage=desktop_imports type=ModuleNotFoundError;"
+                " previous app preserved."
+            ),
+        ),
+        pytest.raises(PreviewError, match="stage=desktop_imports") as exc,
     ):
         preflight()
     assert "API_TOKEN" not in str(exc.value)
-    assert "existing application untouched" in str(exc.value)
+
+
+def test_committed_source_preserves_dirty_checkout_and_packages_head(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "local-april"
+    root.mkdir()
+    file = root / "voice.py"
+    file.write_text("committed = True\n", encoding="utf-8")
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/usr/bin/git", "-C", str(root), *args],
+            check=True, capture_output=True, text=True,
+        )
+    git("init", "-q")
+    git("add", "voice.py")
+    git("-c", "user.name=April Test",
+        "-c", "user.email=april@example.invalid", "commit", "-qm", "base")
+    file.write_text("uncommitted = True\n", encoding="utf-8")
+    status_before = git("status", "--porcelain").stdout
+    staging = tmp_path / "temporary"
+    staging.mkdir()
+    with committed_source(staging, repo=root) as (snapshot, commit):
+        assert (snapshot / "voice.py").read_text(encoding="utf-8") == (
+            "committed = True\n"
+        )
+        assert commit == git("rev-parse", "HEAD").stdout.strip()
+        assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
+    assert not (staging / "checkout").exists()
+    assert git("status", "--porcelain").stdout == status_before
+    assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
 
 
 def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
