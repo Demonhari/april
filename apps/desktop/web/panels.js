@@ -862,7 +862,7 @@
         body.append(h("p", { class: "help", text:
           "AirPods greetings can work without transcription, but hands-free conversation requires a configured speech-to-text provider. " +
           "If April greets you but cannot listen, the speech provider is unavailable; it is not a wake-phrase recognition failure. " +
-          "Mac wake listening is paused while AirPods are the active output." }));
+          "If speech-to-text is unavailable, an explicitly enabled on-device Hey April listener can take over on your enrolled AirPods after the greeting, provided Apple's Speech bindings are installed." }));
       }
     }
 
@@ -874,9 +874,9 @@
     if (native && typeof native.voice_wake_status === "function") {
       const wake = await native.voice_wake_status();
       body.append(
-        h("h4", { text: "April, wake up — Mac speakers" }),
+        h("h4", { text: "April, wake up — Mac speakers or enrolled AirPods fallback" }),
         h("p", { class: "help", text:
-          "An optional macOS command recognizer listens only for April's wake phrase. If no Bluetooth headset is the selected output, April opens and says 'Welcome back sir' in a female voice. Voice phrases do not authenticate you or approve actions." })
+          "The optional Mac wake recognizer listens only for April's wake phrase. It uses Mac speakers normally. When hands-free transcription fails, it may listen on the already enrolled AirPods microphone instead, after your separate wake opt-in. Voice phrases never authenticate you or approve actions." })
       );
       if (!wake.supported) {
         body.append(notAvailable("The macOS speech command recognizer is unavailable."));
