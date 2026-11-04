@@ -17,6 +17,7 @@ from apps.desktop.airpods_auto_voice import (
     AudioDevice,
     AudioSnapshot,
 )
+from apps.desktop.voice_style import AprilVoiceStyle
 
 MY_AIRPODS = AudioDevice(71, "Bluetooth-UID-my-airpods", "My AirPods Pro", "blue")
 OTHER_AIRPODS = AudioDevice(72, "Bluetooth-UID-other-airpods", "My AirPods Pro", "blue")
@@ -198,7 +199,8 @@ def test_disabling_revokes_pair_without_deleting_owner_data(tmp_path: Path) -> N
 
 def test_greeting_is_sent_only_to_selected_airpods_device(tmp_path: Path) -> None:
     reader = Reader(snap())
-    monitor = AirPodsAutoVoice(tmp_path, reader=reader)
+    style = AprilVoiceStyle(tmp_path, voice_names=lambda: {"serena"})
+    monitor = AirPodsAutoVoice(tmp_path, reader=reader, voice_style=style)
     assert monitor.configure(MY_AIRPODS.uid, True)["ok"]
     commands: list[list[str]] = []
 

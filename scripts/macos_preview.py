@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import plistlib
@@ -158,7 +159,9 @@ def verify_owned_app(path: Path) -> None:
         raise PreviewError("Another application already occupies APRIL.app.")
 
 
-def build_app(repo: Path, app: Path, commit: str) -> None:
+def build_app(
+    repo: Path, app: Path, commit: str, *, require_quiet_wake: bool = False
+) -> None:
     contents = app / "Contents"
     resources = contents / "Resources"
     source = resources / "source"
@@ -240,8 +243,14 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                     str(python), "-m", "pip", "install",
                     "--disable-pip-version-check", "--no-input",
                     "--only-binary=:all:",
-                    "pyobjc-framework-Speech==12.2.2",
-                    "pyobjc-framework-AVFoundation==12.2.2",
+                    # Keep every bridge package on one release. Mixing these
+                    # frameworks with the newer base Cocoa/core can leave
+                    # transitive framework wheels linked against unavailable
+                    # Swift runtime libraries on Intel macOS.
+                    "pyobjc-core==13.0",
+                    "pyobjc-framework-Cocoa==13.0",
+                    "pyobjc-framework-Speech==13.0",
+                    "pyobjc-framework-AVFoundation==13.0",
                 ],
                 env=dict(os.environ, PYTHONPATH=str(source)),
                 cwd=source,
@@ -268,6 +277,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
             else:
                 reason = "installation_failed"
             print(f"APRIL_QUIET_WAKE_INSTALL unavailable reason={reason} (desktop continues)")
+            if require_quiet_wake:
+                raise PreviewError(
+                    "Quiet wake bindings could not be installed; previous APRIL.app preserved."
+                )
         else:
             print("APRIL_QUIET_WAKE_INSTALL packages_installed")
     env = dict(os.environ, PYTHONPATH=str(source))
@@ -297,6 +310,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
     for line in check.stdout.splitlines():
         if line.startswith(("APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ")):
             print(line)
+    if require_quiet_wake and "APRIL_QUIET_WAKE_BINDINGS available" not in check.stdout:
+        raise PreviewError(
+            "Quiet wake framework imports failed; previous APRIL.app preserved."
+        )
 
 
 def install_app(app: Path, destination: Path, backup_dir: Path) -> Path | None:
@@ -363,17 +380,33 @@ def voice_doctor() -> dict[str, str]:
         Path.home() / "Applications" / "APRIL.app"
         / "Contents" / "Resources" / "runtime" / "bin" / "python"
     )
-    if not runtime.is_file() or runtime.is_symlink():
+    # venv/bin/python is normally a symlink to the builder's Python. Validate
+    # the target exists and is executable instead of rejecting that layout.
+    try:
+        resolved_runtime = runtime.resolve(strict=True)
+    except OSError:
+        resolved_runtime = Path()
+    if (
+        not runtime.is_file()
+        or not os.access(resolved_runtime, os.X_OK)
+    ):
         raise PreviewError("Installed APRIL Python is unavailable; build APRIL first.")
     probe_source = (
         "import importlib, sys\n"
         "try:\n"
         "    importlib.import_module(sys.argv[1])\n"
         "except Exception as exc:\n"
-        "    print(type(exc).__name__)\n"
+        "    import re\n"
+        "    text=str(exc)\n"
+        "    missing=re.search(r'Library not loaded: ([^\\n]+)', text)\n"
+        "    category='missing_swift_runtime' if missing and 'swift' in missing.group(1).casefold() else ('missing_native_library' if missing else type(exc).__name__)\n"
+        "    print(category)\n"
         "    raise SystemExit(1)\n"
     )
-    allowed = {"ModuleNotFoundError", "ImportError", "OSError", "RuntimeError"}
+    allowed = {
+        "ModuleNotFoundError", "ImportError", "OSError", "RuntimeError",
+        "missing_swift_runtime", "missing_native_library",
+    }
     result: dict[str, str] = {}
     for module in ("Foundation", "AppKit", "Speech", "AVFoundation"):
         try:
@@ -396,11 +429,82 @@ def voice_doctor() -> dict[str, str]:
                 state = category if category in allowed else "import_failed"
         result[module] = state
         print(f"APRIL_VOICE_BINDING {module}={state}")
+    versions_source = (
+        "import importlib.metadata as m, json, sys\n"
+        "names=('pyobjc-core','pyobjc-framework-Cocoa','pyobjc-framework-Speech','pyobjc-framework-AVFoundation')\n"
+        "def version(n):\n"
+        " try: return m.version(n)\n"
+        " except m.PackageNotFoundError: return 'missing'\n"
+        "print(json.dumps({'python':'.'.join(map(str,sys.version_info[:3])),'packages':{n:version(n) for n in names}}))\n"
+    )
+    try:
+        versions = subprocess.run(
+            [str(runtime), "-I", "-c", versions_source],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if versions.returncode == 0:
+            details = json.loads(versions.stdout)
+            print(f"APRIL_VOICE_PYTHON version={details['python']}")
+            for package, version in details["packages"].items():
+                print(f"APRIL_VOICE_PACKAGE {package}={version}")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        pass
     if all(result[name] == "available" for name in ("Speech", "AVFoundation")):
         print("APRIL_QUIET_WAKE_BINDINGS available")
     else:
         print("APRIL_QUIET_WAKE_BINDINGS unavailable")
-    print("APRIL_VOICE_NOTE microphone_authorization_and_airpods_are_separate")
+    if all(result[name] == "available" for name in ("Speech", "AVFoundation")):
+        report_source = (
+            "import json\n"
+            "import AVFoundation, Speech\n"
+            "from apps.desktop.airpods_auto_voice import CoreAudioReader\n"
+            "speech=int(Speech.SFSpeechRecognizer.authorizationStatus())\n"
+            "mic=int(AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeAudio))\n"
+            "try:\n"
+            " s=CoreAudioReader().snapshot()\n"
+            " devices={d.uid:d for d in s.devices}\n"
+            " def kind(uid):\n"
+            "  d=devices.get(uid or '')\n"
+            "  return 'missing' if d is None else ('bluetooth' if d.bluetooth else ('built_in' if d.transport=='bltn' else 'other'))\n"
+            " routes={'input':kind(s.input_uid),'output':kind(s.output_uid)}\n"
+            "except Exception:\n"
+            " routes={'input':'unavailable','output':'unavailable'}\n"
+            "on_device=False\n"
+            "for lang in ('en_GB','en_US','en_IE'):\n"
+            " try:\n"
+            "  r=Speech.SFSpeechRecognizer.alloc().initWithLocale_(__import__('Foundation').NSLocale.localeWithLocaleIdentifier_(lang))\n"
+            "  if r and r.isAvailable() and r.supportsOnDeviceRecognition(): on_device=True; break\n"
+            " except Exception: pass\n"
+            "print(json.dumps({'speech_authorization':speech,'microphone_authorization':mic,'on_device_recognizer':on_device,'routes':routes},sort_keys=True))\n"
+        )
+        try:
+            report = subprocess.run(
+                [str(runtime), "-c", report_source],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": str(Path.home()),
+                    "PYTHONPATH": str(runtime.parents[2] / "source"),
+                },
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if report.returncode == 0:
+                state = json.loads(report.stdout)
+                print(
+                    "APRIL_VOICE_AUTH "
+                    f"speech={state['speech_authorization']} "
+                    f"microphone={state['microphone_authorization']} "
+                    f"on_device={str(state['on_device_recognizer']).lower()}"
+                )
+                print(
+                    "APRIL_AUDIO_ROUTE "
+                    f"input={state['routes']['input']} output={state['routes']['output']}"
+                )
+            else:
+                print("APRIL_VOICE_AUTH unavailable")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            print("APRIL_VOICE_AUTH unavailable")
+    print("APRIL_VOICE_NOTE authorization_requires_owner_approval")
     return result
 
 
@@ -422,7 +526,9 @@ def build(install: bool = False) -> Path:
         with committed_source(stage) as (checkout, snapshot_commit):
             if snapshot_commit != commit:
                 raise PreviewError("Git HEAD changed while creating the Mac package.")
-            build_app(checkout, app, snapshot_commit)
+            build_app(
+                checkout, app, snapshot_commit, require_quiet_wake=install
+            )
         image = stage / "dmg"
         image.mkdir()
         shutil.copytree(app, image / app.name, symlinks=True)

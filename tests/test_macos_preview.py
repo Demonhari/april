@@ -148,11 +148,13 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
     )
     runtime.parent.mkdir(parents=True)
     runtime.write_text("private fake python executable", encoding="utf-8")
+    runtime.chmod(0o755)
     answers = [
         SimpleNamespace(returncode=0, stdout="", stderr=""),
         SimpleNamespace(returncode=0, stdout="", stderr=""),
         SimpleNamespace(returncode=1, stdout="ModuleNotFoundError\n", stderr="private data"),
         SimpleNamespace(returncode=-11, stdout="", stderr="private data"),
+        SimpleNamespace(returncode=0, stdout='{}\n', stderr=""),
     ]
     with (
         patch("scripts.macos_preview.doctor"),
@@ -164,7 +166,7 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
     assert result["Foundation"] == "available"
     assert result["Speech"] == "ModuleNotFoundError"
     assert result["AVFoundation"] == "native_import_crashed"
-    assert run.call_count == 4
+    assert run.call_count == 5
     assert all(call.args[0][1] == "-I" for call in run.call_args_list)
     assert all("private data" not in str(call) for call in output.call_args_list)
     assert any("APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call)
@@ -175,7 +177,7 @@ def test_voice_doctor_does_not_touch_missing_installed_app(tmp_path: Path) -> No
     with (
         patch("scripts.macos_preview.doctor"),
         patch("scripts.macos_preview.Path.home", return_value=tmp_path),
-        pytest.raises(PreviewError, match="installed APRIL Python"),
+        pytest.raises(PreviewError, match="Installed APRIL Python"),
     ):
         voice_doctor()
 
