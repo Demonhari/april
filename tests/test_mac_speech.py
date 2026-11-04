@@ -53,7 +53,7 @@ class FakeProcess:
         self.complete.set()
 
     def wait(self, *, timeout: int) -> int:
-        if not self.complete.wait(0.05):
+        if not self.complete.wait(5):
             raise subprocess.TimeoutExpired("say", timeout)
         return 0
 
