@@ -777,6 +777,7 @@
       handsFreeStatus = status;
       if (!status.enabled || !status.active || !status.mic_ready) {
         if (handsFreeEnabled) { await stopHandsFree(); idleHint(); }
+        else if (handsFreeFailed) reportNativeAction("handsfree", "handsfree_off");
         handsFreeFailed = false;
         return;
       }
