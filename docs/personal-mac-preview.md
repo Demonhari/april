@@ -26,15 +26,17 @@ The third command builds `dist/APRIL-<commit>-x86_64-<unique>.dmg`, verifies it 
 An alternative first-time installation is \`./install.sh --install\`, which also
 places the bundle under \`~/Applications/APRIL.app\`.
 
-**Quit APRIL before updating**, then from a clean checkout on its tracked
-branch use:
+**Quit APRIL before updating**. Local edits may remain in your checkout;
+APRIL will not stash, reset or include them in the installed bundle. Then use:
 
 \`\`\`sh
 ./update.sh
 \`\`\`
 
 It only fast-forwards the checked-out branch and installs an updated, verified
-app. For a detached, already-reviewed checkout use \`./update.sh --no-pull\`.
+app; if an incoming commit would overwrite your local edits, Git refuses the
+pull and APRIL leaves the existing app untouched. For a detached,
+already-reviewed checkout use `./update.sh --no-pull`.
 It refuses to replace a different application's bundle ID and backs up a
 previous APRIL preview into \`~/Library/Application Support/APRIL/backups\`.
 It never force-resets files or merges branches.
