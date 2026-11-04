@@ -781,6 +781,16 @@
       }
       if (status.ready_seq > handsFreeLastSeq) {
         handsFreeLastSeq = status.ready_seq;
+        // A successful AirPods greeting is NOT proof that speech-to-text is
+        // configured. Do not advertise hands-free activation before we can
+        // actually capture and transcribe a conversation.
+        if (!speechReady()) {
+          handsFreeEnabled = false;
+          handsFreeFailed = true;
+          reportNativeAction("handsfree", "handsfree_error");
+          setHint("AirPods greeting works. Configure speech-to-text before using hands-free chat.");
+          return;
+        }
         handsFreeEnabled = true;
         reportNativeAction("handsfree", "handsfree_on");
         handsFreeFailed = false;
