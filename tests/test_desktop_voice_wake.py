@@ -26,7 +26,11 @@ class FakeHeadphones:
         self.active = False
 
     def status(self) -> dict[str, bool]:
-        return {"active": self.active}
+        return {
+            "active": self.active,
+            "enabled": self.active,
+            "mic_ready": self.active and getattr(self, "mic_ready", True),
+        }
 
 
 class FakeWindow:
@@ -38,6 +42,60 @@ class FakeWindow:
 
     def restore(self) -> None:
         pass
+
+
+def test_failed_handsfree_allows_exact_enrolled_headset_wake_only(
+    tmp_path: Path,
+) -> None:
+    headphones = FakeHeadphones()
+    headphones.active = True
+    current = [AudioSnapshot((SPEAKER, BLUETOOTH), BLUETOOTH.uid)]
+    spoken: list[list[str]] = []
+    now = [100.0]
+    wake = DesktopVoiceWake(
+        tmp_path, headphones, snapshot=lambda: current[0],
+        speak=spoken.append, now=lambda: now[0],
+    )
+    wake._enabled = True
+    with patch("apps.desktop.voice_wake._voice_name", return_value="Serena"):
+        assert not wake.recognized("Hey April")  # Hands-free owns mic until failure.
+        wake.set_handsfree_state("handsfree_error")
+        assert wake.status()["headset_wake_fallback"] is True
+        assert wake.recognized("Hey April")
+        assert spoken[-1][-3:-1] == ["-a", str(BLUETOOTH.id)]
+        now[0] += 20
+        wake.set_handsfree_state("handsfree_on")
+        assert not wake.recognized("Hey April")  # Restore hands-free ownership.
+        assert len(spoken) == 1
+
+    wake.set_handsfree_state("handsfree_error")
+    headphones.active = False  # No stale AirPods route authorization.
+    current[0] = AudioSnapshot((SPEAKER, BLUETOOTH), BLUETOOTH.uid)
+    assert not wake.recognized("Hey April")
+    headphones.active = True
+    headphones.mic_ready = False
+    assert not wake.recognized("Hey April")
+    wake._enabled = False
+    assert not wake.recognized("Hey April")
+
+
+def test_native_handsfree_failure_event_updates_wake_owner(tmp_path: Path) -> None:
+    from apps.desktop.native_app import NativeBridge
+
+    class FakeWake:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+
+        def set_handsfree_state(self, action: str) -> None:
+            self.events.append(action)
+
+    wake = FakeWake()
+    bridge = NativeBridge(SimpleNamespace(voice_wake=wake))
+    with patch("apps.desktop.native_app.event", return_value=True):
+        assert bridge.ui_event("handsfree", "handsfree_error")
+        assert bridge.ui_event("handsfree", "handsfree_on")
+        assert not bridge.ui_event("handsfree", "unapproved_action")
+    assert wake.events == ["handsfree_error", "handsfree_on"]
 
 
 def test_wake_is_off_by_default_and_does_not_claim_identity(tmp_path: Path) -> None:
