@@ -159,6 +159,30 @@ def verify_owned_app(path: Path) -> None:
         raise PreviewError("Another application already occupies APRIL.app.")
 
 
+def make_python_interpreter_signable(runtime: Path) -> None:
+    """Replace venv interpreter symlinks with copies before app code signing."""
+    linked = runtime / "bin" / "python3.11"
+    try:
+        source = linked.resolve(strict=True)
+    except OSError as exc:
+        raise PreviewError("Bundled Python interpreter is missing.") from exc
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise PreviewError("Bundled Python interpreter is unavailable.")
+    mode = stat.S_IMODE(source.stat().st_mode) | 0o111
+    staged = runtime / "bin" / ".python-signable"
+    shutil.copyfile(source, staged)
+    staged.chmod(mode)
+    try:
+        for name in ("python", "python3", "python3.11"):
+            destination = runtime / "bin" / name
+            if destination.is_symlink() or destination.exists():
+                destination.unlink()
+            shutil.copyfile(staged, destination)
+            destination.chmod(mode)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def build_app(repo: Path, app: Path, commit: str) -> None:
     contents = app / "Contents"
     resources = contents / "Resources"
@@ -279,6 +303,7 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         ],
         cwd=source,
     )
+    make_python_interpreter_signable(runtime)
     env = dict(os.environ, PYTHONPATH=str(source))
     # Use the *bundled* runtime to prove all mandatory startup components.
     # Optional quiet-wake PyObjC imports must never block an otherwise

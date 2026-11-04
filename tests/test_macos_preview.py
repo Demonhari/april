@@ -22,6 +22,7 @@ from scripts.macos_preview import (
     committed_source,
     eligible_file,
     install_app,
+    make_python_interpreter_signable,
     preflight,
     source_files,
     verify_owned_app,
@@ -215,6 +216,24 @@ def test_source_filter_rejects_links(tmp_path: Path) -> None:
         eligible_file(tmp_path, "apps/hard.py")
 
 
+def test_python_venv_interpreters_become_regular_files_for_app_signature(
+    tmp_path: Path,
+) -> None:
+    runtime = tmp_path / "runtime"
+    source = tmp_path / "python3.11"
+    (runtime / "bin").mkdir(parents=True)
+    source.write_text("python executable fixture", encoding="utf-8")
+    source.chmod(0o755)
+    for name in ("python", "python3", "python3.11"):
+        (runtime / "bin" / name).symlink_to(source)
+    make_python_interpreter_signable(runtime)
+    for name in ("python", "python3", "python3.11"):
+        path = runtime / "bin" / name
+        assert not path.is_symlink()
+        assert path.read_text(encoding="utf-8") == "python executable fixture"
+        assert os.access(path, os.X_OK)
+
+
 def test_git_selection_includes_only_tracked_source(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     for name in ("pyproject.toml", "constraints-dev.txt", "uv.lock", "README.md", "apps/demo.py"):
@@ -328,7 +347,7 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert env["APRIL_RUNTIME_BACKEND"] == "hosted"
     assert env["APRIL_RUNTIME_PREFIX_PREWARM"] == "false"
     assert env["APRIL_WAKE_HELPER"].endswith(
-        "/Contents/Helpers/APRILWakeHelper.app/Contents/MacOS/APRILWakeHelper"
+        "/dist/Helpers/APRILWakeHelper.app/Contents/MacOS/APRILWakeHelper"
     )
     assert "APRIL_API_TOKEN" not in env
     with patch.dict(os.environ, env, clear=True):
