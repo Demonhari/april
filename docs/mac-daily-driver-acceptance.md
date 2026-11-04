@@ -68,7 +68,8 @@ verify no unexpected legacy command overlay.
 ## 4. Developer workflow, data and recovery
 
 Test projects, conversation deletion, reminders, exact-action approvals,
-relaunch and a clean `./update.sh` with data still present. Run one Claude
+relaunch and `./update.sh` with data still present. Confirm that unrelated
+uncommitted Git edits remain untouched and are never bundled into APRIL.app. Run one Claude
 Code/Codex Developer Mode task and inspect its generated proposal.
 
 **Developer Mode remains proposal-only**. A generated proposal is not evidence
