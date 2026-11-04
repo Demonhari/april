@@ -294,6 +294,36 @@ def doctor() -> None:
         raise PreviewError("macOS hdiutil is missing.")
 
 
+def preflight() -> None:
+    """Check bundled-import, asset and Core-route readiness without user data.
+
+    This uses the caller's current Python environment, does not install
+    dependencies or launch April, and never opens a provider connection.
+    """
+    doctor()
+    check = subprocess.run(
+        [sys.executable, "-m", "scripts.check_mac_bundle"],
+        cwd=ROOT,
+        env=dict(os.environ, PYTHONPATH=str(ROOT)),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    markers = [
+        line.strip()
+        for line in check.stdout.splitlines()
+        if line.startswith("APRIL_BUNDLE_CHECK_FAILED ")
+    ]
+    if check.returncode:
+        reason = markers[-1] if markers else "APRIL_BUNDLE_CHECK_FAILED stage=unknown"
+        raise PreviewError(reason + "; existing application untouched.")
+    for line in check.stdout.splitlines():
+        if line.startswith(("APRIL_BUNDLE_CHECK_OK ", "APRIL_QUIET_WAKE_BINDINGS ")):
+            print(line)
+    print("APRIL Mac source preflight succeeded; live account/audio checks still required.")
+
+
 def build(install: bool = False) -> Path:
     doctor()
     if command(["/usr/bin/git", "status", "--porcelain", "--untracked-files=no"]).strip():
@@ -358,11 +388,16 @@ def build(install: bool = False) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the APRIL Personal Mac Preview DMG.")
     parser.add_argument("--doctor", action="store_true")
+    parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--install", action="store_true")
     args = parser.parse_args()
     try:
         doctor()
-        if args.doctor:
+        if args.preflight:
+            if args.install or args.doctor:
+                raise PreviewError("Use --preflight separately from --install and --doctor.")
+            preflight()
+        elif args.doctor:
             print("macOS preview build prerequisites are present.")
         else:
             build(install=args.install)
