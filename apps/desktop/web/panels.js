@@ -543,10 +543,16 @@
     auto.addEventListener("change", function () { ctx.setPref("autoSendMs", Number(auto.value)); });
     body.append(h("label", { class: "field" }, ["After transcribing", auto]));
 
-    const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak });
+    const macSpeech = Boolean(root.pywebview && root.pywebview.api &&
+      typeof root.pywebview.api.mac_speak_reply === "function");
+    const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak && !macSpeech });
     read.addEventListener("change", function () { ctx.setPref("readAloud", read.checked); });
     body.append(h("label", { class: "switch", for: "read-aloud" }, ["Read replies aloud", read]));
-    if (!speech.speak) body.append(h("p", { class: "help", text: "General spoken replies need hosted text-to-speech. Enrolled AirPods hands-free mode can use a female macOS system voice for its greeting and replies." }));
+    if (!speech.speak && macSpeech) body.append(h("p", { class: "help", text:
+      "Read-aloud uses your installed macOS system voice, pinned to the selected audio output. " +
+      "This is local playback, not a neural voice or a hosted TTS service." }));
+    else if (!speech.speak) body.append(h("p", { class: "help", text:
+      "Spoken replies are unavailable in this browser. Open APRIL.app to use local Mac speech." }));
 
     if (speech.speak) {
       const r = await ctx.core.get("/voice/voices");
