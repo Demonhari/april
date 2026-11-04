@@ -862,7 +862,7 @@
         body.append(h("p", { class: "help", text:
           "AirPods greetings can work without transcription, but hands-free conversation requires a configured speech-to-text provider. " +
           "If April greets you but cannot listen, the speech provider is unavailable; it is not a wake-phrase recognition failure. " +
-          "If speech-to-text is unavailable, an explicitly enabled on-device Hey April listener can take over on your enrolled AirPods after the greeting, provided Apple's Speech bindings are installed." }));
+          "If speech-to-text is unavailable, an explicitly enabled Hey April listener can take over on your enrolled AirPods. Quiet mode requires Apple's Speech bindings; Legacy mode must be chosen explicitly and may show an OS overlay." }));
       }
     }
 
