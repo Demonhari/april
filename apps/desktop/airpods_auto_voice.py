@@ -487,6 +487,17 @@ class AirPodsAutoVoice:
         ).start()
         return {"ok": True}
 
+    def stop_reply(self) -> dict[str, object]:
+        """Stop active AirPods speech without changing headset enrollment."""
+        with self._lock:
+            process = self._speech
+            if process is not None and process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError:
+                    return {"ok": False, "error": "speech_stop_failed"}
+        return {"ok": True}
+
     def test_greeting(self) -> dict[str, object]:
         with self._lock:
             snapshot = self._read_snapshot()
