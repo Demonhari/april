@@ -104,7 +104,10 @@ def register_diagnostic_routes(
             ):
                 item = await _lane(app, active, identifier)
                 checks.append({
-                    "id": "claude" if identifier in {"claude_api", "claude_code_cli"} else identifier,
+                    "id": (
+                        "claude" if identifier in {"claude_api", "claude_code_cli"}
+                        else identifier
+                    ),
                     "label": label,
                     "status": (
                         "ok" if item["state"] == "connected"
