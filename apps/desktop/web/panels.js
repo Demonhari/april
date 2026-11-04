@@ -860,7 +860,9 @@
         }
         body.append(buttons);
         body.append(h("p", { class: "help", text:
-          "This works while April is running. Mac microphone permission and a configured hosted speech provider are needed for conversation. Voice capture stops when the selected AirPods are no longer active." }));
+          "AirPods greetings can work without transcription, but hands-free conversation requires a configured speech-to-text provider. " +
+          "If April greets you but cannot listen, the speech provider is unavailable; it is not a wake-phrase recognition failure. " +
+          "Mac wake listening is paused while AirPods are the active output." }));
       }
     }
 
@@ -918,8 +920,10 @@
         }
         if (!wake.quiet_supported) {
           body.append(h("p", { class: "help", text:
-            "Quiet wake framework bindings are not installed in this build. Reinstall the latest April " +
-            "app before enabling quiet wake." }));
+            "Quiet wake's Apple Speech/AVFoundation bindings are unavailable in this installed app. " +
+            "Run ./install.sh --voice-doctor from APRIL's Git checkout, then rebuild using ./install.sh --install. " +
+            "For a temporary alternative, disconnect AirPods, select Mac speakers, and explicitly choose " +
+            "Legacy macOS commands. Legacy recognition may produce a floating overlay or system sound." }));
         }
         body.append(h("p", { class: "help", text:
           wake.enabled
