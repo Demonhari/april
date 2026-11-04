@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -20,6 +21,17 @@ from services.brain.request_context import RequestContext
 async def _hosted_gate(app: FastAPI, active: ApiContainer) -> str | None:
     if active.settings.runtime.backend != "hosted":
         return None
+    if os.environ.get("APRIL_PERSONAL_MAC_DESKTOP") == "1":
+        preferred = await active.memory.get_scheduler_state(
+            "assistant.connection.chat_primary"
+        )
+        if preferred == "claude_code_cli":
+            # Only the explicit owner choice bypasses API billing gates.
+            # The provider re-checks live CLI subscription authentication.
+            verified = await active.memory.get_scheduler_state(
+                "assistant.connection.verified.claude_code_cli"
+            )
+            return None if verified else "connection_required"
     try:
         if not _store(app, active).exists(CredentialKey.CLAUDE_API_KEY):
             return "connection_required"
