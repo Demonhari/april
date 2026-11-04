@@ -38,6 +38,15 @@ def fake_app(path: Path, identifier: str = IDENTIFIER, marker: str = "version") 
     return path
 
 
+def test_update_uses_safe_git_pull_without_stashing_or_resetting() -> None:
+    script = (ROOT / "update.sh").read_text(encoding="utf-8")
+    assert "git pull --ff-only" in script
+    assert 'git status --porcelain' in script
+    assert "git stash" not in script
+    assert "git reset --hard" not in script
+    assert "Commit or stash existing changes first" not in script
+
+
 def test_shell_entry_points_are_executable_and_parse() -> None:
     for name in ("install.sh", "update.sh"):
         file = ROOT / name
