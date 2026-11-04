@@ -377,6 +377,19 @@ class AirPodsAutoVoice:
         mic = snapshot.by_uid(snapshot.input_uid or "")
         return mic is not None and mic.bluetooth and mic.uid == self._input_uid
 
+    def approved_wake_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
+        """Recheck exact enrolled output AND mic for the on-device wake fallback.
+
+        This is a trusted Python-only route gate; no device UID or label is
+        returned to model output or the browser. The caller supplies a fresh
+        CoreAudio snapshot to defeat route changes between watcher polls.
+        """
+        with self._lock:
+            if not self._enabled or not self._active:
+                return None
+            selected = self._active_device(snapshot)
+            return selected if selected is not None and self._can_use_mic(snapshot) else None
+
     def status(self) -> dict[str, object]:
         with self._lock:
             snapshot = self._snapshot
