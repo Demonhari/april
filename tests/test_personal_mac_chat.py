@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from apps.macos_preview.launch import native_desktop_environment
 from services.api.routes.chat import _hosted_gate
 from services.api.server import create_app
+from april_common.errors import RuntimeUnavailableError
 from services.april_runtime.hosted_backend import _personal_mac_cli_selected
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.policy import ConnectionLane, Role
@@ -83,6 +84,19 @@ async def test_selected_cli_uses_authenticated_subscription() -> None:
     assert result.lane == ConnectionLane.CLAUDE_CODE_CLI
     assert result.content == "Subscription-only response"
     assert cli.calls == 1
+
+
+def test_cli_choice_fails_closed_when_database_is_unavailable(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.db"
+    with patch(
+        "april_common.settings.get_settings",
+        return_value=SimpleNamespace(database_path=missing),
+    ):
+        with pytest.raises(RuntimeUnavailableError, match="selection is unavailable"):
+            _personal_mac_cli_selected({
+                "APRIL_HOME": str(tmp_path),
+                "APRIL_PERSONAL_MAC_DESKTOP": "1",
+            })
 
 
 def test_cli_choice_is_mac_only_and_comes_from_sqlite(tmp_path: Path) -> None:
