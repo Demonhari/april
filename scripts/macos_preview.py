@@ -454,13 +454,17 @@ def voice_doctor() -> dict[str, str]:
         print("APRIL_QUIET_WAKE_BINDINGS available")
     else:
         print("APRIL_QUIET_WAKE_BINDINGS unavailable")
-    if all(result[name] == "available" for name in ("Speech", "AVFoundation")):
+    if result["Speech"] == "available":
         report_source = (
             "import json\n"
-            "import AVFoundation, Speech\n"
+            "import Speech\n"
             "from apps.desktop.airpods_auto_voice import CoreAudioReader\n"
             "speech=int(Speech.SFSpeechRecognizer.authorizationStatus())\n"
-            "mic=int(AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeAudio))\n"
+            "try:\n"
+            " import AVFoundation\n"
+            " mic=str(int(AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeAudio)))\n"
+            "except Exception:\n"
+            " mic='unavailable'\n"
             "try:\n"
             " s=CoreAudioReader().snapshot()\n"
             " devices={d.uid:d for d in s.devices}\n"
