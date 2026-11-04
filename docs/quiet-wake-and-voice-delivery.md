@@ -18,10 +18,14 @@ and recognition sound; April does not intentionally play the sound.
   trigger Apple's old microphone overlay or command recognition sound.
 
 Quiet mode runs only while April is active (including an owner-approved hidden
-login launch) and the Mac's audio output is not Bluetooth. It stops when AirPods are the active output, whether or not hands-free
-transcription is actually available, and resumes afterward. **Hey April is
-not currently an AirPods wake phrase**: AirPods instead use their enrolled
-audio-route greeting followed by optional hands-free conversation.
+login launch) and the Mac's audio output is not Bluetooth. It stops while AirPods hands-free transcription owns the microphone. If the
+WebView reports that transcription is unavailable, the owner-enabled on-device
+wake listener may take over **only** the previously enrolled and active AirPods
+microphone, provided the macOS Speech bindings and required permissions work.
+This fallback recognizes the wake phrase and plays the greeting, **not**
+general conversational dictation. Successful hands-free activation releases
+microphone ownership back to the WebView. Un-enrolled Bluetooth devices never
+become wake destinations.
 Voice commands do not authenticate anyone or override application approvals.
 
 **Important:** Apple can show a microphone privacy indicator whenever any app
