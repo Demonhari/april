@@ -145,7 +145,10 @@
     if (!state.online) { tone = "bad"; word = "Offline"; }
     else if (simulated) { tone = "warn"; word = "Simulated replies"; }
     else if (state.connections && !state.connections.fallback) {
-      const chat = (state.connections.lanes || []).filter(function (l) { return l.scope === "chat" && l.state === "connected"; });
+      const selected = state.connections.chat_primary || "claude_api";
+      const chat = (state.connections.lanes || []).filter(function (l) {
+        return l.id === selected && l.state === "connected";
+      });
       tone = chat.length ? "ok" : "warn";
       word = chat.length ? chat.map(function (l) { return l.label; }).join(" + ") : "No AI connected";
     } else if (state.connections) { word = "Connections"; }
