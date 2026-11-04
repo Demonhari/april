@@ -39,6 +39,7 @@
   let handsFreeLastSeq = 0;
   let handsFreeStatus = null;
   let handsFreeWaitingSpeech = false;
+  let nativeSpeechGeneration = 0;
   let handsFreeExpectedSpeechSeq = 0;
   let handsFreeSpeechStarted = 0;
   let pendingOrigin = "text";
@@ -437,6 +438,21 @@
     });
   }
 
+  async function watchNativeSpeech(api, generation) {
+    // Poll only the local playback state. No reply text is included in polling.
+    for (let attempt = 0; attempt < 360; attempt++) {
+      await new Promise(function (resolve) { root.setTimeout(resolve, 500); });
+      if (generation !== nativeSpeechGeneration) return;
+      try {
+        const status = await api.mac_speech_status();
+        if (!status || !status.speaking) break;
+      } catch (_error) { break; }
+    }
+    if (generation === nativeSpeechGeneration) {
+      store.dispatch({ type: "VOICE", patch: { speaking: false } });
+    }
+  }
+
   async function maybeSpeak(messageId) {
     const item = store.getState().conversation.timeline.find(function (i) { return i.id === messageId; });
     if (!item || !item.text || item.status !== "done") return;
@@ -454,7 +470,26 @@
       }
       return;
     }
-    if (!prefs.readAloud || !core.has("speech") || !(core.features().speech || {}).speak) return;
+    if (!prefs.readAloud) return;
+    // The installed Mac has a local, route-pinned system voice. It must not
+    // require the hosted /voice/speak route, which is intentionally disabled.
+    if (api && typeof api.mac_speak_reply === "function" &&
+        typeof api.mac_speech_status === "function") {
+      try {
+        const result = await api.mac_speak_reply(item.text.slice(0, 1200));
+        if (result && result.ok) {
+          const generation = ++nativeSpeechGeneration;
+          store.dispatch({ type: "VOICE", patch: { speaking: true } });
+          void watchNativeSpeech(api, generation);
+        } else {
+          U.toast("Read-aloud was unavailable. Check your selected Mac output and voice.", "error");
+        }
+      } catch (_error) {
+        U.toast("Mac speech playback could not start.", "error");
+      }
+      return;
+    }
+    if (!core.has("speech") || !(core.features().speech || {}).speak) return;
     const r = await core.speak(item.text.slice(0, 4000));
     if (!r.ok) { if (r.error.code === "speech_not_configured") U.toast(C.FRIENDLY.speech_not_configured); return; }
     store.dispatch({ type: "VOICE", patch: { speaking: true } });
@@ -462,6 +497,11 @@
   }
 
   function stopSpeaking() {
+    nativeSpeechGeneration += 1;
+    const api = root.pywebview && root.pywebview.api;
+    if (api && typeof api.mac_stop_reply === "function") {
+      void api.mac_stop_reply().catch(function () { /* stop is best effort */ });
+    }
     player.stop();
     store.dispatch({ type: "VOICE", patch: { speaking: false } });
   }
