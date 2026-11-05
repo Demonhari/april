@@ -79,6 +79,19 @@ private final class WakeListener {
             exit(EXIT_FAILURE)
         }
 
+        // AVAudioEngine can initialize an input node even when CoreAudio has
+        // no capture devices. Do not report a listening state unless macOS
+        // exposes at least one real audio input to this process.
+        let audioInputs = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInMicrophone, .externalUnknown],
+            mediaType: .audio,
+            position: .unspecified
+        ).devices
+        guard !audioInputs.isEmpty else {
+            emit("ERROR microphone_unavailable")
+            exit(EXIT_FAILURE)
+        }
+
         let audio = AVAudioEngine()
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)

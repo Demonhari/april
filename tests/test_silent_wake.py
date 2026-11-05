@@ -43,6 +43,18 @@ def test_quiet_engine_reports_unavailable_without_accessing_audio() -> None:
     assert not engine.listening
 
 
+def test_native_helper_requires_an_enumerated_input_device() -> None:
+    helper = (
+        Path(__file__).resolve().parents[1]
+        / "apps" / "desktop" / "APRILWakeHelper.swift"
+    ).read_text(encoding="utf-8")
+    discovery = "AVCaptureDevice.DiscoverySession("
+    assert discovery in helper
+    assert helper.index(discovery) < helper.index("try audio.start()")
+    assert "guard !audioInputs.isEmpty else" in helper
+    assert 'emit("ERROR microphone_unavailable")' in helper
+
+
 def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(
     tmp_path: Path,
 ) -> None:
