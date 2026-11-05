@@ -25,6 +25,65 @@ _HELPER_ERRORS = frozenset({
     "speech_permission_denied", "microphone_permission_denied",
     "on_device_speech_unavailable", "microphone_unavailable",
 })
+_DIAGNOSTIC_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
+_DIAGNOSTIC_CATEGORIES = frozenset({
+    "started", "exact_hey_april", "exact_april_wake_up",
+    "phrase_with_extra_words", "partial_phrase", "wake_token_only",
+    "other_speech", "empty", "callback_error",
+})
+
+
+def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
+    """Accept only bounded category/number tokens; never accept speech text."""
+    fields = message.split("|")
+    if len(fields) != 11 or fields[0] != "DIAG":
+        return None
+    (
+        _, kind, category, generation, callback, age_ms, words, alternatives,
+        alt_wake, wake_candidate, wake_emitted,
+    ) = fields
+    if kind not in _DIAGNOSTIC_KINDS or category not in _DIAGNOSTIC_CATEGORIES:
+        return None
+    try:
+        values = tuple(int(value) for value in (generation, callback, age_ms, words, alternatives))
+    except ValueError:
+        return None
+    generation_value, callback_value, age_value, words_value, alternatives_value = values
+    if (
+        not 1 <= generation_value <= 100_000
+        or not 0 <= callback_value <= 100_000
+        or not 0 <= age_value <= 300_000
+        or not 0 <= words_value <= 100
+        or not 0 <= alternatives_value <= 100
+        or alt_wake not in {"0", "1"}
+        or wake_candidate not in {"0", "1"}
+        or wake_emitted not in {"0", "1"}
+    ):
+        return None
+    if kind == "task" and category != "started":
+        return None
+    if kind == "error" and category != "callback_error":
+        return None
+    if kind == "no_result" and category != "empty":
+        return None
+    exact_category = category in {"exact_hey_april", "exact_april_wake_up"}
+    if (wake_candidate == "1") != exact_category:
+        return None
+    if wake_emitted == "1" and wake_candidate != "1":
+        return None
+    if kind in {"task", "error", "no_result"} and (
+        wake_candidate == "1" or wake_emitted == "1"
+    ):
+        return None
+    return {
+        "kind": kind, "category": category,
+        "generation": generation_value, "callback": callback_value,
+        "age_ms": age_value, "words": words_value,
+        "alternatives": alternatives_value,
+        "alternative_wake_token": alt_wake == "1",
+        "wake_candidate": wake_candidate == "1",
+        "wake_emitted": wake_emitted == "1",
+    }
 
 
 def is_exact_wake_phrase(result_text: str) -> bool:
@@ -65,6 +124,7 @@ class QuietMacWake:
         self._active = False
         self._listening = False
         self._blocked = False
+        self._diagnostics_enabled = False
         self._on_authorized: Callable[[], None] | None = None
         self._lock = threading.RLock()
         self.last_error = ""
@@ -82,13 +142,20 @@ class QuietMacWake:
                 and self._process.poll() is None
             )
 
+    @property
+    def diagnostics_enabled(self) -> bool:
+        with self._lock:
+            return self._diagnostics_enabled
+
     def clear_error(self) -> None:
         """Allow a fresh permission attempt after the owner changes settings."""
         with self._lock:
             self._blocked = False
             self.last_error = ""
 
-    def start(self, *, on_authorized: Callable[[], None]) -> bool:
+    def start(
+        self, *, on_authorized: Callable[[], None], diagnostics: bool = False,
+    ) -> bool:
         """Launch the bundled helper after the owner enables quiet wake."""
         helper = _helper_path()
         if (
@@ -97,17 +164,26 @@ class QuietMacWake:
         ):
             self.last_error = "quiet_wake_unavailable"
             return False
+        restart = False
         with self._lock:
             if self._blocked:
                 return False
             if self._active and self._process is not None and self._process.poll() is None:
-                return True
+                if self._diagnostics_enabled == diagnostics:
+                    return True
+                restart = True
+        if restart:
+            self.stop()
+        with self._lock:
             self._on_authorized = on_authorized
             self._session += 1
             session = self._session
         try:
+            arguments = [str(helper), "--listen"]
+            if diagnostics:
+                arguments.append("--diagnostics")
             process = subprocess.Popen(
-                [str(helper), "--listen"], stdin=subprocess.DEVNULL,
+                arguments, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, bufsize=1,
             )
@@ -119,6 +195,7 @@ class QuietMacWake:
             self._process = process
             self._active = True
             self._listening = False
+            self._diagnostics_enabled = diagnostics
             self.last_error = ""
         reader = threading.Thread(
             target=self._read_helper, args=(process, session),
@@ -145,26 +222,69 @@ class QuietMacWake:
                 event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message.startswith("DIAG|"):
+                if not self.diagnostics_enabled:
+                    continue
+                diagnostic = _parse_diagnostic_message(message)
+                if diagnostic is None:
+                    continue
+                kind = str(diagnostic["kind"])
+                state = (
+                    "started" if kind == "task"
+                    else "failed" if kind == "error"
+                    else "transcribing"
+                )
+                event(
+                    "wake.recognition", state=state,
+                    reason=("quiet_wake_interrupted" if kind == "error" else None),
+                    result_kind=kind,
+                    phrase_category=diagnostic["category"],
+                    task_generation=diagnostic["generation"],
+                    callback_count=diagnostic["callback"],
+                    task_age_ms=diagnostic["age_ms"],
+                    word_count=diagnostic["words"],
+                    alternative_count=diagnostic["alternatives"],
+                    alternative_wake_token=diagnostic["alternative_wake_token"],
+                    phrase_match=diagnostic["wake_candidate"],
+                    detected_emitted=diagnostic["wake_emitted"],
+                    diagnostics_active=True,
+                )
             elif message == "RECOGNITION_RESULT":
                 # No transcription leaves Apple's helper, including in logs.
-                event("wake.recognition", state="started")
+                if not self.diagnostics_enabled:
+                    event("wake.recognition", state="started")
             elif message == "RECOGNITION_NONEXACT":
-                event(
-                    "wake.recognition", state="rejected",
-                    reason="wake_phrase_nonexact",
-                )
+                if not self.diagnostics_enabled:
+                    event(
+                        "wake.recognition", state="rejected",
+                        reason="wake_phrase_nonexact",
+                    )
             elif message == "RECOGNITION_ERROR":
-                event(
-                    "wake.recognition", state="failed",
-                    reason="quiet_wake_interrupted",
-                )
+                if not self.diagnostics_enabled:
+                    event(
+                        "wake.recognition", state="failed",
+                        reason="quiet_wake_interrupted",
+                    )
             elif message == "DETECTED":
                 # Window operations stay on Cocoa's main thread. No recognized
                 # words cross the helper pipe.
-                from Foundation import NSOperationQueue
-                NSOperationQueue.mainQueue().addOperationWithBlock_(
-                    lambda: self._on_command("Hey April")
-                )
+                event("wake.recognition", state="matched")
+
+                def deliver() -> None:
+                    event("wake.recognition", state="delivered")
+                    try:
+                        self._on_command("Hey April")
+                    except Exception:
+                        event(
+                            "wake.error", state="failed",
+                            reason="wake_callback_failed",
+                        )
+
+                try:
+                    from Foundation import NSOperationQueue
+                    NSOperationQueue.mainQueue().addOperationWithBlock_(deliver)
+                except Exception:
+                    event("wake.error", state="failed", reason="wake_callback_failed")
             elif message.startswith("ERROR "):
                 code = message[6:]
                 if code in _HELPER_ERRORS:
@@ -190,6 +310,7 @@ class QuietMacWake:
             self._process = None
             self._reader = None
             self._on_authorized = None
+            self._diagnostics_enabled = False
         if process is not None and process.poll() is None:
             process.terminate()
             try:

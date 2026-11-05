@@ -10,8 +10,9 @@ import os
 import plistlib
 import stat
 import sys
+from importlib.machinery import ModuleSpec
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from apps.desktop.airpods_auto_voice import AudioDevice, AudioSnapshot
@@ -53,6 +54,13 @@ class FakeWindow:
         pass
 
 
+def fake_appkit() -> ModuleType:
+    module = ModuleType("AppKit")
+    module.__spec__ = ModuleSpec("AppKit", loader=None)
+    module.NSApp = SimpleNamespace(activateIgnoringOtherApps_=lambda _value: None)
+    return module
+
+
 def test_failed_handsfree_allows_exact_enrolled_headset_wake_only(
     tmp_path: Path,
 ) -> None:
@@ -66,7 +74,11 @@ def test_failed_handsfree_allows_exact_enrolled_headset_wake_only(
         speak=spoken.append, now=lambda: now[0],
     )
     wake._enabled = True
-    with patch("apps.desktop.voice_wake._voice_name", return_value="Serena"):
+    wake._window = FakeWindow()
+    with (
+        patch("apps.desktop.voice_wake._voice_name", return_value="Serena"),
+        patch.dict("sys.modules", {"AppKit": fake_appkit()}),
+    ):
         assert not wake.recognized("Hey April")  # Hands-free owns mic until failure.
         wake.set_handsfree_state("handsfree_error")
         assert wake.status()["headset_wake_fallback"] is True
@@ -156,6 +168,58 @@ def test_builtin_route_enumeration_errors_fail_closed(tmp_path: Path) -> None:
     assert log_event.call_args.kwargs["reason"] == "coreaudio_scan_failed"
 
 
+def test_recognition_diagnostics_are_owner_enabled_and_temporary(
+    tmp_path: Path,
+) -> None:
+    wake = DesktopVoiceWake(
+        tmp_path, FakeHeadphones(), snapshot=lambda: AudioSnapshot(),
+    )
+    assert wake.configure_recognition_diagnostics(True) == {
+        "ok": False, "error": "wake_not_configured",
+    }
+    wake._enabled = True
+    with patch.object(wake, "_schedule_listening") as schedule:
+        assert wake.configure_recognition_diagnostics(True) == {
+            "ok": True, "enabled": True,
+        }
+        assert wake.status()["recognition_diagnostics"] is True
+        assert wake._recognition_diagnostics_timer is not None
+        assert wake.configure_recognition_diagnostics(False) == {
+            "ok": True, "enabled": False,
+        }
+        assert wake.status()["recognition_diagnostics"] is False
+    assert schedule.call_count == 2
+
+
+def test_wake_success_waits_for_greeting_process_completion(tmp_path: Path) -> None:
+    wake = DesktopVoiceWake(tmp_path, FakeHeadphones())
+
+    class Process:
+        def __init__(self, result: int) -> None:
+            self.result = result
+
+        def wait(self, timeout: int) -> int:
+            assert timeout == 30
+            return self.result
+
+    with patch("apps.desktop.voice_wake.event") as log:
+        wake._finish_greeting(Process(0))
+    states = [
+        call.kwargs.get("state") for call in log.call_args_list
+        if call.args == ("wake.detected",)
+    ]
+    assert states == ["success"]
+
+    with patch("apps.desktop.voice_wake.event") as log:
+        wake._finish_greeting(Process(1))
+    assert not any(call.args == ("wake.detected",) for call in log.call_args_list)
+    assert any(
+        call.args == ("wake.greeting",)
+        and call.kwargs.get("reason") == "say_failed"
+        for call in log.call_args_list
+    )
+
+
 def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> None:
     headphones = FakeHeadphones()
     now = [100.0]
@@ -171,6 +235,7 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
     with (
         patch("apps.desktop.voice_wake._voice_name", return_value="Serena"),
         patch("sys.platform", "linux"),
+        patch.dict("sys.modules", {"AppKit": fake_appkit()}),
     ):
         assert not wake.recognized("wake up")
         assert wake.recognized("April wake up")

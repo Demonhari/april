@@ -31,7 +31,7 @@ EVENTS = frozenset({
     "voice.preview", "voice.emotion", "wake.permission",
     "assistant.reply_logging",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
-    "airpods.greeting", "airpods.handsfree", "airpods.error",
+    "airpods.greeting", "airpods.handsfree", "airpods.error", "wake.greeting",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
     "wake.route", "wake.recognition",
     "terminal.open", "terminal.failed",
@@ -54,7 +54,8 @@ STATES = frozenset({
     "started", "ready", "stopped", "failed", "selected", "unselected",
     "connected", "disconnected", "enabled", "disabled", "rejected",
     "success", "error", "none", "idle", "listening", "transcribing",
-    "active", "inactive", "pending", "interrupted",
+    "active", "inactive", "pending", "interrupted", "matched", "delivered",
+    "window_activated",
 })
 REASONS = frozenset({
     "none", "not_supported", "not_connected", "not_selected",
@@ -75,14 +76,25 @@ REASONS = frozenset({
     "quiet_wake_microphone_unavailable", "quiet_wake_interrupted",
     "on_device_speech_unavailable", "speech_permission_denied",
     "device_not_alive", "wake_phrase_nonexact",
+    "wake_window_unavailable", "wake_window_failed",
+    "wake_callback_failed",
 })
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
+RECOGNITION_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
+PHRASE_CATEGORIES = frozenset({
+    "started", "exact_hey_april", "exact_april_wake_up",
+    "phrase_with_extra_words", "partial_phrase", "wake_token_only",
+    "other_speech", "empty", "callback_error",
+})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
     "enrolled_active", "reenroll_needed",
     "input_route", "output_route", "input_supported", "output_supported",
     "alive_unknown_count",
+    "result_kind", "phrase_category", "task_generation", "callback_count",
+    "task_age_ms", "word_count", "alternative_count", "alternative_wake_token",
+    "diagnostics_active", "phrase_match", "detected_emitted",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -154,11 +166,18 @@ class LiveDiagnostics:
                 "enabled", "active", "mic_ready", "supported", "success",
                 "enrolled_active", "reenroll_needed",
                 "input_supported", "output_supported",
+                "alternative_wake_token", "diagnostics_active",
+                "phrase_match", "detected_emitted",
             }:
                 if type(value) is bool:
                     clean[key] = value
-            elif key in {"count", "ready_seq", "http_status"}:
-                if type(value) is int and 0 <= value <= 100_000:
+            elif key in {
+                "count", "ready_seq", "http_status", "task_generation",
+                "callback_count", "task_age_ms", "word_count",
+                "alternative_count",
+            }:
+                maximum = 300_000 if key == "task_age_ms" else 100_000
+                if type(value) is int and 0 <= value <= maximum:
                     clean[key] = value
             elif key == "action" and isinstance(value, str) and value in ACTIONS:
                 clean[key] = value
@@ -170,6 +189,10 @@ class LiveDiagnostics:
                 key in {"input_route", "output_route"}
                 and isinstance(value, str) and value in ROUTES
             ):
+                clean[key] = value
+            elif key == "result_kind" and isinstance(value, str) and value in RECOGNITION_KINDS:
+                clean[key] = value
+            elif key == "phrase_category" and isinstance(value, str) and value in PHRASE_CATEGORIES:
                 clean[key] = value
             elif key == "alive_unknown_count":
                 if type(value) is int and 0 <= value <= 100_000:

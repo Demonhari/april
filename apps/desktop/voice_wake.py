@@ -28,6 +28,7 @@ from apps.desktop.voice_style import AprilVoiceStyle
 PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
 _MIN_GREET_INTERVAL = 12.0
+_WAKE_DIAGNOSTICS_SECONDS = 300
 _DELEGATE_CLASS: Any = None
 
 
@@ -92,7 +93,7 @@ class DesktopVoiceWake:
         airpods: AirPodsAutoVoice,
         *,
         snapshot: Callable[[], Any] | None = None,
-        speak: Callable[[list[str]], None] | None = None,
+        speak: Callable[[list[str]], Any] | None = None,
         now: Callable[[], float] = time.monotonic,
         voice_style: AprilVoiceStyle | None = None,
     ) -> None:
@@ -131,6 +132,8 @@ class DesktopVoiceWake:
         # to the explicitly enabled on-device recognizer. Never activate this
         # from a greeting or route change alone.
         self._headset_wake_fallback = False
+        self._recognition_diagnostics_until = 0.0
+        self._recognition_diagnostics_timer: threading.Timer | None = None
         self._read()
 
     def _read(self) -> None:
@@ -222,7 +225,51 @@ class DesktopVoiceWake:
                 "mode": self._mode,
                 "quiet_supported": quiet_wake_available(),
                 "headset_wake_fallback": self._headset_wake_fallback,
+                "recognition_diagnostics": self._recognition_diagnostics_active(),
             }
+
+    def _recognition_diagnostics_active(self) -> bool:
+        with self._lock:
+            return self._recognition_diagnostics_until > time.monotonic()
+
+    def configure_recognition_diagnostics(self, enabled: bool) -> dict[str, object]:
+        """Opt in to five minutes of transcript-free recognizer categories."""
+        if type(enabled) is not bool:
+            return {"ok": False, "error": "invalid_option"}
+        with self._lock:
+            if enabled and (not self._enabled or self._mode != "quiet"):
+                return {"ok": False, "error": "wake_not_configured"}
+            if self._recognition_diagnostics_timer is not None:
+                self._recognition_diagnostics_timer.cancel()
+                self._recognition_diagnostics_timer = None
+            if enabled:
+                self._recognition_diagnostics_until = (
+                    time.monotonic() + _WAKE_DIAGNOSTICS_SECONDS
+                )
+                timer = threading.Timer(
+                    _WAKE_DIAGNOSTICS_SECONDS,
+                    self._expire_recognition_diagnostics,
+                )
+                timer.daemon = True
+                self._recognition_diagnostics_timer = timer
+                timer.start()
+            else:
+                self._recognition_diagnostics_until = 0.0
+        self._schedule_listening()
+        event(
+            "wake.recognition", state="enabled" if enabled else "disabled",
+            diagnostics_active=enabled,
+        )
+        return {"ok": True, "enabled": enabled}
+
+    def _expire_recognition_diagnostics(self) -> None:
+        with self._lock:
+            if self._recognition_diagnostics_until > time.monotonic():
+                return
+            self._recognition_diagnostics_until = 0.0
+            self._recognition_diagnostics_timer = None
+        event("wake.recognition", state="disabled", diagnostics_active=False)
+        self._schedule_listening()
 
     def configure(
         self, enabled: bool, at_login: bool = False,
@@ -245,6 +292,15 @@ class DesktopVoiceWake:
         try:
             self._sync_login_agent(enabled and at_login)
             with self._lock:
+                diagnostics_disabled = (
+                    not enabled or (mode or self._mode) != "quiet"
+                ) and self._recognition_diagnostics_until > 0
+                if diagnostics_disabled:
+                    self._recognition_diagnostics_until = 0.0
+                    timer = self._recognition_diagnostics_timer
+                    self._recognition_diagnostics_timer = None
+                    if timer is not None:
+                        timer.cancel()
                 self._enabled = enabled
                 self._at_login = enabled and at_login
                 if mode is not None:
@@ -258,6 +314,8 @@ class DesktopVoiceWake:
             "wake.configure", enabled=enabled,
             state="enabled" if enabled else "disabled",
         )
+        if diagnostics_disabled:
+            event("wake.recognition", state="disabled", diagnostics_active=False)
         return {"ok": True, "status": self.status()}
 
     def set_handsfree_state(self, action: str) -> None:
@@ -368,7 +426,14 @@ class DesktopVoiceWake:
                 return
             if self._recognizer is not None:
                 if self._recognizer_mode == self._mode:
-                    if self._mode != "quiet" or self._quiet.running:
+                    if (
+                        self._mode != "quiet"
+                        or (
+                            self._quiet.running
+                            and self._quiet.diagnostics_enabled
+                            == self._recognition_diagnostics_active()
+                        )
+                    ):
                         return
                 self._stop_recognizer()
 
@@ -381,7 +446,10 @@ class DesktopVoiceWake:
                     event("wake.error", state="failed", reason="quiet_wake_unavailable")
                     return
                 try:
-                    started = self._quiet.start(on_authorized=self._schedule_listening)
+                    started = self._quiet.start(
+                        on_authorized=self._schedule_listening,
+                        diagnostics=self._recognition_diagnostics_active(),
+                    )
                 except Exception:
                     started = False
                     self._quiet.last_error = "quiet_wake_unavailable"
@@ -494,11 +562,33 @@ class DesktopVoiceWake:
         )
 
     @staticmethod
-    def _spawn_say(arguments: list[str]) -> None:
-        subprocess.Popen(
+    def _spawn_say(arguments: list[str]) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
             arguments, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+
+    def _finish_greeting(self, process: Any) -> None:
+        try:
+            return_code = process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+            event("wake.greeting", state="failed", reason="say_timeout")
+            event("wake.error", state="failed", reason="say_timeout")
+            return
+        except OSError:
+            event("wake.greeting", state="failed", reason="say_failed")
+            event("wake.error", state="failed", reason="say_failed")
+            return
+        if return_code != 0:
+            event("wake.greeting", state="failed", reason="say_failed")
+            event("wake.error", state="failed", reason="say_failed")
+            return
+        event("wake.greeting", state="success")
+        event("wake.detected", state="success")
 
     def recognized(self, phrase: str) -> bool:
         """A wake is not identity authentication, authorization or a tool call."""
@@ -531,20 +621,24 @@ class DesktopVoiceWake:
                 return False
             self._last = now
             window = self._window
-        if window is not None:
-            try:
-                window.show()
-                window.restore()
-                from AppKit import NSApp
-                NSApp.activateIgnoringOtherApps_(True)
-            except Exception:
-                pass
+        if window is None:
+            event("wake.error", state="failed", reason="wake_window_unavailable")
+            return False
+        try:
+            window.show()
+            window.restore()
+            from AppKit import NSApp
+            NSApp.activateIgnoringOtherApps_(True)
+        except Exception:
+            event("wake.error", state="failed", reason="wake_window_failed")
+            return False
+        event("wake.recognition", state="window_activated")
         # Explicit output ID prevents greeting through a later Bluetooth route.
         try:
             spoken, rate = self.voice_style.delivery(
                 "Welcome back sir", greeting=True,
             )
-            self._speak(
+            process = self._speak(
                 [
                     "/usr/bin/say", "-v", voice,
                     "-r", str(rate),
@@ -554,7 +648,16 @@ class DesktopVoiceWake:
         except OSError:
             event("wake.error", state="failed", reason="say_failed")
             return False
-        event("wake.detected", state="success")
+        event("wake.greeting", state="started")
+        if process is None:
+            # Dependency-injected test speakers complete synchronously.
+            event("wake.greeting", state="success")
+            event("wake.detected", state="success")
+        else:
+            threading.Thread(
+                target=self._finish_greeting, args=(process,),
+                name="april-wake-greeting-completion", daemon=True,
+            ).start()
         return True
 
     def stop(self) -> None:
@@ -565,6 +668,11 @@ class DesktopVoiceWake:
         with self._lock:
             self._started = False
             self._enabled = False  # Only in memory; the owner preference persists.
+            self._recognition_diagnostics_until = 0.0
+            timer = self._recognition_diagnostics_timer
+            self._recognition_diagnostics_timer = None
+        if timer is not None:
+            timer.cancel()
         # The WebView exits on the macOS main thread, which is also where
         # Cocoa's command recognition is owned.
         try:

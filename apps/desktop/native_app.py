@@ -586,6 +586,9 @@ class NativeBridge:
     ) -> dict[str, object]:
         return self._host.voice_wake.configure(enabled, at_login, mode=mode)
 
+    def voice_wake_diagnostics_configure(self, enabled: bool) -> dict[str, object]:
+        return self._host.voice_wake.configure_recognition_diagnostics(enabled)
+
     def open_macos_voice_control_settings(self) -> bool:
         """Open Apple's settings app; only the owner can change OS feedback."""
         if sys.platform != "darwin":

@@ -289,7 +289,14 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
         speak=commands.append, now=lambda: now[0],
     )
     wake._enabled = True
-    assert wake.recognized("April wake up")
+    from importlib.machinery import ModuleSpec
+    from types import ModuleType
+    appkit = ModuleType("AppKit")
+    appkit.__spec__ = ModuleSpec("AppKit", loader=None)
+    appkit.NSApp = SimpleNamespace(activateIgnoringOtherApps_=lambda _value: None)
+    wake._window = SimpleNamespace(show=lambda: None, restore=lambda: None)
+    with patch.dict("sys.modules", {"AppKit": appkit}):
+        assert wake.recognized("April wake up")
     spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
         "/usr/bin/say", "-v", "Moira", "-r", str(rate),
@@ -298,7 +305,8 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     with patch("apps.desktop.voice_style.event"):
         assert style.configure("british_calm")["ok"]
     now[0] += 13
-    assert wake.recognized("Hey April")
+    with patch.dict("sys.modules", {"AppKit": appkit}):
+        assert wake.recognized("Hey April")
     spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
         "/usr/bin/say", "-v", "Serena", "-r", str(rate),

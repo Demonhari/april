@@ -932,6 +932,42 @@
             : "Off. April does not listen for wake words. Turn it on explicitly to grant microphone access."
         }));
         if (wake.error) body.append(h("p", { class: "help", text: String(wake.error) }));
+        if (
+          wake.enabled && wake.mode !== "legacy" && wake.quiet_supported &&
+          typeof native.voice_wake_diagnostics_configure === "function"
+        ) {
+          body.append(
+            h("h4", { text: "Temporary wake recognition diagnostics" }),
+            h("p", { class: "help", text:
+              "Owner-only and off by default. For five minutes April can log whether Apple's " +
+              "on-device recognizer returned partial or final results, phrase-match categories, " +
+              "word counts, alternative counts, callback timing, and bounded task errors. " +
+              "No audio or recognized words are saved. Enabling this restarts the quiet listener." }),
+            U.button(
+              wake.recognition_diagnostics ? "Stop temporary wake diagnostics" : "Start 5-minute wake diagnostics",
+              async function () {
+                const enabled = wake.recognition_diagnostics !== true;
+                if (enabled) {
+                  const approved = await U.confirmSheet({
+                    title: "Enable temporary wake diagnostics?",
+                    body: "For five minutes, APRIL will write transcript-free speech-recognition " +
+                      "categories and bounded timing/count fields to its private live.log. " +
+                      "It will not store microphone audio or recognized words. The helper restarts " +
+                      "when diagnostics start, and the session turns itself off after five minutes.",
+                    confirm: "Enable 5-minute diagnostics",
+                  });
+                  if (!approved) return;
+                }
+                const result = await native.voice_wake_diagnostics_configure(enabled);
+                U.toast(result.ok
+                  ? (enabled ? "Temporary wake diagnostics enabled for five minutes."
+                    : "Temporary wake diagnostics stopped.")
+                  : "Could not update wake diagnostics: " + result.error,
+                result.ok ? null : "error");
+                rerender();
+              }, { kind: "small" }),
+          );
+        }
         const buttons = h("div", { class: "row" });
         buttons.append(U.button(wake.enabled ? "Update wake settings" : "Enable wake phrase",
           async function () {

@@ -12,6 +12,31 @@ private func normalized(_ value: String) -> String {
     return words.joined(separator: " ")
 }
 
+private func recognitionCategory(_ value: String) -> String {
+    let words = normalized(value).split(separator: " ").map(String.init)
+    if words.isEmpty { return "empty" }
+    if words == ["hey", "april"] { return "exact_hey_april" }
+    if words == ["april", "wake", "up"] { return "exact_april_wake_up" }
+    let phrases = [["hey", "april"], ["april", "wake", "up"]]
+    if phrases.contains(where: { phrase in
+        words.count >= phrase.count
+            && (0...(words.count - phrase.count)).contains { offset in
+                Array(words[offset..<(offset + phrase.count)]) == phrase
+            }
+    }) {
+        return "phrase_with_extra_words"
+    }
+    if phrases.contains(where: { phrase in
+        words.count < phrase.count && Array(phrase.prefix(words.count)) == words
+    }) {
+        return "partial_phrase"
+    }
+    if words.contains("hey") || words.contains("april") || words.contains("wake") {
+        return "wake_token_only"
+    }
+    return "other_speech"
+}
+
 private final class WakeListener {
     private let queue = DispatchQueue(label: "local.april.wake.listener")
     private let stateLock = NSLock()
@@ -27,6 +52,25 @@ private final class WakeListener {
     private var captureConfirmed = false
     private var recognitionResultReported = false
     private var nonExactReported = false
+    private let diagnosticMode: Bool
+    private let diagnosticDeadline: Date
+    private var taskStarted = Date()
+    private var callbackCount = 0
+
+    init(diagnosticMode: Bool = false) {
+        self.diagnosticMode = diagnosticMode
+        self.diagnosticDeadline = Date().addingTimeInterval(300)
+    }
+
+    private func emitDiagnostic(
+        _ kind: String, _ category: String, generation: Int,
+        callback: Int, ageMilliseconds: Int, wordCount: Int = 0,
+        alternativeCount: Int = 0, alternativeWakeToken: Bool = false,
+        wakeCandidate: Bool = false, wakeEmitted: Bool = false
+    ) {
+        guard diagnosticMode, Date() <= diagnosticDeadline else { return }
+        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)")
+    }
 
     func begin() {
         requestPermissions { [weak self] in
@@ -149,26 +193,47 @@ private final class WakeListener {
 
     private func startRecognitionTask() {
         guard running, let recognizer else { return }
-        taskGeneration += 1
-        let generation = taskGeneration
-        stateLock.lock()
-        recognitionResultReported = false
-        nonExactReported = false
-        stateLock.unlock()
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
         stateLock.lock()
+        taskGeneration += 1
+        let generation = taskGeneration
+        taskStarted = Date()
+        callbackCount = 0
+        recognitionResultReported = false
+        nonExactReported = false
+        wakePhraseLatched = false
         request = next
         stateLock.unlock()
+        emitDiagnostic("task", "started", generation: generation, callback: 0, ageMilliseconds: 0)
         task = recognizer.recognitionTask(with: next) { [weak self] result, error in
             guard let self else { return }
+            self.stateLock.lock()
+            guard self.running && self.taskGeneration == generation else {
+                self.stateLock.unlock()
+                return
+            }
+            self.callbackCount += 1
+            let callback = self.callbackCount
+            let startedAt = self.taskStarted
+            self.stateLock.unlock()
+            let age = min(300_000, max(0, Int(Date().timeIntervalSince(startedAt) * 1000)))
             if let result {
                 // Never emit transcription text: only fixed codes indicating
                 // whether Apple's recognizer returned a result and whether the
                 // exact, owner-configured wake phrase was matched.
                 let spoken = normalized(result.bestTranscription.formattedString)
                 let isWake = Self.isWakePhrase(result.bestTranscription.formattedString)
+                let category = recognitionCategory(result.bestTranscription.formattedString)
+                let alternatives = result.bestTranscription.segments
+                    .flatMap(\.alternativeSubstrings)
+                let alternativeWakeToken = alternatives.contains {
+                    let candidate = normalized($0).split(separator: " ")
+                    return candidate.contains("hey")
+                        || candidate.contains("april")
+                        || candidate.contains("wake")
+                }
                 let hasWakeWords = (" " + spoken + " ").contains(" hey april ")
                     || (" " + spoken + " ").contains(" april wake up ")
                 self.stateLock.lock()
@@ -177,6 +242,10 @@ private final class WakeListener {
                 if reportResult { self.recognitionResultReported = true }
                 let reportNonExact = hasWakeWords && !isWake && !self.nonExactReported
                 if reportNonExact { self.nonExactReported = true }
+                guard self.taskGeneration == generation else {
+                    self.stateLock.unlock()
+                    return
+                }
                 let shouldEmit = isWake && !self.wakePhraseLatched
                     && now.timeIntervalSince(self.lastDetection) >= 12
                 if isWake { self.wakePhraseLatched = true }
@@ -185,10 +254,30 @@ private final class WakeListener {
                 self.stateLock.unlock()
                 if reportResult { emit("RECOGNITION_RESULT") }
                 if reportNonExact { emit("RECOGNITION_NONEXACT") }
+                self.emitDiagnostic(
+                    result.isFinal ? "final" : "partial", category,
+                    generation: generation,
+                    callback: callback, ageMilliseconds: age,
+                    wordCount: min(100, spoken.split(separator: " ").count),
+                    alternativeCount: min(100, alternatives.count),
+                    alternativeWakeToken: alternativeWakeToken,
+                    wakeCandidate: isWake, wakeEmitted: shouldEmit
+                )
                 if shouldEmit { emit("DETECTED") }
             }
             if error != nil {
                 emit("RECOGNITION_ERROR")
+                self.emitDiagnostic(
+                    "error", "callback_error", generation: generation,
+                    callback: callback, ageMilliseconds: age
+                )
+            } else if result == nil {
+                self.emitDiagnostic(
+                    "no_result", "empty", generation: generation,
+                    callback: callback, ageMilliseconds: age
+                )
+            }
+            if error != nil || result?.isFinal == true {
                 self.queue.asyncAfter(deadline: .now() + 0.5) {
                     self.restartRecognitionTask(expectedGeneration: generation)
                 }
@@ -200,12 +289,15 @@ private final class WakeListener {
     }
 
     private func restartRecognitionTask(expectedGeneration: Int) {
-        guard running, taskGeneration == expectedGeneration else { return }
+        stateLock.lock()
+        guard running && taskGeneration == expectedGeneration else {
+            stateLock.unlock()
+            return
+        }
         taskGeneration += 1
         let oldTask = task
         let oldRequest = request
         task = nil
-        stateLock.lock()
         request = nil
         stateLock.unlock()
         oldRequest?.endAudio()
@@ -244,8 +336,8 @@ private func printStatus() {
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--status"] {
     printStatus()
-} else if arguments == ["--listen"] {
-    let listener = WakeListener()
+} else if arguments == ["--listen"] || arguments == ["--listen", "--diagnostics"] {
+    let listener = WakeListener(diagnosticMode: arguments.contains("--diagnostics"))
     listener.begin()
     // All AVAudioEngine/recognizer callbacks capture the listener weakly.
     // Explicitly retain it throughout the run loop: ARC may otherwise

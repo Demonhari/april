@@ -14,7 +14,11 @@ from unittest.mock import patch
 import pytest
 
 from apps.desktop.airpods_auto_voice import AudioDevice, AudioSnapshot
-from apps.desktop.silent_wake import QuietMacWake, is_exact_wake_phrase
+from apps.desktop.silent_wake import (
+    QuietMacWake,
+    _parse_diagnostic_message,
+    is_exact_wake_phrase,
+)
 from apps.desktop.voice_wake import DesktopVoiceWake
 
 
@@ -67,6 +71,100 @@ def test_helper_recognition_progress_is_logged_without_recognized_words() -> Non
     assert ("wake.recognition", "rejected", "wake_phrase_nonexact") in reported
     assert ("wake.recognition", "failed", "quiet_wake_interrupted") in reported
     assert not any("Hey April" in str(value) for value in log.call_args_list)
+
+
+def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() -> None:
+    parsed = _parse_diagnostic_message(
+        "DIAG|partial|exact_hey_april|2|7|840|2|3|1|1|0"
+    )
+    assert parsed == {
+        "kind": "partial", "category": "exact_hey_april",
+        "generation": 2, "callback": 7, "age_ms": 840,
+        "words": 2, "alternatives": 3, "alternative_wake_token": True,
+        "wake_candidate": True, "wake_emitted": False,
+    }
+    assert _parse_diagnostic_message(
+        "DIAG|partial|Hey April|2|7|840|2|3|1|1|0"
+    ) is None
+    assert _parse_diagnostic_message(
+        "DIAG|partial|phrase_with_extra_words|2|7|999999|2|3|1|0|0"
+    ) is None
+    assert _parse_diagnostic_message(
+        "DIAG|partial|other_speech|2|7|840|2|3|0|1|1"
+    ) is None
+
+
+def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> None:
+    helper = SimpleNamespace(stdout=io.StringIO(
+        "DIAG|partial|exact_hey_april|1|1|350|2|1|1|1|1\n"
+        "DIAG|final|phrase_with_extra_words|1|2|920|5|0|0|0|0\n"
+    ))
+    wake = QuietMacWake(lambda _: None)
+    wake._session = 1
+    wake._active = True
+    wake._diagnostics_enabled = True
+    with patch("apps.desktop.silent_wake.event") as log:
+        wake._read_helper(helper, 1)
+    details = [call.kwargs for call in log.call_args_list if call.args == ("wake.recognition",)]
+    assert len(details) == 2
+    assert details[0]["phrase_category"] == "exact_hey_april"
+    assert details[0]["phrase_match"] is True
+    assert details[0]["detected_emitted"] is True
+    assert details[0]["alternative_wake_token"] is True
+    assert details[1]["result_kind"] == "final"
+    assert details[1]["phrase_category"] == "phrase_with_extra_words"
+    assert not any("Hey April" in str(call) for call in log.call_args_list)
+
+
+def test_detected_token_reaches_the_main_thread_callback() -> None:
+    from types import ModuleType
+
+    scheduled: list[object] = []
+    foundation = ModuleType("Foundation")
+    foundation.NSOperationQueue = SimpleNamespace(
+        mainQueue=lambda: SimpleNamespace(
+            addOperationWithBlock_=scheduled.append,
+        ),
+    )
+    received: list[str] = []
+    helper = SimpleNamespace(stdout=io.StringIO("DETECTED\n"))
+    wake = QuietMacWake(received.append)
+    wake._session = 1
+    wake._active = True
+    with (
+        patch.dict("sys.modules", {"Foundation": foundation}),
+        patch("apps.desktop.silent_wake.event") as log,
+    ):
+        wake._read_helper(helper, 1)
+        assert len(scheduled) == 1
+        scheduled[0]()
+    assert received == ["Hey April"]
+    assert [call.kwargs.get("state") for call in log.call_args_list
+            if call.args == ("wake.recognition",)] == ["matched", "delivered"]
+
+
+def test_callback_delivery_failure_is_reported_without_transcript() -> None:
+    from types import ModuleType
+
+    foundation = ModuleType("Foundation")
+    foundation.NSOperationQueue = SimpleNamespace(
+        mainQueue=lambda: SimpleNamespace(addOperationWithBlock_=lambda block: block()),
+    )
+    helper = SimpleNamespace(stdout=io.StringIO("DETECTED\n"))
+    wake = QuietMacWake(lambda _phrase: (_ for _ in ()).throw(RuntimeError("private")))
+    wake._session = 1
+    wake._active = True
+    with (
+        patch.dict("sys.modules", {"Foundation": foundation}),
+        patch("apps.desktop.silent_wake.event") as log,
+    ):
+        wake._read_helper(helper, 1)
+    assert any(
+        call.args == ("wake.error",)
+        and call.kwargs.get("reason") == "wake_callback_failed"
+        for call in log.call_args_list
+    )
+    assert not any("private" in str(call) for call in log.call_args_list)
 
 
 def test_quiet_engine_reports_unavailable_without_accessing_audio() -> None:
