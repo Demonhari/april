@@ -25,6 +25,8 @@ private final class WakeListener {
     private var taskGeneration = 0
     private var wakePhraseLatched = false
     private var captureConfirmed = false
+    private var recognitionResultReported = false
+    private var nonExactReported = false
 
     func begin() {
         requestPermissions { [weak self] in
@@ -149,6 +151,8 @@ private final class WakeListener {
         guard running, let recognizer else { return }
         taskGeneration += 1
         let generation = taskGeneration
+        recognitionResultReported = false
+        nonExactReported = false
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
@@ -158,20 +162,31 @@ private final class WakeListener {
         task = recognizer.recognitionTask(with: next) { [weak self] result, error in
             guard let self else { return }
             if let result {
+                // Never emit transcription text: only fixed codes indicating
+                // whether Apple's recognizer returned a result and whether the
+                // exact, owner-configured wake phrase was matched.
+                let spoken = normalized(result.bestTranscription.formattedString)
                 let isWake = Self.isWakePhrase(result.bestTranscription.formattedString)
+                let hasWakeWords = (" " + spoken + " ").contains(" hey april ")
+                    || (" " + spoken + " ").contains(" april wake up ")
                 self.stateLock.lock()
                 let now = Date()
+                let reportResult = !self.recognitionResultReported
+                if reportResult { self.recognitionResultReported = true }
+                let reportNonExact = hasWakeWords && !isWake && !self.nonExactReported
+                if reportNonExact { self.nonExactReported = true }
                 let shouldEmit = isWake && !self.wakePhraseLatched
                     && now.timeIntervalSince(self.lastDetection) >= 12
                 if isWake { self.wakePhraseLatched = true }
                 else { self.wakePhraseLatched = false }
                 if shouldEmit { self.lastDetection = now }
                 self.stateLock.unlock()
-                if shouldEmit {
-                    emit("DETECTED")
-                }
+                if reportResult { emit("RECOGNITION_RESULT") }
+                if reportNonExact { emit("RECOGNITION_NONEXACT") }
+                if shouldEmit { emit("DETECTED") }
             }
             if error != nil {
+                emit("RECOGNITION_ERROR")
                 self.queue.asyncAfter(deadline: .now() + 0.5) {
                     self.restartRecognitionTask(expectedGeneration: generation)
                 }
@@ -230,7 +245,12 @@ if arguments == ["--status"] {
 } else if arguments == ["--listen"] {
     let listener = WakeListener()
     listener.begin()
-    RunLoop.main.run()
+    // All AVAudioEngine/recognizer callbacks capture the listener weakly.
+    // Explicitly retain it throughout the run loop: ARC may otherwise
+    // release an object after its final direct method call.
+    withExtendedLifetime(listener) {
+        RunLoop.main.run()
+    }
 } else {
     emit("ERROR invalid_option")
     exit(EXIT_FAILURE)
