@@ -33,7 +33,7 @@ EVENTS = frozenset({
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
-    "wake.route",
+    "wake.route", "wake.recognition",
     "terminal.open", "terminal.failed",
 })
 # All variable labels come only from these local, audit-reviewed identifiers.
@@ -74,7 +74,7 @@ REASONS = frozenset({
     "terminal_unavailable", "quiet_wake_unavailable",
     "quiet_wake_microphone_unavailable", "quiet_wake_interrupted",
     "on_device_speech_unavailable", "speech_permission_denied",
-    "device_not_alive",
+    "device_not_alive", "wake_phrase_nonexact",
 })
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
 _FIELDS = frozenset({
