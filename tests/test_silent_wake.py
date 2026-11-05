@@ -53,6 +53,7 @@ def test_native_helper_keeps_listener_alive_and_has_redacted_recognition_signals
     assert 'emit("RECOGNITION_ERROR")' in source
     assert 'next.contextualStrings = ["Hey April", "April wake up"]' in source
     assert "utteranceBoundaryWakePhrase(segments)" in source
+    assert 'case ("kAFAssistantErrorDomain", 1100): return "task_already_active"' in source
     assert 'arguments == ["--self-test-matcher"]' in source
     # No raw recognized words should ever leave the native helper pipe.
     assert 'emit(result.bestTranscription' not in source
@@ -78,7 +79,7 @@ def test_helper_recognition_progress_is_logged_without_recognized_words() -> Non
 
 def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() -> None:
     parsed = _parse_diagnostic_message(
-        "DIAG|partial|exact_hey_april|2|7|840|2|3|1|1|0|hey_april"
+        "DIAG|partial|exact_hey_april|2|7|840|2|3|1|1|0|hey_april|none"
     )
     assert parsed == {
         "kind": "partial", "category": "exact_hey_april",
@@ -86,25 +87,31 @@ def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() 
         "words": 2, "alternatives": 3, "alternative_wake_token": True,
         "wake_candidate": True, "wake_emitted": False,
         "wake_phrase": "hey_april",
+        "error_category": "none",
     }
     assert _parse_diagnostic_message(
-        "DIAG|partial|Hey April|2|7|840|2|3|1|1|0|hey_april"
+        "DIAG|partial|Hey April|2|7|840|2|3|1|1|0|hey_april|none"
     ) is None
     assert _parse_diagnostic_message(
-        "DIAG|partial|phrase_with_extra_words|2|7|999999|2|3|1|0|0|none"
+        "DIAG|partial|phrase_with_extra_words|2|7|999999|2|3|1|0|0|none|none"
     ) is None
     contextual_match = _parse_diagnostic_message(
-        "DIAG|partial|phrase_with_extra_words|2|8|910|4|2|1|1|1|april_wake_up"
+        "DIAG|partial|phrase_with_extra_words|2|8|910|4|2|1|1|1|april_wake_up|none"
     )
     assert contextual_match is not None
     assert contextual_match["wake_candidate"] is True
     assert contextual_match["wake_emitted"] is True
+    task_conflict = _parse_diagnostic_message(
+        "DIAG|error|callback_error|2|9|100|0|0|0|0|0|none|task_already_active"
+    )
+    assert task_conflict is not None
+    assert task_conflict["error_category"] == "task_already_active"
 
 
 def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> None:
     helper = SimpleNamespace(stdout=io.StringIO(
-        "DIAG|partial|exact_hey_april|1|1|350|2|1|1|1|1|hey_april\n"
-        "DIAG|final|phrase_with_extra_words|1|2|920|5|0|0|0|0|none\n"
+        "DIAG|partial|exact_hey_april|1|1|350|2|1|1|1|1|hey_april|none\n"
+        "DIAG|final|phrase_with_extra_words|1|2|920|5|0|0|0|0|none|none\n"
     ))
     wake = QuietMacWake(lambda _: None)
     wake._session = 1

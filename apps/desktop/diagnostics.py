@@ -88,6 +88,14 @@ PHRASE_CATEGORIES = frozenset({
     "phrase_with_extra_words", "partial_phrase", "wake_token_only",
     "other_speech", "empty", "callback_error",
 })
+RECOGNITION_ERROR_CATEGORIES = frozenset({
+    "none", "assets_missing", "dictation_disabled",
+    "recognizer_initialization_failed", "request_cancelled",
+    "speech_service_failure", "task_already_active",
+    "speech_service_invalidated", "speech_service_interrupted",
+    "no_speech", "speech_not_authorized", "speech_framework_error",
+    "speech_service_other", "recognizer_service_other", "unknown_error",
+})
 WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
@@ -100,6 +108,7 @@ _FIELDS = frozenset({
     "diagnostics_active", "phrase_match", "detected_emitted",
     "latency_ms", "playback_ms",
     "wake_phrase",
+    "error_category",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -201,6 +210,11 @@ class LiveDiagnostics:
             elif key == "phrase_category" and isinstance(value, str) and value in PHRASE_CATEGORIES:
                 clean[key] = value
             elif key == "wake_phrase" and isinstance(value, str) and value in WAKE_PHRASES:
+                clean[key] = value
+            elif (
+                key == "error_category" and isinstance(value, str)
+                and value in RECOGNITION_ERROR_CATEGORIES
+            ):
                 clean[key] = value
             elif key == "alive_unknown_count":
                 if type(value) is int and 0 <= value <= 100_000:

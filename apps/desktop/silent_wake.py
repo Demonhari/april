@@ -31,16 +31,24 @@ _DIAGNOSTIC_CATEGORIES = frozenset({
     "phrase_with_extra_words", "partial_phrase", "wake_token_only",
     "other_speech", "empty", "callback_error",
 })
+_DIAGNOSTIC_ERRORS = frozenset({
+    "none", "assets_missing", "dictation_disabled",
+    "recognizer_initialization_failed", "request_cancelled",
+    "speech_service_failure", "task_already_active",
+    "speech_service_invalidated", "speech_service_interrupted",
+    "no_speech", "speech_not_authorized", "speech_framework_error",
+    "speech_service_other", "recognizer_service_other", "unknown_error",
+})
 
 
 def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     """Accept only bounded category/number tokens; never accept speech text."""
     fields = message.split("|")
-    if len(fields) != 12 or fields[0] != "DIAG":
+    if len(fields) != 13 or fields[0] != "DIAG":
         return None
     (
         _, kind, category, generation, callback, age_ms, words, alternatives,
-        alt_wake, wake_candidate, wake_emitted, wake_phrase,
+        alt_wake, wake_candidate, wake_emitted, wake_phrase, error_category,
     ) = fields
     if kind not in _DIAGNOSTIC_KINDS or category not in _DIAGNOSTIC_CATEGORIES:
         return None
@@ -59,6 +67,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         or wake_candidate not in {"0", "1"}
         or wake_emitted not in {"0", "1"}
         or wake_phrase not in {"none", "hey_april", "april_wake_up"}
+        or error_category not in _DIAGNOSTIC_ERRORS
     ):
         return None
     if kind == "task" and category != "started":
@@ -66,6 +75,8 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     if kind == "error" and category != "callback_error":
         return None
     if kind == "no_result" and category != "empty":
+        return None
+    if (kind == "error") != (error_category != "none"):
         return None
     exact_phrase = {
         "exact_hey_april": "hey_april",
@@ -90,6 +101,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         "wake_candidate": wake_candidate == "1",
         "wake_emitted": wake_emitted == "1",
         "wake_phrase": wake_phrase,
+        "error_category": error_category,
     }
 
 
@@ -255,6 +267,7 @@ class QuietMacWake:
                     phrase_match=diagnostic["wake_candidate"],
                     detected_emitted=diagnostic["wake_emitted"],
                     wake_phrase=diagnostic["wake_phrase"],
+                    error_category=diagnostic["error_category"],
                     diagnostics_active=True,
                 )
             elif message == "RECOGNITION_RESULT":

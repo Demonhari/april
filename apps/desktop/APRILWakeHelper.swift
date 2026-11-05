@@ -12,6 +12,26 @@ private func normalized(_ value: String) -> String {
     return words.joined(separator: " ")
 }
 
+private func recognitionErrorCategory(_ error: Error) -> String {
+    let failure = error as NSError
+    switch (failure.domain, failure.code) {
+    case ("kLSRErrorDomain", 102): return "assets_missing"
+    case ("kLSRErrorDomain", 201): return "dictation_disabled"
+    case ("kLSRErrorDomain", 300): return "recognizer_initialization_failed"
+    case ("kLSRErrorDomain", 301), ("NSURLErrorDomain", -999): return "request_cancelled"
+    case ("kAFAssistantErrorDomain", 203): return "speech_service_failure"
+    case ("kAFAssistantErrorDomain", 1100): return "task_already_active"
+    case ("kAFAssistantErrorDomain", 1101): return "speech_service_invalidated"
+    case ("kAFAssistantErrorDomain", 1107): return "speech_service_interrupted"
+    case ("kAFAssistantErrorDomain", 1110): return "no_speech"
+    case ("kAFAssistantErrorDomain", 1700): return "speech_not_authorized"
+    case ("SFSpeechErrorDomain", _): return "speech_framework_error"
+    case ("kAFAssistantErrorDomain", _): return "speech_service_other"
+    case ("kLSRErrorDomain", _): return "recognizer_service_other"
+    default: return "unknown_error"
+    }
+}
+
 private func recognitionCategory(_ value: String) -> String {
     let words = normalized(value).split(separator: " ").map(String.init)
     if words.isEmpty { return "empty" }
@@ -155,10 +175,10 @@ private final class WakeListener {
         callback: Int, ageMilliseconds: Int, wordCount: Int = 0,
         alternativeCount: Int = 0, alternativeWakeToken: Bool = false,
         wakeCandidate: Bool = false, wakeEmitted: Bool = false,
-        wakePhrase: String = "none"
+        wakePhrase: String = "none", errorCategory: String = "none"
     ) {
         guard diagnosticMode, Date() <= diagnosticDeadline else { return }
-        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)")
+        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)")
     }
 
     func begin() {
@@ -369,11 +389,12 @@ private final class WakeListener {
                 )
                 if shouldEmit, let wakePhrase { emit("DETECTED|\(wakePhrase)") }
             }
-            if error != nil {
+            if let error {
                 emit("RECOGNITION_ERROR")
                 self.emitDiagnostic(
                     "error", "callback_error", generation: generation,
-                    callback: callback, ageMilliseconds: age
+                    callback: callback, ageMilliseconds: age,
+                    errorCategory: recognitionErrorCategory(error)
                 )
             } else if result == nil {
                 self.emitDiagnostic(
