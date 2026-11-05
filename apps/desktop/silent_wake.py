@@ -81,7 +81,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         return None
     if (kind == "error") != (error_category != "none"):
         return None
-    if (kind == "error") != (error_code_value != 0):
+    if kind != "error" and error_code_value != 0:
         return None
     exact_phrase = {
         "exact_hey_april": "hey_april",

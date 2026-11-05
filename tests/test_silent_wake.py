@@ -108,6 +108,11 @@ def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() 
     assert task_conflict is not None
     assert task_conflict["error_category"] == "task_already_active"
     assert task_conflict["error_code"] == 1100
+    zero_code_error = _parse_diagnostic_message(
+        "DIAG|error|callback_error|2|10|110|0|0|0|0|0|none|unknown_error|0"
+    )
+    assert zero_code_error is not None
+    assert zero_code_error["error_code"] == 0
 
 
 def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> None:
