@@ -151,8 +151,10 @@ private final class WakeListener {
         guard running, let recognizer else { return }
         taskGeneration += 1
         let generation = taskGeneration
+        stateLock.lock()
         recognitionResultReported = false
         nonExactReported = false
+        stateLock.unlock()
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
