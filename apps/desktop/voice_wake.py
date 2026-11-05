@@ -126,6 +126,7 @@ class DesktopVoiceWake:
         self._started = False
         self._route_stop = threading.Event()
         self._route_thread: threading.Thread | None = None
+        self._last_route_signature: tuple[object, ...] | None = None
         # A failed AirPods hands-free session can hand wake ownership back
         # to the explicitly enabled on-device recognizer. Never activate this
         # from a greeting or route change alone.
@@ -416,23 +417,81 @@ class DesktopVoiceWake:
 
     def _speaker_device(self) -> Any:
         if self._snapshot is None:
+            self._report_route(None, "coreaudio_unavailable")
             return None
         try:
             snapshot = self._snapshot()
-            # Scenario 2 must not speak on Mac speakers if Bluetooth
-            # headphones are connected but not selected as the output.
-            if any(device.bluetooth for device in snapshot.devices):
-                return None
             device = snapshot.by_uid(snapshot.output_uid or "")
             microphone = snapshot.by_uid(snapshot.input_uid or "")
-            if (
-                device is None or device.bluetooth or device.transport != "bltn"
-                or microphone is None or microphone.transport != "bltn"
-            ):
+            input_route = self._route_kind(microphone)
+            output_route = self._route_kind(device)
+            reason = "none"
+            if not snapshot.default_output_supported or not snapshot.default_input_supported:
+                reason = "coreaudio_scan_failed"
+            elif device is None:
+                reason = "not_selected"
+            elif microphone is None:
+                reason = "microphone_unavailable"
+            elif device.alive is not True or microphone.alive is not True:
+                reason = "device_not_alive"
+            elif any(candidate.bluetooth for candidate in snapshot.devices):
+                reason = "audio_route_changed"
+            elif device.bluetooth or device.transport != "bltn" or microphone.transport != "bltn":
+                reason = "not_selected"
+            self._report_route(snapshot, reason)
+            if reason != "none":
                 return None
+            # Scenario 2 must not speak on Mac speakers if Bluetooth
+            # headphones are connected but not selected as the output.
             return device
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
+            self._report_route(None, "coreaudio_scan_failed")
             return None
+
+    @staticmethod
+    def _route_kind(device: Any) -> str:
+        if device is None:
+            return "missing"
+        if device.bluetooth:
+            return "bluetooth"
+        if device.transport == "bltn":
+            return "built_in"
+        return "other"
+
+    def _report_route(self, snapshot: Any, reason: str) -> None:
+        if snapshot is None:
+            input_route = output_route = "missing"
+            input_supported = output_supported = False
+            count = alive_unknown_count = 0
+        else:
+            input_route = self._route_kind(
+                snapshot.by_uid(snapshot.input_uid or "")
+            )
+            output_route = self._route_kind(
+                snapshot.by_uid(snapshot.output_uid or "")
+            )
+            input_supported = snapshot.default_input_supported
+            output_supported = snapshot.default_output_supported
+            count = len(snapshot.devices)
+            alive_unknown_count = snapshot.alive_unknown_count
+        signature = (
+            input_route, output_route, input_supported, output_supported,
+            count, alive_unknown_count, reason,
+        )
+        if signature == self._last_route_signature:
+            return
+        self._last_route_signature = signature
+        event(
+            "wake.route",
+            state="selected" if reason == "none" else "unselected",
+            reason=reason,
+            input_route=input_route,
+            output_route=output_route,
+            input_supported=input_supported,
+            output_supported=output_supported,
+            count=count,
+            alive_unknown_count=alive_unknown_count,
+        )
 
     @staticmethod
     def _spawn_say(arguments: list[str]) -> None:

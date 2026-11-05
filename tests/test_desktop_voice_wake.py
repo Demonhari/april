@@ -123,6 +123,29 @@ def test_wake_is_off_by_default_and_does_not_claim_identity(tmp_path: Path) -> N
     assert not (tmp_path / "data" / "desktop_wake.json").exists()
 
 
+def test_builtin_route_requires_supported_live_default_input_and_output(
+    tmp_path: Path,
+) -> None:
+    route = [AudioSnapshot((SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid)]
+    wake = DesktopVoiceWake(
+        tmp_path, FakeHeadphones(), snapshot=lambda: route[0],
+    )
+    with patch("apps.desktop.voice_wake.event") as log_event:
+        assert wake._speaker_device() == SPEAKER
+        route[0] = AudioSnapshot(
+            (SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid,
+            default_input_supported=False,
+        )
+        assert wake._speaker_device() is None
+        route[0] = AudioSnapshot(
+            (AudioDevice(102, BUILTIN_MIC.uid, BUILTIN_MIC.name, "bltn", None), SPEAKER),
+            SPEAKER.uid, BUILTIN_MIC.uid,
+        )
+        assert wake._speaker_device() is None
+    assert log_event.call_count == 3
+    assert log_event.call_args_list[-1].kwargs["input_route"] == "built_in"
+
+
 def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> None:
     headphones = FakeHeadphones()
     now = [100.0]

@@ -46,6 +46,7 @@ class AudioDevice:
     uid: str
     name: str
     transport: str
+    alive: bool | None = True
 
     @property
     def bluetooth(self) -> bool:
@@ -57,6 +58,9 @@ class AudioSnapshot:
     devices: tuple[AudioDevice, ...] = ()
     output_uid: str | None = None
     input_uid: str | None = None
+    default_output_supported: bool = True
+    default_input_supported: bool = True
+    alive_unknown_count: int = 0
 
     def by_uid(self, uid: str) -> AudioDevice | None:
         return next((device for device in self.devices if device.uid == uid), None)
@@ -88,6 +92,10 @@ class CoreAudioReader:
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
         ]
         self._audio.AudioObjectGetPropertyData.restype = ctypes.c_int32
+        self._audio.AudioObjectHasProperty.argtypes = [
+            ctypes.c_uint32, ctypes.POINTER(_Address),
+        ]
+        self._audio.AudioObjectHasProperty.restype = ctypes.c_bool
         self._cf.CFStringGetCString.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_uint32,
         ]
@@ -110,6 +118,10 @@ class CoreAudioReader:
         if size.value > 65536:
             raise OSError("Unexpectedly large CoreAudio device list")
         return size.value
+
+    def _has_property(self, obj: int, selector: str) -> bool:
+        address = self._address(selector)
+        return bool(self._audio.AudioObjectHasProperty(obj, ctypes.byref(address)))
 
     def _uint(self, obj: int, selector: str) -> int:
         address = self._address(selector)
@@ -155,23 +167,45 @@ class CoreAudioReader:
         if error:
             raise OSError("Could not enumerate CoreAudio devices")
         devices = []
+        alive_unknown_count = 0
         for value in ids[:length.value // 4]:
             try:
                 uid = self._string(value, "uid ")
-                name = self._string(value, "lnam")
-                transport = self._uint(value, "tran").to_bytes(4, "big").decode(
-                    "ascii", errors="replace"
-                )
-                alive = self._uint(value, "livn")
-                if alive and uid:
-                    devices.append(AudioDevice(value, uid, name, transport))
+                name = self._string(value, "lnam") if self._has_property(value, "lnam") else ""
             except OSError:
                 continue
-        output_id = self._uint(1, "dOut")
-        input_id = self._uint(1, "dIn ")
+            transport = "unknown"
+            if self._has_property(value, "tran"):
+                try:
+                    transport = self._uint(value, "tran").to_bytes(4, "big").decode(
+                        "ascii", errors="replace"
+                    )
+                except OSError:
+                    pass
+            alive: bool | None = None
+            if self._has_property(value, "livn"):
+                try:
+                    alive = bool(self._uint(value, "livn"))
+                except OSError:
+                    pass
+            if alive is False:
+                continue
+            if alive is None:
+                alive_unknown_count += 1
+            devices.append(AudioDevice(value, uid, name, transport, alive))
+
+        output_supported = self._has_property(1, "dOut")
+        input_supported = self._has_property(1, "dIn ")
+        output_id = self._uint(1, "dOut") if output_supported else 0
+        input_id = self._uint(1, "dIn ") if input_supported else 0
         output = next((d.uid for d in devices if d.id == output_id), None)
         mic = next((d.uid for d in devices if d.id == input_id), None)
-        return AudioSnapshot(tuple(devices), output, mic)
+        return AudioSnapshot(
+            tuple(devices), output, mic,
+            default_output_supported=output_supported,
+            default_input_supported=input_supported,
+            alive_unknown_count=alive_unknown_count,
+        )
 
 
 class AirPodsAutoVoice:
@@ -314,7 +348,10 @@ class AirPodsAutoVoice:
                 event("airpods.enroll", state="rejected", reason="invalid_selection")
                 return {"ok": False, "error": "invalid_selection"}
             chosen = snapshot.by_uid(uid)
-            if chosen is None or not chosen.bluetooth or not chosen.uid:
+            if (
+                chosen is None or not chosen.bluetooth or not chosen.uid
+                or chosen.alive is not True
+            ):
                 event(
                     "airpods.enroll", state="rejected",
                     reason="bluetooth_device_not_connected",
@@ -366,6 +403,7 @@ class AirPodsAutoVoice:
         selected = snapshot.by_uid(self._uid)
         if (
             not self._enabled or selected is None or not selected.bluetooth
+            or selected.alive is not True
             or snapshot.output_uid != self._uid
         ):
             return None
@@ -375,7 +413,10 @@ class AirPodsAutoVoice:
         if not self._input_uid:
             return False
         mic = snapshot.by_uid(snapshot.input_uid or "")
-        return mic is not None and mic.bluetooth and mic.uid == self._input_uid
+        return bool(
+            mic is not None and mic.alive is True and mic.bluetooth
+            and mic.uid == self._input_uid
+        )
 
     def approved_wake_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
         """Recheck exact enrolled output AND mic for the on-device wake fallback.

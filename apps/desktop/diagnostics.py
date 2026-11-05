@@ -33,6 +33,7 @@ EVENTS = frozenset({
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
+    "wake.route",
     "terminal.open", "terminal.failed",
 })
 # All variable labels come only from these local, audit-reviewed identifiers.
@@ -73,11 +74,15 @@ REASONS = frozenset({
     "terminal_unavailable", "quiet_wake_unavailable",
     "quiet_wake_microphone_unavailable", "quiet_wake_interrupted",
     "on_device_speech_unavailable", "speech_permission_denied",
+    "device_not_alive",
 })
+ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
     "enrolled_active", "reenroll_needed",
+    "input_route", "output_route", "input_supported", "output_supported",
+    "alive_unknown_count",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -148,6 +153,7 @@ class LiveDiagnostics:
             if key in {
                 "enabled", "active", "mic_ready", "supported", "success",
                 "enrolled_active", "reenroll_needed",
+                "input_supported", "output_supported",
             }:
                 if type(value) is bool:
                     clean[key] = value
@@ -160,6 +166,14 @@ class LiveDiagnostics:
                 clean[key] = value
             elif key == "reason" and isinstance(value, str) and value in REASONS:
                 clean[key] = value
+            elif (
+                key in {"input_route", "output_route"}
+                and isinstance(value, str) and value in ROUTES
+            ):
+                clean[key] = value
+            elif key == "alive_unknown_count":
+                if type(value) is int and 0 <= value <= 100_000:
+                    clean[key] = value
         return clean
 
     def emit(self, event: str, **metadata: Any) -> bool:
