@@ -99,6 +99,12 @@ python -m pytest -q tests/test_voice_style.py tests/test_airpods_auto_voice.py
 python -m pytest -q tests/test_assistant_ui.py tests/test_native_desktop.py
 ```
 
+For a listener that logs `wake.listener state=listening` but does nothing
+when you say Hey April, inspect the new redacted `wake.recognition` states.
+They distinguish missing recognizer callbacks, non-exact phrase results and
+recognition task errors without storing microphone audio or words. See
+[live desktop diagnostics](live-desktop-diagnostics.md) for interpretation.
+
 Actual microphone permission, on-device Speech availability, pop-up behavior,
 no-beep confirmation and playback through this Intel Mac still need live tests.
 Use `tail -n 80 -F "$HOME/Library/Logs/APRIL/live.log"` for privacy-safe events.
