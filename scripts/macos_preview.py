@@ -204,6 +204,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
         "  /usr/bin/osascript -e 'display alert \"APRIL runtime is missing\"'\n"
         "  exit 1\nfi\n"
         'export PYTHONPATH="$SOURCE"\n'
+        # A running app must not mutate its sealed resources with bytecode.
+        # This keeps the Launch Services identity and privacy attribution
+        # stable for subsequent Speech and microphone access.
+        'export PYTHONDONTWRITEBYTECODE=1\n'
         'cd "$SOURCE"\n'
         'exec "$PYTHON" -m apps.macos_preview.launch "$@"\n',
         encoding="utf-8",
