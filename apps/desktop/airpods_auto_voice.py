@@ -115,7 +115,7 @@ class CoreAudioReader:
         )
         if error:
             raise OSError(f"CoreAudio selector unavailable: {selector}")
-        if size.value > 65536:
+        if size.value > 65536 or size.value % 4:
             raise OSError("Unexpectedly large CoreAudio device list")
         return size.value
 
@@ -166,14 +166,21 @@ class CoreAudioReader:
         )
         if error:
             raise OSError("Could not enumerate CoreAudio devices")
+        if length.value > size or length.value % 4:
+            raise OSError("CoreAudio returned an invalid device list size")
         devices = []
         alive_unknown_count = 0
         for value in ids[:length.value // 4]:
             try:
                 uid = self._string(value, "uid ")
-                name = self._string(value, "lnam") if self._has_property(value, "lnam") else ""
             except OSError:
                 continue
+            name = ""
+            if self._has_property(value, "lnam"):
+                try:
+                    name = self._string(value, "lnam")
+                except OSError:
+                    pass
             transport = "unknown"
             if self._has_property(value, "tran"):
                 try:
@@ -196,8 +203,18 @@ class CoreAudioReader:
 
         output_supported = self._has_property(1, "dOut")
         input_supported = self._has_property(1, "dIn ")
-        output_id = self._uint(1, "dOut") if output_supported else 0
-        input_id = self._uint(1, "dIn ") if input_supported else 0
+        output_id = 0
+        input_id = 0
+        if output_supported:
+            try:
+                output_id = self._uint(1, "dOut")
+            except OSError:
+                output_supported = False
+        if input_supported:
+            try:
+                input_id = self._uint(1, "dIn ")
+            except OSError:
+                input_supported = False
         output = next((d.uid for d in devices if d.id == output_id), None)
         mic = next((d.uid for d in devices if d.id == input_id), None)
         return AudioSnapshot(

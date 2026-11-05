@@ -18,6 +18,7 @@ from apps.macos_preview.locking import owner_application_lock
 from scripts.macos_preview import (
     IDENTIFIER,
     PreviewError,
+    _latest_app_event,
     doctor,
     committed_source,
     eligible_file,
@@ -172,6 +173,25 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
     assert all("private data" not in str(call) for call in output.call_args_list)
     assert any("APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call)
                for call in output.call_args_list)
+
+
+def test_live_route_diagnostics_read_only_safe_installed_app_fields(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "Library" / "Logs" / "APRIL" / "live.log"
+    path.parent.mkdir(parents=True, mode=0o700)
+    path.write_text(
+        '{"event":"wake.route","state":"selected",'
+        '"input_route":"built_in","output_route":"built_in"}\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    with patch("scripts.macos_preview.Path.home", return_value=tmp_path):
+        assert _latest_app_event("wake.route") == {
+            "event": "wake.route", "state": "selected",
+            "input_route": "built_in", "output_route": "built_in",
+        }
+        assert _latest_app_event("wake.detected") is None
 
 
 def test_voice_doctor_does_not_touch_missing_installed_app(tmp_path: Path) -> None:

@@ -391,6 +391,36 @@ def doctor() -> None:
         raise PreviewError("macOS hdiutil is missing.")
 
 
+def _latest_app_event(name: str) -> dict[str, object] | None:
+    """Read one bounded, privacy-safe event from the installed app's log."""
+    path = Path.home() / "Library" / "Logs" / "APRIL" / "live.log"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        metadata = path.stat()
+        if (
+            metadata.st_uid != os.getuid()
+            or not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_size > 2 * 1024 * 1024
+        ):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            raw = os.read(fd, 2 * 1024 * 1024)
+        finally:
+            os.close(fd)
+        for line in reversed(raw.splitlines()):
+            try:
+                record = json.loads(line)
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get("event") == name:
+                return record
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def preflight() -> None:
     """Verify the actual desktop dependencies, never the caller's base environment.
 
@@ -539,11 +569,57 @@ def voice_doctor() -> dict[str, str]:
         fields = dict(part.split("=", 1) for part in status.split() if "=" in part)
         if {"speech", "microphone", "on_device"}.issubset(fields):
             print(
-                "APRIL_VOICE_AUTH "
+                "APRIL_VOICE_AUTH_PROBE context=standalone_helper_process "
                 f"speech={fields['speech']} microphone={fields['microphone']} "
                 f"on_device={fields['on_device']}"
             )
-    elif result["Speech"] == "available":
+    app_route = _latest_app_event("wake.route")
+    if app_route is not None:
+        valid_routes = {"built_in", "bluetooth", "other", "missing"}
+        state = app_route.get("state")
+        input_route = app_route.get("input_route")
+        output_route = app_route.get("output_route")
+        count = app_route.get("count")
+        alive_unknown = app_route.get("alive_unknown_count")
+        route_values = {
+            "state": (
+                state if isinstance(state, str)
+                and state in {"selected", "unselected"} else "unknown"
+            ),
+            "input": (
+                input_route if isinstance(input_route, str)
+                and input_route in valid_routes else "unknown"
+            ),
+            "output": (
+                output_route if isinstance(output_route, str)
+                and output_route in valid_routes else "unknown"
+            ),
+            "input_supported": app_route.get("input_supported") is True,
+            "output_supported": app_route.get("output_supported") is True,
+            "devices": count if type(count) is int and 0 <= count <= 100_000 else 0,
+            "alive_unknown": (
+                alive_unknown
+                if type(alive_unknown) is int and 0 <= alive_unknown <= 100_000
+                else 0
+            ),
+        }
+        print(
+            "APRIL_APP_AUDIO_ROUTE source=installed_app_log "
+            + " ".join(f"{key}={value}" for key, value in route_values.items())
+        )
+    app_wake = _latest_app_event("wake.listener")
+    if app_wake is not None:
+        state = app_wake.get("state")
+        if (
+            not isinstance(state, str)
+            or state not in {"started", "listening", "stopped", "failed"}
+        ):
+            state = "unknown"
+        print(
+            "APRIL_APP_WAKE_STATE source=installed_app_log "
+            f"state={state}"
+        )
+    if not helper_available and result["Speech"] == "available":
         report_source = (
             "import json\n"
             "import Speech\n"
@@ -597,7 +673,7 @@ def voice_doctor() -> dict[str, str]:
                 print("APRIL_VOICE_AUTH unavailable")
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             print("APRIL_VOICE_AUTH unavailable")
-    print("APRIL_VOICE_NOTE authorization_requires_owner_approval")
+    print("APRIL_VOICE_NOTE standalone_permission_probe_may_not_match_installed_app_context")
     return result
 
 

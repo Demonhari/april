@@ -55,6 +55,16 @@ def test_native_helper_requires_an_enumerated_input_device() -> None:
     assert 'emit("ERROR microphone_unavailable")' in helper
 
 
+def test_native_helper_reports_listening_only_after_receiving_audio() -> None:
+    helper = (
+        Path(__file__).resolve().parents[1]
+        / "apps" / "desktop" / "APRILWakeHelper.swift"
+    ).read_text(encoding="utf-8")
+    assert "let firstBuffer = !self.captureConfirmed" in helper
+    assert 'self.queue.async { emit("LISTENING") }' in helper
+    assert "queue.asyncAfter(deadline: .now() + 7)" in helper
+
+
 def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(
     tmp_path: Path,
 ) -> None:

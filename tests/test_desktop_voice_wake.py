@@ -146,6 +146,16 @@ def test_builtin_route_requires_supported_live_default_input_and_output(
     assert log_event.call_args_list[-1].kwargs["input_route"] == "built_in"
 
 
+def test_builtin_route_enumeration_errors_fail_closed(tmp_path: Path) -> None:
+    wake = DesktopVoiceWake(
+        tmp_path, FakeHeadphones(),
+        snapshot=lambda: (_ for _ in ()).throw(RuntimeError("private details")),
+    )
+    with patch("apps.desktop.voice_wake.event") as log_event:
+        assert wake._speaker_device() is None
+    assert log_event.call_args.kwargs["reason"] == "coreaudio_scan_failed"
+
+
 def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> None:
     headphones = FakeHeadphones()
     now = [100.0]

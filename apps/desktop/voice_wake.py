@@ -280,7 +280,7 @@ class DesktopVoiceWake:
         """Use Mac speakers or the enrolled AirPods only after hands-free fails."""
         try:
             status = self._airpods.status()
-        except (OSError, ValueError, AttributeError):
+        except Exception:
             return None
         if status.get("active"):
             if not (
@@ -295,7 +295,7 @@ class DesktopVoiceWake:
                 # Trust only the EXACT enrolled CoreAudio output+mic pair,
                 # validated again against the current route, not an older poll.
                 return self._airpods.approved_wake_device(snapshot)
-            except (OSError, ValueError, AttributeError):
+            except Exception:
                 return None
         return self._speaker_device()
 
@@ -444,7 +444,7 @@ class DesktopVoiceWake:
             # Scenario 2 must not speak on Mac speakers if Bluetooth
             # headphones are connected but not selected as the output.
             return device
-        except (OSError, ValueError, AttributeError):
+        except Exception:
             self._report_route(None, "coreaudio_scan_failed")
             return None
 

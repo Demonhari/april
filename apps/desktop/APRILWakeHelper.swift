@@ -24,6 +24,7 @@ private final class WakeListener {
     private var lastDetection = Date.distantPast
     private var taskGeneration = 0
     private var wakePhraseLatched = false
+    private var captureConfirmed = false
 
     func begin() {
         requestPermissions { [weak self] in
@@ -102,12 +103,22 @@ private final class WakeListener {
         recognizer = selected
         engine = audio
         running = true
+        captureConfirmed = false
         installTap(on: input, format: format)
         audio.prepare()
         do {
             try audio.start()
             startRecognitionTask()
-            emit("LISTENING")
+            queue.asyncAfter(deadline: .now() + 7) { [weak self] in
+                guard let self, self.running else { return }
+                self.stateLock.lock()
+                let receivedAudio = self.captureConfirmed
+                self.stateLock.unlock()
+                if !receivedAudio {
+                    emit("ERROR microphone_unavailable")
+                    exit(EXIT_FAILURE)
+                }
+            }
         } catch {
             running = false
             removeTap()
@@ -124,8 +135,13 @@ private final class WakeListener {
             guard let self else { return }
             self.stateLock.lock()
             let activeRequest = self.request
+            let firstBuffer = !self.captureConfirmed
+            if firstBuffer { self.captureConfirmed = true }
             self.stateLock.unlock()
             activeRequest?.append(buffer)
+            if firstBuffer {
+                self.queue.async { emit("LISTENING") }
+            }
         }
     }
 
