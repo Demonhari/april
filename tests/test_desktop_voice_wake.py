@@ -10,6 +10,7 @@ import os
 import plistlib
 import stat
 import sys
+import time
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -76,7 +77,7 @@ def test_failed_handsfree_allows_exact_enrolled_headset_wake_only(
     wake._enabled = True
     wake._window = FakeWindow()
     with (
-        patch("apps.desktop.voice_wake._voice_name", return_value="Serena"),
+        patch.object(wake.voice_style, "cached_speech", return_value=("Serena", 154)),
         patch.dict("sys.modules", {"AppKit": fake_appkit()}),
     ):
         assert not wake.recognized("Hey April")  # Hands-free owns mic until failure.
@@ -203,19 +204,60 @@ def test_wake_success_waits_for_greeting_process_completion(tmp_path: Path) -> N
             return self.result
 
     with patch("apps.desktop.voice_wake.event") as log:
-        wake._finish_greeting(Process(0))
+        wake._finish_greeting(
+            Process(0), time.monotonic(), "built_in", None, None, "hey_april",
+        )
     states = [
         call.kwargs.get("state") for call in log.call_args_list
         if call.args == ("wake.detected",)
     ]
     assert states == ["success"]
+    completed = next(
+        call for call in log.call_args_list
+        if call.args == ("wake.greeting",)
+    )
+    assert completed.kwargs["state"] == "playback_completed"
+    assert 0 <= completed.kwargs["playback_ms"] <= 300_000
 
     with patch("apps.desktop.voice_wake.event") as log:
-        wake._finish_greeting(Process(1))
+        wake._finish_greeting(
+            Process(1), time.monotonic(), "built_in", None, None, "hey_april",
+        )
     assert not any(call.args == ("wake.detected",) for call in log.call_args_list)
     assert any(
         call.args == ("wake.greeting",)
         and call.kwargs.get("reason") == "say_failed"
+        for call in log.call_args_list
+    )
+
+
+def test_zero_exit_does_not_report_success_after_output_route_changes(
+    tmp_path: Path,
+) -> None:
+    wake = DesktopVoiceWake(
+        tmp_path, FakeHeadphones(),
+        snapshot=lambda: AudioSnapshot(
+            (SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid,
+        ),
+    )
+
+    class Process:
+        def wait(self, timeout: int) -> int:
+            assert timeout == 30
+            return 0
+
+    with patch("apps.desktop.voice_wake.event") as log:
+        wake._finish_greeting(
+            Process(), time.monotonic(), "built_in", 999, "different-device",
+            "april_wake_up",
+        )
+    assert not any(
+        call.args == ("wake.detected",) and call.kwargs.get("state") == "success"
+        for call in log.call_args_list
+    )
+    assert any(
+        call.args == ("wake.greeting",)
+        and call.kwargs.get("reason") == "audio_route_changed"
         for call in log.call_args_list
     )
 
@@ -233,7 +275,7 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
     window = FakeWindow()
     wake._window = window
     with (
-        patch("apps.desktop.voice_wake._voice_name", return_value="Serena"),
+        patch.object(wake.voice_style, "cached_speech", return_value=("Serena", 154)),
         patch("sys.platform", "linux"),
         patch.dict("sys.modules", {"AppKit": fake_appkit()}),
     ):

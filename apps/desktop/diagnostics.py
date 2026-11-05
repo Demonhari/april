@@ -32,6 +32,7 @@ EVENTS = frozenset({
     "assistant.reply_logging",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
     "airpods.greeting", "airpods.handsfree", "airpods.error", "wake.greeting",
+    "wake.voice",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
     "wake.route", "wake.recognition",
     "terminal.open", "terminal.failed",
@@ -53,7 +54,7 @@ ACTIONS = frozenset({
 STATES = frozenset({
     "started", "ready", "stopped", "failed", "selected", "unselected",
     "connected", "disconnected", "enabled", "disabled", "rejected",
-    "success", "error", "none", "idle", "listening", "transcribing",
+    "success", "playback_completed", "error", "none", "idle", "listening", "transcribing",
     "active", "inactive", "pending", "interrupted", "matched", "delivered",
     "window_activated",
 })
@@ -78,6 +79,7 @@ REASONS = frozenset({
     "device_not_alive", "wake_phrase_nonexact",
     "wake_window_unavailable", "wake_window_failed",
     "wake_callback_failed",
+    "voice_discovery_pending",
 })
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
 RECOGNITION_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
@@ -86,6 +88,7 @@ PHRASE_CATEGORIES = frozenset({
     "phrase_with_extra_words", "partial_phrase", "wake_token_only",
     "other_speech", "empty", "callback_error",
 })
+WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
@@ -95,6 +98,8 @@ _FIELDS = frozenset({
     "result_kind", "phrase_category", "task_generation", "callback_count",
     "task_age_ms", "word_count", "alternative_count", "alternative_wake_token",
     "diagnostics_active", "phrase_match", "detected_emitted",
+    "latency_ms", "playback_ms",
+    "wake_phrase",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -175,8 +180,9 @@ class LiveDiagnostics:
                 "count", "ready_seq", "http_status", "task_generation",
                 "callback_count", "task_age_ms", "word_count",
                 "alternative_count",
+                "latency_ms", "playback_ms",
             }:
-                maximum = 300_000 if key == "task_age_ms" else 100_000
+                maximum = 300_000 if key in {"task_age_ms", "playback_ms"} else 100_000
                 if type(value) is int and 0 <= value <= maximum:
                     clean[key] = value
             elif key == "action" and isinstance(value, str) and value in ACTIONS:
@@ -193,6 +199,8 @@ class LiveDiagnostics:
             elif key == "result_kind" and isinstance(value, str) and value in RECOGNITION_KINDS:
                 clean[key] = value
             elif key == "phrase_category" and isinstance(value, str) and value in PHRASE_CATEGORIES:
+                clean[key] = value
+            elif key == "wake_phrase" and isinstance(value, str) and value in WAKE_PHRASES:
                 clean[key] = value
             elif key == "alive_unknown_count":
                 if type(value) is int and 0 <= value <= 100_000:

@@ -37,6 +37,94 @@ private func recognitionCategory(_ value: String) -> String {
     return "other_speech"
 }
 
+private struct WakePhraseSegment {
+    let text: String
+    let alternatives: [String]
+    let timestamp: TimeInterval
+    let duration: TimeInterval
+    let confidence: Float
+}
+
+private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> String? {
+    let phrases: [(String, [String])] = [
+        ("hey_april", ["hey", "april"]),
+        ("april_wake_up", ["april", "wake", "up"]),
+    ]
+    let startGrace: TimeInterval = 1.25
+    let requiredPause: TimeInterval = 0.65
+    let maximumPhraseDuration: TimeInterval = 3.0
+    let minimumConfidence: Float = 0.35
+
+    func forms(for segment: WakePhraseSegment) -> [[String]] {
+        var seen = Set<[String]>()
+        return ([segment.text] + segment.alternatives).compactMap { candidate in
+            let words = normalized(candidate).split(separator: " ").map(String.init)
+            guard !words.isEmpty, seen.insert(words).inserted else { return nil }
+            return words
+        }
+    }
+
+    for (phraseName, phrase) in phrases {
+        for start in segments.indices {
+            let startTime = segments[start].timestamp
+            let hasBoundary: Bool
+            if start == 0 {
+                hasBoundary = startTime <= startGrace
+            } else {
+                let previousEnd = segments[start - 1].timestamp + segments[start - 1].duration
+                hasBoundary = startTime - previousEnd >= requiredPause
+            }
+            guard hasBoundary else { continue }
+
+            func matches(_ segmentIndex: Int, _ phraseIndex: Int, _ phraseEnd: TimeInterval) -> Bool {
+                guard segmentIndex < segments.count,
+                      segments[segmentIndex].confidence >= minimumConfidence else { return false }
+                let segment = segments[segmentIndex]
+                let end = max(phraseEnd, segment.timestamp + max(segment.duration, 0.05))
+                guard end - startTime <= maximumPhraseDuration else { return false }
+                for form in forms(for: segment) {
+                    guard phraseIndex + form.count <= phrase.count,
+                          Array(phrase[phraseIndex..<(phraseIndex + form.count)]) == form else {
+                        continue
+                    }
+                    let nextPhraseIndex = phraseIndex + form.count
+                    if nextPhraseIndex == phrase.count { return true }
+                    if matches(segmentIndex + 1, nextPhraseIndex, end) { return true }
+                }
+                return false
+            }
+
+            if matches(start, 0, startTime) { return phraseName }
+        }
+    }
+    return nil
+}
+
+private func matcherSelfTest() -> Bool {
+    func segment(
+        _ text: String, _ time: TimeInterval, _ duration: TimeInterval = 0.25,
+        _ confidence: Float = 0.8, _ alternatives: [String] = []
+    ) -> WakePhraseSegment {
+        WakePhraseSegment(
+            text: text, alternatives: alternatives, timestamp: time,
+            duration: duration, confidence: confidence
+        )
+    }
+    return utteranceBoundaryWakePhrase([
+        segment("Hey", 0.1), segment("April", 0.42), segment("what", 0.9),
+    ]) == "hey_april"
+        && utteranceBoundaryWakePhrase([
+            segment("April", 0.1), segment("wake", 0.42), segment("up", 0.72),
+        ]) == "april_wake_up"
+        && utteranceBoundaryWakePhrase([
+            segment("Hey", 0.1), segment("a pill", 0.42, 0.35, 0.8, ["April"]),
+        ]) == "hey_april"
+        && utteranceBoundaryWakePhrase([
+            segment("talking", 0.1), segment("Hey", 0.45), segment("April", 0.75),
+        ]) == nil
+        && utteranceBoundaryWakePhrase([segment("April", 0.2)]) == nil
+}
+
 private final class WakeListener {
     private let queue = DispatchQueue(label: "local.april.wake.listener")
     private let stateLock = NSLock()
@@ -66,10 +154,11 @@ private final class WakeListener {
         _ kind: String, _ category: String, generation: Int,
         callback: Int, ageMilliseconds: Int, wordCount: Int = 0,
         alternativeCount: Int = 0, alternativeWakeToken: Bool = false,
-        wakeCandidate: Bool = false, wakeEmitted: Bool = false
+        wakeCandidate: Bool = false, wakeEmitted: Bool = false,
+        wakePhrase: String = "none"
     ) {
         guard diagnosticMode, Date() <= diagnosticDeadline else { return }
-        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)")
+        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)")
     }
 
     func begin() {
@@ -196,6 +285,8 @@ private final class WakeListener {
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
+        next.taskHint = .search
+        next.contextualStrings = ["Hey April", "April wake up"]
         stateLock.lock()
         taskGeneration += 1
         let generation = taskGeneration
@@ -224,7 +315,19 @@ private final class WakeListener {
                 // whether Apple's recognizer returned a result and whether the
                 // exact, owner-configured wake phrase was matched.
                 let spoken = normalized(result.bestTranscription.formattedString)
-                let isWake = Self.isWakePhrase(result.bestTranscription.formattedString)
+                let segmentData = result.bestTranscription.segments.map {
+                    WakePhraseSegment(
+                        text: $0.substring,
+                        alternatives: Array($0.alternativeSubstrings.prefix(8)),
+                        timestamp: $0.timestamp,
+                        duration: $0.duration,
+                        confidence: $0.confidence
+                    )
+                }
+                let wakePhrase = Self.matchedWakePhrase(
+                    result.bestTranscription.formattedString, segments: segmentData
+                )
+                let isWake = wakePhrase != nil
                 let category = recognitionCategory(result.bestTranscription.formattedString)
                 let alternatives = result.bestTranscription.segments
                     .flatMap(\.alternativeSubstrings)
@@ -261,9 +364,10 @@ private final class WakeListener {
                     wordCount: min(100, spoken.split(separator: " ").count),
                     alternativeCount: min(100, alternatives.count),
                     alternativeWakeToken: alternativeWakeToken,
-                    wakeCandidate: isWake, wakeEmitted: shouldEmit
+                    wakeCandidate: isWake, wakeEmitted: shouldEmit,
+                    wakePhrase: wakePhrase ?? "none"
                 )
-                if shouldEmit { emit("DETECTED") }
+                if shouldEmit, let wakePhrase { emit("DETECTED|\(wakePhrase)") }
             }
             if error != nil {
                 emit("RECOGNITION_ERROR")
@@ -311,9 +415,13 @@ private final class WakeListener {
         tapInstalled = false
     }
 
-    static func isWakePhrase(_ text: String) -> Bool {
+    static func matchedWakePhrase(
+        _ text: String, segments: [WakePhraseSegment]
+    ) -> String? {
         let command = normalized(text)
-        return command == "hey april" || command == "april wake up"
+        if command == "hey april" { return "hey_april" }
+        if command == "april wake up" { return "april_wake_up" }
+        return utteranceBoundaryWakePhrase(segments)
     }
 }
 
@@ -336,6 +444,12 @@ private func printStatus() {
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--status"] {
     printStatus()
+} else if arguments == ["--self-test-matcher"] {
+    guard matcherSelfTest() else {
+        emit("MATCHER_TESTS_FAILED")
+        exit(EXIT_FAILURE)
+    }
+    emit("MATCHER_TESTS_OK")
 } else if arguments == ["--listen"] || arguments == ["--listen", "--diagnostics"] {
     let listener = WakeListener(diagnosticMode: arguments.contains("--diagnostics"))
     listener.begin()

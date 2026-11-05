@@ -932,6 +932,10 @@
             : "Off. April does not listen for wake words. Turn it on explicitly to grant microphone access."
         }));
         if (wake.error) body.append(h("p", { class: "help", text: String(wake.error) }));
+        if (wake.enabled && wake.voice_ready === false) {
+          body.append(h("p", { class: "help", text:
+            "The configured macOS voice is still being checked. Wait for it to finish before testing a wake phrase." }));
+        }
         if (
           wake.enabled && wake.mode !== "legacy" && wake.quiet_supported &&
           typeof native.voice_wake_diagnostics_configure === "function"

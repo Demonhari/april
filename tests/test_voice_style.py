@@ -41,6 +41,29 @@ def test_friday_style_is_default_and_prefers_installed_irish_voice(
     assert not profile.path.exists()  # No surprise preference creation.
 
 
+def test_prepared_voice_selection_avoids_repeated_system_voice_scans(
+    tmp_path: Path,
+) -> None:
+    calls = [0]
+
+    def names() -> set[str]:
+        calls[0] += 1
+        return {"moira", "serena"}
+
+    profile = AprilVoiceStyle(tmp_path, voice_names=names)
+    assert profile.cached_speech() == (None, 154)
+    profile.prepare()
+    selection = profile.cached_speech()
+    assert selection == ("Moira", 154)
+    spoken, rate = profile.delivery(
+        "Welcome back sir", greeting=True, voice_selection=selection,
+    )
+    assert spoken == "Welcome back sir"
+    assert 120 <= rate <= 210
+    assert profile.status()["voice"] == "Moira"
+    assert calls == [1]
+
+
 def test_native_voice_style_bridge_rejects_unlisted_profiles(tmp_path: Path) -> None:
     style = voice_style(tmp_path, "moira", "serena")
     bridge = NativeBridge(SimpleNamespace(voice_style=style))
@@ -289,6 +312,7 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
         speak=commands.append, now=lambda: now[0],
     )
     wake._enabled = True
+    style.prepare()
     from importlib.machinery import ModuleSpec
     from types import ModuleType
     appkit = ModuleType("AppKit")

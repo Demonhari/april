@@ -224,6 +224,7 @@ class DesktopVoiceWake:
                 "identity_verified": False,
                 "mode": self._mode,
                 "quiet_supported": quiet_wake_available(),
+                "voice_ready": self.voice_style.voices_ready,
                 "headset_wake_fallback": self._headset_wake_fallback,
                 "recognition_diagnostics": self._recognition_diagnostics_active(),
             }
@@ -362,6 +363,14 @@ class DesktopVoiceWake:
             self._window = window
             self._started = True
         event("wake.listener", enabled=self._enabled, state="started")
+        def prepare_voice() -> None:
+            voices = self.voice_style.prepare()
+            event("wake.voice", state="ready", supported=bool(voices))
+
+        threading.Thread(
+            target=prepare_voice,
+            name="april-system-voice-discovery", daemon=True,
+        ).start()
         self._schedule_listening()
         if self._route_thread is None and _mac_available():
             self._route_stop.clear()
@@ -568,7 +577,11 @@ class DesktopVoiceWake:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
-    def _finish_greeting(self, process: Any) -> None:
+    def _finish_greeting(
+        self, process: Any, playback_started: float, output_route: str,
+        expected_output_id: int | None, expected_output_uid: str | None,
+        wake_phrase: str,
+    ) -> None:
         try:
             return_code = process.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -576,31 +589,52 @@ class DesktopVoiceWake:
                 process.terminate()
             except OSError:
                 pass
-            event("wake.greeting", state="failed", reason="say_timeout")
+            event("wake.greeting", state="failed", reason="say_timeout", wake_phrase=wake_phrase)
             event("wake.error", state="failed", reason="say_timeout")
             return
         except OSError:
-            event("wake.greeting", state="failed", reason="say_failed")
+            event("wake.greeting", state="failed", reason="say_failed", wake_phrase=wake_phrase)
             event("wake.error", state="failed", reason="say_failed")
             return
         if return_code != 0:
-            event("wake.greeting", state="failed", reason="say_failed")
+            event("wake.greeting", state="failed", reason="say_failed", wake_phrase=wake_phrase)
             event("wake.error", state="failed", reason="say_failed")
             return
-        event("wake.greeting", state="success")
-        event("wake.detected", state="success")
+        if expected_output_id is not None and expected_output_uid is not None:
+            current_output = self._wake_output_device()
+            if (
+                current_output is None
+                or current_output.id != expected_output_id
+                or current_output.uid != expected_output_uid
+            ):
+                event("wake.greeting", state="failed", reason="audio_route_changed", wake_phrase=wake_phrase)
+                event("wake.error", state="failed", reason="audio_route_changed")
+                return
+        event(
+            "wake.greeting", state="playback_completed",
+            playback_ms=min(300_000, max(0, int((time.monotonic() - playback_started) * 1000))),
+            output_route=output_route,
+            wake_phrase=wake_phrase,
+        )
+        event("wake.detected", state="success", wake_phrase=wake_phrase)
 
     def recognized(self, phrase: str) -> bool:
         """A wake is not identity authentication, authorization or a tool call."""
-        if not isinstance(phrase, str) or phrase.casefold().strip() not in {
-            word.casefold() for word in PHRASES
-        }:
+        if not isinstance(phrase, str):
             return False
-        event("wake.detected", state="started")
+        normalized_phrase = phrase.casefold().replace(",", "").strip()
+        wake_phrase = {
+            "hey april": "hey_april",
+            "april wake up": "april_wake_up",
+        }.get(normalized_phrase)
+        if wake_phrase is None:
+            return False
+        detected_at = time.monotonic()
+        event("wake.detected", state="started", latency_ms=0, wake_phrase=wake_phrase)
         with self._lock:
             now = self._now()
             if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
-                event("wake.detected", state="rejected")
+                event("wake.detected", state="rejected", wake_phrase=wake_phrase)
                 return False
             # An active hands-free session always owns the AirPods mic. Only
             # an explicit failed session may enable enrolled-headset wake.
@@ -608,21 +642,26 @@ class DesktopVoiceWake:
                 self._airpods.status().get("active")
                 and not self._headset_wake_fallback
             ):
-                event("wake.detected", state="rejected", reason="audio_route_changed")
+                event("wake.detected", state="rejected", reason="audio_route_changed", wake_phrase=wake_phrase)
                 return False
             output = self._wake_output_device()
             if output is None:
-                event("wake.detected", state="rejected", reason="not_selected")
+                event("wake.detected", state="rejected", reason="not_selected", wake_phrase=wake_phrase)
                 return False
-            voice = _voice_name(self.voice_style)
+            voice, rate = self.voice_style.cached_speech()
             if voice is None:
-                self._error = "Install Moira or Serena in macOS speech settings."
-                event("wake.error", state="failed", reason="no_female_voice")
+                reason = (
+                    "no_female_voice" if self.voice_style.voices_ready
+                    else "voice_discovery_pending"
+                )
+                if reason == "no_female_voice":
+                    self._error = "Install Moira or Serena in macOS speech settings."
+                event("wake.error", state="failed", reason=reason, wake_phrase=wake_phrase)
                 return False
             self._last = now
             window = self._window
         if window is None:
-            event("wake.error", state="failed", reason="wake_window_unavailable")
+            event("wake.error", state="failed", reason="wake_window_unavailable", wake_phrase=wake_phrase)
             return False
         try:
             window.show()
@@ -630,14 +669,29 @@ class DesktopVoiceWake:
             from AppKit import NSApp
             NSApp.activateIgnoringOtherApps_(True)
         except Exception:
-            event("wake.error", state="failed", reason="wake_window_failed")
+            event("wake.error", state="failed", reason="wake_window_failed", wake_phrase=wake_phrase)
             return False
-        event("wake.recognition", state="window_activated")
+        event(
+            "wake.recognition", state="window_activated",
+            latency_ms=min(100_000, max(0, int((time.monotonic() - detected_at) * 1000))),
+            wake_phrase=wake_phrase,
+        )
+        current_output = self._wake_output_device()
+        if (
+            current_output is None
+            or current_output.id != output.id
+            or current_output.uid != output.uid
+        ):
+            event("wake.error", state="failed", reason="audio_route_changed", wake_phrase=wake_phrase)
+            return False
+        output = current_output
         # Explicit output ID prevents greeting through a later Bluetooth route.
         try:
             spoken, rate = self.voice_style.delivery(
                 "Welcome back sir", greeting=True,
+                voice_selection=(voice, rate),
             )
+            playback_started = time.monotonic()
             process = self._speak(
                 [
                     "/usr/bin/say", "-v", voice,
@@ -646,16 +700,23 @@ class DesktopVoiceWake:
                 ],
             )
         except OSError:
-            event("wake.error", state="failed", reason="say_failed")
+            event("wake.error", state="failed", reason="say_failed", wake_phrase=wake_phrase)
             return False
-        event("wake.greeting", state="started")
+        route = self._route_kind(output)
+        event(
+            "wake.greeting", state="started",
+            latency_ms=min(100_000, max(0, int((time.monotonic() - detected_at) * 1000))),
+            output_route=route,
+            wake_phrase=wake_phrase,
+        )
         if process is None:
             # Dependency-injected test speakers complete synchronously.
-            event("wake.greeting", state="success")
-            event("wake.detected", state="success")
+            event("wake.greeting", state="playback_completed", playback_ms=0, output_route=route, wake_phrase=wake_phrase)
+            event("wake.detected", state="success", wake_phrase=wake_phrase)
         else:
             threading.Thread(
-                target=self._finish_greeting, args=(process,),
+                target=self._finish_greeting,
+                args=(process, playback_started, route, output.id, output.uid, wake_phrase),
                 name="april-wake-greeting-completion", daemon=True,
             ).start()
         return True

@@ -36,11 +36,11 @@ _DIAGNOSTIC_CATEGORIES = frozenset({
 def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     """Accept only bounded category/number tokens; never accept speech text."""
     fields = message.split("|")
-    if len(fields) != 11 or fields[0] != "DIAG":
+    if len(fields) != 12 or fields[0] != "DIAG":
         return None
     (
         _, kind, category, generation, callback, age_ms, words, alternatives,
-        alt_wake, wake_candidate, wake_emitted,
+        alt_wake, wake_candidate, wake_emitted, wake_phrase,
     ) = fields
     if kind not in _DIAGNOSTIC_KINDS or category not in _DIAGNOSTIC_CATEGORIES:
         return None
@@ -58,6 +58,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         or alt_wake not in {"0", "1"}
         or wake_candidate not in {"0", "1"}
         or wake_emitted not in {"0", "1"}
+        or wake_phrase not in {"none", "hey_april", "april_wake_up"}
     ):
         return None
     if kind == "task" and category != "started":
@@ -66,8 +67,13 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         return None
     if kind == "no_result" and category != "empty":
         return None
-    exact_category = category in {"exact_hey_april", "exact_april_wake_up"}
-    if (wake_candidate == "1") != exact_category:
+    exact_phrase = {
+        "exact_hey_april": "hey_april",
+        "exact_april_wake_up": "april_wake_up",
+    }.get(category)
+    if exact_phrase is not None and wake_phrase != exact_phrase:
+        return None
+    if (wake_candidate == "1") != (wake_phrase != "none"):
         return None
     if wake_emitted == "1" and wake_candidate != "1":
         return None
@@ -83,6 +89,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         "alternative_wake_token": alt_wake == "1",
         "wake_candidate": wake_candidate == "1",
         "wake_emitted": wake_emitted == "1",
+        "wake_phrase": wake_phrase,
     }
 
 
@@ -247,6 +254,7 @@ class QuietMacWake:
                     alternative_wake_token=diagnostic["alternative_wake_token"],
                     phrase_match=diagnostic["wake_candidate"],
                     detected_emitted=diagnostic["wake_emitted"],
+                    wake_phrase=diagnostic["wake_phrase"],
                     diagnostics_active=True,
                 )
             elif message == "RECOGNITION_RESULT":
@@ -265,15 +273,19 @@ class QuietMacWake:
                         "wake.recognition", state="failed",
                         reason="quiet_wake_interrupted",
                     )
-            elif message == "DETECTED":
+            elif message == "DETECTED" or message.startswith("DETECTED|"):
                 # Window operations stay on Cocoa's main thread. No recognized
                 # words cross the helper pipe.
-                event("wake.recognition", state="matched")
+                phrase_code = message.partition("|")[2] or "hey_april"
+                if phrase_code not in {"hey_april", "april_wake_up"}:
+                    continue
+                phrase = "Hey April" if phrase_code == "hey_april" else "April wake up"
+                event("wake.recognition", state="matched", wake_phrase=phrase_code)
 
-                def deliver() -> None:
-                    event("wake.recognition", state="delivered")
+                def deliver(phrase_code: str = phrase_code, phrase: str = phrase) -> None:
+                    event("wake.recognition", state="delivered", wake_phrase=phrase_code)
                     try:
-                        self._on_command("Hey April")
+                        self._on_command(phrase)
                     except Exception:
                         event(
                             "wake.error", state="failed",

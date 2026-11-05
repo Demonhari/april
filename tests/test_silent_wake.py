@@ -51,6 +51,9 @@ def test_native_helper_keeps_listener_alive_and_has_redacted_recognition_signals
     assert 'emit("RECOGNITION_RESULT")' in source
     assert 'emit("RECOGNITION_NONEXACT")' in source
     assert 'emit("RECOGNITION_ERROR")' in source
+    assert 'next.contextualStrings = ["Hey April", "April wake up"]' in source
+    assert "utteranceBoundaryWakePhrase(segments)" in source
+    assert 'arguments == ["--self-test-matcher"]' in source
     # No raw recognized words should ever leave the native helper pipe.
     assert 'emit(result.bestTranscription' not in source
 
@@ -75,29 +78,33 @@ def test_helper_recognition_progress_is_logged_without_recognized_words() -> Non
 
 def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() -> None:
     parsed = _parse_diagnostic_message(
-        "DIAG|partial|exact_hey_april|2|7|840|2|3|1|1|0"
+        "DIAG|partial|exact_hey_april|2|7|840|2|3|1|1|0|hey_april"
     )
     assert parsed == {
         "kind": "partial", "category": "exact_hey_april",
         "generation": 2, "callback": 7, "age_ms": 840,
         "words": 2, "alternatives": 3, "alternative_wake_token": True,
         "wake_candidate": True, "wake_emitted": False,
+        "wake_phrase": "hey_april",
     }
     assert _parse_diagnostic_message(
-        "DIAG|partial|Hey April|2|7|840|2|3|1|1|0"
+        "DIAG|partial|Hey April|2|7|840|2|3|1|1|0|hey_april"
     ) is None
     assert _parse_diagnostic_message(
-        "DIAG|partial|phrase_with_extra_words|2|7|999999|2|3|1|0|0"
+        "DIAG|partial|phrase_with_extra_words|2|7|999999|2|3|1|0|0|none"
     ) is None
-    assert _parse_diagnostic_message(
-        "DIAG|partial|other_speech|2|7|840|2|3|0|1|1"
-    ) is None
+    contextual_match = _parse_diagnostic_message(
+        "DIAG|partial|phrase_with_extra_words|2|8|910|4|2|1|1|1|april_wake_up"
+    )
+    assert contextual_match is not None
+    assert contextual_match["wake_candidate"] is True
+    assert contextual_match["wake_emitted"] is True
 
 
 def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> None:
     helper = SimpleNamespace(stdout=io.StringIO(
-        "DIAG|partial|exact_hey_april|1|1|350|2|1|1|1|1\n"
-        "DIAG|final|phrase_with_extra_words|1|2|920|5|0|0|0|0\n"
+        "DIAG|partial|exact_hey_april|1|1|350|2|1|1|1|1|hey_april\n"
+        "DIAG|final|phrase_with_extra_words|1|2|920|5|0|0|0|0|none\n"
     ))
     wake = QuietMacWake(lambda _: None)
     wake._session = 1
@@ -111,6 +118,7 @@ def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> No
     assert details[0]["phrase_match"] is True
     assert details[0]["detected_emitted"] is True
     assert details[0]["alternative_wake_token"] is True
+    assert details[0]["wake_phrase"] == "hey_april"
     assert details[1]["result_kind"] == "final"
     assert details[1]["phrase_category"] == "phrase_with_extra_words"
     assert not any("Hey April" in str(call) for call in log.call_args_list)
@@ -127,7 +135,9 @@ def test_detected_token_reaches_the_main_thread_callback() -> None:
         ),
     )
     received: list[str] = []
-    helper = SimpleNamespace(stdout=io.StringIO("DETECTED\n"))
+    helper = SimpleNamespace(stdout=io.StringIO(
+        "DETECTED|hey_april\nDETECTED|april_wake_up\n"
+    ))
     wake = QuietMacWake(received.append)
     wake._session = 1
     wake._active = True
@@ -136,11 +146,14 @@ def test_detected_token_reaches_the_main_thread_callback() -> None:
         patch("apps.desktop.silent_wake.event") as log,
     ):
         wake._read_helper(helper, 1)
-        assert len(scheduled) == 1
+        assert len(scheduled) == 2
         scheduled[0]()
-    assert received == ["Hey April"]
+        scheduled[1]()
+    assert received == ["Hey April", "April wake up"]
     assert [call.kwargs.get("state") for call in log.call_args_list
-            if call.args == ("wake.recognition",)] == ["matched", "delivered"]
+            if call.args == ("wake.recognition",)] == [
+                "matched", "matched", "delivered", "delivered",
+            ]
 
 
 def test_callback_delivery_failure_is_reported_without_transcript() -> None:
