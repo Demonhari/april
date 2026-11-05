@@ -164,6 +164,7 @@ private final class WakeListener {
     private let diagnosticDeadline: Date
     private var taskStarted = Date()
     private var callbackCount = 0
+    private var consecutiveTaskFailures = 0
 
     init(diagnosticMode: Bool = false) {
         self.diagnosticMode = diagnosticMode
@@ -175,10 +176,11 @@ private final class WakeListener {
         callback: Int, ageMilliseconds: Int, wordCount: Int = 0,
         alternativeCount: Int = 0, alternativeWakeToken: Bool = false,
         wakeCandidate: Bool = false, wakeEmitted: Bool = false,
-        wakePhrase: String = "none", errorCategory: String = "none"
+        wakePhrase: String = "none", errorCategory: String = "none",
+        errorCode: Int = 0
     ) {
         guard diagnosticMode, Date() <= diagnosticDeadline else { return }
-        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)")
+        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)|\(errorCode)")
     }
 
     func begin() {
@@ -394,18 +396,31 @@ private final class WakeListener {
                 self.emitDiagnostic(
                     "error", "callback_error", generation: generation,
                     callback: callback, ageMilliseconds: age,
-                    errorCategory: recognitionErrorCategory(error)
+                    errorCategory: recognitionErrorCategory(error),
+                    errorCode: (error as NSError).code
                 )
+                self.stateLock.lock()
+                self.consecutiveTaskFailures = min(10, self.consecutiveTaskFailures + 1)
+                let failureCount = self.consecutiveTaskFailures
+                self.stateLock.unlock()
+                let retryDelay = min(30.0, 0.5 * pow(2.0, Double(failureCount - 1)))
+                self.queue.asyncAfter(deadline: .now() + retryDelay) {
+                    self.restartRecognitionTask(expectedGeneration: generation)
+                }
             } else if result == nil {
                 self.emitDiagnostic(
                     "no_result", "empty", generation: generation,
                     callback: callback, ageMilliseconds: age
                 )
             }
-            if error != nil || result?.isFinal == true {
+            if result?.isFinal == true {
                 self.queue.asyncAfter(deadline: .now() + 0.5) {
                     self.restartRecognitionTask(expectedGeneration: generation)
                 }
+            } else if result != nil {
+                self.stateLock.lock()
+                self.consecutiveTaskFailures = 0
+                self.stateLock.unlock()
             }
         }
         queue.asyncAfter(deadline: .now() + 42) { [weak self] in
@@ -424,10 +439,15 @@ private final class WakeListener {
         let oldRequest = request
         task = nil
         request = nil
+        let failedBeforeRestart = consecutiveTaskFailures > 0
         stateLock.unlock()
         oldRequest?.endAudio()
         oldTask?.cancel()
-        startRecognitionTask()
+        // Speech may keep a cancelled task active briefly. Allow its callback
+        // queue to drain before creating a new task.
+        queue.asyncAfter(deadline: .now() + (failedBeforeRestart ? 0.25 : 0.1)) { [weak self] in
+            self?.startRecognitionTask()
+        }
     }
 
     private func removeTap() {

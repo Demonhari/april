@@ -44,16 +44,18 @@ _DIAGNOSTIC_ERRORS = frozenset({
 def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     """Accept only bounded category/number tokens; never accept speech text."""
     fields = message.split("|")
-    if len(fields) != 13 or fields[0] != "DIAG":
+    if len(fields) != 14 or fields[0] != "DIAG":
         return None
     (
         _, kind, category, generation, callback, age_ms, words, alternatives,
         alt_wake, wake_candidate, wake_emitted, wake_phrase, error_category,
+        error_code,
     ) = fields
     if kind not in _DIAGNOSTIC_KINDS or category not in _DIAGNOSTIC_CATEGORIES:
         return None
     try:
         values = tuple(int(value) for value in (generation, callback, age_ms, words, alternatives))
+        error_code_value = int(error_code)
     except ValueError:
         return None
     generation_value, callback_value, age_value, words_value, alternatives_value = values
@@ -68,6 +70,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         or wake_emitted not in {"0", "1"}
         or wake_phrase not in {"none", "hey_april", "april_wake_up"}
         or error_category not in _DIAGNOSTIC_ERRORS
+        or not -100_000 <= error_code_value <= 100_000
     ):
         return None
     if kind == "task" and category != "started":
@@ -77,6 +80,8 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     if kind == "no_result" and category != "empty":
         return None
     if (kind == "error") != (error_category != "none"):
+        return None
+    if (kind == "error") != (error_code_value != 0):
         return None
     exact_phrase = {
         "exact_hey_april": "hey_april",
@@ -102,6 +107,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         "wake_emitted": wake_emitted == "1",
         "wake_phrase": wake_phrase,
         "error_category": error_category,
+        "error_code": error_code_value,
     }
 
 
@@ -268,6 +274,7 @@ class QuietMacWake:
                     detected_emitted=diagnostic["wake_emitted"],
                     wake_phrase=diagnostic["wake_phrase"],
                     error_category=diagnostic["error_category"],
+                    error_code=diagnostic["error_code"],
                     diagnostics_active=True,
                 )
             elif message == "RECOGNITION_RESULT":

@@ -108,7 +108,7 @@ _FIELDS = frozenset({
     "diagnostics_active", "phrase_match", "detected_emitted",
     "latency_ms", "playback_ms",
     "wake_phrase",
-    "error_category",
+    "error_category", "error_code",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -193,6 +193,9 @@ class LiveDiagnostics:
             }:
                 maximum = 300_000 if key in {"task_age_ms", "playback_ms"} else 100_000
                 if type(value) is int and 0 <= value <= maximum:
+                    clean[key] = value
+            elif key == "error_code":
+                if type(value) is int and -100_000 <= value <= 100_000:
                     clean[key] = value
             elif key == "action" and isinstance(value, str) and value in ACTIONS:
                 clean[key] = value
