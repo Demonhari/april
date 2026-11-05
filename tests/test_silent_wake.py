@@ -6,6 +6,7 @@ the owner's Intel Mac during acceptance, not simulated as a hardware pass.
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,6 +34,39 @@ def test_exact_wake_commands(phrase: str) -> None:
 )
 def test_non_commands_never_wake_or_approve(phrase: str) -> None:
     assert not is_exact_wake_phrase(phrase)
+
+
+def test_native_helper_keeps_listener_alive_and_has_redacted_recognition_signals() -> None:
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "apps" / "desktop" / "APRILWakeHelper.swift"
+    ).read_text(encoding="utf-8")
+    # All stream and permission callbacks capture the listener weakly. Keep
+    # it alive until the native run loop exits.
+    assert "withExtendedLifetime(listener)" in source
+    assert 'emit("RECOGNITION_RESULT")' in source
+    assert 'emit("RECOGNITION_NONEXACT")' in source
+    assert 'emit("RECOGNITION_ERROR")' in source
+    # No raw recognized words should ever leave the native helper pipe.
+    assert 'emit(result.bestTranscription' not in source
+
+
+def test_helper_recognition_progress_is_logged_without_recognized_words() -> None:
+    helper = SimpleNamespace(stdout=io.StringIO(
+        "LISTENING\\nRECOGNITION_RESULT\\nRECOGNITION_NONEXACT\\n"
+        "RECOGNITION_ERROR\\n"
+    ))
+    wake = QuietMacWake(lambda _: None)
+    wake._session = 1
+    wake._active = True
+    with patch("apps.desktop.silent_wake.event") as log:
+        wake._read_helper(helper, 1)
+    reported = [(c.args[0], c.kwargs.get("state"), c.kwargs.get("reason"))
+                for c in log.call_args_list]
+    assert ("wake.recognition", "started", None) in reported
+    assert ("wake.recognition", "rejected", "wake_phrase_nonexact") in reported
+    assert ("wake.recognition", "failed", "quiet_wake_interrupted") in reported
+    assert not any("Hey April" in str(value) for value in log.call_args_list)
 
 
 def test_quiet_engine_reports_unavailable_without_accessing_audio() -> None:
