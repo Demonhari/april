@@ -145,6 +145,19 @@ class QuietMacWake:
                 event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message == "RECOGNITION_RESULT":
+                # No transcription leaves Apple's helper, including in logs.
+                event("wake.recognition", state="started")
+            elif message == "RECOGNITION_NONEXACT":
+                event(
+                    "wake.recognition", state="rejected",
+                    reason="wake_phrase_nonexact",
+                )
+            elif message == "RECOGNITION_ERROR":
+                event(
+                    "wake.recognition", state="failed",
+                    reason="quiet_wake_interrupted",
+                )
             elif message == "DETECTED":
                 # Window operations stay on Cocoa's main thread. No recognized
                 # words cross the helper pipe.
