@@ -53,8 +53,8 @@ def test_native_helper_keeps_listener_alive_and_has_redacted_recognition_signals
 
 def test_helper_recognition_progress_is_logged_without_recognized_words() -> None:
     helper = SimpleNamespace(stdout=io.StringIO(
-        "LISTENING\\nRECOGNITION_RESULT\\nRECOGNITION_NONEXACT\\n"
-        "RECOGNITION_ERROR\\n"
+        "LISTENING\nRECOGNITION_RESULT\nRECOGNITION_NONEXACT\n"
+        "RECOGNITION_ERROR\n"
     ))
     wake = QuietMacWake(lambda _: None)
     wake._session = 1
