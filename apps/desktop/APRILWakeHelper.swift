@@ -592,16 +592,7 @@ private final class WakeListener {
     /// right after login) is still returned; the task loop recovers it.
     /// Server recognition is never selected.
     private func makeRecognizer() -> SFSpeechRecognizer? {
-        // The Mac's own English locale first (it matches the owner's
-        // Dictation setup and accent), then the previously used defaults.
-        let current = String(Locale.current.identifier.prefix(5))
-        let preferred = ([current] + supportedWakeLocales).filter { supportedWakeLocales.contains($0) }
-        var seen = Set<String>()
-        let ordered = preferred.filter { seen.insert($0).inserted }
-        let candidates = ordered.compactMap {
-            SFSpeechRecognizer(locale: Locale(identifier: $0))
-        }.filter { $0.supportsOnDeviceRecognition }
-        return candidates.first(where: { $0.isAvailable }) ?? candidates.first
+        preferredWakeRecognizer()
     }
 
     private func startListening() {
@@ -759,9 +750,9 @@ private final class WakeListener {
         switch requestProfile {
         case .contextualSearch:
             next.taskHint = .search
-            next.contextualStrings = ["Hey April", "April wake up"]
+            next.contextualStrings = wakeContextualStrings
         case .contextual:
-            next.contextualStrings = ["Hey April", "April wake up"]
+            next.contextualStrings = wakeContextualStrings
         case .plain:
             break  // exactly the 781dc8d request
         }
@@ -1045,6 +1036,105 @@ private final class WakeListener {
 
 private let supportedWakeLocales = ["en_GB", "en_US", "en_IE", "en_IN", "en_AU"]
 
+/// Word hints for Apple's on-device recognizer. Live log 13:13: said with a
+/// small pause, "Hey ... April" was recognized; said quickly, "April" came
+/// out as a different word after "Hey". The standalone and comma forms bias
+/// the recognizer toward "April" in both deliveries.
+private let wakeContextualStrings = ["Hey April", "April wake up", "April", "Hey, April"]
+
+/// The Mac's own English locale first (it matches the owner's Dictation
+/// setup and accent), then the previously used defaults. Server recognition
+/// is never selected.
+private func preferredWakeRecognizer() -> SFSpeechRecognizer? {
+    let current = String(Locale.current.identifier.prefix(5))
+    let preferred = ([current] + supportedWakeLocales).filter { supportedWakeLocales.contains($0) }
+    var seen = Set<String>()
+    let ordered = preferred.filter { seen.insert($0).inserted }
+    let candidates = ordered.compactMap {
+        SFSpeechRecognizer(locale: Locale(identifier: $0))
+    }.filter { $0.supportsOnDeviceRecognition }
+    return candidates.first(where: { $0.isAvailable }) ?? candidates.first
+}
+
+/// Owner-run tuning probe: `APRILWakeHelper --probe-transcripts`.
+///
+/// Prints what Apple's on-device recognizer hears, for 20 seconds, to the
+/// terminal that started it and nowhere else. APRIL never launches this
+/// mode, nothing is written to live.log or any file, and the process exits
+/// when the time is up. It exists so the owner can see how a fast
+/// "Hey April" is being transcribed without adding transcripts to logs.
+private final class TranscriptProbe {
+    private let engine = AVAudioEngine()
+    private var task: SFSpeechRecognitionTask?
+    private var lastLine = ""
+
+    func start() {
+        SFSpeechRecognizer.requestAuthorization { status in
+            guard status == .authorized else { fatal("speech_permission_denied") }
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                guard granted else { fatal("microphone_permission_denied") }
+                DispatchQueue.main.async { self.listen() }
+            }
+        }
+    }
+
+    private func listen() {
+        guard let recognizer = preferredWakeRecognizer() else { fatal("on_device_speech_unavailable") }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.contextualStrings = wakeContextualStrings
+        let input = engine.inputNode
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            request.append(buffer)
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            fatal("microphone_unavailable")
+        }
+        print("PROBE \(recognizer.locale.identifier): speak now; stops in 20 s. Words shown here only.")
+        task = recognizer.recognitionTask(with: request) { result, error in
+            if let result {
+                let segments = result.bestTranscription.segments
+                let shown = segments.map { segment -> String in
+                    let alternatives = segment.alternativeSubstrings.prefix(8).joined(separator: "/")
+                    let start = String(format: "%.2f", segment.timestamp)
+                    return alternatives.isEmpty
+                        ? "\(segment.substring)@\(start)"
+                        : "\(segment.substring)@\(start){\(alternatives)}"
+                }.joined(separator: " ")
+                let data = segments.map {
+                    WakePhraseSegment(
+                        text: $0.substring, alternatives: Array($0.alternativeSubstrings.prefix(8)),
+                        timestamp: $0.timestamp, duration: $0.duration, confidence: $0.confidence
+                    )
+                }
+                let text = result.bestTranscription.formattedString
+                let match = matchedWakePhrase(text, segments: data) ?? "none"
+                let line = "\(result.isFinal ? "FINAL" : "heard") \(shown)  -> match=\(match) distance=\(nearestWakeWindow(data).distance)"
+                if line != self.lastLine {
+                    self.lastLine = line
+                    print(line)
+                }
+            }
+            if let error {
+                let failure = error as NSError
+                print("PROBE error \(failure.domain) \(failure.code)")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            request.endAudio()
+            self.task?.cancel()
+            input.removeTap(onBus: 0)
+            self.engine.stop()
+            print("PROBE finished")
+            exit(EXIT_SUCCESS)
+        }
+    }
+}
+
 private func printStatus() {
     let speech = SFSpeechRecognizer.authorizationStatus().rawValue
     let microphone = AVCaptureDevice.authorizationStatus(for: .audio).rawValue
@@ -1074,6 +1164,11 @@ if arguments == ["--status"] {
         exit(EXIT_FAILURE)
     }
     emit("MATCHER_TESTS_OK")
+} else if arguments == ["--probe-transcripts"] {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    let probe = TranscriptProbe()
+    probe.start()
+    withExtendedLifetime(probe) { RunLoop.main.run() }
 } else if arguments == ["--self-test-policy"] {
     guard policySelfTest() else {
         emit("POLICY_TESTS_FAILED")

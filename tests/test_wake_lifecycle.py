@@ -671,3 +671,25 @@ def test_wake_distance_and_locale_are_logged_as_bounded_codes() -> None:
     fields = LiveDiagnostics._fields
     assert fields({"wake_distance": 3, "locale": "en_IN"}) == {"wake_distance": 3, "locale": "en_IN"}
     assert fields({"wake_distance": 99, "locale": "hey april"}) == {}
+
+
+# --- Live log 13:13: end-to-end wakes succeed; fast "heyapril" is misheard --
+
+
+def test_wake_hints_bias_toward_april_in_both_deliveries() -> None:
+    assert 'wakeContextualStrings = ["Hey April", "April wake up", "April", "Hey, April"]' in HELPER
+    assert HELPER.count("next.contextualStrings = wakeContextualStrings") == 2
+
+
+def test_transcript_probe_is_owner_run_terminal_only() -> None:
+    probe = HELPER[HELPER.index("private final class TranscriptProbe"):HELPER.index("// A closed pipe")]
+    # Shows words on the owner's own terminal, never to a file or APRIL's log.
+    for forbidden in ("FileManager", "FileHandle", "write(", "live.log", "fopen", "emit(\"DIAG"):
+        assert forbidden not in probe
+    assert "request.requiresOnDeviceRecognition = true" in probe  # never cloud
+    assert "asyncAfter(deadline: .now() + 20)" in probe  # time-boxed
+    assert 'arguments == ["--probe-transcripts"]' in HELPER
+    # APRIL itself only ever launches the transcript-free listener.
+    source = (Path(__file__).resolve().parents[1] / "apps" / "desktop" / "silent_wake.py").read_text()
+    assert "--probe" not in source
+    assert 'arguments = [str(helper), "--listen"]' in source
