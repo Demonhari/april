@@ -611,3 +611,22 @@ def test_request_profile_is_logged_as_a_fixed_code() -> None:
     fields = LiveDiagnostics._fields
     assert fields({"request_profile": "plain"}) == {"request_profile": "plain"}
     assert fields({"request_profile": "Hey April"}) == {}
+
+
+def test_matcher_accepts_the_live_log_cases_and_stays_strict() -> None:
+    """2026-11-06 12:19 log: phrase ~3.6 s into a quiet task, on partials."""
+    # Slice explicitly: the matcher contains nested funcs.
+    matcher = HELPER[
+        HELPER.index("func utteranceBoundaryWakePhrase("):HELPER.index("func matchedWakePhrase(")
+    ]
+    assert "startGrace" not in matcher  # phrase may start any time after silence
+    assert "hasBoundary = true" in matcher
+    assert "guard confidence == 0 || confidence >= minimumConfidence" in matcher
+    assert "hasBoundary = startTime - previousEnd >= requiredPause" in matcher
+    live = HELPER[HELPER.index("func liveCaseSelfTest("):HELPER.index("// MARK: - Recognition lifecycle")]
+    for case in ('segment("Hey", 3.6), segment("April", 3.9)', '["Hey April"]',
+                 'segment("said", 3.2)', '["Haley", "Bailey"]'):
+        assert case in live
+    assert "&& liveCaseSelfTest()" in HELPER[
+        HELPER.index("func matcherSelfTest("):HELPER.index("func liveCaseSelfTest(")
+    ]

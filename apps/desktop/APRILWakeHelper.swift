@@ -105,7 +105,6 @@ private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> Str
         ("hey_april", ["hey", "april"]),
         ("april_wake_up", ["april", "wake", "up"]),
     ]
-    let startGrace: TimeInterval = 1.25
     let requiredPause: TimeInterval = 0.65
     let maximumPhraseDuration: TimeInterval = 3.0
     let minimumConfidence: Float = 0.35
@@ -124,7 +123,11 @@ private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> Str
             let startTime = segments[start].timestamp
             let hasBoundary: Bool
             if start == 0 {
-                hasBoundary = startTime <= startGrace
+                // Nothing was recognized earlier in this task, so whatever
+                // preceded the first word was silence (or a task boundary).
+                // The old `startTime <= 1.25` rule rejected the most natural
+                // case: the owner speaking a few seconds into a quiet task.
+                hasBoundary = true
             } else {
                 let previousEnd = segments[start - 1].timestamp + segments[start - 1].duration
                 hasBoundary = startTime - previousEnd >= requiredPause
@@ -132,8 +135,11 @@ private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> Str
             guard hasBoundary else { continue }
 
             func matches(_ segmentIndex: Int, _ phraseIndex: Int, _ phraseEnd: TimeInterval) -> Bool {
-                guard segmentIndex < segments.count,
-                      segments[segmentIndex].confidence >= minimumConfidence else { return false }
+                // Partial results report confidence 0 ("no score yet"); only
+                // an actual low score rejects a segment.
+                guard segmentIndex < segments.count else { return false }
+                let confidence = segments[segmentIndex].confidence
+                guard confidence == 0 || confidence >= minimumConfidence else { return false }
                 let segment = segments[segmentIndex]
                 let end = max(phraseEnd, segment.timestamp + max(segment.duration, 0.05))
                 guard end - startTime <= maximumPhraseDuration else { return false }
@@ -185,6 +191,46 @@ private func matcherSelfTest() -> Bool {
             segment("talking", 0.1), segment("Hey", 0.45), segment("April", 0.75),
         ]) == nil
         && utteranceBoundaryWakePhrase([segment("April", 0.2)]) == nil
+        && liveCaseSelfTest()
+}
+
+/// Cases from the owner's 2026-11-06 live log: phrase spoken ~3.6 s into a
+/// quiet task, on partial results (confidence 0), sometimes merged into a
+/// single recognized word whose alternatives contain the phrase.
+private func liveCaseSelfTest() -> Bool {
+    func segment(
+        _ text: String, _ time: TimeInterval, _ confidence: Float = 0,
+        _ alternatives: [String] = []
+    ) -> WakePhraseSegment {
+        WakePhraseSegment(
+            text: text, alternatives: alternatives, timestamp: time,
+            duration: 0.3, confidence: confidence
+        )
+    }
+    if utteranceBoundaryWakePhrase([segment("Hey", 3.6), segment("April", 3.9)]) != "hey_april" {
+        return false
+    }
+    if utteranceBoundaryWakePhrase([segment("Haypril", 3.6, 0, ["Hey April"])]) != "hey_april" {
+        return false
+    }
+    if utteranceBoundaryWakePhrase([
+        segment("April", 5.0), segment("wake", 5.3), segment("up", 5.6),
+    ]) != "april_wake_up" {
+        return false
+    }
+    // Still strict: low scored words, mid-sentence phrases, partial phrases.
+    if utteranceBoundaryWakePhrase([segment("Hey", 3.6, 0.1), segment("April", 3.9, 0.1)]) != nil {
+        return false
+    }
+    if utteranceBoundaryWakePhrase([
+        segment("I", 3.0), segment("said", 3.2), segment("hey", 3.5), segment("April", 3.8),
+    ]) != nil {
+        return false
+    }
+    if utteranceBoundaryWakePhrase([segment("Hailey", 3.6, 0, ["Haley", "Bailey"])]) != nil {
+        return false
+    }
+    return utteranceBoundaryWakePhrase([segment("wake", 3.6), segment("up", 3.9)]) == nil
 }
 
 // MARK: - Recognition lifecycle policy (pure; covered by --self-test-policy)
