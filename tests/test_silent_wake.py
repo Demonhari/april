@@ -89,6 +89,7 @@ def test_owner_diagnostic_parser_accepts_categories_but_never_transcript_text() 
         "wake_phrase": "hey_april",
         "error_category": "none",
         "error_code": 0,
+        "wake_distance": 20,
     }
     assert _parse_diagnostic_message(
         "DIAG|partial|Hey April|2|7|840|2|3|1|1|0|hey_april|none|0"

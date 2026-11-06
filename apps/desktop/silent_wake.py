@@ -38,6 +38,7 @@ _BLOCKING_ERRORS = frozenset({
 })
 # Recognition-request settings the helper may fall back through.
 _REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
+_WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 # Lifecycle states the native helper may report (fixed tokens only).
 _HELPER_STATES = frozenset({
     "starting", "waiting_permission", "recognizing", "recovering",
@@ -62,7 +63,16 @@ _DIAGNOSTIC_ERRORS = frozenset({
 def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     """Accept only bounded category/number tokens; never accept speech text."""
     fields = message.split("|")
-    if len(fields) != 14 or fields[0] != "DIAG":
+    if fields[0] != "DIAG" or len(fields) not in {14, 15}:
+        return None
+    # Field 15 (newer helpers): nearest letter edit distance to a wake
+    # phrase, 0-20. A number only; no recognized words.
+    distance_field = fields.pop() if len(fields) == 15 else "20"
+    try:
+        wake_distance = int(distance_field)
+    except ValueError:
+        return None
+    if not 0 <= wake_distance <= 20:
         return None
     (
         _, kind, category, generation, callback, age_ms, words, alternatives,
@@ -126,6 +136,7 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         "wake_phrase": wake_phrase,
         "error_category": error_category,
         "error_code": error_code_value,
+        "wake_distance": wake_distance,
     }
 
 
@@ -285,6 +296,10 @@ class QuietMacWake:
                     event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message.startswith("LOCALE|"):
+                locale = message[7:].replace("-", "_")
+                if locale in _WAKE_LOCALES:
+                    event("wake.recognition", state="selected", locale=locale)
             elif message.startswith("PROFILE|"):
                 profile = message[8:]
                 if profile in _REQUEST_PROFILES:
@@ -331,6 +346,7 @@ class QuietMacWake:
                     wake_phrase=diagnostic["wake_phrase"],
                     error_category=diagnostic["error_category"],
                     error_code=diagnostic["error_code"],
+                    wake_distance=diagnostic["wake_distance"],
                     diagnostics_active=True,
                 )
             elif message == "RECOGNITION_RESULT":

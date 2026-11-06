@@ -101,6 +101,7 @@ RECOGNITION_ERROR_CATEGORIES = frozenset({
 })
 WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
 REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
+WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
@@ -113,7 +114,7 @@ _FIELDS = frozenset({
     "latency_ms", "playback_ms",
     "wake_phrase",
     "error_category", "error_code",
-    "request_profile",
+    "request_profile", "wake_distance", "locale",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -224,6 +225,11 @@ class LiveDiagnostics:
                 and value in REQUEST_PROFILES
             ):
                 clean[key] = value
+            elif key == "locale" and isinstance(value, str) and value in WAKE_LOCALES:
+                clean[key] = value
+            elif key == "wake_distance":
+                if type(value) is int and 0 <= value <= 20:
+                    clean[key] = value
             elif (
                 key == "error_category" and isinstance(value, str)
                 and value in RECOGNITION_ERROR_CATEGORIES

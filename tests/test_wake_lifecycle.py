@@ -175,7 +175,7 @@ def test_helper_emits_only_fixed_tokens() -> None:
     emitted = re.findall(r'emit\("([^"\\]*)', HELPER)
     allowed_prefixes = (
         "LISTENING", "STATE|", "DETECTED|", "DIAG|", "RECOGNITION_",
-        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|",
+        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|", "LOCALE|",
     )
     assert emitted
     assert all(token.startswith(allowed_prefixes) for token in emitted)
@@ -630,3 +630,44 @@ def test_matcher_accepts_the_live_log_cases_and_stays_strict() -> None:
     assert "&& liveCaseSelfTest()" in HELPER[
         HELPER.index("func matcherSelfTest("):HELPER.index("func liveCaseSelfTest(")
     ]
+
+
+# --- Live log 12:27: phrase heard as a near miss ("hey a pill"-like) --------
+
+
+def test_near_miss_wake_windows_are_bounded_and_self_tested() -> None:
+    near = HELPER[HELPER.index("func nearestWakeWindow("):HELPER.index("func matchedWakePhrase(")]
+    assert '("hey_april", "heyapril", 2)' in near
+    assert '("april_wake_up", "aprilwakeup", 2)' in near
+    assert "candidate.first == target.letters.first" in near  # same first sound
+    assert "guard startTime - previousEnd >= requiredPause else { continue }" in near
+    assert "start..<min(segments.count, start + 4)" in near  # at most 4 words
+    assert "segment.confidence != 0 && segment.confidence < minimumConfidence" in near
+    assert "?? nearestWakeWindow(segments).phrase" in HELPER
+    live = HELPER[HELPER.index("func liveCaseSelfTest("):HELPER.index("// MARK: - Recognition lifecycle")]
+    for positive in ('near(["Hey", "a", "pill"]) != "hey_april"', 'near(["Hey", "Abril"])'):
+        assert positive in live
+    for negative in ('near(["Hey", "apple"]) != nil', 'near(["Hey", "a", "bill"]) != nil',
+                     'near(["I", "said", "hey", "a", "pill"]) != nil'):
+        assert negative in live
+
+
+def test_wake_distance_and_locale_are_logged_as_bounded_codes() -> None:
+    from apps.desktop.diagnostics import LiveDiagnostics
+    from apps.desktop.silent_wake import _parse_diagnostic_message
+
+    base = "DIAG|partial|wake_token_only|3|4|12648|4|5|1|0|0|none|none|0"
+    assert _parse_diagnostic_message(base)["wake_distance"] == 20  # older helper
+    assert _parse_diagnostic_message(base + "|2")["wake_distance"] == 2
+    assert _parse_diagnostic_message(base + "|21") is None
+    assert _parse_diagnostic_message(base + "|hey april") is None
+    helper = SimpleNamespace(stdout=io.StringIO("LOCALE|en_GB\nLOCALE|xx_EVIL\n"))
+    wake = QuietMacWake(lambda _: None)
+    wake._session, wake._active = 1, True
+    with patch("apps.desktop.silent_wake.event") as log:
+        wake._read_helper(helper, 1)
+    locales = [c.kwargs["locale"] for c in log.call_args_list if "locale" in c.kwargs]
+    assert locales == ["en_GB"]
+    fields = LiveDiagnostics._fields
+    assert fields({"wake_distance": 3, "locale": "en_IN"}) == {"wake_distance": 3, "locale": "en_IN"}
+    assert fields({"wake_distance": 99, "locale": "hey april"}) == {}

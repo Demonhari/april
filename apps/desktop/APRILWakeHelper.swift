@@ -161,11 +161,97 @@ private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> Str
     return nil
 }
 
+private func letters(_ value: String) -> String {
+    String(value.lowercased().filter { $0.isLetter })
+}
+
+private func editDistance(_ a: String, _ b: String) -> Int {
+    let x = Array(a), y = Array(b)
+    if x.isEmpty { return y.count }
+    if y.isEmpty { return x.count }
+    var previous = Array(0...y.count)
+    for i in 1...x.count {
+        var current = [i] + Array(repeating: 0, count: y.count)
+        for j in 1...y.count {
+            let substitution = previous[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1)
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, substitution)
+        }
+        previous = current
+    }
+    return previous[y.count]
+}
+
+private struct NearestWakeWindow {
+    let phrase: String?
+    /// Smallest letter edit distance of any utterance-start window to a wake
+    /// phrase (0 = exact, 20 = nothing close). A number, never words.
+    let distance: Int
+}
+
+/// Owner live log 12:27: the phrase reached the on-device recognizer as a
+/// 3-4 word utterance containing a wake word, but never as "hey april"
+/// (e.g. "hey a pill" / "hey Abril"). Compare the spoken letters of each
+/// utterance-start window with the phrase and allow a small edit distance.
+/// Strictness kept: utterance boundary required, first letter must match,
+/// at most 4 words within 3 s, and a real low confidence still rejects.
+/// Accepted examples: "hey a pill" (2), "hey Abril" (1), "april wake op" (1).
+/// Rejected examples: "hey apple" (3), "hey a bill" (3), "hailey" and any
+/// near-phrase that follows other words without a pause.
+private func nearestWakeWindow(_ segments: [WakePhraseSegment]) -> NearestWakeWindow {
+    let targets: [(name: String, letters: String, allowed: Int)] = [
+        ("hey_april", "heyapril", 2),
+        ("april_wake_up", "aprilwakeup", 2),
+    ]
+    let requiredPause: TimeInterval = 0.65
+    let maximumPhraseDuration: TimeInterval = 3.0
+    let minimumConfidence: Float = 0.35
+    var best = 20
+    var matched: String?
+    for start in segments.indices {
+        let startTime = segments[start].timestamp
+        if start > 0 {
+            let previousEnd = segments[start - 1].timestamp + segments[start - 1].duration
+            guard startTime - previousEnd >= requiredPause else { continue }
+        }
+        var candidates: [String] = [""]
+        for index in start..<min(segments.count, start + 4) {
+            let segment = segments[index]
+            if segment.confidence != 0 && segment.confidence < minimumConfidence { break }
+            if segment.timestamp + max(segment.duration, 0.05) - startTime > maximumPhraseDuration { break }
+            var forms: [String] = []
+            for candidate in [segment.text] + Array(segment.alternatives.prefix(3)) {
+                let form = letters(candidate)
+                if !form.isEmpty && !forms.contains(form) { forms.append(form) }
+            }
+            var next: [String] = []
+            for prefix in candidates {
+                for form in forms where prefix.count + form.count <= 14 {
+                    next.append(prefix + form)
+                }
+            }
+            candidates = Array(next.prefix(256))
+            if candidates.isEmpty { break }
+            for candidate in candidates {
+                for target in targets {
+                    guard abs(candidate.count - target.letters.count) <= 3 else { continue }
+                    let distance = editDistance(candidate, target.letters)
+                    best = min(best, distance)
+                    if matched == nil, distance <= target.allowed,
+                       candidate.first == target.letters.first {
+                        matched = target.name
+                    }
+                }
+            }
+        }
+    }
+    return NearestWakeWindow(phrase: matched, distance: best)
+}
+
 private func matchedWakePhrase(_ text: String, segments: [WakePhraseSegment]) -> String? {
     let command = normalized(text)
     if command == "hey april" { return "hey_april" }
     if command == "april wake up" { return "april_wake_up" }
-    return utteranceBoundaryWakePhrase(segments)
+    return utteranceBoundaryWakePhrase(segments) ?? nearestWakeWindow(segments).phrase
 }
 
 private func matcherSelfTest() -> Bool {
@@ -230,7 +316,23 @@ private func liveCaseSelfTest() -> Bool {
     if utteranceBoundaryWakePhrase([segment("Hailey", 3.6, 0, ["Haley", "Bailey"])]) != nil {
         return false
     }
-    return utteranceBoundaryWakePhrase([segment("wake", 3.6), segment("up", 3.9)]) == nil
+    if utteranceBoundaryWakePhrase([segment("wake", 3.6), segment("up", 3.9)]) != nil {
+        return false
+    }
+    // Near-miss transcriptions of the owner's phrase (12:27 log).
+    func near(_ words: [String], start: TimeInterval = 3.6) -> String? {
+        let parts = words.enumerated().map { segment($0.element, start + 0.3 * Double($0.offset)) }
+        return matchedWakePhrase(words.joined(separator: " "), segments: parts)
+    }
+    if near(["Hey", "a", "pill"]) != "hey_april" { return false }
+    if near(["Hey", "Abril"]) != "hey_april" { return false }
+    if near(["April", "wake", "op"]) != "april_wake_up" { return false }
+    if near(["Hey", "apple"]) != nil { return false }
+    if near(["Hey", "a", "bill"]) != nil { return false }
+    if near(["Hailey"]) != nil { return false }
+    if near(["I", "said", "hey", "a", "pill"]) != nil { return false }
+    if nearestWakeWindow([segment("Hey", 3.6), segment("April", 3.9)]).distance != 0 { return false }
+    return nearestWakeWindow([segment("weather", 3.6)]).distance > 2
 }
 
 // MARK: - Recognition lifecycle policy (pure; covered by --self-test-policy)
@@ -423,13 +525,13 @@ private final class WakeListener {
         alternativeCount: Int = 0, alternativeWakeToken: Bool = false,
         wakeCandidate: Bool = false, wakeEmitted: Bool = false,
         wakePhrase: String = "none", errorCategory: String = "none",
-        errorCode: Int = 0
+        errorCode: Int = 0, wakeDistance: Int = 20
     ) {
         guard diagnosticMode, Date() <= diagnosticDeadline else { return }
         let boundedGeneration = min(100_000, max(1, generation))
         let boundedCallback = min(100_000, callback)
         let boundedCode = min(100_000, max(-100_000, errorCode))
-        emit("DIAG|\(kind)|\(category)|\(boundedGeneration)|\(boundedCallback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)|\(boundedCode)")
+        emit("DIAG|\(kind)|\(category)|\(boundedGeneration)|\(boundedCallback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)|\(boundedCode)|\(min(20, max(0, wakeDistance)))")
     }
 
     /// LISTENING is reported only when microphone buffers are flowing into an
@@ -490,7 +592,13 @@ private final class WakeListener {
     /// right after login) is still returned; the task loop recovers it.
     /// Server recognition is never selected.
     private func makeRecognizer() -> SFSpeechRecognizer? {
-        let candidates = ["en_GB", "en_US", "en_IE"].compactMap {
+        // The Mac's own English locale first (it matches the owner's
+        // Dictation setup and accent), then the previously used defaults.
+        let current = String(Locale.current.identifier.prefix(5))
+        let preferred = ([current] + supportedWakeLocales).filter { supportedWakeLocales.contains($0) }
+        var seen = Set<String>()
+        let ordered = preferred.filter { seen.insert($0).inserted }
+        let candidates = ordered.compactMap {
             SFSpeechRecognizer(locale: Locale(identifier: $0))
         }.filter { $0.supportsOnDeviceRecognition }
         return candidates.first(where: { $0.isAvailable }) ?? candidates.first
@@ -515,6 +623,7 @@ private final class WakeListener {
         recognizer = selected
         running = true
         emit("PROFILE|\(requestProfile.name)")
+        emit("LOCALE|\(selected.locale.identifier)")
         guard startEngine() else {
             running = false
             fatal("microphone_unavailable")
@@ -759,6 +868,7 @@ private final class WakeListener {
                 )
             }
             let wakePhrase = matchedWakePhrase(text, segments: segmentData)
+            let wakeDistance = diagnosticMode ? nearestWakeWindow(segmentData).distance : 20
             let isWake = wakePhrase != nil
             let category = recognitionCategory(text)
             let alternatives = result.bestTranscription.segments.flatMap(\.alternativeSubstrings)
@@ -795,7 +905,8 @@ private final class WakeListener {
                 alternativeCount: min(100, alternatives.count),
                 alternativeWakeToken: alternativeWakeToken,
                 wakeCandidate: isWake, wakeEmitted: shouldEmit,
-                wakePhrase: wakePhrase ?? "none"
+                wakePhrase: wakePhrase ?? "none",
+                wakeDistance: wakeDistance
             )
             if shouldEmit, let wakePhrase {
                 emit("DETECTED|\(wakePhrase)")
@@ -931,6 +1042,8 @@ private final class WakeListener {
         queue.sync { self.shutdown() }
     }
 }
+
+private let supportedWakeLocales = ["en_GB", "en_US", "en_IE", "en_IN", "en_AU"]
 
 private func printStatus() {
     let speech = SFSpeechRecognizer.authorizationStatus().rawValue
