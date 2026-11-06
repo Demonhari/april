@@ -72,6 +72,14 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 /* --- App frame ------------------------------------------------------------- */
 .app { min-height: 100%; display: grid; grid-template-rows: auto 1fr auto; }
+.app.conversation-orb-only { grid-template-rows: auto 1fr; }
+.app.conversation-orb-only .timeline, .app.conversation-orb-only .composer-wrap,
+.app.conversation-orb-only .topbar-right, .app.conversation-orb-only #drawer-toggle,
+.app.conversation-orb-only #project-chip, .app.conversation-orb-only #attention { display: none !important; }
+.app.conversation-orb-only .main { display: grid; place-items: center; }
+.app.conversation-orb-only .hero { align-self: center; }
+.app.conversation-orb-only .greeting, .app.conversation-orb-only .suggestions { display: none; }
+.conversation-caption { min-height: 1.6em; color: var(--mist); text-align: center; }
 .app.is-booting .composer-wrap, .app.is-booting .topbar-right, .app.is-locked .composer-wrap,
 .app.is-locked .topbar-right { visibility: hidden; }
 

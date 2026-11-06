@@ -141,6 +141,11 @@
     let hotFrames = 0;
     let quietFrames = 0;
     let frames = 0;
+    (typeof stream.getAudioTracks === "function" ? stream.getAudioTracks() : []).forEach(function (track) {
+      track.addEventListener("ended", function () {
+        if (!finished && o.onError) o.onError();
+      }, { once: true });
+    });
 
     async function teardown() {
       finished = true;

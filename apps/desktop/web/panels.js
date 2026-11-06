@@ -594,6 +594,38 @@
     }
 
     const native = root.pywebview && root.pywebview.api;
+    if (native && typeof native.conversation_configure === "function") {
+      let settings = {};
+      try { settings = await native.conversation_settings(); } catch (_error) { settings = {}; }
+      body.append(h("h4", { text: "Conversation Mode" }));
+      body.append(h("p", { class: "help", text: "After a wake phrase, April can listen for back-to-back voice turns. Microphone capture requires your explicit consent here and may also show Apple's microphone permission prompt." }));
+      const enabled = h("input", { type: "checkbox", checked: settings.enabled === true });
+      const consent = h("input", { type: "checkbox", checked: settings.microphone_consent === true });
+      const timeout = h("select", { class: "select" }, [
+        h("option", { value: "30", text: "30 seconds", selected: settings.silence_timeout === 30 }),
+        h("option", { value: "60", text: "60 seconds", selected: !settings.silence_timeout || settings.silence_timeout === 60 }),
+        h("option", { value: "120", text: "120 seconds", selected: settings.silence_timeout === 120 }),
+      ]);
+      const brain = h("select", { class: "select" }, [
+        h("option", { value: "openai_chatgpt_plan", text: "ChatGPT plan", selected: !settings.voice_brain || settings.voice_brain === "openai_chatgpt_plan" }),
+        h("option", { value: "codex_cli", text: "Codex CLI", selected: settings.voice_brain === "codex_cli" }),
+        h("option", { value: "auto", text: "Automatic connection policy", selected: settings.voice_brain === "auto" }),
+      ]);
+      body.append(h("label", { class: "field" }, ["Enable Conversation Mode", enabled]));
+      body.append(h("label", { class: "field" }, ["I consent to microphone capture during Conversation Mode", consent]));
+      body.append(h("label", { class: "field" }, ["End after silence", timeout]));
+      body.append(h("label", { class: "field" }, ["Voice answer connection", brain]));
+      body.append(h("p", { class: "help", text: "ChatGPT plan uses Hari's ChatGPT plan limits, not API billing. Automatic policy can use a paid API lane only with existing paid consent and spend caps." }));
+      body.append(U.button("Save Conversation Mode", async function () {
+        const result = await native.conversation_configure(
+          enabled.checked, consent.checked, Number(timeout.value), brain.value, false,
+        );
+        if (result && result.ok) {
+          ctx.setConversationSettings(result.settings);
+          U.toast("Conversation Mode settings saved.");
+        } else U.toast("Conversation Mode settings could not be saved.", "error");
+      }, { kind: "primary" }));
+    }
     if (native && typeof native.voice_style_status === "function") {
       const style = await native.voice_style_status();
       body.append(

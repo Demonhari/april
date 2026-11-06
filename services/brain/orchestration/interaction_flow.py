@@ -1,6 +1,7 @@
 # mypy: disable-error-code="attr-defined"
 from __future__ import annotations
 
+import inspect
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -28,6 +29,24 @@ from services.brain.request_context import RequestContext
 from services.brain.response_handling import ReasoningStreamFilter, sanitize_model_output
 from services.evolution.feedback_eval import stage_feedback_eval_case
 from skills.playbooks.runner import PlaybookRunResult
+
+
+def _runtime_voice_kwargs(runtime_client: Any, prepared: PreparedTurn) -> dict[str, str]:
+    """Pass voice provenance where the typed runtime client supports it."""
+    if prepared.request_context.origin != "voice":
+        return {}
+    try:
+        parameters = inspect.signature(runtime_client.chat).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "turn_origin" not in parameters and not any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    ):
+        return {}
+    return {
+        "turn_origin": "voice",
+        "voice_brain": prepared.request_context.voice_brain,
+    }
 
 
 class InteractionFlow:
@@ -295,11 +314,13 @@ class InteractionFlow:
         if prepared.final_message is not None:
             return await self._finish_message(prepared, prepared.final_message)
 
+        runtime_voice_context = _runtime_voice_kwargs(self.runtime_client, prepared)
         response = await self.runtime_client.chat(
             model_id=prepared.model_id,
             messages=prepared.messages,
             options=GenerationOptions(enable_thinking=False),
             request_id=prepared.request_id,
+            **runtime_voice_context,
         )
         final_message = sanitize_model_output(response.content)
         if not final_message:
@@ -361,6 +382,7 @@ class InteractionFlow:
         if prepared.final_message is not None:
             return await self._run_standard_prepared(prepared, message)
 
+        runtime_voice_context = _runtime_voice_kwargs(self.runtime_client, prepared)
         response = await self.runtime_client.chat(
             model_id=prepared.model_id,
             messages=prepared.messages,
@@ -369,6 +391,7 @@ class InteractionFlow:
                 enable_thinking=False,
             ),
             request_id=prepared.request_id,
+            **runtime_voice_context,
         )
         draft = sanitize_model_output(response.content)
         verified = await self.intelligence_ladder.verify_and_revise(

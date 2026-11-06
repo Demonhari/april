@@ -15,7 +15,7 @@
       "production_dependency": false,
       "fingerprint_scope": "tracked source paths and file content digests; excludes c/tests/fixtures/e8_case.bin, APRIL metadata, and allowlisted local build artifacts; does not identify model weights",
       "original_upstream_snapshot_digest": "e1686b43b35384d917686722c8e392a29cd25389424c0ba045f11a30df15de7f",
-      "current_april_vendor_digest": "e1686b43b35384d917686722c8e392a29cd25389424c0ba045f11a30df15de7f",
+      "current_april_vendor_digest": "579a5fd1ac9bb3fec035e466df45aaac8978f8ad2e18642f290396548d59cd23",
       "snapshot_exclusions": ["c/tests/fixtures/e8_case.bin", "c/deepseek_v4_tiny/.coli_usage"],
       "allowed_local_build_artifacts": ["c/qwen36"]
     },

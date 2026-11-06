@@ -143,7 +143,10 @@ class ModelLifecycle:
         self._backend_factory = backend_factory or self._default_backend_factory
 
     def _initial_state(self, model: ModelDefinition) -> ModelState:
-        if self.root_backend in {"fake", "cloudflare", "hosted"} or model.backend in {"cloudflare", "hosted"}:
+        if self.root_backend in {"fake", "cloudflare", "hosted"} or model.backend in {
+            "cloudflare",
+            "hosted",
+        }:
             return "unloaded"
         return "unloaded" if model.resolved_path(self.registry.root).exists() else "unavailable"
 
@@ -557,7 +560,8 @@ class ModelLifecycle:
             update["threads_batch"] = effective_threads_batch
             try:
                 resolved_adapter = (
-                    None if self.root_backend == "hosted"
+                    None
+                    if self.root_backend == "hosted"
                     else state.model.resolved_adapter_path(self.registry.root)
                 )
             except (OSError, ValueError) as exc:
@@ -754,6 +758,8 @@ class ModelLifecycle:
                         response_format=request.response_format,
                         disable_thinking=disable_thinking,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 else:
                     result = await _generate_messages_compat(
@@ -767,6 +773,8 @@ class ModelLifecycle:
                         seed=options.seed,
                         response_format=request.response_format,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
             except Exception as exc:
                 state.state = "error"
@@ -995,6 +1003,8 @@ class ModelLifecycle:
                         response_format=request.response_format,
                         disable_thinking=disable_thinking,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 else:
                     token_stream = _stream_messages_compat(
@@ -1008,6 +1018,8 @@ class ModelLifecycle:
                         seed=options.seed,
                         response_format=request.response_format,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 async for token in token_stream:
                     if output_tokens == 0:
@@ -1262,8 +1274,8 @@ async def _generate_messages_compat(backend: RuntimeBackend, prompt: str, **kwar
         parameters = inspect.signature(method).parameters
     except (TypeError, ValueError):
         parameters = {}
-    if "prompt_tokens" not in parameters:
-        kwargs.pop("prompt_tokens", None)
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        kwargs = {key: value for key, value in kwargs.items() if key in parameters}
     return await method(prompt, **kwargs)
 
 
@@ -1276,6 +1288,6 @@ def _stream_messages_compat(
         parameters = inspect.signature(method).parameters
     except (TypeError, ValueError):
         parameters = {}
-    if "prompt_tokens" not in parameters:
-        kwargs.pop("prompt_tokens", None)
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        kwargs = {key: value for key, value in kwargs.items() if key in parameters}
     return method(prompt, **kwargs)

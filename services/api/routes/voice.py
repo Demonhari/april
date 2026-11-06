@@ -6,6 +6,7 @@ from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
+from april_common.errors import AprilError
 from services.api.dependencies import ApiContainer
 from services.api.schemas import (
     ChatRequest,
@@ -41,6 +42,15 @@ def register_voice_routes(
         request: ChatRequest,
         active: ApiContainer = Depends(authorized),
     ) -> ChatResponse:
+        from services.api.routes.chat import _hosted_gate
+
+        connection_error = await _hosted_gate(app, active, request.voice_brain)
+        if connection_error is not None:
+            raise AprilError(
+                code=connection_error,
+                message="The selected hosted voice connection is unavailable.",
+                status_code=409,
+            )
         request_id = str(uuid.uuid4())
         async with active.require_session_manager().interaction(request.conversation_id):
             result = await active.orchestrator.chat(
@@ -50,7 +60,9 @@ def register_voice_routes(
                 project_id=request.project_id,
                 repo_path=request.repo_path,
                 mode=request.mode,
-                request_context=RequestContext.from_origin("voice", active.settings),
+                request_context=RequestContext.from_origin(
+                    "voice", active.settings, request.voice_brain
+                ),
             )
         return ChatResponse(request_id=request_id, result=result)
 

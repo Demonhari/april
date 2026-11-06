@@ -147,6 +147,8 @@ class ChatRequest(BaseModel):
     # thread setter; a cold load uses the capped value.
     generation_threads: int | None = Field(default=None, ge=1, le=256)
     request_id: str | None = None
+    turn_origin: Literal["text", "voice"] | None = None
+    voice_brain: Literal["auto", "openai_chatgpt_plan", "codex_cli"] | None = None
 
 
 class TokenCountRequest(BaseModel):

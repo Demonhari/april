@@ -8,6 +8,16 @@ while independently authorized external providers perform all model inference.
 
 ## Permanent Architecture Rules
 
+### Conversation Mode
+
+- Conversation Mode and microphone consent are owner-private settings and both
+  default off. Capture is half-duplex and uses the approved live Mac route.
+- Fixed whole-utterance voice UI commands are deterministic and never reach a
+  model. Transcripts, prompts and replies are not logged.
+- Voice turns use only existing hosted STT and authorized hosted provider lanes;
+  the selected lane fails closed without paid API fallback. macOS `say` receives
+  sanitized plain speech through the selected output route.
+
 - Installed Mac startup must use the native JS/Python bridge and embedded Core
   and hosted Runtime, without permanent HTTP listeners or phone/cloud gateways.
   The existing FastAPI router is in-process legacy compatibility only; keep its

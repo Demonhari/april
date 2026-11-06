@@ -35,6 +35,7 @@
       activeProjectId: null,
       connections: null,
       voice: { mic: "idle", speaking: false, readAloud: false, speechAvailable: null, autoSendMs: 2000 },
+      conversationMode: { state: "off", chatVisible: true },
       lastError: null,
       seenAttention: [],
       ui: { drawer: null, sheet: null },
@@ -193,6 +194,8 @@
         return Object.assign({}, state, { connections: action.data || null });
       case "VOICE":
         return Object.assign({}, state, { voice: Object.assign({}, state.voice, action.patch) });
+      case "CONVERSATION_MODE":
+        return Object.assign({}, state, { conversationMode: Object.assign({}, state.conversationMode, action.patch || {}) });
       case "ERROR":
         return Object.assign({}, state, { lastError: action.error || null });
       case "CLEAR_ERROR":

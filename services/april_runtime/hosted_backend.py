@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
@@ -27,9 +26,8 @@ def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
     """Read the owner choice on each request so switching needs no app restart."""
     if env.get("APRIL_PERSONAL_MAC_DESKTOP") != "1" or not env.get("APRIL_HOME"):
         return False
-    from services.memory.database import connect_sqlite
-
     from april_common.settings import get_settings
+    from services.memory.database import connect_sqlite
 
     database = get_settings().database_path
     # A broken selection store must not cause silent paid-API fallback after
@@ -44,9 +42,7 @@ def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
             ).fetchone()
         return bool(row and row[0] == "claude_code_cli")
     except Exception as exc:
-        raise RuntimeUnavailableError(
-            "Personal Mac chat selection could not be verified."
-        ) from exc
+        raise RuntimeUnavailableError("Personal Mac chat selection could not be verified.") from exc
 
 
 def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
@@ -66,8 +62,12 @@ def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
 
     settings = get_settings()
     for variable in (
-        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "APRIL_FREE_LLM_KEY",
-        "APRIL_CLAUDE_MODEL", "APRIL_OPENAI_MODEL", "APRIL_CHATGPT_MODEL",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "APRIL_FREE_LLM_KEY",
+        "APRIL_CLAUDE_MODEL",
+        "APRIL_OPENAI_MODEL",
+        "APRIL_CHATGPT_MODEL",
         "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
     ):
         providers.env.pop(variable, None)
@@ -92,15 +92,17 @@ def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
         return
     try:
         with connect_sqlite(settings.database_path) as connection:
-            for key, variable in (
+            for setting_key, variable in (
                 ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
                 ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
                 ("assistant.connection.model.openai_chatgpt_plan", "APRIL_CHATGPT_MODEL"),
-                ("assistant.usage.max_single_paid_request_usd",
-                 "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+                (
+                    "assistant.usage.max_single_paid_request_usd",
+                    "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
+                ),
             ):
                 row = connection.execute(
-                    "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                    "SELECT value FROM scheduler_state WHERE key=?", (setting_key,)
                 ).fetchone()
                 if row and row[0]:
                     providers.env[variable] = str(row[0])
@@ -124,7 +126,9 @@ class HostedBackend(RuntimeBackend):
     async def load(self, model: ModelDefinition) -> None:
         # This is a no-I/O contract handshake, not a model load.
         if model.adapter_path is not None or model.role == "embedding":
-            raise RuntimeUnavailableError("Local adapters/embeddings are unavailable in hosted mode.")
+            raise RuntimeUnavailableError(
+                "Local adapters/embeddings are unavailable in hosted mode."
+            )
         if model.backend != "hosted" and not self.allow_root_override:
             raise RuntimeUnavailableError("Hosted Runtime requires hosted role declarations.")
         self.model = model
@@ -165,16 +169,20 @@ class HostedBackend(RuntimeBackend):
 
                 try:
                     with connect_sqlite(settings.database_path) as conn:
-                        for key, target in (
+                        for setting_key, target in (
                             ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
                             ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
-                            ("assistant.connection.model.openai_chatgpt_plan",
-                             "APRIL_CHATGPT_MODEL"),
-                            ("assistant.usage.max_single_paid_request_usd",
-                             "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+                            (
+                                "assistant.connection.model.openai_chatgpt_plan",
+                                "APRIL_CHATGPT_MODEL",
+                            ),
+                            (
+                                "assistant.usage.max_single_paid_request_usd",
+                                "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
+                            ),
                         ):
                             row = conn.execute(
-                                "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                                "SELECT value FROM scheduler_state WHERE key=?", (setting_key,)
                             ).fetchone()
                             if row and row[0]:
                                 env[target] = str(row[0])
@@ -197,14 +205,23 @@ class HostedBackend(RuntimeBackend):
         return Role.BACKEND if self.model.role == "coding" else Role.BRAIN
 
     async def generate(
-        self, prompt: str, *, temperature: float,
-        max_output_tokens: int, top_p: float | None = None,
-        stop: list[str] | None = None, seed: int | None = None,
+        self,
+        prompt: str,
+        *,
+        temperature: float,
+        max_output_tokens: int,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> GenerationResult:
         return await self.generate_messages(
-            prompt, messages=[ChatMessage(role="user", content=prompt)],
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=[ChatMessage(role="user", content=prompt)],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
         )
 
     async def generate_messages(
@@ -220,17 +237,23 @@ class HostedBackend(RuntimeBackend):
         response_format: ResponseFormat | None = None,
         disable_thinking: bool = False,
         prompt_tokens: int | None = None,
+        turn_origin: str = "text",
+        voice_brain: str = "openai_chatgpt_plan",
     ) -> GenerationResult:
         del prompt, temperature, top_p, stop, seed, disable_thinking, prompt_tokens
         if self.providers is None:
             raise RuntimeUnavailableError("Hosted provider gateway is not configured.")
         role = self._role()
         system = (
-            "You are APRIL's Claude brain. Respond accurately and respect "
-            "the application's declared tool and data permissions."
-        ) if role is Role.BRAIN else (
-            "You are APRIL's OpenAI backend specialist. "
-            "Propose safe, accurate code and never invent executed actions."
+            (
+                "You are APRIL's Claude brain. Respond accurately and respect "
+                "the application's declared tool and data permissions."
+            )
+            if role is Role.BRAIN
+            else (
+                "You are APRIL's OpenAI backend specialist. "
+                "Propose safe, accurate code and never invent executed actions."
+            )
         )
         if response_format is not None and response_format.type == "json_object":
             system += " Reply with exactly one JSON object; no Markdown code fences."
@@ -238,11 +261,15 @@ class HostedBackend(RuntimeBackend):
                 system += " Respect this bounded JSON schema: " + json.dumps(
                     response_format.json_schema, separators=(",", ":")
                 )
+        if turn_origin == "voice":
+            system += (
+                "\nThis reply will be spoken aloud. Answer in 1–3 short conversational "  # noqa: RUF001
+                "sentences, no markdown, lists or code unless asked; if detail is needed, "
+                "say you've put it in chat."
+            )
         # Avoid passing a rendered local-model chat template to the hosted API.
         # Preserve explicit message roles and keep untrusted tool output as data.
-        history = "\n\n".join(
-            f"[{entry.role.upper()}] {entry.content}" for entry in messages
-        )
+        history = "\n\n".join(f"[{entry.role.upper()}] {entry.content}" for entry in messages)
         if len(history) > 24000:
             history = history[-24000:]
         try:
@@ -256,13 +283,24 @@ class HostedBackend(RuntimeBackend):
                 self.providers.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
             elif self._managed_providers:
                 self.providers.env.pop("APRIL_PERSONAL_CLI_ENABLED", None)
-            answer = await self.providers.generate(
-                role=role, system=system, prompt=history,
-                developer=personal_cli,
-                required_lane=(
-                    ConnectionLane.CODEX_CLI if role is Role.BACKEND
+            required_lane = None
+            if turn_origin == "voice":
+                if voice_brain == "codex_cli":
+                    required_lane = ConnectionLane.CODEX_CLI
+                elif voice_brain == "openai_chatgpt_plan" and not personal_cli:
+                    required_lane = ConnectionLane.OPENAI_CHATGPT_PLAN
+            if personal_cli and voice_brain != "codex_cli":
+                required_lane = (
+                    ConnectionLane.CODEX_CLI
+                    if role is Role.BACKEND
                     else ConnectionLane.CLAUDE_CODE_CLI
-                ) if personal_cli else None,
+                )
+            answer = await self.providers.generate(
+                role=role,
+                system=system,
+                prompt=history,
+                developer=personal_cli or (turn_origin == "voice" and voice_brain == "codex_cli"),
+                required_lane=required_lane,
             )
         except HostedInferenceError as exc:
             raise RuntimeUnavailableError(
@@ -278,14 +316,23 @@ class HostedBackend(RuntimeBackend):
         )
 
     def stream(
-        self, prompt: str, *, temperature: float,
-        max_output_tokens: int, top_p: float | None = None,
-        stop: list[str] | None = None, seed: int | None = None,
+        self,
+        prompt: str,
+        *,
+        temperature: float,
+        max_output_tokens: int,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> AsyncIterator[str]:
         return self.stream_messages(
-            prompt, messages=[ChatMessage(role="user", content=prompt)],
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=[ChatMessage(role="user", content=prompt)],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
         )
 
     async def stream_messages(
@@ -301,13 +348,22 @@ class HostedBackend(RuntimeBackend):
         response_format: ResponseFormat | None = None,
         disable_thinking: bool = False,
         prompt_tokens: int | None = None,
+        turn_origin: str = "text",
+        voice_brain: str = "openai_chatgpt_plan",
     ) -> AsyncIterator[str]:
         result = await self.generate_messages(
-            prompt, messages=messages,
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=messages,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
             response_format=response_format,
-            disable_thinking=disable_thinking, prompt_tokens=prompt_tokens,
+            disable_thinking=disable_thinking,
+            prompt_tokens=prompt_tokens,
+            turn_origin=turn_origin,
+            voice_brain=voice_brain,
         )
         # The current gateway returns a verified complete response. This is
         # *chunked delivery*, not a claim of upstream incremental streaming.

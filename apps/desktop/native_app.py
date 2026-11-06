@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import subprocess
 import sys
 import threading
 import uuid
 import webbrowser
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
+from apps.desktop.conversation_mode import ConversationModeSettings
 from apps.desktop.diagnostics import ACTIONS, event
 from apps.desktop.mac_speech import MacSpeechPlayback
 from apps.desktop.reply_logging import ReplyLogging
-from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.voice_style import AprilVoiceStyle
+from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
@@ -61,8 +63,12 @@ def _safe_path(value: str) -> str:
 
 
 def _failure(code: str, message: str, status: int = 409) -> dict[str, Any]:
-    return {"ok": False, "status": status, "data": None,
-            "error": {"code": code, "message": message}}
+    return {
+        "ok": False,
+        "status": status,
+        "data": None,
+        "error": {"code": code, "message": message},
+    }
 
 
 class DesktopHost:
@@ -74,9 +80,13 @@ class DesktopHost:
         self.voice_style = AprilVoiceStyle(home)
         self.reply_logging = ReplyLogging(home)
         self.airpods = AirPodsAutoVoice(home, voice_style=self.voice_style)
+        self.conversation_settings = ConversationModeSettings(home)
         self.mac_speech = MacSpeechPlayback(self.airpods, self.voice_style)
         self.voice_wake = DesktopVoiceWake(
-            home, self.airpods, voice_style=self.voice_style
+            home,
+            self.airpods,
+            voice_style=self.voice_style,
+            conversation_enabled=lambda: self.conversation_settings.enabled,
         )
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
@@ -170,7 +180,7 @@ class DesktopHost:
                 return _failure("invalid_audio", "Audio payload is not valid.", 400)
             try:
                 audio = base64.b64decode(body, validate=True)
-            except (ValueError, base64.binascii.Error):
+            except (ValueError, binascii.Error):
                 return _failure("invalid_audio", "Audio payload is not valid.", 400)
             if len(audio) > _MAX_BINARY_BYTES:
                 return _failure("audio_too_large", "Audio exceeds the input limit.", 413)
@@ -180,9 +190,18 @@ class DesktopHost:
             headers["Content-Type"] = "application/json"
             options["content"] = body.encode("utf-8")
         elif method in {"POST", "PUT", "PATCH"}:
-            options["json"] = body if body is not None else {}
+            payload = dict(body) if isinstance(body, dict) else body
+            if (
+                method == "POST"
+                and path in {"/chat", "/chat/stream", "/voice/input"}
+                and isinstance(payload, dict)
+                and (payload.get("origin") == "voice" or path == "/voice/input")
+            ):
+                payload["voice_brain"] = self.conversation_settings.voice_brain
+            options["json"] = payload if payload is not None else {}
         async with httpx.AsyncClient(
-            transport=self._transport, base_url="http://april.desktop",
+            transport=self._transport,
+            base_url="http://april.desktop",
             timeout=self.settings.runtime.request_timeout_seconds,
         ) as client:
             response = await client.request(method, path, headers=headers, **options)
@@ -198,8 +217,10 @@ class DesktopHost:
                 if isinstance(features, dict):
                     features["events"] = False
         elif response.is_success:
-            data = {"base64": base64.b64encode(response.content).decode("ascii"),
-                    "type": content_type}
+            data = {
+                "base64": base64.b64encode(response.content).decode("ascii"),
+                "type": content_type,
+            }
         else:
             data = None
         if response.is_success:
@@ -234,44 +255,67 @@ class DesktopHost:
             return _failure("native_error", "APRIL could not complete this request.", 500)
 
     async def _pump_stream(
-        self, stream_id: str, path: str, body: dict[str, Any],
+        self,
+        stream_id: str,
+        path: str,
+        body: dict[str, Any],
         queue: asyncio.Queue[dict[str, Any] | None],
     ) -> None:
         try:
             assert self._transport is not None
-            async with httpx.AsyncClient(
-                transport=self._transport, base_url="http://april.desktop",
-                timeout=self.settings.runtime.request_timeout_seconds,
-            ) as client:
-                async with client.stream(
-                    "POST", path, json=body,
+            async with (
+                httpx.AsyncClient(
+                    transport=self._transport,
+                    base_url="http://april.desktop",
+                    timeout=self.settings.runtime.request_timeout_seconds,
+                ) as client,
+                client.stream(
+                    "POST",
+                    path,
+                    json=body,
                     headers={"Authorization": "Bearer " + (self.settings.api.token or "")},
-                ) as response:
-                    if response.status_code >= 400:
-                        await queue.put({"event": "error", "payload": {
-                            "code": "chat_unavailable", "message": "APRIL could not start chat."
-                        }})
-                        return
-                    async for line in response.aiter_lines():
-                        if line.startswith("data:"):
-                            try:
-                                event = json.loads(line[5:].strip())
-                            except ValueError:
-                                continue
-                            if isinstance(event, dict) and isinstance(event.get("event"), str):
-                                await queue.put(event)
+                ) as response,
+            ):
+                if response.status_code >= 400:
+                    await queue.put(
+                        {
+                            "event": "error",
+                            "payload": {
+                                "code": "chat_unavailable",
+                                "message": "APRIL could not start chat.",
+                            },
+                        }
+                    )
+                    return
+                async for line in response.aiter_lines():
+                    if line.startswith("data:"):
+                        try:
+                            event = json.loads(line[5:].strip())
+                        except ValueError:
+                            continue
+                        if isinstance(event, dict) and isinstance(event.get("event"), str):
+                            await queue.put(event)
         except asyncio.CancelledError:
             raise
         except Exception:
-            await queue.put({"event": "error", "payload": {
-                "code": "native_stream_failed", "message": "APRIL could not finish this response."
-            }})
+            await queue.put(
+                {
+                    "event": "error",
+                    "payload": {
+                        "code": "native_stream_failed",
+                        "message": "APRIL could not finish this response.",
+                    },
+                }
+            )
         finally:
             await queue.put(None)
 
     async def _open_stream(self, path: str, body: Any) -> dict[str, Any]:
         if path != "/chat/stream" or not isinstance(body, dict):
             return _failure("unsupported_stream", "This stream is unavailable.", 404)
+        body = dict(body)
+        if body.get("origin") == "voice":
+            body["voice_brain"] = self.conversation_settings.voice_brain
         stream_id = uuid.uuid4().hex
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         task = asyncio.create_task(self._pump_stream(stream_id, path, body, queue))
@@ -291,7 +335,7 @@ class DesktopHost:
         queue, _task = item
         try:
             first = await asyncio.wait_for(queue.get(), timeout=25)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return {"events": [], "done": False}
         events: list[dict[str, Any]] = []
         done = False
@@ -318,9 +362,18 @@ class DesktopHost:
         try:
             return self._submit(self._next_stream(stream_id), timeout=35)
         except Exception:
-            return {"events": [{"event": "error", "payload": {
-                "code": "native_stream_failed", "message": "APRIL chat disconnected."
-            }}], "done": True}
+            return {
+                "events": [
+                    {
+                        "event": "error",
+                        "payload": {
+                            "code": "native_stream_failed",
+                            "message": "APRIL chat disconnected.",
+                        },
+                    }
+                ],
+                "done": True,
+            }
 
     async def _cancel_stream(self, stream_id: str) -> None:
         item = self._streams.get(stream_id)
@@ -329,10 +382,8 @@ class DesktopHost:
 
     def stream_cancel(self, stream_id: str) -> None:
         if isinstance(stream_id, str):
-            try:
+            with suppress(Exception):
                 self._submit(self._cancel_stream(stream_id), timeout=5)
-            except Exception:
-                pass
 
     def _ensure_oauth_callback(self) -> None:
         with self._oauth_lock:
@@ -347,7 +398,8 @@ class DesktopHost:
                         self.send_error(404)
                         return
                     if self.headers.get("Host", "") not in {
-                        f"127.0.0.1:{port}", f"localhost:{port}"
+                        f"127.0.0.1:{port}",
+                        f"localhost:{port}",
                     }:
                         self.send_error(403)
                         return
@@ -355,10 +407,13 @@ class DesktopHost:
                     good = bool(outcome["ok"])
                     message = (
                         "APRIL connection received. Return to the desktop application."
-                        if good else "APRIL sign-in failed. Return to the application."
+                        if good
+                        else "APRIL sign-in failed. Return to the application."
                     )
-                    body = ("<!doctype html><meta charset='utf-8'><title>APRIL</title>"
-                            "<p>" + message + "</p>").encode("utf-8")
+                    body = (
+                        "<!doctype html><meta charset='utf-8'><title>APRIL</title>"
+                        "<p>" + message + "</p>"
+                    ).encode("utf-8")
                     self.send_response(200 if good else 400)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
@@ -393,6 +448,70 @@ class DesktopHost:
             server.shutdown()
             server.server_close()
 
+    def conversation_route_status(self) -> dict[str, object]:
+        """Check fresh CoreAudio endpoints; never infer identity from labels."""
+        try:
+            snapshot = self.airpods._read_snapshot()
+            microphone = snapshot.by_uid(snapshot.input_uid or "")
+            output = snapshot.by_uid(snapshot.output_uid or "")
+            supported = (
+                snapshot.default_input_supported is True
+                and snapshot.default_output_supported is True
+            )
+            airpods = self.airpods.status()
+            if airpods.get("active") is True:
+                selected = self.airpods.approved_wake_device(snapshot)
+                input_ready = bool(
+                    supported
+                    and selected
+                    and microphone
+                    and microphone.alive is True
+                    and microphone.uid == selected.uid
+                )
+                output_ready = bool(
+                    supported
+                    and selected
+                    and output
+                    and output.alive is True
+                    and output.uid == selected.uid
+                )
+            else:
+                input_ready = bool(
+                    supported
+                    and microphone
+                    and microphone.alive is True
+                    and not microphone.bluetooth
+                    and microphone.transport == "bltn"
+                )
+                output_ready = bool(
+                    supported
+                    and output
+                    and output.alive is True
+                    and not output.bluetooth
+                    and output.transport == "bltn"
+                )
+            return {
+                "input_ready": input_ready,
+                "output_ready": output_ready,
+                "input_route": "bluetooth"
+                if input_ready and microphone and microphone.bluetooth
+                else "built_in"
+                if input_ready
+                else "missing",
+                "output_route": "bluetooth"
+                if output_ready and output and output.bluetooth
+                else "built_in"
+                if output_ready
+                else "missing",
+            }
+        except (OSError, AttributeError, ValueError):
+            return {
+                "input_ready": False,
+                "output_ready": False,
+                "input_route": "missing",
+                "output_route": "missing",
+            }
+
     def stop(self) -> None:
         self.voice_wake.stop()
         self.mac_speech.stop_reply()
@@ -417,16 +536,22 @@ class NativeBridge:
             # No request body, URL, identifiers or server message is logged.
             pathname = urlsplit(path).path if isinstance(path, str) else ""
             action = (
-                "voice" if pathname.startswith("/voice/")
-                else "connections" if pathname.startswith("/connections")
-                else "projects" if pathname.startswith("/projects")
-                else "chat" if pathname.startswith("/chat")
-                else "inbox" if pathname.startswith("/work")
+                "voice"
+                if pathname.startswith("/voice/")
+                else "connections"
+                if pathname.startswith("/connections")
+                else "projects"
+                if pathname.startswith("/projects")
+                else "chat"
+                if pathname.startswith("/chat")
+                else "inbox"
+                if pathname.startswith("/work")
                 else "other"
             )
             event(
                 "core.request" if result.get("ok") else "core.failed",
-                action=action, success=bool(result.get("ok")),
+                action=action,
+                success=bool(result.get("ok")),
                 http_status=result.get("status"),
             )
         return result
@@ -485,6 +610,70 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "speaking": False, "voice_installed": False}
 
+    def conversation_settings(self) -> dict[str, object]:
+        return self._host.conversation_settings.status()
+
+    def conversation_configure(
+        self,
+        enabled: bool,
+        microphone_consent: bool,
+        silence_timeout: int,
+        voice_brain: str,
+        show_what_i_said: bool = False,
+    ) -> dict[str, object]:
+        ok = self._host.conversation_settings.configure(
+            enabled=enabled,
+            microphone_consent=microphone_consent,
+            silence_timeout=silence_timeout,
+            voice_brain=voice_brain,
+            show_what_i_said=show_what_i_said,
+        )
+        return {"ok": ok, "settings": self._host.conversation_settings.status()}
+
+    def conversation_status(self) -> dict[str, object]:
+        return self._host.conversation_route_status()
+
+    def conversation_start(self) -> dict[str, object]:
+        host = self._host
+        settings = host.conversation_settings
+        if not settings.enabled or not settings.microphone_consent:
+            return {"ok": False, "error": "conversation_consent_required"}
+        status = host.conversation_route_status()
+        event(
+            "conversation.route",
+            state="selected"
+            if status.get("input_ready") and status.get("output_ready")
+            else "unselected",
+            input_route=status.get("input_route", "missing"),
+            output_route=status.get("output_route", "missing"),
+        )
+        if not status.get("input_ready") or not status.get("output_ready"):
+            return {"ok": False, "error": "audio_route_unavailable"}
+        speech = host.mac_speech.status()
+        if speech.get("speaking"):
+            return {"ok": False, "error": "speech_in_progress"}
+        host.voice_wake.set_conversation_active(True)
+        event("conversation.start", state="started")
+        return {**status, "ok": True, "speech_done_seq": speech.get("speech_done_seq", 0)}
+
+    def conversation_end(self, reason: str) -> dict[str, object]:
+        if reason not in {
+            "goodbye",
+            "silence_timeout",
+            "app_hidden",
+            "route_changed",
+            "stt_failure",
+            "capture_error",
+            "provider_unavailable",
+            "turn_failed",
+            "user_disabled",
+            "system_error",
+        }:
+            return {"ok": False, "error": "invalid_conversation_end_reason"}
+        self._host.voice_wake.set_conversation_active(False)
+        event("conversation.end", state="stopped", reason=reason)
+        return {"ok": True}
+
     def mac_speak_reply(self, text: str) -> dict[str, object]:
         """Speak only a bounded reply on the current, checked CoreAudio route."""
         try:
@@ -537,9 +726,7 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "error": "voice_settings_unavailable"}
 
-    def voice_emotion_configure(
-        self, emotion: str, intensity: str
-    ) -> dict[str, object]:
+    def voice_emotion_configure(self, emotion: str, intensity: str) -> dict[str, object]:
         """Only owner-selected, fixed emotional delivery profiles."""
         try:
             return self._host.voice_style.configure_emotion(emotion, intensity)
@@ -565,12 +752,20 @@ class NativeBridge:
                 "Good evening, sir. All systems are ready."
             )
             command = [
-                "/usr/bin/say", "-v", voice, "-r", str(rate), "-a",
-                str(device.id), spoken,
+                "/usr/bin/say",
+                "-v",
+                voice,
+                "-r",
+                str(rate),
+                "-a",
+                str(device.id),
+                spoken,
             ]
             subprocess.Popen(
-                command, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
             )
             event("voice.preview", state="started")
             return {"ok": True}
@@ -596,7 +791,8 @@ class NativeBridge:
         try:
             subprocess.Popen(
                 ["/usr/bin/open", "-a", "System Settings"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             return True
@@ -614,6 +810,8 @@ class NativeBridge:
         if not isinstance(stage, str) or stage not in mapping:
             return False
         event(mapping[stage])
+        if stage == "ui_ready":
+            self._host.voice_wake.set_webview_ready()
         # Preserve the existing console-stage diagnostics for older smoke tests.
         print(f"APRIL desktop UI: {stage}", flush=True)
         return True
@@ -621,20 +819,25 @@ class NativeBridge:
     def ui_event(self, kind: str, action: str) -> bool:
         """Native HTML reports only fixed UI action codes, never field values."""
         names = {
-            "click": "ui.click", "change": "ui.change",
-            "section": "ui.section", "error": "ui.error",
+            "click": "ui.click",
+            "change": "ui.change",
+            "section": "ui.section",
+            "error": "ui.error",
             "handsfree": "airpods.handsfree",
         }
         if (
-            not isinstance(kind, str) or kind not in names
-            or not isinstance(action, str) or action not in ACTIONS
+            not isinstance(kind, str)
+            or kind not in names
+            or not isinstance(action, str)
+            or action not in ACTIONS
         ):
             return False
         if kind == "handsfree":
             if action not in {"handsfree_on", "handsfree_off", "handsfree_error"}:
                 return False
             state = {
-                "handsfree_on": "active", "handsfree_off": "inactive",
+                "handsfree_on": "active",
+                "handsfree_off": "inactive",
                 "handsfree_error": "failed",
             }[action]
             # The WebView owns hands-free capture. If it cannot transcribe,
@@ -652,8 +855,13 @@ class NativeBridge:
         if not isinstance(url, str) or len(url) > 4096:
             return False
         target = urlsplit(url)
-        if (target.scheme != "https" or not target.hostname or target.username
-                or target.password or any(ord(char) < 32 for char in url)):
+        if (
+            target.scheme != "https"
+            or not target.hostname
+            or target.username
+            or target.password
+            or any(ord(char) < 32 for char in url)
+        ):
             return False
         return bool(webbrowser.open(url, new=2))
 
@@ -671,8 +879,10 @@ def launch_native(*, start_hidden: bool = False) -> None:
     host.start()
     try:
         window = webview.create_window(
-            "APRIL", html=document,
-            js_api=NativeBridge(host), min_size=(860, 560),
+            "APRIL",
+            html=document,
+            js_api=NativeBridge(host),
+            min_size=(860, 560),
             hidden=start_hidden,
         )
         event("webview.window_created", state="started")
