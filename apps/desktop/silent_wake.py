@@ -25,6 +25,7 @@ _NON_WORD = re.compile(r"[^a-z\s]")
 _HELPER_ERRORS = frozenset({
     "speech_permission_denied", "microphone_permission_denied",
     "on_device_speech_unavailable", "microphone_unavailable",
+    "speech_service_unavailable",
 })
 # These need an owner action (Privacy settings, Dictation, on-device assets).
 # Retrying would only re-prompt or spin, so they block until reconfigured.

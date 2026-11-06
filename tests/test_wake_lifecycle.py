@@ -466,3 +466,105 @@ def test_failed_startup_voice_scan_is_retried_instead_of_cached(tmp_path: Path) 
     assert spoken
     assert spoken[0][2] == "Moira"
     assert profile.voices_ready is True
+
+
+# --- Review round 2 regressions ----------------------------------------------
+
+
+def test_bluetooth_mid_connection_never_earns_route_grace(tmp_path: Path) -> None:
+    """AirPods report 'not alive' while connecting; that must not keep the mic open."""
+    connecting = AudioDevice(71, BLUETOOTH.uid, BLUETOOTH.name, "blue", None)
+    # The default input flips while macOS hands it to the headset.
+    switching_mic = AudioDevice(102, BUILTIN_MIC.uid, BUILTIN_MIC.name, "bltn", False)
+    route = [AudioSnapshot((SPEAKER, switching_mic, connecting), SPEAKER.uid, BUILTIN_MIC.uid)]
+    wake = _wake(tmp_path, route)
+    wake._recognizer = wake._quiet
+    wake._recognizer_mode = "quiet"
+    with (
+        patch("apps.desktop.voice_wake.event"),
+        patch.object(wake, "_stop_recognizer") as stop,
+        patch.object(voice_wake_module.threading, "Timer") as timer,
+    ):
+        wake._apply_listening()
+    stop.assert_called_once()
+    timer.assert_not_called()
+    assert wake._last_route_reason == "audio_route_changed"
+
+
+def test_coreaudio_exception_fails_closed_without_grace(tmp_path: Path) -> None:
+    wake = DesktopVoiceWake(
+        tmp_path, Headphones(),
+        snapshot=lambda: (_ for _ in ()).throw(RuntimeError("private")),
+    )
+    wake._enabled = wake._started = True
+    wake._recognizer = wake._quiet
+    wake._recognizer_mode = "quiet"
+    with (
+        patch("apps.desktop.voice_wake.event"),
+        patch.object(wake, "_stop_recognizer") as stop,
+    ):
+        wake._apply_listening()
+    stop.assert_called_once()
+
+
+def test_stale_transient_reason_cannot_grant_grace_during_handsfree(tmp_path: Path) -> None:
+    route = [AudioSnapshot((SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid)]
+    wake = _wake(tmp_path, route)
+    wake._last_route_reason = "device_not_alive"  # left over from an earlier poll
+    wake._airpods = SimpleNamespace(
+        status=lambda: {"active": True, "enabled": True, "mic_ready": True},
+        approved_wake_device=lambda _snapshot: None,
+    )
+    wake._headset_wake_fallback = True
+    wake._recognizer = wake._quiet
+    wake._recognizer_mode = "quiet"
+    with (
+        patch("apps.desktop.voice_wake.event"),
+        patch.object(wake, "_stop_recognizer") as stop,
+    ):
+        wake._apply_listening()
+    stop.assert_called_once()
+
+
+def test_listening_bookkeeping_never_waits_on_the_owner_lock(tmp_path: Path) -> None:
+    route = [AudioSnapshot((SPEAKER, BUILTIN_MIC), SPEAKER.uid, BUILTIN_MIC.uid)]
+    wake = _wake(tmp_path, route)
+    finished = threading.Event()
+    with wake._lock, patch.object(wake, "_schedule_listening"):
+        worker = threading.Thread(target=lambda: (wake._quiet_listening(), finished.set()))
+        worker.start()
+        assert finished.wait(1)  # did not block on _lock held by "main"
+    worker.join()
+    wake._stop_recognizer()
+    assert wake._listening_since is None
+
+
+def test_helper_escalates_persistent_failures_instead_of_spinning_forever() -> None:
+    recover = _function("recoverRecognition")
+    assert (
+        'if transientFailures >= transientFailureLimit { fail("speech_service_unavailable") }'
+        in recover
+    )
+    # A rebuilt engine must prove capture again and count toward the limit.
+    assert "captureEverConfirmed = false" in _function("startEngine")
+    assert "engineFailures = 0" in _function("taskReceivedAudio")
+    assert "engineFailures = 0" not in _function("recoverEngine")
+    health = _function("checkHealth")
+    assert health.index("engineFailures += 1") < health.index("audioConfigurationChanged()")
+
+
+def test_speech_service_exit_is_supervised_not_blocking() -> None:
+    from apps.desktop.diagnostics import REASONS
+
+    assert "speech_service_unavailable" in REASONS
+    exits: list[bool] = []
+    done = threading.Event()
+    wake = QuietMacWake(lambda _: None, on_exit=lambda v: (exits.append(v), done.set()))
+    wake._session, wake._active = 1, True
+    with patch("apps.desktop.silent_wake.event"):
+        wake._read_helper(
+            SimpleNamespace(stdout=io.StringIO("ERROR speech_service_unavailable\n")), 1,
+        )
+    assert done.wait(2)
+    assert exits == [True]
+    assert wake.last_error == "speech_service_unavailable"

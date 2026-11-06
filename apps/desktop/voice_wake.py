@@ -132,6 +132,9 @@ class DesktopVoiceWake:
         self._helper_restarts = 0
         self._helper_restart_timer: threading.Timer | None = None
         self._listening_since: float | None = None
+        # Reader-thread bookkeeping must never wait on _lock: the main thread
+        # can hold _lock while joining that reader in _stop_recognizer.
+        self._supervisor_lock = threading.Lock()
         self._last_route_reason = "none"
         self._route_grace_until = 0.0
         self._route_grace_timer: threading.Timer | None = None
@@ -370,6 +373,8 @@ class DesktopVoiceWake:
             self._last_route_reason = "audio_route_changed"
             return None
         if status.get("active"):
+            # Every refusal below concerns an active hands-free headset.
+            self._last_route_reason = "audio_route_changed"
             if not (
                 self._headset_wake_fallback
                 and status.get("enabled") is True
@@ -446,7 +451,7 @@ class DesktopVoiceWake:
 
     def _quiet_listening(self) -> None:
         """Helper confirmed audio is flowing into an active recognition task."""
-        with self._lock:
+        with self._supervisor_lock:
             if self._listening_since is None:
                 self._listening_since = time.monotonic()
         self._schedule_listening()
@@ -458,8 +463,9 @@ class DesktopVoiceWake:
         owner. Everything else (crash, capture lost, SIGPIPE) used to leave
         wake silently dead until the next route change.
         """
-        with self._lock:
+        with self._supervisor_lock:
             listening_since, self._listening_since = self._listening_since, None
+        with self._lock:
             if (
                 listening_since is not None
                 and time.monotonic() - listening_since >= _HELPER_STABLE_SECONDS
@@ -522,6 +528,8 @@ class DesktopVoiceWake:
         return now < self._route_grace_until
 
     def _stop_recognizer(self) -> None:
+        with self._supervisor_lock:
+            self._listening_since = None  # an intentional stop is not "stable"
         if self._recognizer is not None:
             if self._recognizer_mode == "quiet":
                 self._quiet.stop()
@@ -617,7 +625,12 @@ class DesktopVoiceWake:
             input_route = self._route_kind(microphone)
             output_route = self._route_kind(device)
             reason = "none"
-            if not snapshot.default_output_supported or not snapshot.default_input_supported:
+            # Bluetooth presence is decided first, so a Bluetooth device that
+            # is mid-connection (briefly "not alive") can never be mistaken
+            # for a transient fault that earns route grace.
+            if any(candidate.bluetooth for candidate in snapshot.devices):
+                reason = "audio_route_changed"
+            elif not snapshot.default_output_supported or not snapshot.default_input_supported:
                 reason = "coreaudio_scan_failed"
             elif device is None:
                 reason = "not_selected"
@@ -625,8 +638,6 @@ class DesktopVoiceWake:
                 reason = "microphone_unavailable"
             elif device.alive is not True or microphone.alive is not True:
                 reason = "device_not_alive"
-            elif any(candidate.bluetooth for candidate in snapshot.devices):
-                reason = "audio_route_changed"
             elif device.bluetooth or device.transport != "bltn" or microphone.transport != "bltn":
                 reason = "not_selected"
             self._report_route(snapshot, reason)
@@ -637,6 +648,8 @@ class DesktopVoiceWake:
             return device
         except Exception:
             self._report_route(None, "coreaudio_scan_failed")
+            # No route information at all: fail closed, no grace period.
+            self._last_route_reason = "route_unknown"
             return None
 
     @staticmethod
@@ -746,6 +759,11 @@ class DesktopVoiceWake:
             return False
         detected_at = time.monotonic()
         event("wake.detected", state="started", latency_ms=0, wake_phrase=wake_phrase)
+        if not self.voice_style.voices_ready:
+            # Only when the startup scan failed or is still running: one
+            # bounded `say -v ?` (typically well under a second), taken
+            # outside _lock so no other wake bookkeeping waits on it.
+            self.voice_style.prepare()
         with self._lock:
             now = self._now()
             if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
@@ -764,11 +782,6 @@ class DesktopVoiceWake:
                 event("wake.detected", state="rejected", reason="not_selected", wake_phrase=wake_phrase)
                 return False
             voice, rate = self.voice_style.cached_speech()
-            if voice is None and not self.voice_style.voices_ready:
-                # Startup discovery failed or is still running. One bounded
-                # synchronous scan is better than ignoring the owner.
-                self.voice_style.prepare()
-                voice, rate = self.voice_style.cached_speech()
             if voice is None:
                 reason = (
                     "no_female_voice" if self.voice_style.voices_ready

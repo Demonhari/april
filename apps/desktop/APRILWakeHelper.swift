@@ -216,8 +216,10 @@ private func taskEnd(domain: String, code: Int) -> TaskEnd {
     }
 }
 
-/// Tasks are never started more often than this, even when Apple ends them
-/// immediately, so a quiet room cannot become a tight restart loop.
+/// Routine endings (silence, final results) restart no sooner than this after
+/// the task began, so a quiet room cannot become a tight restart loop. Other
+/// restarts (renewal, post-detection, first transient retry) are one-off and
+/// shorter, but each is bounded and cannot repeat faster than its trigger.
 private let minimumTaskSpacing: TimeInterval = 1.5
 /// A task that lived this long proves the service works; failures reset.
 private let healthyTaskAge: TimeInterval = 10
@@ -233,6 +235,10 @@ private let initialCaptureTimeout: TimeInterval = 7
 private let captureStallTimeout: TimeInterval = 5
 private let engineRecoveryLimit = 6
 private let detectionCooldown: TimeInterval = 2
+/// Consecutive transient failures before the helper exits so APRIL's
+/// supervisor restarts it with a fresh connection to the speech service
+/// (about a minute of retries). Not a permanent block.
+private let transientFailureLimit = 8
 
 private func transientRetryDelay(failures: Int) -> TimeInterval {
     let step = max(1, min(failures, 6))
@@ -307,6 +313,7 @@ private final class WakeListener {
     private var engine: AVAudioEngine?
     private var engineObserver: NSObjectProtocol?
     private var engineStartedUptime: TimeInterval = 0
+    private var firstEngineStartUptime: TimeInterval = 0
     private var engineFailures = 0
     private var engineRecoveryPending = false
     private var recentConfigurationChanges: [TimeInterval] = []
@@ -414,6 +421,8 @@ private final class WakeListener {
 
     private func startListening() {
         guard !running else { return }
+        // Launched by an APRIL that already exited: never open the mic.
+        guard parentProcess != 1 else { exit(EXIT_SUCCESS) }
         guard let selected = makeRecognizer() else { fatal("on_device_speech_unavailable") }
 
         // AVAudioEngine can initialize an input node even when CoreAudio has
@@ -432,6 +441,7 @@ private final class WakeListener {
             running = false
             fatal("microphone_unavailable")
         }
+        firstEngineStartUptime = engineStartedUptime
         startRecognitionTask()
         startWatchdog()
     }
@@ -445,6 +455,9 @@ private final class WakeListener {
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { return false }
         engine = audio
+        tapLock.lock()
+        captureEverConfirmed = false
+        tapLock.unlock()
         installTap(on: input, format: format)
         engineObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: audio, queue: nil
@@ -517,7 +530,8 @@ private final class WakeListener {
         engineRecoveryPending = false
         guard running else { return }
         if startEngine() {
-            engineFailures = 0
+            // engineFailures resets only once audio reaches a task: an engine
+            // that starts but never delivers buffers must still hit the limit.
             transition(.recovering)
             scheduleTaskStart(after: 0.1)
             return
@@ -606,6 +620,7 @@ private final class WakeListener {
 
     private func recoverRecognition() {
         transientFailures = min(transientFailures + 1, 1_000)
+        if transientFailures >= transientFailureLimit { fail("speech_service_unavailable") }
         transition(.recovering)
         if task != nil { endCurrentTask() }
         scheduleTaskStart(
@@ -616,6 +631,7 @@ private final class WakeListener {
 
     private func taskReceivedAudio(generation current: Int) {
         guard running, generation == current, task != nil else { return }
+        engineFailures = 0
         transition(.listening)
     }
 
@@ -788,7 +804,13 @@ private final class WakeListener {
         let confirmed = captureEverConfirmed
         tapLock.unlock()
         if !confirmed {
-            if now - engineStartedUptime >= initialCaptureTimeout { fail("microphone_unavailable") }
+            guard now - engineStartedUptime >= initialCaptureTimeout else { return }
+            // A rebuilt engine that never delivers audio counts as a failed
+            // recovery; the initial engine failing closed is unchanged.
+            if engineStartedUptime == firstEngineStartUptime { fail("microphone_unavailable") }
+            engineFailures += 1
+            if engineFailures >= engineRecoveryLimit { fail("microphone_unavailable") }
+            audioConfigurationChanged()
             return
         }
         if now - max(lastBuffer, engineStartedUptime) >= captureStallTimeout {

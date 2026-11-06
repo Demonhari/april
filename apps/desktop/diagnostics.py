@@ -82,6 +82,7 @@ REASONS = frozenset({
     "wake_window_unavailable", "wake_window_failed",
     "wake_callback_failed",
     "voice_discovery_pending",
+    "speech_service_unavailable",
 })
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
 RECOGNITION_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
