@@ -6,7 +6,9 @@ Runs offline: no provider credentials, audio device, database, server, or model.
 from __future__ import annotations
 
 import io
+import sys
 import wave
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -46,9 +48,7 @@ def test_native_core_can_register_all_routes_without_starting_a_server(
         readiness_payload=readiness,
     )
     routes = {
-        (method, route.path)
-        for route in app.routes
-        for method in getattr(route, "methods", ())
+        (method, route.path) for route in app.routes for method in getattr(route, "methods", ())
     }
     assert ("POST", "/voice/transcribe") in routes
     assert ("POST", "/chat/stream") in routes
@@ -62,15 +62,17 @@ def test_packaging_route_registration_check() -> None:
 
 def test_hosted_cloudflare_speech_is_discoverable_without_local_models() -> None:
     app = FastAPI()
-    with patch(
-        "services.april_runtime.cloudflare_backend.CloudflareClient.configured",
-        return_value=object(),
-    ):
+    module_name = "services.april_runtime.cloudflare_backend"
+    backend_module = ModuleType(module_name)
+    cloudflare_client = SimpleNamespace(configured=lambda: object())
+    backend_module.CloudflareClient = cloudflare_client  # type: ignore[attr-defined]
+    with patch.dict(sys.modules, {module_name: backend_module}):
         assert hosted_speech_available(app) is True
-    with patch(
-        "services.april_runtime.cloudflare_backend.CloudflareClient.configured",
-        side_effect=RuntimeError("not configured"),
-    ):
+
+        def not_configured() -> object:
+            raise RuntimeError("not configured")
+
+        cloudflare_client.configured = not_configured
         assert hosted_speech_available(app) is False
         app.state.assistant_speech_provider = object()
         assert hosted_speech_available(app) is True

@@ -100,8 +100,7 @@ class HostedProviders:
         home = self.env.get("APRIL_HOME")
         if home:
             policy = PaidUsageLedger(Path(home) / "data" / "hosted" / "usage.db").policy()
-            return bool(policy["allowed"] and policy["daily_usd"] > 0
-                        and policy["monthly_usd"] > 0)
+            return bool(policy["allowed"] and policy["daily_usd"] > 0 and policy["monthly_usd"] > 0)
         # Isolated mocked provider tests specify only an explicit environment.
         return self.env.get("APRIL_ALLOW_PAID_AI") == "1"
 
@@ -121,18 +120,15 @@ class HostedProviders:
                 str(exc) if isinstance(exc, SpendCapReached) else "spend_cap_reached"
             ) from exc
 
-    def _record_usage(
-        self, lane: str, reservation: int | None, usage: dict[str, object]
-    ) -> None:
+    def _record_usage(self, lane: str, reservation: int | None, usage: dict[str, object]) -> None:
         if reservation is None or not self.env.get("APRIL_HOME"):
             return
-        record = PaidUsageLedger(
-            Path(self.env["APRIL_HOME"]) / "data" / "hosted" / "usage.db"
-        )
+        record = PaidUsageLedger(Path(self.env["APRIL_HOME"]) / "data" / "hosted" / "usage.db")
         tokens_in = usage.get("input_tokens")
         tokens_out = usage.get("output_tokens")
         record.record(
-            lane, paid=True,
+            lane,
+            paid=True,
             input_tokens=tokens_in if isinstance(tokens_in, int) else None,
             output_tokens=tokens_out if isinstance(tokens_out, int) else None,
             reservation_id=reservation,
@@ -145,7 +141,12 @@ class HostedProviders:
         # an accidental provider credential from a previous lane.
         return httpx.AsyncClient(timeout=90, trust_env=False, follow_redirects=False)
 
-    async def _available(self, *, developer: bool) -> set[ConnectionLane]:
+    async def _available(
+        self,
+        *,
+        developer: bool,
+        owner_subscription_lane: ConnectionLane | None = None,
+    ) -> set[ConnectionLane]:
         active: set[ConnectionLane] = set()
         if self.paid_allowed and self.env.get("ANTHROPIC_API_KEY"):
             active.add(ConnectionLane.CLAUDE_API)
@@ -154,7 +155,10 @@ class HostedProviders:
         if self.account.status().get("plan_usage_enabled"):
             # Access may need refresh; exact allowance is checked by provider.
             active.add(ConnectionLane.OPENAI_CHATGPT_PLAN)
-        if developer and self.env.get("APRIL_PERSONAL_CLI_ENABLED") == "1":
+        cli_requested = (
+            developer and self.env.get("APRIL_PERSONAL_CLI_ENABLED") == "1"
+        ) or owner_subscription_lane is ConnectionLane.CODEX_CLI
+        if cli_requested:
             from services.developer.providers import Providers
 
             cli = self.cli or Providers(
@@ -179,23 +183,27 @@ class HostedProviders:
         developer: bool = False,
         opinion_provider: Provider = Provider.OPENAI,
         required_lane: ConnectionLane | None = None,
+        owner_subscription_lane: ConnectionLane | None = None,
     ) -> InferenceResult:
         _valid_text(prompt, name="prompt", limit=MAX_PROMPT_CHARS)
         _valid_text(system, name="system", limit=8000)
-        available = await self._available(developer=developer)
+        available = await self._available(
+            developer=developer,
+            owner_subscription_lane=owner_subscription_lane,
+        )
         try:
             # A user-selected personal CLI lane MUST NOT be replaced by a
             # paid API (or another account) when sign-in expires.
-            eligible = (
-                {required_lane} & available
-                if required_lane is not None else available
-            )
+            eligible = {required_lane} & available if required_lane is not None else available
+            if owner_subscription_lane is not None:
+                eligible = {owner_subscription_lane} & available
             lane = choose_connection(
                 role,
                 eligible,
                 development_task=developer,
                 paid_api_authorized=self.paid_allowed,
                 second_opinion_provider=opinion_provider,
+                owner_subscription_lane=owner_subscription_lane,
             )
         except ConnectionUnavailable as exc:
             raise HostedInferenceError(str(exc)) from exc
@@ -278,7 +286,11 @@ class HostedProviders:
             usage = body.get("usage") if isinstance(body.get("usage"), dict) else {"known": False}
             self._record_usage("claude_api", reservation, usage)
             return InferenceResult(
-                answer, Provider.CLAUDE, ConnectionLane.CLAUDE_API, model, usage,
+                answer,
+                Provider.CLAUDE,
+                ConnectionLane.CLAUDE_API,
+                model,
+                usage,
             )
         except httpx.HTTPError as exc:
             raise HostedInferenceError("Claude network error; task is preserved.") from exc
@@ -333,7 +345,8 @@ class HostedProviders:
             if not key or not model:
                 raise HostedInferenceError("OpenAI API credentials or model missing.")
             lane = ConnectionLane.OPENAI_API
-        reservation = None if chatgpt_plan else self._reserve_paid("openai_api")
+        if not chatgpt_plan:
+            self._reserve_paid("openai_api")
         client = await self._client()
         complete = False
         chunks: list[str] = []

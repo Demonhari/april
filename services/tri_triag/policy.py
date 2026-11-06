@@ -101,6 +101,7 @@ def choose_connection(
     development_task: bool = False,
     paid_api_authorized: bool = False,
     second_opinion_provider: Provider = Provider.OPENAI,
+    owner_subscription_lane: ConnectionLane | None = None,
 ) -> ConnectionLane:
     """Choose an already-authorized connection without silent paid fallback.
 
@@ -109,6 +110,8 @@ def choose_connection(
     General Claude brain routing uses the direct API. Unmodified personal CLI
     routing is supported for explicitly selected developer tasks only. A
     ChatGPT-plan lane is a scoped OAuth Responses API, not browser automation.
+    An explicit owner-pinned subscription lane (voice brain) may serve any
+    role; it is never substituted.
     """
 
     if not isinstance(role, Role):
@@ -117,9 +120,23 @@ def choose_connection(
         raise TypeError("connection policy flags must be booleans")
     if not isinstance(second_opinion_provider, Provider):
         raise TypeError("second_opinion_provider must be Provider")
+    if owner_subscription_lane is not None and (
+        not isinstance(owner_subscription_lane, ConnectionLane)
+        or owner_subscription_lane
+        not in {ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.CODEX_CLI}
+    ):
+        raise ValueError("owner_subscription_lane must be ChatGPT plan or Codex CLI")
     lanes = set(available)
     if not all(isinstance(lane, ConnectionLane) for lane in lanes):
         raise TypeError("available contains an unknown lane")
+
+    if owner_subscription_lane is not None:
+        if owner_subscription_lane in lanes:
+            return owner_subscription_lane
+        raise ConnectionUnavailable(
+            f"No approved, eligible connection for {role.value}; task must pause. "
+            "No ChatGPT browser scraping or automatic paid API fallback is permitted."
+        )
 
     preferred: tuple[ConnectionLane, ...]
     if role is Role.BRAIN or role is Role.FRONTEND:

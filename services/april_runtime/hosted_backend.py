@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
@@ -255,6 +256,16 @@ class HostedBackend(RuntimeBackend):
                 "Propose safe, accurate code and never invent executed actions."
             )
         )
+        explicit_voice_lane = (
+            voice_brain
+            if turn_origin == "voice" and voice_brain in {"openai_chatgpt_plan", "codex_cli"}
+            else None
+        )
+        if turn_origin == "voice" and (explicit_voice_lane is not None or role is Role.BACKEND):
+            system = (
+                "You are APRIL, Hari's personal assistant. Respond accurately and "
+                "respect the application's declared tool and data permissions."
+            )
         if response_format is not None and response_format.type == "json_object":
             system += " Reply with exactly one JSON object; no Markdown code fences."
             if response_format.json_schema is not None:
@@ -284,24 +295,32 @@ class HostedBackend(RuntimeBackend):
             elif self._managed_providers:
                 self.providers.env.pop("APRIL_PERSONAL_CLI_ENABLED", None)
             required_lane = None
-            if turn_origin == "voice":
-                if voice_brain == "codex_cli":
-                    required_lane = ConnectionLane.CODEX_CLI
-                elif voice_brain == "openai_chatgpt_plan" and not personal_cli:
-                    required_lane = ConnectionLane.OPENAI_CHATGPT_PLAN
-            if personal_cli and voice_brain != "codex_cli":
+            owner_subscription_lane = None
+            if explicit_voice_lane == "codex_cli":
+                owner_subscription_lane = ConnectionLane.CODEX_CLI
+            elif explicit_voice_lane == "openai_chatgpt_plan":
+                owner_subscription_lane = ConnectionLane.OPENAI_CHATGPT_PLAN
+            elif personal_cli:
                 required_lane = (
                     ConnectionLane.CODEX_CLI
                     if role is Role.BACKEND
                     else ConnectionLane.CLAUDE_CODE_CLI
                 )
-            answer = await self.providers.generate(
-                role=role,
-                system=system,
-                prompt=history,
-                developer=personal_cli or (turn_origin == "voice" and voice_brain == "codex_cli"),
-                required_lane=required_lane,
+            developer = (
+                owner_subscription_lane is ConnectionLane.CODEX_CLI
+                if explicit_voice_lane is not None
+                else personal_cli
             )
+            provider_options: dict[str, Any] = {
+                "role": role,
+                "system": system,
+                "prompt": history,
+                "developer": developer,
+                "required_lane": required_lane,
+            }
+            if owner_subscription_lane is not None:
+                provider_options["owner_subscription_lane"] = owner_subscription_lane
+            answer = await self.providers.generate(**provider_options)
         except HostedInferenceError as exc:
             raise RuntimeUnavailableError(
                 "Hosted provider unavailable or unauthorized; connection_required."
