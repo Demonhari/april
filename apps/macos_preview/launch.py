@@ -61,10 +61,20 @@ def native_desktop_environment(
     """
     source = os.environ if inherited is None else inherited
     env = {key: value for key, value in source.items() if not key.startswith("APRIL_")}
+    helper_bundle = (
+        APP_SOURCE.parents[1]
+        if APP_SOURCE.name == "source" and APP_SOURCE.parent.name == "Resources"
+        else APP_SOURCE / "dist"
+    )
     env.update({
         "APRIL_HOME": str(home),
         "APRIL_ENV": "development",
         "APRIL_DEVELOPER_ENABLED": "1",
+        "APRIL_PERSONAL_MAC_DESKTOP": "1",
+        "APRIL_WAKE_HELPER": str(
+            helper_bundle / "Helpers" / "APRILWakeHelper.app"
+            / "Contents" / "MacOS" / "APRILWakeHelper"
+        ),
         "APRIL_RUNTIME_BACKEND": "hosted",
         "APRIL_RUNTIME_PREFIX_PREWARM": "false",
     })

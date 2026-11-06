@@ -178,14 +178,21 @@ class HostedProviders:
         prompt: str,
         developer: bool = False,
         opinion_provider: Provider = Provider.OPENAI,
+        required_lane: ConnectionLane | None = None,
     ) -> InferenceResult:
         _valid_text(prompt, name="prompt", limit=MAX_PROMPT_CHARS)
         _valid_text(system, name="system", limit=8000)
         available = await self._available(developer=developer)
         try:
+            # A user-selected personal CLI lane MUST NOT be replaced by a
+            # paid API (or another account) when sign-in expires.
+            eligible = (
+                {required_lane} & available
+                if required_lane is not None else available
+            )
             lane = choose_connection(
                 role,
-                available,
+                eligible,
                 development_task=developer,
                 paid_api_authorized=self.paid_allowed,
                 second_opinion_provider=opinion_provider,

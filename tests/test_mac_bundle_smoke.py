@@ -22,7 +22,8 @@ def test_optional_framework_import_unavailable_is_not_a_bundle_failure() -> None
     assert run_smoke(output=messages.append, native_probe=lambda: False) == 0
     assert messages == [
         "APRIL_BUNDLE_CHECK_OK mandatory=4",
-        "APRIL_QUIET_WAKE_BINDINGS unavailable",
+        "APRIL_QUIET_WAKE_HELPER unavailable",
+        "APRIL_QUIET_WAKE_BINDINGS unavailable reason=ModuleNotFoundError",
     ]
 
 
@@ -35,7 +36,7 @@ def test_optional_framework_probe_runs_in_isolated_process() -> None:
         assert not native_speech_subprocess_probe()
         assert run.call_args.args[0][1] == "-c"
         assert run.call_args.kwargs["timeout"] == 20
-        assert "import Speech; import AVFoundation" in run.call_args.args[0]
+        assert "import_module('Speech')" in run.call_args.args[0][2]
         run.return_value.returncode = 0
         assert native_speech_subprocess_probe()
 

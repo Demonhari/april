@@ -10,7 +10,7 @@ import asyncio
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -48,6 +48,7 @@ _LABELS = {
 _MODEL_STATE = "assistant.connection.model."
 _VERIFIED_STATE = "assistant.connection.verified."
 _PAID_REQUEST_BUDGET = "assistant.usage.max_single_paid_request_usd"
+_CHAT_PRIMARY_STATE = "assistant.connection.chat_primary"
 
 
 class CredentialUpdate(BaseModel):
@@ -63,6 +64,11 @@ class ConsentUpdate(BaseModel):
 
 class ChatGPTStart(BaseModel):
     returning: bool = False
+
+
+class ChatPrimarySelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lane: Literal["claude_api", "claude_code_cli"]
 
 
 class ModelSelection(BaseModel):
@@ -168,7 +174,30 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
     async def connections(active: ApiContainer = Depends(authorized)) -> dict[str, Any]:
         ledger = PaidUsageLedger(active.settings.home / "data" / "hosted" / "usage.db")
         lanes = [await _lane(app, active, name) for name in _LABELS]
-        return {"paid_api_allowed": ledger.policy()["allowed"], "lanes": lanes}
+        selected = await active.memory.get_scheduler_state(_CHAT_PRIMARY_STATE)
+        return {
+            "paid_api_allowed": ledger.policy()["allowed"],
+            "chat_primary": "claude_code_cli" if selected == "claude_code_cli" else "claude_api",
+            "lanes": lanes,
+        }
+
+    @app.put("/connections/chat-primary")
+    async def select_chat_primary(
+        selection: ChatPrimarySelection,
+        active: ApiContainer = Depends(authorized),
+    ) -> dict[str, str]:
+        # Developer and cloud HTTP endpoints cannot enable the personal Mac lane.
+        if os.environ.get("APRIL_PERSONAL_MAC_DESKTOP") != "1":
+            raise HTTPException(403, "personal_mac_only")
+        selected = selection.lane
+        if not await active.memory.get_scheduler_state(_VERIFIED_STATE + selected):
+            raise HTTPException(409, "connection_required")
+        await active.memory.set_scheduler_state(_CHAT_PRIMARY_STATE, selected)
+        active.approvals.audit.write({
+            "event_type": "chat_primary_changed",
+            "actor": "local-user", "lane": selected,
+        })
+        return {"chat_primary": selected}
 
     @app.put("/connections/{lane}/credential", status_code=204)
     async def put_credential(
@@ -244,6 +273,10 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                     system="APRIL personal coding connection check.",
                     prompt="Reply with a short confirmation.",
                     developer=True,
+                    required_lane=(
+                        ConnectionLane.CLAUDE_CODE_CLI
+                        if lane == "claude_code_cli" else ConnectionLane.CODEX_CLI
+                    ),
                 )
             else:
                 # Do not claim a speech/free account verified without a real

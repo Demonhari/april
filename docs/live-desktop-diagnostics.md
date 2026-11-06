@@ -83,7 +83,38 @@ and reconnect while April is running.
 | `airpods.greeting`, `airpods.handsfree` | Pinned female-voice playback and capture activation |
 | `voice.style` | The approved macOS voice-profile preset changed (preset ID only) |
 | `wake.configure`, `wake.listener`, `wake.detected` | Optional wake-phrase operations |
+| `wake.recognition` | Native recognizer callback seen (`started`), near-match rejected (`rejected`), or recognition task error (`failed`). No speech text is logged |
 | `core.request`, `core.failed` | Non-polling Core operations, with HTTP status but no content |
+
+## Debugging a listener that hears audio but never wakes
+
+The Swift helper now explicitly retains the listener for the native run-loop
+lifetime. It emits three **fixed** status codes through its local pipe; the
+Python bridge translates them to `wake.recognition` diagnostic events.
+The pipe never transmits transcripts or raw audio.
+
+With APRIL.app running, Mac speakers and the built-in microphone selected,
+and quiet wake explicitly enabled, say **Hey April** once.
+
+- `wake.listener state=listening` with **no** `wake.recognition` after
+  speaking means AVAudioEngine received buffers but Apple Speech is not
+  returning results. Investigate its recognition task, input audio format and
+  on-device locale before changing the phrase matching logic.
+- `wake.recognition state=started` but **no** `wake.detected` means
+  recognition returned something but the wake phrase was not an exact match.
+  The exact words are deliberately not logged.
+- `wake.recognition state=rejected reason=wake_phrase_nonexact` means the
+  phrase occurred within a longer transcription. APRIL intentionally did not
+  wake, to avoid waking on unrelated conversation.
+- `wake.recognition state=failed` means the Speech recognition task
+  delivered an error and was scheduled for recovery.
+- `wake.detected state=started` without success means the Python route,
+  owner permission or selected output rejected the greeting.
+- `wake.detected state=success` confirms the wake command passed the Python
+  action checks; verify that the window focused and the greeting was audible.
+
+A local smoke test cannot establish live wake success; only the owner's spoken
+test on the actual Mac can do so.
 
 ## Privacy and reliability
 

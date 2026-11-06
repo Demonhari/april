@@ -1,7 +1,9 @@
 # APRIL Developer Mode — local proposal preview
 
 APRIL now has an **opt-in local Developer page**, not a cloud coding executor or
-production-autonomous software factory. The project remains in draft PR #2.
+production-autonomous software factory. The local proposal workflow is implemented, but it is not a production
+autonomous coding executor. The Mac app also provides a separately verified,
+explicit opt-in Claude Code subscription lane for tool-free everyday chat.
 
 In a local checkout, use Python 3.11–3.13 and enable the page explicitly:
 

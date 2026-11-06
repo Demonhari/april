@@ -47,6 +47,25 @@ def test_airpods_scan_logs_mismatch_flags_without_device_identifiers(
     assert "private-device-uid" not in log_path.read_text(encoding="utf-8")
 
 
+def test_wake_route_diagnostics_keep_only_fixed_route_categories(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    assert log.emit(
+        "wake.route", state="selected", input_route="built_in",
+        output_route="built_in", input_supported=True,
+        output_supported=True, alive_unknown_count=0, count=6,
+        input_uid="private-input-uid", output_name="private-speaker-name",
+    )
+    record = _read(path)[0]
+    assert record["input_route"] == "built_in"
+    assert record["output_route"] == "built_in"
+    assert record["count"] == 6
+    assert "private-input-uid" not in path.read_text(encoding="utf-8")
+    assert "private-speaker-name" not in path.read_text(encoding="utf-8")
+
+
 def test_preexisting_world_readable_log_is_restricted_and_rotated(
     tmp_path: Path,
 ) -> None:

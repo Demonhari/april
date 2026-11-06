@@ -31,8 +31,10 @@ EVENTS = frozenset({
     "voice.preview", "voice.emotion", "wake.permission",
     "assistant.reply_logging",
     "airpods.scan", "airpods.route", "airpods.enroll", "airpods.disable",
-    "airpods.greeting", "airpods.handsfree", "airpods.error",
+    "airpods.greeting", "airpods.handsfree", "airpods.error", "wake.greeting",
+    "wake.voice",
     "wake.configure", "wake.listener", "wake.detected", "wake.error",
+    "wake.route", "wake.recognition",
     "terminal.open", "terminal.failed",
 })
 # All variable labels come only from these local, audit-reviewed identifiers.
@@ -52,8 +54,11 @@ ACTIONS = frozenset({
 STATES = frozenset({
     "started", "ready", "stopped", "failed", "selected", "unselected",
     "connected", "disconnected", "enabled", "disabled", "rejected",
-    "success", "error", "none", "idle", "listening", "transcribing",
-    "active", "inactive", "pending", "interrupted",
+    "success", "playback_completed", "error", "none", "idle", "listening", "transcribing",
+    "active", "inactive", "pending", "interrupted", "matched", "delivered",
+    "window_activated",
+    # Native wake helper lifecycle.
+    "starting", "waiting_permission", "recognizing", "recovering",
 })
 REASONS = frozenset({
     "none", "not_supported", "not_connected", "not_selected",
@@ -73,11 +78,44 @@ REASONS = frozenset({
     "terminal_unavailable", "quiet_wake_unavailable",
     "quiet_wake_microphone_unavailable", "quiet_wake_interrupted",
     "on_device_speech_unavailable", "speech_permission_denied",
+    "device_not_alive", "wake_phrase_nonexact",
+    "wake_window_unavailable", "wake_window_failed",
+    "wake_callback_failed",
+    "voice_discovery_pending",
+    "speech_service_unavailable",
 })
+ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
+RECOGNITION_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
+PHRASE_CATEGORIES = frozenset({
+    "started", "exact_hey_april", "exact_april_wake_up",
+    "phrase_with_extra_words", "partial_phrase", "wake_token_only",
+    "other_speech", "empty", "callback_error",
+})
+RECOGNITION_ERROR_CATEGORIES = frozenset({
+    "none", "assets_missing", "dictation_disabled",
+    "recognizer_initialization_failed", "request_cancelled",
+    "speech_service_failure", "task_already_active",
+    "speech_service_invalidated", "speech_service_interrupted",
+    "no_speech", "speech_not_authorized", "speech_framework_error",
+    "speech_service_other", "recognizer_service_other", "unknown_error",
+})
+WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
+REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
+WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
+LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
     "enrolled_active", "reenroll_needed",
+    "input_route", "output_route", "input_supported", "output_supported",
+    "alive_unknown_count",
+    "result_kind", "phrase_category", "task_generation", "callback_count",
+    "task_age_ms", "word_count", "alternative_count", "alternative_wake_token",
+    "diagnostics_active", "phrase_match", "detected_emitted",
+    "latency_ms", "playback_ms",
+    "wake_phrase",
+    "error_category", "error_code",
+    "request_profile", "wake_distance", "locale", "language_model",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -148,11 +186,23 @@ class LiveDiagnostics:
             if key in {
                 "enabled", "active", "mic_ready", "supported", "success",
                 "enrolled_active", "reenroll_needed",
+                "input_supported", "output_supported",
+                "alternative_wake_token", "diagnostics_active",
+                "phrase_match", "detected_emitted",
             }:
                 if type(value) is bool:
                     clean[key] = value
-            elif key in {"count", "ready_seq", "http_status"}:
-                if type(value) is int and 0 <= value <= 100_000:
+            elif key in {
+                "count", "ready_seq", "http_status", "task_generation",
+                "callback_count", "task_age_ms", "word_count",
+                "alternative_count",
+                "latency_ms", "playback_ms",
+            }:
+                maximum = 300_000 if key in {"task_age_ms", "playback_ms"} else 100_000
+                if type(value) is int and 0 <= value <= maximum:
+                    clean[key] = value
+            elif key == "error_code":
+                if type(value) is int and -100_000 <= value <= 100_000:
                     clean[key] = value
             elif key == "action" and isinstance(value, str) and value in ACTIONS:
                 clean[key] = value
@@ -160,6 +210,40 @@ class LiveDiagnostics:
                 clean[key] = value
             elif key == "reason" and isinstance(value, str) and value in REASONS:
                 clean[key] = value
+            elif (
+                key in {"input_route", "output_route"}
+                and isinstance(value, str) and value in ROUTES
+            ):
+                clean[key] = value
+            elif key == "result_kind" and isinstance(value, str) and value in RECOGNITION_KINDS:
+                clean[key] = value
+            elif key == "phrase_category" and isinstance(value, str) and value in PHRASE_CATEGORIES:
+                clean[key] = value
+            elif key == "wake_phrase" and isinstance(value, str) and value in WAKE_PHRASES:
+                clean[key] = value
+            elif (
+                key == "request_profile" and isinstance(value, str)
+                and value in REQUEST_PROFILES
+            ):
+                clean[key] = value
+            elif key == "locale" and isinstance(value, str) and value in WAKE_LOCALES:
+                clean[key] = value
+            elif (
+                key == "language_model" and isinstance(value, str)
+                and value in LANGUAGE_MODEL_STATES
+            ):
+                clean[key] = value
+            elif key == "wake_distance":
+                if type(value) is int and 0 <= value <= 20:
+                    clean[key] = value
+            elif (
+                key == "error_category" and isinstance(value, str)
+                and value in RECOGNITION_ERROR_CATEGORIES
+            ):
+                clean[key] = value
+            elif key == "alive_unknown_count":
+                if type(value) is int and 0 <= value <= 100_000:
+                    clean[key] = value
         return clean
 
     def emit(self, event: str, **metadata: Any) -> bool:

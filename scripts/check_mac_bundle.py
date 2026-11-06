@@ -34,21 +34,94 @@ def native_speech_available(
 
 def native_speech_subprocess_probe() -> bool:
     """Isolate optional native imports, including potential framework aborts."""
+    return native_speech_subprocess_status() == "available"
+
+
+def native_speech_subprocess_status() -> str:
+    """Return a fixed failure category without exposing loader paths or text."""
     if sys.platform != "darwin":
-        return False
+        return "unsupported_platform"
     try:
         check = subprocess.run(
-            [sys.executable, "-c", "import Speech; import AVFoundation"],
+            [
+                sys.executable, "-c",
+                "import importlib, re\n"
+                "try:\n"
+                " importlib.import_module('Speech'); importlib.import_module('AVFoundation')\n"
+                "except Exception as exc:\n"
+                " text=str(exc)\n"
+                " missing=re.search(r'Library not loaded: ([^\\n]+)',text)\n"
+                " print('missing_swift_runtime' if missing and 'swift' in missing.group(1).casefold() else ('missing_native_library' if missing else type(exc).__name__))\n"
+                " raise SystemExit(1)\n"
+                "print('available')",
+            ],
             capture_output=True, text=True, timeout=20, check=False,
         )
-        return check.returncode == 0
+        if check.returncode == 0:
+            return "available"
+        if check.returncode < 0:
+            return "native_import_crashed"
+        category = check.stdout.strip()
+        allowed = {
+            "missing_swift_runtime", "missing_native_library",
+            "ModuleNotFoundError", "ImportError", "OSError", "RuntimeError",
+        }
+        return category if category in allowed else "import_failed"
     except (OSError, subprocess.TimeoutExpired):
+        return "probe_failed"
+
+
+def native_wake_helper_probe() -> bool:
+    """Verify the bundled Apple Speech/AVAudioEngine helper without a mic."""
+    if sys.platform != "darwin":
         return False
+    source = Path(__file__).resolve().parents[1]
+    helper = (
+        source.parents[1] / "Helpers" / "APRILWakeHelper.app" / "Contents"
+        / "MacOS" / "APRILWakeHelper"
+    )
+    helper_app = helper.parents[2]
+    try:
+        signature = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(helper_app)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        identity = subprocess.run(
+            ["/usr/bin/codesign", "-dv", "--verbose=2", str(helper_app)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if signature.returncode or identity.returncode:
+            return False
+        if "Identifier=local.april.assistant.personal-preview" not in identity.stderr:
+            return False
+        result = subprocess.run(
+            [str(helper), "--status"], capture_output=True, text=True,
+            timeout=20, check=False,
+        )
+        # The installed binary must pass its own wake-matcher and
+        # recognition-lifecycle policy checks (no microphone is opened).
+        self_tests = [
+            subprocess.run(
+                [str(helper), option], capture_output=True, text=True,
+                timeout=20, check=False,
+            )
+            for option in ("--self-test-matcher", "--self-test-policy")
+        ]
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (
+        result.returncode == 0
+        and result.stdout.startswith("STATUS ")
+        and "bundle=local.april.assistant.personal-preview " in result.stdout
+        and [test.returncode for test in self_tests] == [0, 0]
+        and self_tests[0].stdout.strip() == "MATCHER_TESTS_OK"
+        and self_tests[1].stdout.strip() == "POLICY_TESTS_OK"
+    )
 
 
 def run_smoke(
     *, output: Callable[[str], None] = print,
-    native_probe: Callable[[], bool] = native_speech_subprocess_probe,
+    native_probe: Callable[[], bool] = native_wake_helper_probe,
 ) -> int:
     """Print only fixed stage codes; return 1 on a mandatory failure."""
     current = "desktop_imports"
@@ -84,11 +157,13 @@ def run_smoke(
         return 1
 
     output("APRIL_BUNDLE_CHECK_OK mandatory=4")
-    # An unavailable optional native speech bridge must not invalidate a
-    # previously working AirPods/desktop install.
+    helper_available = native_probe()
+    output("APRIL_QUIET_WAKE_HELPER " + ("available" if helper_available else "unavailable"))
+    # PyObjC's CoreMedia-linked AVFoundation module is bypassed by this helper.
+    binding_status = "available" if helper_available else native_speech_subprocess_status()
     output(
         "APRIL_QUIET_WAKE_BINDINGS "
-        + ("available" if native_probe() else "unavailable")
+        + ("available" if binding_status == "available" else f"unavailable reason={binding_status}")
     )
     return 0
 

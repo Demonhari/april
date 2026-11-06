@@ -26,6 +26,7 @@ import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.diagnostics import ACTIONS, event
+from apps.desktop.mac_speech import MacSpeechPlayback
 from apps.desktop.reply_logging import ReplyLogging
 from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.voice_style import AprilVoiceStyle
@@ -73,6 +74,7 @@ class DesktopHost:
         self.voice_style = AprilVoiceStyle(home)
         self.reply_logging = ReplyLogging(home)
         self.airpods = AirPodsAutoVoice(home, voice_style=self.voice_style)
+        self.mac_speech = MacSpeechPlayback(self.airpods, self.voice_style)
         self.voice_wake = DesktopVoiceWake(
             home, self.airpods, voice_style=self.voice_style
         )
@@ -393,6 +395,7 @@ class DesktopHost:
 
     def stop(self) -> None:
         self.voice_wake.stop()
+        self.mac_speech.stop_reply()
         self.airpods.stop()
         self._stop_oauth_callback()
         if self._thread.is_alive():
@@ -475,6 +478,26 @@ class NativeBridge:
             event("airpods.error", state="failed", reason="app_exception")
             return {"ok": False, "error": "speech_failed"}
 
+    def mac_speech_status(self) -> dict[str, object]:
+        """Read-only status for owner-selected system speech playback."""
+        try:
+            return self._host.mac_speech.status()
+        except Exception:
+            return {"ok": False, "speaking": False, "voice_installed": False}
+
+    def mac_speak_reply(self, text: str) -> dict[str, object]:
+        """Speak only a bounded reply on the current, checked CoreAudio route."""
+        try:
+            return self._host.mac_speech.speak_reply(text)
+        except Exception:
+            return {"ok": False, "error": "speech_failed"}
+
+    def mac_stop_reply(self) -> dict[str, object]:
+        try:
+            return self._host.mac_speech.stop_reply()
+        except Exception:
+            return {"ok": False, "error": "speech_stop_failed"}
+
     def reply_logging_status(self) -> dict[str, Any]:
         return self._host.reply_logging.status()
 
@@ -535,8 +558,8 @@ class NativeBridge:
                 return {"ok": False, "error": "no_output_device"}
             if device.bluetooth and not self._host.airpods.status().get("active"):
                 return {"ok": False, "error": "selected_airpods_not_active"}
-            if not device.bluetooth and any(d.bluetooth for d in snapshot.devices):
-                return {"ok": False, "error": "headphones_connected"}
+            # The exact selected output device ID is passed to `say -a`.
+            # Merely having a paired Bluetooth device cannot silence Mac speakers.
             # No actor audio clips. No text from the user, provider or chat.
             spoken, rate = self._host.voice_style.delivery(
                 "Good evening, sir. All systems are ready."
@@ -562,6 +585,9 @@ class NativeBridge:
         self, enabled: bool, at_login: bool = False, mode: str | None = None
     ) -> dict[str, object]:
         return self._host.voice_wake.configure(enabled, at_login, mode=mode)
+
+    def voice_wake_diagnostics_configure(self, enabled: bool) -> dict[str, object]:
+        return self._host.voice_wake.configure_recognition_diagnostics(enabled)
 
     def open_macos_voice_control_settings(self) -> bool:
         """Open Apple's settings app; only the owner can change OS feedback."""
@@ -611,6 +637,13 @@ class NativeBridge:
                 "handsfree_on": "active", "handsfree_off": "inactive",
                 "handsfree_error": "failed",
             }[action]
+            # The WebView owns hands-free capture. If it cannot transcribe,
+            # the separately enabled on-device wake listener may reclaim only
+            # the already enrolled AirPods microphone (never arbitrary audio).
+            try:
+                self._host.voice_wake.set_handsfree_state(action)
+            except Exception:
+                event("wake.error", state="failed", reason="app_exception")
             return event(names[kind], state=state, action=action)
         return event(names[kind], action=action)
 

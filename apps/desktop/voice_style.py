@@ -96,7 +96,43 @@ class AprilVoiceStyle:
         self._emotion = "auto"
         self._intensity = "subtle"
         self._voice_names = voice_names
+        self._voice_names_lock = threading.Lock()
+        self._installed_voice_names: set[str] | None = None
         self._load()
+
+    @property
+    def voices_ready(self) -> bool:
+        with self._lock:
+            return self._installed_voice_names is not None
+
+    def prepare(self, *, refresh: bool = False) -> set[str]:
+        """Discover approved system voices once, outside the wake callback."""
+        with self._voice_names_lock:
+            with self._lock:
+                if self._installed_voice_names is not None and not refresh:
+                    return set(self._installed_voice_names)
+            voices = {name.casefold() for name in self._voice_names()}
+            # An empty scan means `say -v ?` failed or timed out (every Mac
+            # has system voices). Caching it would make every later wake
+            # report no_female_voice until APRIL restarts; retry next time.
+            if voices:
+                with self._lock:
+                    self._installed_voice_names = voices
+            return set(voices)
+
+    def cached_speech(self) -> tuple[str | None, int]:
+        """Select the configured voice without invoking system discovery."""
+        with self._lock:
+            available = self._installed_voice_names
+            preset = BY_ID[self._style]
+            chosen, rate = self._selected_voice, self._rate
+        if available is None:
+            return None, rate if rate is not None else preset.rate
+        voice = (
+            chosen if chosen and chosen.casefold() in available
+            else next((v for v in preset.voices if v.casefold() in available), None)
+        )
+        return voice, rate if rate is not None else preset.rate
 
     def _load(self) -> None:
         try:
@@ -166,15 +202,8 @@ class AprilVoiceStyle:
 
     def speech(self) -> tuple[str | None, int]:
         """Return an installed, approved female voice and bounded word rate."""
-        with self._lock:
-            preset = BY_ID[self._style]
-            chosen, rate = self._selected_voice, self._rate
-        available = self._voice_names()
-        voice = (
-            chosen if chosen and chosen.casefold() in available
-            else next((v for v in preset.voices if v.casefold() in available), None)
-        )
-        return voice, rate if rate is not None else preset.rate
+        self.prepare()
+        return self.cached_speech()
 
     def status(self) -> dict[str, object]:
         preset = self.choice()
@@ -182,7 +211,7 @@ class AprilVoiceStyle:
         with self._lock:
             selected_voice = self._selected_voice
             emotion, intensity = self._emotion, self._intensity
-        installed = self._voice_names()
+        installed = self.prepare()
         return {
             "ok": True,
             "selected": preset.id,
@@ -244,7 +273,7 @@ class AprilVoiceStyle:
             type(rate) is not int or not MIN_RATE <= rate <= MAX_RATE
         ):
             return {"ok": False, "error": "invalid_voice_rate"}
-        if voice is not None and voice.casefold() not in self._voice_names():
+        if voice is not None and voice.casefold() not in self.prepare(refresh=True):
             return {"ok": False, "error": "voice_not_installed"}
         with self._lock:
             old_voice, old_rate = self._selected_voice, self._rate
@@ -281,10 +310,11 @@ class AprilVoiceStyle:
         return {"ok": True, "status": self.status()}
 
     def delivery(
-        self, text: str, *, greeting: bool = False
+        self, text: str, *, greeting: bool = False,
+        voice_selection: tuple[str | None, int] | None = None,
     ) -> tuple[str, int]:
         """Build a speech payload for the already-authorized audio route."""
-        voice, rate = self.speech()
+        voice, rate = voice_selection or self.speech()
         del voice  # Voice selection and routing are caller-owned.
         with self._lock:
             mode, intensity = self._emotion, self._intensity

@@ -41,6 +41,29 @@ def test_friday_style_is_default_and_prefers_installed_irish_voice(
     assert not profile.path.exists()  # No surprise preference creation.
 
 
+def test_prepared_voice_selection_avoids_repeated_system_voice_scans(
+    tmp_path: Path,
+) -> None:
+    calls = [0]
+
+    def names() -> set[str]:
+        calls[0] += 1
+        return {"moira", "serena"}
+
+    profile = AprilVoiceStyle(tmp_path, voice_names=names)
+    assert profile.cached_speech() == (None, 154)
+    profile.prepare()
+    selection = profile.cached_speech()
+    assert selection == ("Moira", 154)
+    spoken, rate = profile.delivery(
+        "Welcome back sir", greeting=True, voice_selection=selection,
+    )
+    assert spoken == "Welcome back sir"
+    assert 120 <= rate <= 210
+    assert profile.status()["voice"] == "Moira"
+    assert calls == [1]
+
+
 def test_native_voice_style_bridge_rejects_unlisted_profiles(tmp_path: Path) -> None:
     style = voice_style(tmp_path, "moira", "serena")
     bridge = NativeBridge(SimpleNamespace(voice_style=style))
@@ -163,6 +186,22 @@ def test_native_preview_is_fixed_phrase_and_output_pinned(tmp_path: Path) -> Non
         assert popen.call_args.kwargs.get("shell") is None
 
 
+def test_native_preview_uses_mac_speakers_even_when_headphones_are_connected(
+    tmp_path: Path,
+) -> None:
+    style = voice_style(tmp_path, "moira")
+    output = AudioSnapshot((SPEAKER, AIRPODS), SPEAKER.uid)
+    bridge = NativeBridge(SimpleNamespace(
+        voice_style=style, airpods=SimpleNamespace(
+            _read_snapshot=lambda: output,
+            status=lambda: {"active": False},
+        ),
+    ))
+    with patch("apps.desktop.native_app.subprocess.Popen") as popen:
+        assert bridge.voice_style_preview() == {"ok": True}
+        assert popen.call_args.args[0][6] == str(SPEAKER.id)
+
+
 def test_native_preview_blocks_unenrolled_bluetooth_device(tmp_path: Path) -> None:
     style = voice_style(tmp_path, "moira")
     output = AudioSnapshot((AIRPODS,), AIRPODS.uid)
@@ -265,11 +304,23 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     now = [100.0]
     wake = DesktopVoiceWake(
         tmp_path, airpods, voice_style=style,
-        snapshot=lambda: AudioSnapshot((SPEAKER,), SPEAKER.uid),
+        snapshot=lambda: AudioSnapshot(
+            (SPEAKER, AudioDevice(102, "builtin-mic", "Mac microphone", "bltn")),
+            SPEAKER.uid,
+            "builtin-mic",
+        ),
         speak=commands.append, now=lambda: now[0],
     )
     wake._enabled = True
-    assert wake.recognized("April wake up")
+    style.prepare()
+    from importlib.machinery import ModuleSpec
+    from types import ModuleType
+    appkit = ModuleType("AppKit")
+    appkit.__spec__ = ModuleSpec("AppKit", loader=None)
+    appkit.NSApp = SimpleNamespace(activateIgnoringOtherApps_=lambda _value: None)
+    wake._window = SimpleNamespace(show=lambda: None, restore=lambda: None)
+    with patch.dict("sys.modules", {"AppKit": appkit}):
+        assert wake.recognized("April wake up")
     spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
         "/usr/bin/say", "-v", "Moira", "-r", str(rate),
@@ -278,7 +329,8 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
     with patch("apps.desktop.voice_style.event"):
         assert style.configure("british_calm")["ok"]
     now[0] += 13
-    assert wake.recognized("Hey April")
+    with patch.dict("sys.modules", {"AppKit": appkit}):
+        assert wake.recognized("Hey April")
     spoken, rate = style.delivery("Welcome back sir", greeting=True)
     assert commands[-1] == [
         "/usr/bin/say", "-v", "Serena", "-r", str(rate),

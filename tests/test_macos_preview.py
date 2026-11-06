@@ -8,6 +8,7 @@ import stat
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -17,11 +18,16 @@ from apps.macos_preview.locking import owner_application_lock
 from scripts.macos_preview import (
     IDENTIFIER,
     PreviewError,
+    _latest_app_event,
     doctor,
+    committed_source,
     eligible_file,
     install_app,
+    make_python_interpreter_signable,
+    preflight,
     source_files,
     verify_owned_app,
+    voice_doctor,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +39,15 @@ def fake_app(path: Path, identifier: str = IDENTIFIER, marker: str = "version") 
         plistlib.dump({"CFBundleIdentifier": identifier}, output)
     (path / "Contents" / "marker").write_text(marker)
     return path
+
+
+def test_update_uses_safe_git_pull_without_stashing_or_resetting() -> None:
+    script = (ROOT / "update.sh").read_text(encoding="utf-8")
+    assert "git pull --ff-only" in script
+    assert 'git status --porcelain' in script
+    assert "git stash" not in script
+    assert "git reset --hard" not in script
+    assert "Commit or stash existing changes first" not in script
 
 
 def test_shell_entry_points_are_executable_and_parse() -> None:
@@ -49,6 +64,143 @@ def test_real_disk_image_requires_macos() -> None:
         pytest.raises(PreviewError, match="Mac"),
     ):
         doctor()
+
+
+def test_preflight_uses_temporary_bundled_python_not_base_environment(
+    tmp_path: Path,
+) -> None:
+    checkout = tmp_path / "committed-source"
+    commit = "a" * 40
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch(
+            "scripts.macos_preview.committed_source",
+            return_value=nullcontext((checkout, commit)),
+        ),
+        patch("scripts.macos_preview.build_app") as bundle,
+        patch("builtins.print") as output,
+    ):
+        preflight()
+    assert bundle.call_count == 1
+    source, destination, identity = bundle.call_args.args
+    assert source == checkout
+    assert destination.name == "APRIL.app"
+    assert identity == commit
+    assert not destination.parent.exists()  # Disposable runtime cleaned up.
+    assert any("preflight passed" in str(call) for call in output.call_args_list)
+
+
+def test_preflight_fails_safely_if_bundled_import_check_fails(tmp_path: Path) -> None:
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch(
+            "scripts.macos_preview.committed_source",
+            return_value=nullcontext((tmp_path / "checkout", "a" * 40)),
+        ),
+        patch(
+            "scripts.macos_preview.build_app",
+            side_effect=PreviewError(
+                "APRIL_BUNDLE_CHECK_FAILED stage=desktop_imports type=ModuleNotFoundError;"
+                " previous app preserved."
+            ),
+        ),
+        pytest.raises(PreviewError, match="stage=desktop_imports") as exc,
+    ):
+        preflight()
+    assert "API_TOKEN" not in str(exc.value)
+
+
+def test_committed_source_preserves_dirty_checkout_and_packages_head(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "local-april"
+    root.mkdir()
+    file = root / "voice.py"
+    file.write_text("committed = True\n", encoding="utf-8")
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/usr/bin/git", "-C", str(root), *args],
+            check=True, capture_output=True, text=True,
+        )
+    git("init", "-q")
+    git("add", "voice.py")
+    git("-c", "user.name=April Test",
+        "-c", "user.email=april@example.invalid", "commit", "-qm", "base")
+    file.write_text("uncommitted = True\n", encoding="utf-8")
+    status_before = git("status", "--porcelain").stdout
+    staging = tmp_path / "temporary"
+    staging.mkdir()
+    with committed_source(staging, repo=root) as (snapshot, commit):
+        assert (snapshot / "voice.py").read_text(encoding="utf-8") == (
+            "committed = True\n"
+        )
+        assert commit == git("rev-parse", "HEAD").stdout.strip()
+        assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
+    assert not (staging / "checkout").exists()
+    assert git("status", "--porcelain").stdout == status_before
+    assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
+
+
+def test_voice_doctor_probes_installed_runtime_without_microphone(
+    tmp_path: Path,
+) -> None:
+    runtime = (
+        tmp_path / "Applications" / "APRIL.app"
+        / "Contents" / "Resources" / "runtime" / "bin" / "python"
+    )
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("private fake python executable", encoding="utf-8")
+    runtime.chmod(0o755)
+    answers = [
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=1, stdout="ModuleNotFoundError\n", stderr="private data"),
+        SimpleNamespace(returncode=-11, stdout="", stderr="private data"),
+        SimpleNamespace(returncode=0, stdout='{}\n', stderr=""),
+    ]
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.Path.home", return_value=tmp_path),
+        patch("scripts.macos_preview.subprocess.run", side_effect=answers) as run,
+        patch("builtins.print") as output,
+    ):
+        result = voice_doctor()
+    assert result["Foundation"] == "available"
+    assert result["Speech"] == "ModuleNotFoundError"
+    assert result["AVFoundation"] == "native_import_crashed"
+    assert run.call_count == 5
+    assert all(call.args[0][1] == "-I" for call in run.call_args_list)
+    assert all("private data" not in str(call) for call in output.call_args_list)
+    assert any("APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call)
+               for call in output.call_args_list)
+
+
+def test_live_route_diagnostics_read_only_safe_installed_app_fields(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "Library" / "Logs" / "APRIL" / "live.log"
+    path.parent.mkdir(parents=True, mode=0o700)
+    path.write_text(
+        '{"event":"wake.route","state":"selected",'
+        '"input_route":"built_in","output_route":"built_in"}\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    with patch("scripts.macos_preview.Path.home", return_value=tmp_path):
+        assert _latest_app_event("wake.route") == {
+            "event": "wake.route", "state": "selected",
+            "input_route": "built_in", "output_route": "built_in",
+        }
+        assert _latest_app_event("wake.detected") is None
+
+
+def test_voice_doctor_does_not_touch_missing_installed_app(tmp_path: Path) -> None:
+    with (
+        patch("scripts.macos_preview.doctor"),
+        patch("scripts.macos_preview.Path.home", return_value=tmp_path),
+        pytest.raises(PreviewError, match="Installed APRIL Python"),
+    ):
+        voice_doctor()
 
 
 def test_source_filter_excludes_generated_data_and_credentials(tmp_path: Path) -> None:
@@ -82,6 +234,24 @@ def test_source_filter_rejects_links(tmp_path: Path) -> None:
     os.link(original, hardlink)
     with pytest.raises(PreviewError):
         eligible_file(tmp_path, "apps/hard.py")
+
+
+def test_python_venv_interpreters_become_regular_files_for_app_signature(
+    tmp_path: Path,
+) -> None:
+    runtime = tmp_path / "runtime"
+    source = tmp_path / "python3.11"
+    (runtime / "bin").mkdir(parents=True)
+    source.write_text("python executable fixture", encoding="utf-8")
+    source.chmod(0o755)
+    for name in ("python", "python3", "python3.11"):
+        (runtime / "bin" / name).symlink_to(source)
+    make_python_interpreter_signable(runtime)
+    for name in ("python", "python3", "python3.11"):
+        path = runtime / "bin" / name
+        assert not path.is_symlink()
+        assert path.read_text(encoding="utf-8") == "python executable fixture"
+        assert os.access(path, os.X_OK)
 
 
 def test_git_selection_includes_only_tracked_source(tmp_path: Path) -> None:
@@ -196,6 +366,9 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert env["APRIL_ENV"] == "development"
     assert env["APRIL_RUNTIME_BACKEND"] == "hosted"
     assert env["APRIL_RUNTIME_PREFIX_PREWARM"] == "false"
+    assert env["APRIL_WAKE_HELPER"].endswith(
+        "/dist/Helpers/APRILWakeHelper.app/Contents/MacOS/APRILWakeHelper"
+    )
     assert "APRIL_API_TOKEN" not in env
     with patch.dict(os.environ, env, clear=True):
         effective = load_settings(root=state)

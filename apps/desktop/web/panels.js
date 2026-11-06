@@ -435,7 +435,9 @@
     (data.lanes || []).forEach(function (lane) {
       const verified = lane.verified_at ? "Verified " + U.timeOfDay(lane.verified_at) : null;
       const kind = lane.paid === true ? "Paid API"
-        : lane.scope === "developer" ? "Subscription, developer work only"
+        : lane.id === "claude_code_cli"
+          ? "Subscription, optional personal Mac chat"
+          : lane.scope === "developer" ? "Subscription, developer work only"
           : lane.scope === "chat" && lane.paid === false ? "Included in your plan" : null;
       const row = h("div", { class: "lane" }, [
         h("span", { class: "lane-name", text: lane.label }),
@@ -456,6 +458,29 @@
       }));
       return;
     }
+    if (root.pywebview && root.pywebview.api) {
+      const primary = data.chat_primary || "claude_api";
+      const chatEngine = h("select", { class: "select", "aria-label": "Personal chat engine" }, [
+        h("option", { value: "claude_api", text: "Claude API (paid)", selected: primary === "claude_api" }),
+        h("option", { value: "claude_code_cli", text: "Claude Code subscription (CLI)", selected: primary === "claude_code_cli" }),
+      ]);
+      chatEngine.addEventListener("change", async function () {
+        const r = await ctx.core.put("/connections/chat-primary", { lane: chatEngine.value });
+        if (!r.ok) {
+          chatEngine.value = primary;
+          U.toast("Verify the selected connection before using it for chat.", "error");
+          return;
+        }
+        U.toast("Personal chat engine updated.");
+        rerender();
+      });
+      body.append(h("h4", { text: "Everyday Mac chat" }),
+        h("label", { class: "field" }, ["Chat provider", chatEngine]),
+        h("p", { class: "help", text:
+          "Claude Code runs tool-free through your existing CLI subscription when explicitly selected. " +
+          "Subscription limits apply. It never silently falls back to paid API usage. " +
+          "Project actions still require April's normal approvals." }));
+    }
     const consent = h("input", { type: "checkbox", id: "paid-consent", checked: data.paid_api_allowed === true });
     consent.addEventListener("change", async function () {
       if (consent.checked) {
@@ -466,7 +491,7 @@
       if (!r.ok) { consent.checked = !consent.checked; U.toast(r.error.message, "error"); }
     });
     body.append(h("h4", { text: "Paid API use" }), h("label", { class: "switch", for: "paid-consent" }, ["Allow paid API calls", consent]),
-      h("p", { class: "help", text: "Everyday chat with Claude uses the paid API. Claude Code and Codex subscriptions are used only for developer work." }));
+      h("p", { class: "help", text: "The Claude API is charged per request. You can instead select a verified Claude Code subscription for personal Mac chat above. Paid API consent and caps remain separate." }));
   }
 
   function laneActions(ctx, lane, data, rerender) {
@@ -519,7 +544,8 @@
         }, { kind: "small" }));
       }
     }
-    if (lane.state === "connected" || lane.state === "needs_attention") {
+    if (lane.state === "connected" || lane.state === "needs_attention" ||
+        lane.id === "claude_code_cli" || lane.id === "codex_cli") {
       actions.push(U.button("Verify", async function () {
         const r = await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
         U.toast(r.ok ? "Verified." : "Not verified: " + r.error.message, r.ok ? null : "error");
@@ -543,10 +569,16 @@
     auto.addEventListener("change", function () { ctx.setPref("autoSendMs", Number(auto.value)); });
     body.append(h("label", { class: "field" }, ["After transcribing", auto]));
 
-    const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak });
+    const macSpeech = Boolean(root.pywebview && root.pywebview.api &&
+      typeof root.pywebview.api.mac_speak_reply === "function");
+    const read = h("input", { type: "checkbox", id: "read-aloud", checked: prefs.readAloud === true, disabled: !speech.speak && !macSpeech });
     read.addEventListener("change", function () { ctx.setPref("readAloud", read.checked); });
     body.append(h("label", { class: "switch", for: "read-aloud" }, ["Read replies aloud", read]));
-    if (!speech.speak) body.append(h("p", { class: "help", text: "General spoken replies need hosted text-to-speech. Enrolled AirPods hands-free mode can use a female macOS system voice for its greeting and replies." }));
+    if (!speech.speak && macSpeech) body.append(h("p", { class: "help", text:
+      "Read-aloud uses your installed macOS system voice, pinned to the selected audio output. " +
+      "This is local playback, not a neural voice or a hosted TTS service." }));
+    else if (!speech.speak) body.append(h("p", { class: "help", text:
+      "Spoken replies are unavailable in this browser. Open APRIL.app to use local Mac speech." }));
 
     if (speech.speak) {
       const r = await ctx.core.get("/voice/voices");
@@ -828,7 +860,9 @@
         }
         body.append(buttons);
         body.append(h("p", { class: "help", text:
-          "This works while April is running. Mac microphone permission and a configured hosted speech provider are needed for conversation. Voice capture stops when the selected AirPods are no longer active." }));
+          "AirPods greetings can work without transcription, but hands-free conversation requires a configured speech-to-text provider. " +
+          "If April greets you but cannot listen, the speech provider is unavailable; it is not a wake-phrase recognition failure. " +
+          "If speech-to-text is unavailable, an explicitly enabled Hey April listener can take over on your enrolled AirPods. Quiet mode requires Apple's Speech bindings; Legacy mode must be chosen explicitly and may show an OS overlay." }));
       }
     }
 
@@ -840,9 +874,9 @@
     if (native && typeof native.voice_wake_status === "function") {
       const wake = await native.voice_wake_status();
       body.append(
-        h("h4", { text: "April, wake up — Mac speakers" }),
+        h("h4", { text: "April, wake up — Mac speakers or enrolled AirPods fallback" }),
         h("p", { class: "help", text:
-          "An optional macOS command recognizer listens only for April's wake phrase. If no Bluetooth headset is the selected output, April opens and says 'Welcome back sir' in a female voice. Voice phrases do not authenticate you or approve actions." })
+          "The optional Mac wake recognizer listens only for April's wake phrase. It uses Mac speakers normally. When hands-free transcription fails, it may listen on the already enrolled AirPods microphone instead, after your separate wake opt-in. Voice phrases never authenticate you or approve actions." })
       );
       if (!wake.supported) {
         body.append(notAvailable("The macOS speech command recognizer is unavailable."));
@@ -886,8 +920,10 @@
         }
         if (!wake.quiet_supported) {
           body.append(h("p", { class: "help", text:
-            "Quiet wake framework bindings are not installed in this build. Reinstall the latest April " +
-            "app before enabling quiet wake." }));
+            "Quiet wake's Apple Speech/AVFoundation bindings are unavailable in this installed app. " +
+            "Run ./install.sh --voice-doctor from APRIL's Git checkout, then rebuild using ./install.sh --install. " +
+            "For a temporary alternative, disconnect AirPods, select Mac speakers, and explicitly choose " +
+            "Legacy macOS commands. Legacy recognition may produce a floating overlay or system sound." }));
         }
         body.append(h("p", { class: "help", text:
           wake.enabled
@@ -896,6 +932,46 @@
             : "Off. April does not listen for wake words. Turn it on explicitly to grant microphone access."
         }));
         if (wake.error) body.append(h("p", { class: "help", text: String(wake.error) }));
+        if (wake.enabled && wake.voice_ready === false) {
+          body.append(h("p", { class: "help", text:
+            "The configured macOS voice is still being checked. Wait for it to finish before testing a wake phrase." }));
+        }
+        if (
+          wake.enabled && wake.mode !== "legacy" && wake.quiet_supported &&
+          typeof native.voice_wake_diagnostics_configure === "function"
+        ) {
+          body.append(
+            h("h4", { text: "Temporary wake recognition diagnostics" }),
+            h("p", { class: "help", text:
+              "Owner-only and off by default. For five minutes April can log whether Apple's " +
+              "on-device recognizer returned partial or final results, phrase-match categories, " +
+              "word counts, alternative counts, callback timing, and bounded task errors. " +
+              "No audio or recognized words are saved. Enabling this restarts the quiet listener." }),
+            U.button(
+              wake.recognition_diagnostics ? "Stop temporary wake diagnostics" : "Start 5-minute wake diagnostics",
+              async function () {
+                const enabled = wake.recognition_diagnostics !== true;
+                if (enabled) {
+                  const approved = await U.confirmSheet({
+                    title: "Enable temporary wake diagnostics?",
+                    body: "For five minutes, APRIL will write transcript-free speech-recognition " +
+                      "categories and bounded timing/count fields to its private live.log. " +
+                      "It will not store microphone audio or recognized words. The helper restarts " +
+                      "when diagnostics start, and the session turns itself off after five minutes.",
+                    confirm: "Enable 5-minute diagnostics",
+                  });
+                  if (!approved) return;
+                }
+                const result = await native.voice_wake_diagnostics_configure(enabled);
+                U.toast(result.ok
+                  ? (enabled ? "Temporary wake diagnostics enabled for five minutes."
+                    : "Temporary wake diagnostics stopped.")
+                  : "Could not update wake diagnostics: " + result.error,
+                result.ok ? null : "error");
+                rerender();
+              }, { kind: "small" }),
+          );
+        }
         const buttons = h("div", { class: "row" });
         buttons.append(U.button(wake.enabled ? "Update wake settings" : "Enable wake phrase",
           async function () {

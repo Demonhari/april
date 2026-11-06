@@ -20,7 +20,93 @@ from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
-from services.tri_triag.policy import Role
+from services.tri_triag.policy import ConnectionLane, Role
+
+
+def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
+    """Read the owner choice on each request so switching needs no app restart."""
+    if env.get("APRIL_PERSONAL_MAC_DESKTOP") != "1" or not env.get("APRIL_HOME"):
+        return False
+    from services.memory.database import connect_sqlite
+
+    from april_common.settings import get_settings
+
+    database = get_settings().database_path
+    # A broken selection store must not cause silent paid-API fallback after
+    # Core already accepted the user's explicit subscription choice.
+    if not database.is_file():
+        raise RuntimeUnavailableError("Personal Mac chat selection is unavailable.")
+    try:
+        with connect_sqlite(database) as connection:
+            row = connection.execute(
+                "SELECT value FROM scheduler_state WHERE key=?",
+                ("assistant.connection.chat_primary",),
+            ).fetchone()
+        return bool(row and row[0] == "claude_code_cli")
+    except Exception as exc:
+        raise RuntimeUnavailableError(
+            "Personal Mac chat selection could not be verified."
+        ) from exc
+
+
+def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
+    """Reload owner credential changes without restarting the native app.
+
+    Keychain failures remove stale secrets, never reuse old provider credentials.
+    Only the Mac-managed runtime uses this refresh; injected tests and hosted
+    compatibility servers preserve their explicitly supplied environments.
+    """
+    from april_common.credentials import (
+        CredentialKey,
+        CredentialStoreError,
+        select_credential_store,
+    )
+    from april_common.settings import get_settings
+    from services.memory.database import connect_sqlite
+
+    settings = get_settings()
+    for variable in (
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "APRIL_FREE_LLM_KEY",
+        "APRIL_CLAUDE_MODEL", "APRIL_OPENAI_MODEL", "APRIL_CHATGPT_MODEL",
+        "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
+    ):
+        providers.env.pop(variable, None)
+    try:
+        store = select_credential_store(
+            backend=settings.security.credential_store,
+            environment=settings.environment,
+            repository_root=settings.home,
+            file_path=settings.security.credential_file_path,
+        )
+        for key, variable in (
+            (CredentialKey.CLAUDE_API_KEY, "ANTHROPIC_API_KEY"),
+            (CredentialKey.OPENAI_API_KEY, "OPENAI_API_KEY"),
+            (CredentialKey.FREE_HELPER_KEY, "APRIL_FREE_LLM_KEY"),
+        ):
+            value = store.get(key)
+            if value:
+                providers.env[variable] = value
+    except CredentialStoreError:
+        pass
+    if not settings.database_path.is_file():
+        return
+    try:
+        with connect_sqlite(settings.database_path) as connection:
+            for key, variable in (
+                ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
+                ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
+                ("assistant.connection.model.openai_chatgpt_plan", "APRIL_CHATGPT_MODEL"),
+                ("assistant.usage.max_single_paid_request_usd",
+                 "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+            ):
+                row = connection.execute(
+                    "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                ).fetchone()
+                if row and row[0]:
+                    providers.env[variable] = str(row[0])
+    except Exception:
+        # An unavailable/migrating database must not resurrect stale values.
+        pass
 
 
 class HostedBackend(RuntimeBackend):
@@ -30,6 +116,7 @@ class HostedBackend(RuntimeBackend):
         self, providers: HostedProviders | None = None, *, allow_root_override: bool = False
     ) -> None:
         self.allow_root_override = allow_root_override
+        self._managed_providers = providers is None
         self.providers = providers
         self.model: ModelDefinition | None = None
         self.last_usage: dict[str, object] = {}
@@ -159,8 +246,23 @@ class HostedBackend(RuntimeBackend):
         if len(history) > 24000:
             history = history[-24000:]
         try:
+            if (
+                self._managed_providers
+                and self.providers.env.get("APRIL_PERSONAL_MAC_DESKTOP") == "1"
+            ):
+                _refresh_personal_mac_provider_config(self.providers)
+            personal_cli = _personal_mac_cli_selected(self.providers.env)
+            if personal_cli:
+                self.providers.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
+            elif self._managed_providers:
+                self.providers.env.pop("APRIL_PERSONAL_CLI_ENABLED", None)
             answer = await self.providers.generate(
                 role=role, system=system, prompt=history,
+                developer=personal_cli,
+                required_lane=(
+                    ConnectionLane.CODEX_CLI if role is Role.BACKEND
+                    else ConnectionLane.CLAUDE_CODE_CLI
+                ) if personal_cli else None,
             )
         except HostedInferenceError as exc:
             raise RuntimeUnavailableError(

@@ -44,6 +44,28 @@ def test_assistant_shell_behaviour_under_node() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_mac_native_read_aloud_uses_local_bridge_not_hosted_tts() -> None:
+    shell = _read("assistant.js")
+    panels = _read("panels.js")
+    assert 'api.mac_speak_reply(item.text.slice(0, 1200))' in shell
+    assert "watchNativeSpeech(api, generation)" in shell
+    assert "api.mac_stop_reply()" in shell
+    assert '!speech.speak && !macSpeech' in panels
+    assert 'data.chat_primary || "claude_api"' in panels
+    assert '/connections/chat-primary' in panels
+
+
+def test_airpods_greeting_does_not_claim_handsfree_without_stt() -> None:
+    shell = _read("assistant.js")
+    assert 'if (!speechReady()) {' in shell
+    assert "Say Hey April for the on-device greeting" in shell
+    assert 'reportNativeAction("handsfree", "handsfree_error")' in shell
+    check = shell.index("if (status.ready_seq > handsFreeLastSeq)")
+    unavailable = shell.index("if (!speechReady())", check)
+    active = shell.index('reportNativeAction("handsfree", "handsfree_on")', check)
+    assert check < unavailable < active
+
+
 def test_index_loads_bridge_first_and_shell_last_without_token() -> None:
     html = _read("index.html")
     scripts = re.findall(r'<script src="([^"]+)"', html)

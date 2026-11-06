@@ -28,6 +28,18 @@ from apps.desktop.voice_style import AprilVoiceStyle
 PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
 _MIN_GREET_INTERVAL = 12.0
+_WAKE_DIAGNOSTICS_SECONDS = 300
+# Supervised helper restarts: 2, 4, 8, 16, 32, 60, 60 ... seconds. A helper
+# that stayed listening this long before exiting resets the backoff.
+_HELPER_RESTART_MAX_DELAY = 60.0
+_HELPER_STABLE_SECONDS = 60.0
+# CoreAudio reads can fail or report a device "not alive" for a moment
+# during sleep/wake or when another app reconfigures the device. Do not tear
+# the listener down for one bad poll. Privacy-relevant route changes
+# (Bluetooth output, hands-free active, output not selected) still stop it
+# immediately.
+_TRANSIENT_ROUTE_REASONS = frozenset({"coreaudio_scan_failed", "device_not_alive"})
+_ROUTE_GRACE_SECONDS = 4.0
 _DELEGATE_CLASS: Any = None
 
 
@@ -92,7 +104,7 @@ class DesktopVoiceWake:
         airpods: AirPodsAutoVoice,
         *,
         snapshot: Callable[[], Any] | None = None,
-        speak: Callable[[list[str]], None] | None = None,
+        speak: Callable[[list[str]], Any] | None = None,
         now: Callable[[], float] = time.monotonic,
         voice_style: AprilVoiceStyle | None = None,
     ) -> None:
@@ -116,7 +128,16 @@ class DesktopVoiceWake:
         # NSSpeechRecognizer's floating microphone feedback UI or chime.
         self._mode = "quiet"
         self._recognizer_mode: str | None = None
-        self._quiet = QuietMacWake(self.recognized)
+        self._quiet = QuietMacWake(self.recognized, on_exit=self._helper_exited)
+        self._helper_restarts = 0
+        self._helper_restart_timer: threading.Timer | None = None
+        self._listening_since: float | None = None
+        # Reader-thread bookkeeping must never wait on _lock: the main thread
+        # can hold _lock while joining that reader in _stop_recognizer.
+        self._supervisor_lock = threading.Lock()
+        self._last_route_reason = "none"
+        self._route_grace_until = 0.0
+        self._route_grace_timer: threading.Timer | None = None
         self._error = ""
         self._last = float("-inf")
         self._recognizer: Any = None
@@ -126,6 +147,13 @@ class DesktopVoiceWake:
         self._started = False
         self._route_stop = threading.Event()
         self._route_thread: threading.Thread | None = None
+        self._last_route_signature: tuple[object, ...] | None = None
+        # A failed AirPods hands-free session can hand wake ownership back
+        # to the explicitly enabled on-device recognizer. Never activate this
+        # from a greeting or route change alone.
+        self._headset_wake_fallback = False
+        self._recognition_diagnostics_until = 0.0
+        self._recognition_diagnostics_timer: threading.Timer | None = None
         self._read()
 
     def _read(self) -> None:
@@ -202,14 +230,75 @@ class DesktopVoiceWake:
             return {
                 "supported": _mac_available(),
                 "enabled": self._enabled,
-                "listening": self._recognizer is not None,
+                "listening": (
+                    self._recognizer is not None
+                    and (self._recognizer_mode != "quiet" or self._quiet.listening)
+                ),
                 "at_login": self._at_login,
                 "phrase": "April wake up",
-                "error": self._error,
+                "error": self._quiet.last_error or (
+                    (
+                        "recovering"
+                        if self._quiet.state in {"recovering", "interrupted"}
+                        else "waiting_for_permissions"
+                    )
+                    if self._mode == "quiet" and self._quiet.running
+                    and not self._quiet.listening else self._error
+                ),
+                "listener_state": (
+                    self._quiet.state if self._mode == "quiet"
+                    else ("listening" if self._recognizer is not None else "stopped")
+                ),
                 "identity_verified": False,
                 "mode": self._mode,
                 "quiet_supported": quiet_wake_available(),
+                "voice_ready": self.voice_style.voices_ready,
+                "headset_wake_fallback": self._headset_wake_fallback,
+                "recognition_diagnostics": self._recognition_diagnostics_active(),
             }
+
+    def _recognition_diagnostics_active(self) -> bool:
+        with self._lock:
+            return self._recognition_diagnostics_until > time.monotonic()
+
+    def configure_recognition_diagnostics(self, enabled: bool) -> dict[str, object]:
+        """Opt in to five minutes of transcript-free recognizer categories."""
+        if type(enabled) is not bool:
+            return {"ok": False, "error": "invalid_option"}
+        with self._lock:
+            if enabled and (not self._enabled or self._mode != "quiet"):
+                return {"ok": False, "error": "wake_not_configured"}
+            if self._recognition_diagnostics_timer is not None:
+                self._recognition_diagnostics_timer.cancel()
+                self._recognition_diagnostics_timer = None
+            if enabled:
+                self._recognition_diagnostics_until = (
+                    time.monotonic() + _WAKE_DIAGNOSTICS_SECONDS
+                )
+                timer = threading.Timer(
+                    _WAKE_DIAGNOSTICS_SECONDS,
+                    self._expire_recognition_diagnostics,
+                )
+                timer.daemon = True
+                self._recognition_diagnostics_timer = timer
+                timer.start()
+            else:
+                self._recognition_diagnostics_until = 0.0
+        self._schedule_listening()
+        event(
+            "wake.recognition", state="enabled" if enabled else "disabled",
+            diagnostics_active=enabled,
+        )
+        return {"ok": True, "enabled": enabled}
+
+    def _expire_recognition_diagnostics(self) -> None:
+        with self._lock:
+            if self._recognition_diagnostics_until > time.monotonic():
+                return
+            self._recognition_diagnostics_until = 0.0
+            self._recognition_diagnostics_timer = None
+        event("wake.recognition", state="disabled", diagnostics_active=False)
+        self._schedule_listening()
 
     def configure(
         self, enabled: bool, at_login: bool = False,
@@ -227,9 +316,22 @@ class DesktopVoiceWake:
         if enabled and (mode or self._mode) == "quiet" and not quiet_wake_available():
             event("wake.configure", state="rejected", reason="quiet_wake_unavailable")
             return {"ok": False, "error": "quiet_wake_unavailable"}
+        if enabled and (mode or self._mode) == "quiet":
+            self._quiet.clear_error()
+            with self._lock:
+                self._helper_restarts = 0  # the owner just asked again
         try:
             self._sync_login_agent(enabled and at_login)
             with self._lock:
+                diagnostics_disabled = (
+                    not enabled or (mode or self._mode) != "quiet"
+                ) and self._recognition_diagnostics_until > 0
+                if diagnostics_disabled:
+                    self._recognition_diagnostics_until = 0.0
+                    timer = self._recognition_diagnostics_timer
+                    self._recognition_diagnostics_timer = None
+                    if timer is not None:
+                        timer.cancel()
                 self._enabled = enabled
                 self._at_login = enabled and at_login
                 if mode is not None:
@@ -243,13 +345,66 @@ class DesktopVoiceWake:
             "wake.configure", enabled=enabled,
             state="enabled" if enabled else "disabled",
         )
+        if diagnostics_disabled:
+            event("wake.recognition", state="disabled", diagnostics_active=False)
         return {"ok": True, "status": self.status()}
+
+    def set_handsfree_state(self, action: str) -> None:
+        """Transfer microphone ownership using a fixed trusted WebView event.
+
+        A successful hands-free session owns headset capture. Only an explicit
+        failure permits on-device wake on the previously enrolled headset.
+        Wake still requires the owner's separate enable setting.
+        """
+        if action not in {"handsfree_on", "handsfree_off", "handsfree_error"}:
+            return
+        fallback = action == "handsfree_error"
+        with self._lock:
+            changed = self._headset_wake_fallback != fallback
+            self._headset_wake_fallback = fallback
+        if changed:
+            self._schedule_listening()
+
+    def _wake_output_device(self) -> Any:
+        """Use Mac speakers or the enrolled AirPods only after hands-free fails."""
+        try:
+            status = self._airpods.status()
+        except Exception:
+            self._last_route_reason = "audio_route_changed"
+            return None
+        if status.get("active"):
+            # Every refusal below concerns an active hands-free headset.
+            self._last_route_reason = "audio_route_changed"
+            if not (
+                self._headset_wake_fallback
+                and status.get("enabled") is True
+                and status.get("mic_ready") is True
+                and self._snapshot is not None
+            ):
+                self._last_route_reason = "audio_route_changed"
+                return None
+            try:
+                snapshot = self._snapshot()
+                # Trust only the EXACT enrolled CoreAudio output+mic pair,
+                # validated again against the current route, not an older poll.
+                return self._airpods.approved_wake_device(snapshot)
+            except Exception:
+                return None
+        return self._speaker_device()
 
     def start(self, window: Any) -> None:
         with self._lock:
             self._window = window
             self._started = True
         event("wake.listener", enabled=self._enabled, state="started")
+        def prepare_voice() -> None:
+            voices = self.voice_style.prepare()
+            event("wake.voice", state="ready", supported=bool(voices))
+
+        threading.Thread(
+            target=prepare_voice,
+            name="april-system-voice-discovery", daemon=True,
+        ).start()
         self._schedule_listening()
         if self._route_thread is None and _mac_available():
             self._route_stop.clear()
@@ -260,16 +415,14 @@ class DesktopVoiceWake:
             self._route_thread.start()
 
     def _monitor_routes(self) -> None:
-        """Release the microphone while AirPods hands-free or Bluetooth is active."""
-        old: bool | None = None
+        """Track permitted wake routes without interfering with hands-free audio."""
+        old: tuple[int, str] | None = None
         while not self._route_stop.is_set():
-            allowed = (
-                not self._airpods.status().get("active")
-                and self._speaker_device() is not None
-            )
-            if allowed != old:
+            device = self._wake_output_device()
+            route = (device.id, device.uid) if device is not None else None
+            if route != old:
                 self._schedule_listening()
-                old = allowed
+                old = route
             self._route_stop.wait(2)
 
     def _schedule_listening(self) -> None:
@@ -296,7 +449,87 @@ class DesktopVoiceWake:
         else:
             NSOperationQueue.mainQueue().addOperationWithBlock_(change)
 
+    def _quiet_listening(self) -> None:
+        """Helper confirmed audio is flowing into an active recognition task."""
+        with self._supervisor_lock:
+            if self._listening_since is None:
+                self._listening_since = time.monotonic()
+        self._schedule_listening()
+
+    def _helper_exited(self, recoverable: bool) -> None:
+        """Restart a helper that ended on its own, with bounded backoff.
+
+        Permission or missing-assets failures are not retried: they need the
+        owner. Everything else (crash, capture lost, SIGPIPE) used to leave
+        wake silently dead until the next route change.
+        """
+        with self._supervisor_lock:
+            listening_since, self._listening_since = self._listening_since, None
+        with self._lock:
+            if (
+                listening_since is not None
+                and time.monotonic() - listening_since >= _HELPER_STABLE_SECONDS
+            ):
+                self._helper_restarts = 0
+            if (
+                not recoverable or not self._started or not self._enabled
+                or self._mode != "quiet"
+            ):
+                return
+            if self._helper_restart_timer is not None:
+                return
+            delay = min(
+                _HELPER_RESTART_MAX_DELAY, 2.0 * (2 ** min(self._helper_restarts, 5)),
+            )
+            self._helper_restarts += 1
+            timer = threading.Timer(delay, self._supervised_restart)
+            timer.daemon = True
+            self._helper_restart_timer = timer
+        event("wake.listener", state="recovering", enabled=True, reason="quiet_wake_interrupted")
+        timer.start()
+
+    def _supervised_restart(self) -> None:
+        with self._lock:
+            self._helper_restart_timer = None
+            if not self._started or not self._enabled:
+                return
+            # The exit cleared last_error's purpose: allow a fresh attempt.
+            self._quiet.last_error = ""
+        self._schedule_listening()
+
+    def _cancel_timers(self) -> None:
+        with self._lock:
+            timers = (self._helper_restart_timer, self._route_grace_timer)
+            self._helper_restart_timer = None
+            self._route_grace_timer = None
+            self._route_grace_until = 0.0
+        for timer in timers:
+            if timer is not None:
+                timer.cancel()
+
+    def _route_grace(self) -> bool:
+        """True while a transient CoreAudio failure is being tolerated."""
+        if (
+            self._last_route_reason not in _TRANSIENT_ROUTE_REASONS
+            or self._recognizer is None
+        ):
+            self._route_grace_until = 0.0
+            return False
+        now = time.monotonic()
+        if self._route_grace_until == 0.0:
+            self._route_grace_until = now + _ROUTE_GRACE_SECONDS
+            timer = threading.Timer(_ROUTE_GRACE_SECONDS + 0.25, self._schedule_listening)
+            timer.daemon = True
+            previous, self._route_grace_timer = self._route_grace_timer, timer
+            if previous is not None:
+                previous.cancel()
+            timer.start()
+            return True
+        return now < self._route_grace_until
+
     def _stop_recognizer(self) -> None:
+        with self._supervisor_lock:
+            self._listening_since = None  # an intentional stop is not "stable"
         if self._recognizer is not None:
             if self._recognizer_mode == "quiet":
                 self._quiet.stop()
@@ -308,18 +541,30 @@ class DesktopVoiceWake:
 
     def _apply_listening(self) -> None:
         with self._lock:
-            allowed = (
-                self._enabled and not self._airpods.status().get("active")
-                and self._speaker_device() is not None
-            )
+            allowed = self._enabled and self._wake_output_device() is not None
             if not allowed:
+                if self._enabled and self._route_grace():
+                    return
+                self._route_grace_until = 0.0
                 if self._recognizer is not None:
                     self._stop_recognizer()
-                event("wake.listener", state="stopped", enabled=self._enabled)
+                event(
+                    "wake.listener",
+                    state="stopped" if self._enabled else "disabled",
+                    enabled=self._enabled,
+                )
                 return
+            self._route_grace_until = 0.0
             if self._recognizer is not None:
                 if self._recognizer_mode == self._mode:
-                    if self._mode != "quiet" or self._quiet.listening:
+                    if (
+                        self._mode != "quiet"
+                        or (
+                            self._quiet.running
+                            and self._quiet.diagnostics_enabled
+                            == self._recognition_diagnostics_active()
+                        )
+                    ):
                         return
                 self._stop_recognizer()
 
@@ -332,7 +577,10 @@ class DesktopVoiceWake:
                     event("wake.error", state="failed", reason="quiet_wake_unavailable")
                     return
                 try:
-                    started = self._quiet.start(on_authorized=self._schedule_listening)
+                    started = self._quiet.start(
+                        on_authorized=self._quiet_listening,
+                        diagnostics=self._recognition_diagnostics_active(),
+                    )
                 except Exception:
                     started = False
                     self._quiet.last_error = "quiet_wake_unavailable"
@@ -368,68 +616,216 @@ class DesktopVoiceWake:
 
     def _speaker_device(self) -> Any:
         if self._snapshot is None:
+            self._report_route(None, "coreaudio_unavailable")
             return None
         try:
             snapshot = self._snapshot()
+            device = snapshot.by_uid(snapshot.output_uid or "")
+            microphone = snapshot.by_uid(snapshot.input_uid or "")
+            input_route = self._route_kind(microphone)
+            output_route = self._route_kind(device)
+            reason = "none"
+            # Bluetooth presence is decided first, so a Bluetooth device that
+            # is mid-connection (briefly "not alive") can never be mistaken
+            # for a transient fault that earns route grace.
+            if any(candidate.bluetooth for candidate in snapshot.devices):
+                reason = "audio_route_changed"
+            elif not snapshot.default_output_supported or not snapshot.default_input_supported:
+                reason = "coreaudio_scan_failed"
+            elif device is None:
+                reason = "not_selected"
+            elif microphone is None:
+                reason = "microphone_unavailable"
+            elif device.alive is not True or microphone.alive is not True:
+                reason = "device_not_alive"
+            elif device.bluetooth or device.transport != "bltn" or microphone.transport != "bltn":
+                reason = "not_selected"
+            self._report_route(snapshot, reason)
+            if reason != "none":
+                return None
             # Scenario 2 must not speak on Mac speakers if Bluetooth
             # headphones are connected but not selected as the output.
-            if any(device.bluetooth for device in snapshot.devices):
-                return None
-            device = snapshot.by_uid(snapshot.output_uid or "")
-            if device is None or device.bluetooth:
-                return None
             return device
-        except (OSError, ValueError):
+        except Exception:
+            self._report_route(None, "coreaudio_scan_failed")
+            # No route information at all: fail closed, no grace period.
+            self._last_route_reason = "route_unknown"
             return None
 
     @staticmethod
-    def _spawn_say(arguments: list[str]) -> None:
-        subprocess.Popen(
+    def _route_kind(device: Any) -> str:
+        if device is None:
+            return "missing"
+        if device.bluetooth:
+            return "bluetooth"
+        if device.transport == "bltn":
+            return "built_in"
+        return "other"
+
+    def _report_route(self, snapshot: Any, reason: str) -> None:
+        self._last_route_reason = reason
+        if snapshot is None:
+            input_route = output_route = "missing"
+            input_supported = output_supported = False
+            count = alive_unknown_count = 0
+        else:
+            input_route = self._route_kind(
+                snapshot.by_uid(snapshot.input_uid or "")
+            )
+            output_route = self._route_kind(
+                snapshot.by_uid(snapshot.output_uid or "")
+            )
+            input_supported = snapshot.default_input_supported
+            output_supported = snapshot.default_output_supported
+            count = len(snapshot.devices)
+            alive_unknown_count = snapshot.alive_unknown_count
+        signature = (
+            input_route, output_route, input_supported, output_supported,
+            count, alive_unknown_count, reason,
+        )
+        if signature == self._last_route_signature:
+            return
+        self._last_route_signature = signature
+        event(
+            "wake.route",
+            state="selected" if reason == "none" else "unselected",
+            reason=reason,
+            input_route=input_route,
+            output_route=output_route,
+            input_supported=input_supported,
+            output_supported=output_supported,
+            count=count,
+            alive_unknown_count=alive_unknown_count,
+        )
+
+    @staticmethod
+    def _spawn_say(arguments: list[str]) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
             arguments, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
+    def _finish_greeting(
+        self, process: Any, playback_started: float, output_route: str,
+        expected_output_id: int | None, expected_output_uid: str | None,
+        wake_phrase: str,
+    ) -> None:
+        try:
+            return_code = process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+            event("wake.greeting", state="failed", reason="say_timeout", wake_phrase=wake_phrase)
+            event("wake.error", state="failed", reason="say_timeout")
+            return
+        except OSError:
+            event("wake.greeting", state="failed", reason="say_failed", wake_phrase=wake_phrase)
+            event("wake.error", state="failed", reason="say_failed")
+            return
+        if return_code != 0:
+            event("wake.greeting", state="failed", reason="say_failed", wake_phrase=wake_phrase)
+            event("wake.error", state="failed", reason="say_failed")
+            return
+        if expected_output_id is not None and expected_output_uid is not None:
+            current_output = self._wake_output_device()
+            if (
+                current_output is None
+                or current_output.id != expected_output_id
+                or current_output.uid != expected_output_uid
+            ):
+                event("wake.greeting", state="failed", reason="audio_route_changed", wake_phrase=wake_phrase)
+                event("wake.error", state="failed", reason="audio_route_changed")
+                return
+        event(
+            "wake.greeting", state="playback_completed",
+            playback_ms=min(300_000, max(0, int((time.monotonic() - playback_started) * 1000))),
+            output_route=output_route,
+            wake_phrase=wake_phrase,
+        )
+        event("wake.detected", state="success", wake_phrase=wake_phrase)
+
     def recognized(self, phrase: str) -> bool:
         """A wake is not identity authentication, authorization or a tool call."""
-        if not isinstance(phrase, str) or phrase.casefold().strip() not in {
-            word.casefold() for word in PHRASES
-        }:
+        if not isinstance(phrase, str):
             return False
-        event("wake.detected", state="started")
+        normalized_phrase = phrase.casefold().replace(",", "").strip()
+        wake_phrase = {
+            "hey april": "hey_april",
+            "april wake up": "april_wake_up",
+        }.get(normalized_phrase)
+        if wake_phrase is None:
+            return False
+        detected_at = time.monotonic()
+        event("wake.detected", state="started", latency_ms=0, wake_phrase=wake_phrase)
+        if not self.voice_style.voices_ready:
+            # Only when the startup scan failed or is still running: one
+            # bounded `say -v ?` (typically well under a second), taken
+            # outside _lock so no other wake bookkeeping waits on it.
+            self.voice_style.prepare()
         with self._lock:
             now = self._now()
             if not self._enabled or now - self._last < _MIN_GREET_INTERVAL:
-                event("wake.detected", state="rejected")
+                event("wake.detected", state="rejected", wake_phrase=wake_phrase)
                 return False
-            # The AirPods feature owns Bluetooth greetings and capture.
-            if self._airpods.status().get("active"):
-                event("wake.detected", state="rejected", reason="audio_route_changed")
+            # An active hands-free session always owns the AirPods mic. Only
+            # an explicit failed session may enable enrolled-headset wake.
+            if (
+                self._airpods.status().get("active")
+                and not self._headset_wake_fallback
+            ):
+                event("wake.detected", state="rejected", reason="audio_route_changed", wake_phrase=wake_phrase)
                 return False
-            output = self._speaker_device()
+            output = self._wake_output_device()
             if output is None:
-                event("wake.detected", state="rejected", reason="not_selected")
+                event("wake.detected", state="rejected", reason="not_selected", wake_phrase=wake_phrase)
                 return False
-            voice = _voice_name(self.voice_style)
+            voice, rate = self.voice_style.cached_speech()
             if voice is None:
-                self._error = "Install Moira or Serena in macOS speech settings."
-                event("wake.error", state="failed", reason="no_female_voice")
+                reason = (
+                    "no_female_voice" if self.voice_style.voices_ready
+                    else "voice_discovery_pending"
+                )
+                if reason == "no_female_voice":
+                    self._error = "Install Moira or Serena in macOS speech settings."
+                event("wake.error", state="failed", reason=reason, wake_phrase=wake_phrase)
                 return False
             self._last = now
             window = self._window
-        if window is not None:
-            try:
-                window.show()
-                window.restore()
-                from AppKit import NSApp
-                NSApp.activateIgnoringOtherApps_(True)
-            except Exception:
-                pass
+        if window is None:
+            event("wake.error", state="failed", reason="wake_window_unavailable", wake_phrase=wake_phrase)
+            return False
+        try:
+            window.show()
+            window.restore()
+            from AppKit import NSApp
+            NSApp.activateIgnoringOtherApps_(True)
+        except Exception:
+            event("wake.error", state="failed", reason="wake_window_failed", wake_phrase=wake_phrase)
+            return False
+        event(
+            "wake.recognition", state="window_activated",
+            latency_ms=min(100_000, max(0, int((time.monotonic() - detected_at) * 1000))),
+            wake_phrase=wake_phrase,
+        )
+        current_output = self._wake_output_device()
+        if (
+            current_output is None
+            or current_output.id != output.id
+            or current_output.uid != output.uid
+        ):
+            event("wake.error", state="failed", reason="audio_route_changed", wake_phrase=wake_phrase)
+            return False
+        output = current_output
         # Explicit output ID prevents greeting through a later Bluetooth route.
         try:
             spoken, rate = self.voice_style.delivery(
                 "Welcome back sir", greeting=True,
+                voice_selection=(voice, rate),
             )
-            self._speak(
+            playback_started = time.monotonic()
+            process = self._speak(
                 [
                     "/usr/bin/say", "-v", voice,
                     "-r", str(rate),
@@ -437,9 +833,25 @@ class DesktopVoiceWake:
                 ],
             )
         except OSError:
-            event("wake.error", state="failed", reason="say_failed")
+            event("wake.error", state="failed", reason="say_failed", wake_phrase=wake_phrase)
             return False
-        event("wake.detected", state="success")
+        route = self._route_kind(output)
+        event(
+            "wake.greeting", state="started",
+            latency_ms=min(100_000, max(0, int((time.monotonic() - detected_at) * 1000))),
+            output_route=route,
+            wake_phrase=wake_phrase,
+        )
+        if process is None:
+            # Dependency-injected test speakers complete synchronously.
+            event("wake.greeting", state="playback_completed", playback_ms=0, output_route=route, wake_phrase=wake_phrase)
+            event("wake.detected", state="success", wake_phrase=wake_phrase)
+        else:
+            threading.Thread(
+                target=self._finish_greeting,
+                args=(process, playback_started, route, output.id, output.uid, wake_phrase),
+                name="april-wake-greeting-completion", daemon=True,
+            ).start()
         return True
 
     def stop(self) -> None:
@@ -450,6 +862,12 @@ class DesktopVoiceWake:
         with self._lock:
             self._started = False
             self._enabled = False  # Only in memory; the owner preference persists.
+            self._recognition_diagnostics_until = 0.0
+            timer = self._recognition_diagnostics_timer
+            self._recognition_diagnostics_timer = None
+        if timer is not None:
+            timer.cancel()
+        self._cancel_timers()
         # The WebView exits on the macOS main thread, which is also where
         # Cocoa's command recognition is owned.
         try:
