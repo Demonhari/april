@@ -278,6 +278,9 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
     finally:
         shutil.rmtree(module_cache, ignore_errors=True)
     if compiled.returncode:
+        # Compiler diagnostics reference only APRIL source lines; show them
+        # so a helper build failure is actionable instead of opaque.
+        print((compiled.stderr or compiled.stdout)[-4000:], file=sys.stderr)
         raise PreviewError("APRIL native wake helper could not be compiled.")
     helper_binary.chmod(0o755)
     helper_sign = subprocess.run(

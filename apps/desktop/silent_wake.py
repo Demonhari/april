@@ -8,6 +8,7 @@ require Swift libraries absent from a host macOS installation.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -24,6 +25,20 @@ _NON_WORD = re.compile(r"[^a-z\s]")
 _HELPER_ERRORS = frozenset({
     "speech_permission_denied", "microphone_permission_denied",
     "on_device_speech_unavailable", "microphone_unavailable",
+})
+# These need an owner action (Privacy settings, Dictation, on-device assets).
+# Retrying would only re-prompt or spin, so they block until reconfigured.
+# ``microphone_unavailable`` is NOT blocking: a route change, sleep or a
+# Bluetooth hand-off can briefly leave no capture device, and the supervisor
+# in DesktopVoiceWake restarts the helper with bounded backoff.
+_BLOCKING_ERRORS = frozenset({
+    "speech_permission_denied", "microphone_permission_denied",
+    "on_device_speech_unavailable",
+})
+# Lifecycle states the native helper may report (fixed tokens only).
+_HELPER_STATES = frozenset({
+    "starting", "waiting_permission", "recognizing", "recovering",
+    "interrupted",
 })
 _DIAGNOSTIC_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
 _DIAGNOSTIC_CATEGORIES = frozenset({
@@ -141,13 +156,20 @@ def available() -> bool:
 class QuietMacWake:
     """Own one native listener process and consume fixed status tokens only."""
 
-    def __init__(self, on_command: Callable[[str], None]) -> None:
+    def __init__(
+        self, on_command: Callable[[str], None], *,
+        on_exit: Callable[[bool], None] | None = None,
+    ) -> None:
         self._on_command = on_command
+        # Called once when the helper ends on its own (not via stop()).
+        # The argument says whether an automatic restart is appropriate.
+        self._on_exit = on_exit
         self._process: subprocess.Popen[str] | None = None
         self._reader: threading.Thread | None = None
         self._session = 0
         self._active = False
         self._listening = False
+        self._state = "stopped"
         self._blocked = False
         self._diagnostics_enabled = False
         self._on_authorized: Callable[[], None] | None = None
@@ -158,6 +180,13 @@ class QuietMacWake:
     def listening(self) -> bool:
         with self._lock:
             return self._active and self._listening
+
+    @property
+    def state(self) -> str:
+        """Helper lifecycle state: stopped, starting, waiting_permission,
+        listening, recognizing, recovering, interrupted or failed."""
+        with self._lock:
+            return self._state
 
     @property
     def running(self) -> bool:
@@ -220,6 +249,7 @@ class QuietMacWake:
             self._process = process
             self._active = True
             self._listening = False
+            self._state = "starting"
             self._diagnostics_enabled = diagnostics
             self.last_error = ""
         reader = threading.Thread(
@@ -240,13 +270,32 @@ class QuietMacWake:
                 if session != self._session:
                     return
             if message == "LISTENING":
+                # The helper sends this only once microphone buffers are
+                # flowing into an active recognition task.
                 with self._lock:
+                    changed = self._state != "listening"
                     self._listening = True
+                    self._state = "listening"
                     self.last_error = ""
                     callback = self._on_authorized
-                event("wake.listener", state="listening", enabled=True)
+                if changed:
+                    event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message.startswith("STATE|"):
+                helper_state = message[6:]
+                if helper_state not in _HELPER_STATES:
+                    continue
+                with self._lock:
+                    changed = self._state != helper_state
+                    self._state = helper_state
+                    # Recognizing is still listening; every other state
+                    # means no task is currently consuming microphone audio.
+                    self._listening = helper_state == "recognizing"
+                    verbose = self._diagnostics_enabled
+                # Speech activity is only logged in opt-in diagnostics.
+                if changed and (helper_state != "recognizing" or verbose):
+                    event("wake.listener", state=helper_state, enabled=True)
             elif message.startswith("DIAG|"):
                 if not self.diagnostics_enabled:
                     continue
@@ -322,22 +371,45 @@ class QuietMacWake:
                 if code in _HELPER_ERRORS:
                     with self._lock:
                         self.last_error = code
-                        self._blocked = True
+                        self._blocked = code in _BLOCKING_ERRORS
                         self._listening = False
+                        self._state = "failed"
                     event("wake.error", state="failed", reason=code)
+        # End of stream: reap the process so no zombie helper lingers.
+        wait = getattr(process, "wait", None)
+        if callable(wait):
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                wait(timeout=3)
         with self._lock:
-            if session == self._session:
-                self._active = False
-                self._listening = False
-                if not self.last_error:
-                    self.last_error = "quiet_wake_interrupted"
-                    event("wake.error", state="failed", reason=self.last_error)
+            if session != self._session:
+                return  # stop() owns this shutdown.
+            self._active = False
+            self._listening = False
+            self._state = "failed"
+            if not self.last_error:
+                self.last_error = "quiet_wake_interrupted"
+                event("wake.error", state="failed", reason=self.last_error)
+            recoverable = not self._blocked
+            on_exit = self._on_exit
+        if on_exit is not None:
+            # Run outside the reader so stop() joining this thread can never
+            # wait on the owner's lock.
+            def notify(callback: Callable[[bool], None] = on_exit) -> None:
+                try:
+                    callback(recoverable)
+                except Exception:
+                    event("wake.error", state="failed", reason="wake_callback_failed")
+
+            threading.Thread(
+                target=notify, name="april-native-wake-exit", daemon=True,
+            ).start()
 
     def stop(self) -> None:
         with self._lock:
             self._session += 1
             self._active = False
             self._listening = False
+            self._state = "stopped"
             process, reader = self._process, self._reader
             self._process = None
             self._reader = None

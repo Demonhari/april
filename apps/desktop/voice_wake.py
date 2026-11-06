@@ -29,6 +29,17 @@ PHRASES = ("April wake up", "Hey April", "April, wake up")
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
 _MIN_GREET_INTERVAL = 12.0
 _WAKE_DIAGNOSTICS_SECONDS = 300
+# Supervised helper restarts: 2, 4, 8, 16, 32, 60, 60 ... seconds. A helper
+# that stayed listening this long before exiting resets the backoff.
+_HELPER_RESTART_MAX_DELAY = 60.0
+_HELPER_STABLE_SECONDS = 60.0
+# CoreAudio reads can fail or report a device "not alive" for a moment
+# during sleep/wake or when another app reconfigures the device. Do not tear
+# the listener down for one bad poll. Privacy-relevant route changes
+# (Bluetooth output, hands-free active, output not selected) still stop it
+# immediately.
+_TRANSIENT_ROUTE_REASONS = frozenset({"coreaudio_scan_failed", "device_not_alive"})
+_ROUTE_GRACE_SECONDS = 4.0
 _DELEGATE_CLASS: Any = None
 
 
@@ -117,7 +128,13 @@ class DesktopVoiceWake:
         # NSSpeechRecognizer's floating microphone feedback UI or chime.
         self._mode = "quiet"
         self._recognizer_mode: str | None = None
-        self._quiet = QuietMacWake(self.recognized)
+        self._quiet = QuietMacWake(self.recognized, on_exit=self._helper_exited)
+        self._helper_restarts = 0
+        self._helper_restart_timer: threading.Timer | None = None
+        self._listening_since: float | None = None
+        self._last_route_reason = "none"
+        self._route_grace_until = 0.0
+        self._route_grace_timer: threading.Timer | None = None
         self._error = ""
         self._last = float("-inf")
         self._recognizer: Any = None
@@ -217,9 +234,17 @@ class DesktopVoiceWake:
                 "at_login": self._at_login,
                 "phrase": "April wake up",
                 "error": self._quiet.last_error or (
-                    "waiting_for_permissions"
+                    (
+                        "recovering"
+                        if self._quiet.state in {"recovering", "interrupted"}
+                        else "waiting_for_permissions"
+                    )
                     if self._mode == "quiet" and self._quiet.running
                     and not self._quiet.listening else self._error
+                ),
+                "listener_state": (
+                    self._quiet.state if self._mode == "quiet"
+                    else ("listening" if self._recognizer is not None else "stopped")
                 ),
                 "identity_verified": False,
                 "mode": self._mode,
@@ -290,6 +315,8 @@ class DesktopVoiceWake:
             return {"ok": False, "error": "quiet_wake_unavailable"}
         if enabled and (mode or self._mode) == "quiet":
             self._quiet.clear_error()
+            with self._lock:
+                self._helper_restarts = 0  # the owner just asked again
         try:
             self._sync_login_agent(enabled and at_login)
             with self._lock:
@@ -340,6 +367,7 @@ class DesktopVoiceWake:
         try:
             status = self._airpods.status()
         except Exception:
+            self._last_route_reason = "audio_route_changed"
             return None
         if status.get("active"):
             if not (
@@ -348,6 +376,7 @@ class DesktopVoiceWake:
                 and status.get("mic_ready") is True
                 and self._snapshot is not None
             ):
+                self._last_route_reason = "audio_route_changed"
                 return None
             try:
                 snapshot = self._snapshot()
@@ -415,6 +444,83 @@ class DesktopVoiceWake:
         else:
             NSOperationQueue.mainQueue().addOperationWithBlock_(change)
 
+    def _quiet_listening(self) -> None:
+        """Helper confirmed audio is flowing into an active recognition task."""
+        with self._lock:
+            if self._listening_since is None:
+                self._listening_since = time.monotonic()
+        self._schedule_listening()
+
+    def _helper_exited(self, recoverable: bool) -> None:
+        """Restart a helper that ended on its own, with bounded backoff.
+
+        Permission or missing-assets failures are not retried: they need the
+        owner. Everything else (crash, capture lost, SIGPIPE) used to leave
+        wake silently dead until the next route change.
+        """
+        with self._lock:
+            listening_since, self._listening_since = self._listening_since, None
+            if (
+                listening_since is not None
+                and time.monotonic() - listening_since >= _HELPER_STABLE_SECONDS
+            ):
+                self._helper_restarts = 0
+            if (
+                not recoverable or not self._started or not self._enabled
+                or self._mode != "quiet"
+            ):
+                return
+            if self._helper_restart_timer is not None:
+                return
+            delay = min(
+                _HELPER_RESTART_MAX_DELAY, 2.0 * (2 ** min(self._helper_restarts, 5)),
+            )
+            self._helper_restarts += 1
+            timer = threading.Timer(delay, self._supervised_restart)
+            timer.daemon = True
+            self._helper_restart_timer = timer
+        event("wake.listener", state="recovering", enabled=True, reason="quiet_wake_interrupted")
+        timer.start()
+
+    def _supervised_restart(self) -> None:
+        with self._lock:
+            self._helper_restart_timer = None
+            if not self._started or not self._enabled:
+                return
+            # The exit cleared last_error's purpose: allow a fresh attempt.
+            self._quiet.last_error = ""
+        self._schedule_listening()
+
+    def _cancel_timers(self) -> None:
+        with self._lock:
+            timers = (self._helper_restart_timer, self._route_grace_timer)
+            self._helper_restart_timer = None
+            self._route_grace_timer = None
+            self._route_grace_until = 0.0
+        for timer in timers:
+            if timer is not None:
+                timer.cancel()
+
+    def _route_grace(self) -> bool:
+        """True while a transient CoreAudio failure is being tolerated."""
+        if (
+            self._last_route_reason not in _TRANSIENT_ROUTE_REASONS
+            or self._recognizer is None
+        ):
+            self._route_grace_until = 0.0
+            return False
+        now = time.monotonic()
+        if self._route_grace_until == 0.0:
+            self._route_grace_until = now + _ROUTE_GRACE_SECONDS
+            timer = threading.Timer(_ROUTE_GRACE_SECONDS + 0.25, self._schedule_listening)
+            timer.daemon = True
+            previous, self._route_grace_timer = self._route_grace_timer, timer
+            if previous is not None:
+                previous.cancel()
+            timer.start()
+            return True
+        return now < self._route_grace_until
+
     def _stop_recognizer(self) -> None:
         if self._recognizer is not None:
             if self._recognizer_mode == "quiet":
@@ -429,10 +535,18 @@ class DesktopVoiceWake:
         with self._lock:
             allowed = self._enabled and self._wake_output_device() is not None
             if not allowed:
+                if self._enabled and self._route_grace():
+                    return
+                self._route_grace_until = 0.0
                 if self._recognizer is not None:
                     self._stop_recognizer()
-                event("wake.listener", state="stopped", enabled=self._enabled)
+                event(
+                    "wake.listener",
+                    state="stopped" if self._enabled else "disabled",
+                    enabled=self._enabled,
+                )
                 return
+            self._route_grace_until = 0.0
             if self._recognizer is not None:
                 if self._recognizer_mode == self._mode:
                     if (
@@ -456,7 +570,7 @@ class DesktopVoiceWake:
                     return
                 try:
                     started = self._quiet.start(
-                        on_authorized=self._schedule_listening,
+                        on_authorized=self._quiet_listening,
                         diagnostics=self._recognition_diagnostics_active(),
                     )
                 except Exception:
@@ -536,6 +650,7 @@ class DesktopVoiceWake:
         return "other"
 
     def _report_route(self, snapshot: Any, reason: str) -> None:
+        self._last_route_reason = reason
         if snapshot is None:
             input_route = output_route = "missing"
             input_supported = output_supported = False
@@ -649,6 +764,11 @@ class DesktopVoiceWake:
                 event("wake.detected", state="rejected", reason="not_selected", wake_phrase=wake_phrase)
                 return False
             voice, rate = self.voice_style.cached_speech()
+            if voice is None and not self.voice_style.voices_ready:
+                # Startup discovery failed or is still running. One bounded
+                # synchronous scan is better than ignoring the owner.
+                self.voice_style.prepare()
+                voice, rate = self.voice_style.cached_speech()
             if voice is None:
                 reason = (
                     "no_female_voice" if self.voice_style.voices_ready
@@ -734,6 +854,7 @@ class DesktopVoiceWake:
             self._recognition_diagnostics_timer = None
         if timer is not None:
             timer.cancel()
+        self._cancel_timers()
         # The WebView exits on the macOS main thread, which is also where
         # Cocoa's command recognition is owned.
         try:

@@ -112,8 +112,12 @@ class AprilVoiceStyle:
                 if self._installed_voice_names is not None and not refresh:
                     return set(self._installed_voice_names)
             voices = {name.casefold() for name in self._voice_names()}
-            with self._lock:
-                self._installed_voice_names = voices
+            # An empty scan means `say -v ?` failed or timed out (every Mac
+            # has system voices). Caching it would make every later wake
+            # report no_female_voice until APRIL restarts; retry next time.
+            if voices:
+                with self._lock:
+                    self._installed_voice_names = voices
             return set(voices)
 
     def cached_speech(self) -> tuple[str | None, int]:

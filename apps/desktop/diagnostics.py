@@ -57,6 +57,8 @@ STATES = frozenset({
     "success", "playback_completed", "error", "none", "idle", "listening", "transcribing",
     "active", "inactive", "pending", "interrupted", "matched", "delivered",
     "window_activated",
+    # Native wake helper lifecycle.
+    "starting", "waiting_permission", "recognizing", "recovering",
 })
 REASONS = frozenset({
     "none", "not_supported", "not_connected", "not_selected",

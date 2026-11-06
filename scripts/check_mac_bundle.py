@@ -98,12 +98,24 @@ def native_wake_helper_probe() -> bool:
             [str(helper), "--status"], capture_output=True, text=True,
             timeout=20, check=False,
         )
+        # The installed binary must pass its own wake-matcher and
+        # recognition-lifecycle policy checks (no microphone is opened).
+        self_tests = [
+            subprocess.run(
+                [str(helper), option], capture_output=True, text=True,
+                timeout=20, check=False,
+            )
+            for option in ("--self-test-matcher", "--self-test-policy")
+        ]
     except (OSError, subprocess.SubprocessError):
         return False
     return (
         result.returncode == 0
         and result.stdout.startswith("STATUS ")
         and "bundle=local.april.assistant.personal-preview " in result.stdout
+        and [test.returncode for test in self_tests] == [0, 0]
+        and self_tests[0].stdout.strip() == "MATCHER_TESTS_OK"
+        and self_tests[1].stdout.strip() == "POLICY_TESTS_OK"
     )
 
 

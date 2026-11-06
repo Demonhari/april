@@ -210,18 +210,23 @@ def test_native_helper_requires_an_enumerated_input_device() -> None:
     discovery = "AVCaptureDevice.DiscoverySession("
     assert discovery in helper
     assert helper.index(discovery) < helper.index("try audio.start()")
-    assert "guard !audioInputs.isEmpty else" in helper
-    assert 'emit("ERROR microphone_unavailable")' in helper
+    assert 'guard !audioInputs.isEmpty else { fatal("microphone_unavailable") }' in helper
 
 
-def test_native_helper_reports_listening_only_after_receiving_audio() -> None:
+def test_native_helper_reports_listening_only_after_audio_feeds_an_active_task() -> None:
     helper = (
         Path(__file__).resolve().parents[1]
         / "apps" / "desktop" / "APRILWakeHelper.swift"
     ).read_text(encoding="utf-8")
-    assert "let firstBuffer = !self.captureConfirmed" in helper
-    assert 'self.queue.async { emit("LISTENING") }' in helper
-    assert "queue.asyncAfter(deadline: .now() + 7)" in helper
+    # The tap only signals a task that actually exists...
+    assert "let firstBufferForTask = activeRequest != nil && !self.tapFedRequest" in helper
+    # ...the queue re-checks that task is still the current one...
+    assert "guard running, generation == current, task != nil else { return }" in helper
+    # ...and LISTENING is only emitted by that transition.
+    assert helper.count('emit("LISTENING")') == 1
+    assert helper.count("transition(.listening)") == 1
+    # No audio within 7 s of engine start still fails closed.
+    assert "private let initialCaptureTimeout: TimeInterval = 7" in helper
 
 
 def test_quiet_wake_changes_never_activate_legacy_nsspeechrecognizer(

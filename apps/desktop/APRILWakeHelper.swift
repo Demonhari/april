@@ -2,10 +2,42 @@ import AVFoundation
 import Foundation
 import Speech
 
+// MARK: - Output pipe
+
+private let outputLock = NSLock()
+
+/// Writes one fixed token line to APRIL. Tokens never contain transcripts.
+/// If APRIL has gone away the pipe write fails; the helper then exits so it
+/// can never keep the microphone open without an owner.
 private func emit(_ value: String) {
-    let data = Data((value + "\n").utf8)
-    FileHandle.standardOutput.write(data)
+    let bytes = Array((value + "\n").utf8)
+    outputLock.lock()
+    defer { outputLock.unlock() }
+    var offset = 0
+    while offset < bytes.count {
+        let written = bytes.withUnsafeBytes { buffer -> Int in
+            write(STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
+        }
+        if written > 0 {
+            offset += written
+        } else if written < 0 && errno == EINTR {
+            continue
+        } else {
+            _exit(EXIT_SUCCESS)
+        }
+    }
 }
+
+private func fatal(_ code: String) -> Never {
+    emit("ERROR \(code)")
+    exit(EXIT_FAILURE)
+}
+
+private func uptime() -> TimeInterval {
+    ProcessInfo.processInfo.systemUptime
+}
+
+// MARK: - Privacy-safe classification
 
 private func normalized(_ value: String) -> String {
     let words = value.lowercased().split { !$0.isLetter && !$0.isNumber }
@@ -19,6 +51,7 @@ private func recognitionErrorCategory(_ error: Error) -> String {
     case ("kLSRErrorDomain", 201): return "dictation_disabled"
     case ("kLSRErrorDomain", 300): return "recognizer_initialization_failed"
     case ("kLSRErrorDomain", 301), ("NSURLErrorDomain", -999): return "request_cancelled"
+    case ("kAFAssistantErrorDomain", 216): return "request_cancelled"
     case ("kAFAssistantErrorDomain", 203): return "speech_service_failure"
     case ("kAFAssistantErrorDomain", 1100): return "task_already_active"
     case ("kAFAssistantErrorDomain", 1101): return "speech_service_invalidated"
@@ -56,6 +89,8 @@ private func recognitionCategory(_ value: String) -> String {
     }
     return "other_speech"
 }
+
+// MARK: - Strict wake phrase matching (unchanged from the verified 781dc8d+ccf1d01 path)
 
 private struct WakePhraseSegment {
     let text: String
@@ -120,6 +155,13 @@ private func utteranceBoundaryWakePhrase(_ segments: [WakePhraseSegment]) -> Str
     return nil
 }
 
+private func matchedWakePhrase(_ text: String, segments: [WakePhraseSegment]) -> String? {
+    let command = normalized(text)
+    if command == "hey april" { return "hey_april" }
+    if command == "april wake up" { return "april_wake_up" }
+    return utteranceBoundaryWakePhrase(segments)
+}
+
 private func matcherSelfTest() -> Bool {
     func segment(
         _ text: String, _ time: TimeInterval, _ duration: TimeInterval = 0.25,
@@ -145,26 +187,146 @@ private func matcherSelfTest() -> Bool {
         && utteranceBoundaryWakePhrase([segment("April", 0.2)]) == nil
 }
 
+// MARK: - Recognition lifecycle policy (pure; covered by --self-test-policy)
+
+/// How a recognition task ended. Apple does not document the
+/// kAFAssistantErrorDomain/kLSRErrorDomain codes; these are the observed
+/// meanings. Anything unknown is treated as a transient service problem.
+private enum TaskEnd: Equatable {
+    /// Routine: no speech in this task (1110) or our own cancellation
+    /// (216/301/-999). Renew promptly. This is NOT a failure.
+    case routine
+    /// Speech service hiccup: retry with bounded backoff, keep the engine.
+    case transient
+    /// On-device assets missing (102) or Siri/Dictation disabled (201).
+    case serviceMissing
+}
+
+private func taskEnd(domain: String, code: Int) -> TaskEnd {
+    switch (domain, code) {
+    case ("kAFAssistantErrorDomain", 1110),
+         ("kAFAssistantErrorDomain", 216),
+         ("kLSRErrorDomain", 301),
+         ("NSURLErrorDomain", -999):
+        return .routine
+    case ("kLSRErrorDomain", 102), ("kLSRErrorDomain", 201):
+        return .serviceMissing
+    default:
+        return .transient
+    }
+}
+
+/// Tasks are never started more often than this, even when Apple ends them
+/// immediately, so a quiet room cannot become a tight restart loop.
+private let minimumTaskSpacing: TimeInterval = 1.5
+/// A task that lived this long proves the service works; failures reset.
+private let healthyTaskAge: TimeInterval = 10
+/// Renew long tasks so the cumulative transcript stays short.
+private let renewalInterval: TimeInterval = 55
+/// Never renew while words are still arriving; this is what used to cut
+/// "Hey April" in half at the fixed 42 s boundary.
+private let renewalSpeechGuard: TimeInterval = 1.5
+private let maximumRenewalDeferrals = 6
+private let serviceMissingLimit = 3
+private let shortRoutineEndingLimit = 3
+private let initialCaptureTimeout: TimeInterval = 7
+private let captureStallTimeout: TimeInterval = 5
+private let engineRecoveryLimit = 6
+private let detectionCooldown: TimeInterval = 2
+
+private func transientRetryDelay(failures: Int) -> TimeInterval {
+    let step = max(1, min(failures, 6))
+    return min(15.0, 0.5 * pow(2.0, Double(step - 1)))
+}
+
+private func routineRestartDelay(taskAge: TimeInterval) -> TimeInterval {
+    max(0.2, minimumTaskSpacing - taskAge)
+}
+
+private func shouldDeferRenewal(sinceLastResult: TimeInterval, deferrals: Int) -> Bool {
+    sinceLastResult < renewalSpeechGuard && deferrals < maximumRenewalDeferrals
+}
+
+private func policySelfTest() -> Bool {
+    if taskEnd(domain: "kAFAssistantErrorDomain", code: 1110) != .routine { return false }
+    if taskEnd(domain: "kAFAssistantErrorDomain", code: 216) != .routine { return false }
+    if taskEnd(domain: "kLSRErrorDomain", code: 301) != .routine { return false }
+    if taskEnd(domain: "kLSRErrorDomain", code: 102) != .serviceMissing { return false }
+    if taskEnd(domain: "kLSRErrorDomain", code: 201) != .serviceMissing { return false }
+    if taskEnd(domain: "kAFAssistantErrorDomain", code: 1101) != .transient { return false }
+    if taskEnd(domain: "kAFAssistantErrorDomain", code: 1100) != .transient { return false }
+    if taskEnd(domain: "SFSpeechErrorDomain", code: 0) != .transient { return false }
+    if transientRetryDelay(failures: 1) != 0.5 { return false }
+    if transientRetryDelay(failures: 4) != 4.0 { return false }
+    if transientRetryDelay(failures: 500) != 15.0 { return false }
+    if routineRestartDelay(taskAge: 0.1) < 1.3 { return false }
+    if routineRestartDelay(taskAge: 30) != 0.2 { return false }
+    if !shouldDeferRenewal(sinceLastResult: 0.4, deferrals: 0) { return false }
+    if shouldDeferRenewal(sinceLastResult: 0.4, deferrals: maximumRenewalDeferrals) { return false }
+    if shouldDeferRenewal(sinceLastResult: 5, deferrals: 0) { return false }
+    if renewalInterval <= 42 { return false }
+    return true
+}
+
+// MARK: - Listener
+
+/// Helper-side states. "disabled", "stopped" and "failed" are owned by
+/// APRIL (no helper process, or the helper exited with an ERROR token).
+private enum ListenerState: String {
+    case starting
+    case waitingPermission = "waiting_permission"
+    case listening
+    case recognizing
+    case recovering
+    case interrupted
+}
+
+/// One audio engine, one recognition task, one serial queue.
+///
+/// Every mutable property below `tapLock`'s group is owned by `queue`.
+/// Speech callbacks and engine notifications hop onto `queue` before
+/// touching state. The real-time audio tap only reads the active request
+/// pointer under `tapLock`.
 private final class WakeListener {
     private let queue = DispatchQueue(label: "local.april.wake.listener")
-    private let stateLock = NSLock()
+    private let diagnosticMode: Bool
+    private let diagnosticDeadline: Date
+    private let parentProcess = getppid()
+
+    // Shared with the audio tap thread; guarded by tapLock.
+    private let tapLock = NSLock()
+    private var tapRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var tapGeneration = 0
+    private var tapFedRequest = false
+    private var lastBufferUptime: TimeInterval = 0
+    private var captureEverConfirmed = false
+
+    // Owned by queue.
+    private var state: ListenerState = .starting
+    private var running = false
     private var engine: AVAudioEngine?
+    private var engineObserver: NSObjectProtocol?
+    private var engineStartedUptime: TimeInterval = 0
+    private var engineFailures = 0
+    private var engineRecoveryPending = false
+    private var recentConfigurationChanges: [TimeInterval] = []
+    private var tapInstalled = false
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var running = false
-    private var tapInstalled = false
-    private var lastDetection = Date.distantPast
-    private var taskGeneration = 0
-    private var wakePhraseLatched = false
-    private var captureConfirmed = false
+    private var generation = 0
+    private var taskStartPending = false
+    private var taskStartedUptime: TimeInterval = 0
+    private var lastResultUptime: TimeInterval = 0
+    private var callbackCount = 0
     private var recognitionResultReported = false
     private var nonExactReported = false
-    private let diagnosticMode: Bool
-    private let diagnosticDeadline: Date
-    private var taskStarted = Date()
-    private var callbackCount = 0
-    private var consecutiveTaskFailures = 0
+    private var wakePhraseLatched = false
+    private var lastDetectionUptime = -Double.infinity
+    private var transientFailures = 0
+    private var serviceMissingFailures = 0
+    private var shortRoutineEndings = 0
+    private var watchdog: DispatchSourceTimer?
 
     init(diagnosticMode: Bool = false) {
         self.diagnosticMode = diagnosticMode
@@ -180,62 +342,79 @@ private final class WakeListener {
         errorCode: Int = 0
     ) {
         guard diagnosticMode, Date() <= diagnosticDeadline else { return }
-        emit("DIAG|\(kind)|\(category)|\(generation)|\(callback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)|\(errorCode)")
+        let boundedGeneration = min(100_000, max(1, generation))
+        let boundedCallback = min(100_000, callback)
+        let boundedCode = min(100_000, max(-100_000, errorCode))
+        emit("DIAG|\(kind)|\(category)|\(boundedGeneration)|\(boundedCallback)|\(ageMilliseconds)|\(wordCount)|\(alternativeCount)|\(alternativeWakeToken ? 1 : 0)|\(wakeCandidate ? 1 : 0)|\(wakeEmitted ? 1 : 0)|\(wakePhrase)|\(errorCategory)|\(boundedCode)")
     }
 
+    /// LISTENING is reported only when microphone buffers are flowing into an
+    /// active recognition task, never merely because the engine started.
+    private func transition(_ next: ListenerState) {
+        guard state != next else { return }
+        state = next
+        if next == .listening {
+            emit("LISTENING")
+        } else {
+            emit("STATE|\(next.rawValue)")
+        }
+    }
+
+    // MARK: Startup
+
     func begin() {
+        emit("STATE|starting")
         requestPermissions { [weak self] in
             guard let self else { return }
-            self.queue.async { self.startEngine() }
+            self.queue.async { self.startListening() }
         }
     }
 
     private func requestPermissions(completion: @escaping () -> Void) {
         let speechStatus = SFSpeechRecognizer.authorizationStatus()
         if speechStatus == .notDetermined {
+            queue.async { self.transition(.waitingPermission) }
             SFSpeechRecognizer.requestAuthorization { [weak self] status in
                 guard let self else { return }
-                guard status == .authorized else {
-                    emit("ERROR speech_permission_denied")
-                    exit(EXIT_FAILURE)
-                }
+                guard status == .authorized else { fatal("speech_permission_denied") }
                 self.requestMicrophone(completion: completion)
             }
         } else if speechStatus == .authorized {
             requestMicrophone(completion: completion)
         } else {
-            emit("ERROR speech_permission_denied")
-            exit(EXIT_FAILURE)
+            fatal("speech_permission_denied")
         }
     }
 
     private func requestMicrophone(completion: @escaping () -> Void) {
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         if status == .notDetermined {
+            queue.async { self.transition(.waitingPermission) }
             AVCaptureDevice.requestAccess(for: .audio) { granted in
-                if granted {
-                    completion()
-                } else {
-                    emit("ERROR microphone_permission_denied")
-                    exit(EXIT_FAILURE)
-                }
+                guard granted else { fatal("microphone_permission_denied") }
+                completion()
             }
         } else if status == .authorized {
             completion()
         } else {
-            emit("ERROR microphone_permission_denied")
-            exit(EXIT_FAILURE)
+            fatal("microphone_permission_denied")
         }
     }
 
-    private func startEngine() {
-        let supportedLocales = ["en_GB", "en_US", "en_IE"]
-        guard let selected = supportedLocales.lazy.compactMap({
+    /// Prefer a currently available on-device recognizer. A recognizer that
+    /// supports on-device recognition but is briefly unavailable (common
+    /// right after login) is still returned; the task loop recovers it.
+    /// Server recognition is never selected.
+    private func makeRecognizer() -> SFSpeechRecognizer? {
+        let candidates = ["en_GB", "en_US", "en_IE"].compactMap {
             SFSpeechRecognizer(locale: Locale(identifier: $0))
-        }).first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition }) else {
-            emit("ERROR on_device_speech_unavailable")
-            exit(EXIT_FAILURE)
-        }
+        }.filter { $0.supportsOnDeviceRecognition }
+        return candidates.first(where: { $0.isAvailable }) ?? candidates.first
+    }
+
+    private func startListening() {
+        guard !running else { return }
+        guard let selected = makeRecognizer() else { fatal("on_device_speech_unavailable") }
 
         // AVAudioEngine can initialize an input node even when CoreAudio has
         // no capture devices. Do not report a listening state unless macOS
@@ -245,44 +424,43 @@ private final class WakeListener {
             mediaType: .audio,
             position: .unspecified
         ).devices
-        guard !audioInputs.isEmpty else {
-            emit("ERROR microphone_unavailable")
-            exit(EXIT_FAILURE)
-        }
+        guard !audioInputs.isEmpty else { fatal("microphone_unavailable") }
 
+        recognizer = selected
+        running = true
+        guard startEngine() else {
+            running = false
+            fatal("microphone_unavailable")
+        }
+        startRecognitionTask()
+        startWatchdog()
+    }
+
+    // MARK: Audio engine
+
+    private func startEngine() -> Bool {
+        tearDownEngine()
         let audio = AVAudioEngine()
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.channelCount > 0 else {
-            emit("ERROR microphone_unavailable")
-            exit(EXIT_FAILURE)
-        }
-        recognizer = selected
+        guard format.channelCount > 0, format.sampleRate > 0 else { return false }
         engine = audio
-        running = true
-        captureConfirmed = false
         installTap(on: input, format: format)
+        engineObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: audio, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.audioConfigurationChanged() }
+        }
         audio.prepare()
         do {
             try audio.start()
-            startRecognitionTask()
-            queue.asyncAfter(deadline: .now() + 7) { [weak self] in
-                guard let self, self.running else { return }
-                self.stateLock.lock()
-                let receivedAudio = self.captureConfirmed
-                self.stateLock.unlock()
-                if !receivedAudio {
-                    emit("ERROR microphone_unavailable")
-                    exit(EXIT_FAILURE)
-                }
-            }
         } catch {
-            running = false
-            removeTap()
-            engine = nil
-            emit("ERROR microphone_unavailable")
-            exit(EXIT_FAILURE)
+            tearDownEngine()
+            return false
         }
+        engineStartedUptime = uptime()
+        return true
     }
 
     private func installTap(on input: AVAudioInputNode, format: AVAudioFormat) {
@@ -290,179 +468,351 @@ private final class WakeListener {
         tapInstalled = true
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
-            self.stateLock.lock()
-            let activeRequest = self.request
-            let firstBuffer = !self.captureConfirmed
-            if firstBuffer { self.captureConfirmed = true }
-            self.stateLock.unlock()
+            let now = uptime()
+            self.tapLock.lock()
+            self.lastBufferUptime = now
+            self.captureEverConfirmed = true
+            let activeRequest = self.tapRequest
+            let activeGeneration = self.tapGeneration
+            let firstBufferForTask = activeRequest != nil && !self.tapFedRequest
+            if firstBufferForTask { self.tapFedRequest = true }
+            self.tapLock.unlock()
             activeRequest?.append(buffer)
-            if firstBuffer {
-                self.queue.async { emit("LISTENING") }
+            if firstBufferForTask {
+                self.queue.async { self.taskReceivedAudio(generation: activeGeneration) }
             }
         }
     }
 
+    private func tearDownEngine() {
+        if let observer = engineObserver {
+            NotificationCenter.default.removeObserver(observer)
+            engineObserver = nil
+        }
+        guard let audio = engine else { return }
+        if tapInstalled {
+            audio.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        audio.stop()
+        engine = nil
+    }
+
+    /// Route change, AirPods connection, sleep/wake or another app changing
+    /// the input format. Only here (and on a capture stall) is the engine
+    /// rebuilt; recognition errors never touch it.
+    private func audioConfigurationChanged() {
+        guard running, !engineRecoveryPending else { return }
+        let now = uptime()
+        recentConfigurationChanges = recentConfigurationChanges.filter { now - $0 < 30 } + [now]
+        transition(.interrupted)
+        endCurrentTask()
+        tearDownEngine()
+        engineRecoveryPending = true
+        let delay: TimeInterval = recentConfigurationChanges.count > 5 ? 5 : 0.75
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recoverEngine() }
+    }
+
+    private func recoverEngine() {
+        engineRecoveryPending = false
+        guard running else { return }
+        if startEngine() {
+            engineFailures = 0
+            transition(.recovering)
+            scheduleTaskStart(after: 0.1)
+            return
+        }
+        engineFailures += 1
+        if engineFailures >= engineRecoveryLimit { fail("microphone_unavailable") }
+        engineRecoveryPending = true
+        let delay = min(10.0, pow(2.0, Double(engineFailures - 1)))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recoverEngine() }
+    }
+
+    // MARK: Recognition task
+
+    private func scheduleTaskStart(after delay: TimeInterval, rebuildRecognizer: Bool = false) {
+        guard running, !taskStartPending else { return }
+        taskStartPending = true
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.taskStartPending = false
+            guard self.running else { return }
+            if rebuildRecognizer, let fresh = self.makeRecognizer() {
+                self.recognizer = fresh
+            }
+            self.startRecognitionTask()
+        }
+    }
+
     private func startRecognitionTask() {
-        guard running, let recognizer else { return }
+        guard running, task == nil, !taskStartPending, !engineRecoveryPending,
+              engine?.isRunning == true, let recognizer else { return }
+        guard recognizer.isAvailable else {
+            recoverRecognition()
+            return
+        }
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
         next.taskHint = .search
         next.contextualStrings = ["Hey April", "April wake up"]
-        stateLock.lock()
-        taskGeneration += 1
-        let generation = taskGeneration
-        taskStarted = Date()
+        generation += 1
+        let current = generation
+        taskStartedUptime = uptime()
+        lastResultUptime = 0
         callbackCount = 0
         recognitionResultReported = false
         nonExactReported = false
         wakePhraseLatched = false
         request = next
-        stateLock.unlock()
-        emitDiagnostic("task", "started", generation: generation, callback: 0, ageMilliseconds: 0)
+        tapLock.lock()
+        tapRequest = next
+        tapGeneration = current
+        tapFedRequest = false
+        tapLock.unlock()
+        emitDiagnostic("task", "started", generation: current, callback: 0, ageMilliseconds: 0)
         task = recognizer.recognitionTask(with: next) { [weak self] result, error in
             guard let self else { return }
-            self.stateLock.lock()
-            guard self.running && self.taskGeneration == generation else {
-                self.stateLock.unlock()
-                return
-            }
-            self.callbackCount += 1
-            let callback = self.callbackCount
-            let startedAt = self.taskStarted
-            self.stateLock.unlock()
-            let age = min(300_000, max(0, Int(Date().timeIntervalSince(startedAt) * 1000)))
-            if let result {
-                // Never emit transcription text: only fixed codes indicating
-                // whether Apple's recognizer returned a result and whether the
-                // exact, owner-configured wake phrase was matched.
-                let spoken = normalized(result.bestTranscription.formattedString)
-                let segmentData = result.bestTranscription.segments.map {
-                    WakePhraseSegment(
-                        text: $0.substring,
-                        alternatives: Array($0.alternativeSubstrings.prefix(8)),
-                        timestamp: $0.timestamp,
-                        duration: $0.duration,
-                        confidence: $0.confidence
-                    )
-                }
-                let wakePhrase = Self.matchedWakePhrase(
-                    result.bestTranscription.formattedString, segments: segmentData
-                )
-                let isWake = wakePhrase != nil
-                let category = recognitionCategory(result.bestTranscription.formattedString)
-                let alternatives = result.bestTranscription.segments
-                    .flatMap(\.alternativeSubstrings)
-                let alternativeWakeToken = alternatives.contains {
-                    let candidate = normalized($0).split(separator: " ")
-                    return candidate.contains("hey")
-                        || candidate.contains("april")
-                        || candidate.contains("wake")
-                }
-                let hasWakeWords = (" " + spoken + " ").contains(" hey april ")
-                    || (" " + spoken + " ").contains(" april wake up ")
-                self.stateLock.lock()
-                let now = Date()
-                let reportResult = !self.recognitionResultReported
-                if reportResult { self.recognitionResultReported = true }
-                let reportNonExact = hasWakeWords && !isWake && !self.nonExactReported
-                if reportNonExact { self.nonExactReported = true }
-                guard self.taskGeneration == generation else {
-                    self.stateLock.unlock()
-                    return
-                }
-                let shouldEmit = isWake && !self.wakePhraseLatched
-                    && now.timeIntervalSince(self.lastDetection) >= 12
-                if isWake { self.wakePhraseLatched = true }
-                else { self.wakePhraseLatched = false }
-                if shouldEmit { self.lastDetection = now }
-                self.stateLock.unlock()
-                if reportResult { emit("RECOGNITION_RESULT") }
-                if reportNonExact { emit("RECOGNITION_NONEXACT") }
-                self.emitDiagnostic(
-                    result.isFinal ? "final" : "partial", category,
-                    generation: generation,
-                    callback: callback, ageMilliseconds: age,
-                    wordCount: min(100, spoken.split(separator: " ").count),
-                    alternativeCount: min(100, alternatives.count),
-                    alternativeWakeToken: alternativeWakeToken,
-                    wakeCandidate: isWake, wakeEmitted: shouldEmit,
-                    wakePhrase: wakePhrase ?? "none"
-                )
-                if shouldEmit, let wakePhrase { emit("DETECTED|\(wakePhrase)") }
-            }
-            if let error {
-                emit("RECOGNITION_ERROR")
-                self.emitDiagnostic(
-                    "error", "callback_error", generation: generation,
-                    callback: callback, ageMilliseconds: age,
-                    errorCategory: recognitionErrorCategory(error),
-                    errorCode: (error as NSError).code
-                )
-                self.stateLock.lock()
-                self.consecutiveTaskFailures = min(10, self.consecutiveTaskFailures + 1)
-                let failureCount = self.consecutiveTaskFailures
-                self.stateLock.unlock()
-                let retryDelay = min(30.0, 0.5 * pow(2.0, Double(failureCount - 1)))
-                self.queue.asyncAfter(deadline: .now() + retryDelay) {
-                    self.restartRecognitionTask(expectedGeneration: generation)
-                }
-            } else if result == nil {
-                self.emitDiagnostic(
-                    "no_result", "empty", generation: generation,
-                    callback: callback, ageMilliseconds: age
-                )
-            }
-            if result?.isFinal == true {
-                self.queue.asyncAfter(deadline: .now() + 0.5) {
-                    self.restartRecognitionTask(expectedGeneration: generation)
-                }
-            } else if result != nil {
-                self.stateLock.lock()
-                self.consecutiveTaskFailures = 0
-                self.stateLock.unlock()
+            self.queue.async {
+                self.handleCallback(generation: current, result: result, error: error)
             }
         }
-        queue.asyncAfter(deadline: .now() + 42) { [weak self] in
-            self?.restartRecognitionTask(expectedGeneration: generation)
-        }
+        scheduleRenewal(generation: current, after: renewalInterval, deferrals: 0)
     }
 
-    private func restartRecognitionTask(expectedGeneration: Int) {
-        stateLock.lock()
-        guard running && taskGeneration == expectedGeneration else {
-            stateLock.unlock()
-            return
-        }
-        taskGeneration += 1
+    /// Ends the active task. Incrementing the generation first makes every
+    /// late callback and pending timer for the old task a no-op, so a
+    /// cancelled task can never restart, latch or report anything.
+    private func endCurrentTask() {
+        generation += 1
         let oldTask = task
         let oldRequest = request
         task = nil
         request = nil
-        let failedBeforeRestart = consecutiveTaskFailures > 0
-        stateLock.unlock()
+        tapLock.lock()
+        tapRequest = nil
+        tapFedRequest = false
+        tapLock.unlock()
         oldRequest?.endAudio()
         oldTask?.cancel()
-        // Speech may keep a cancelled task active briefly. Allow its callback
-        // queue to drain before creating a new task.
-        queue.asyncAfter(deadline: .now() + (failedBeforeRestart ? 0.25 : 0.1)) { [weak self] in
-            self?.startRecognitionTask()
+    }
+
+    private func restartTask(expected: Int, after delay: TimeInterval, rebuildRecognizer: Bool = false) {
+        guard running, generation == expected else { return }
+        endCurrentTask()
+        scheduleTaskStart(after: delay, rebuildRecognizer: rebuildRecognizer)
+    }
+
+    private func recoverRecognition() {
+        transientFailures = min(transientFailures + 1, 1_000)
+        transition(.recovering)
+        if task != nil { endCurrentTask() }
+        scheduleTaskStart(
+            after: transientRetryDelay(failures: transientFailures),
+            rebuildRecognizer: transientFailures >= 3
+        )
+    }
+
+    private func taskReceivedAudio(generation current: Int) {
+        guard running, generation == current, task != nil else { return }
+        transition(.listening)
+    }
+
+    private func scheduleRenewal(generation expected: Int, after delay: TimeInterval, deferrals: Int) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.running, self.generation == expected else { return }
+            let sinceResult = self.lastResultUptime == 0
+                ? TimeInterval.infinity : uptime() - self.lastResultUptime
+            if shouldDeferRenewal(sinceLastResult: sinceResult, deferrals: deferrals) {
+                self.scheduleRenewal(generation: expected, after: 1.0, deferrals: deferrals + 1)
+                return
+            }
+            self.restartTask(expected: expected, after: 0.1)
         }
     }
 
-    private func removeTap() {
-        guard tapInstalled, let engine else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        tapInstalled = false
+    private func handleCallback(
+        generation current: Int, result: SFSpeechRecognitionResult?, error: Error?
+    ) {
+        // Stale callback from a task we already ended.
+        guard running, generation == current else { return }
+        callbackCount += 1
+        let callback = callbackCount
+        let now = uptime()
+        let taskAge = now - taskStartedUptime
+        let age = min(300_000, max(0, Int(taskAge * 1000)))
+        if let result {
+            // Never emit transcription text: only fixed codes indicating
+            // whether Apple's recognizer returned a result and whether the
+            // exact, owner-configured wake phrase was matched.
+            let text = result.bestTranscription.formattedString
+            let spoken = normalized(text)
+            let segmentData = result.bestTranscription.segments.map {
+                WakePhraseSegment(
+                    text: $0.substring,
+                    alternatives: Array($0.alternativeSubstrings.prefix(8)),
+                    timestamp: $0.timestamp,
+                    duration: $0.duration,
+                    confidence: $0.confidence
+                )
+            }
+            let wakePhrase = matchedWakePhrase(text, segments: segmentData)
+            let isWake = wakePhrase != nil
+            let category = recognitionCategory(text)
+            let alternatives = result.bestTranscription.segments.flatMap(\.alternativeSubstrings)
+            let alternativeWakeToken = alternatives.contains {
+                let candidate = normalized($0).split(separator: " ")
+                return candidate.contains("hey")
+                    || candidate.contains("april")
+                    || candidate.contains("wake")
+            }
+            let hasWakeWords = (" " + spoken + " ").contains(" hey april ")
+                || (" " + spoken + " ").contains(" april wake up ")
+            if !spoken.isEmpty {
+                lastResultUptime = now
+                transientFailures = 0
+                serviceMissingFailures = 0
+                shortRoutineEndings = 0
+                if state == .listening || state == .recovering { transition(.recognizing) }
+            }
+            let reportResult = !recognitionResultReported
+            recognitionResultReported = true
+            let reportNonExact = hasWakeWords && !isWake && !nonExactReported
+            if reportNonExact { nonExactReported = true }
+            let shouldEmit = isWake && !wakePhraseLatched
+                && now - lastDetectionUptime >= detectionCooldown
+            wakePhraseLatched = isWake
+            if shouldEmit { lastDetectionUptime = now }
+            if reportResult { emit("RECOGNITION_RESULT") }
+            if reportNonExact { emit("RECOGNITION_NONEXACT") }
+            emitDiagnostic(
+                result.isFinal ? "final" : "partial", category,
+                generation: current,
+                callback: callback, ageMilliseconds: age,
+                wordCount: min(100, spoken.split(separator: " ").count),
+                alternativeCount: min(100, alternatives.count),
+                alternativeWakeToken: alternativeWakeToken,
+                wakeCandidate: isWake, wakeEmitted: shouldEmit,
+                wakePhrase: wakePhrase ?? "none"
+            )
+            if shouldEmit, let wakePhrase {
+                emit("DETECTED|\(wakePhrase)")
+                // Start a fresh task: the cumulative transcript of this one
+                // still contains the phrase and would latch out a repeat.
+                restartTask(expected: current, after: 0.2)
+                return
+            }
+        }
+        if let error {
+            handleTaskError(error, generation: current, taskAge: taskAge, callback: callback, age: age)
+            return
+        }
+        if result == nil {
+            emitDiagnostic(
+                "no_result", "empty", generation: current,
+                callback: callback, ageMilliseconds: age
+            )
+        }
+        if result?.isFinal == true {
+            restartTask(expected: current, after: routineRestartDelay(taskAge: taskAge))
+        }
     }
 
-    static func matchedWakePhrase(
-        _ text: String, segments: [WakePhraseSegment]
-    ) -> String? {
-        let command = normalized(text)
-        if command == "hey april" { return "hey_april" }
-        if command == "april wake up" { return "april_wake_up" }
-        return utteranceBoundaryWakePhrase(segments)
+    private func handleTaskError(
+        _ error: Error, generation current: Int, taskAge: TimeInterval,
+        callback: Int, age: Int
+    ) {
+        let failure = error as NSError
+        let disposition = taskEnd(domain: failure.domain, code: failure.code)
+        emitDiagnostic(
+            "error", "callback_error", generation: current,
+            callback: callback, ageMilliseconds: age,
+            errorCategory: recognitionErrorCategory(error),
+            errorCode: failure.code
+        )
+        if taskAge >= healthyTaskAge {
+            transientFailures = 0
+            shortRoutineEndings = 0
+        }
+        switch disposition {
+        case .routine:
+            // A quiet room ends on-device tasks with "no speech" all the time.
+            // 9c61ce2 counted these as failures and backed off for up to 30 s
+            // with no task running: that was the wake regression.
+            serviceMissingFailures = 0
+            if taskAge < 1.0 && lastResultUptime == 0 {
+                shortRoutineEndings += 1
+            } else {
+                shortRoutineEndings = 0
+            }
+            if shortRoutineEndings < shortRoutineEndingLimit {
+                restartTask(expected: current, after: routineRestartDelay(taskAge: taskAge))
+                return
+            }
+            // Tasks dying instantly are not silence; back off like a fault.
+            emit("RECOGNITION_ERROR")
+            recoverRecognition()
+        case .serviceMissing:
+            emit("RECOGNITION_ERROR")
+            serviceMissingFailures += 1
+            if serviceMissingFailures >= serviceMissingLimit { fail("on_device_speech_unavailable") }
+            recoverRecognition()
+        case .transient:
+            emit("RECOGNITION_ERROR")
+            recoverRecognition()
+        }
+    }
+
+    // MARK: Health, shutdown
+
+    private func startWatchdog() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in self?.checkHealth() }
+        watchdog = timer
+        timer.resume()
+    }
+
+    private func checkHealth() {
+        guard running else { return }
+        // APRIL died without closing us: release the microphone.
+        if getppid() != parentProcess {
+            shutdown()
+            exit(EXIT_SUCCESS)
+        }
+        guard engine != nil, !engineRecoveryPending else { return }
+        let now = uptime()
+        tapLock.lock()
+        let lastBuffer = lastBufferUptime
+        let confirmed = captureEverConfirmed
+        tapLock.unlock()
+        if !confirmed {
+            if now - engineStartedUptime >= initialCaptureTimeout { fail("microphone_unavailable") }
+            return
+        }
+        if now - max(lastBuffer, engineStartedUptime) >= captureStallTimeout {
+            // Capture stopped without a configuration notification.
+            audioConfigurationChanged()
+        }
+    }
+
+    private func shutdown() {
+        running = false
+        watchdog?.cancel()
+        watchdog = nil
+        endCurrentTask()
+        tearDownEngine()
+    }
+
+    private func fail(_ code: String) -> Never {
+        shutdown()
+        fatal(code)
+    }
+
+    /// Called from the main-thread signal handler before exit.
+    func stopForExit() {
+        queue.sync { self.shutdown() }
     }
 }
 
@@ -482,6 +832,10 @@ private func printStatus() {
     emit("STATUS bundle=\(bundleID) speech=\(speech) microphone=\(microphone) on_device_supported=\(onDeviceSupported) on_device=\(onDevice)")
 }
 
+// A closed pipe must surface as a write error (handled in emit), not kill us
+// mid-shutdown with the microphone still open.
+signal(SIGPIPE, SIG_IGN)
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--status"] {
     printStatus()
@@ -491,14 +845,35 @@ if arguments == ["--status"] {
         exit(EXIT_FAILURE)
     }
     emit("MATCHER_TESTS_OK")
+} else if arguments == ["--self-test-policy"] {
+    guard policySelfTest() else {
+        emit("POLICY_TESTS_FAILED")
+        exit(EXIT_FAILURE)
+    }
+    emit("POLICY_TESTS_OK")
 } else if arguments == ["--listen"] || arguments == ["--listen", "--diagnostics"] {
     let listener = WakeListener(diagnosticMode: arguments.contains("--diagnostics"))
+    // APRIL stops the helper with SIGTERM. Tear the tap, engine and task down
+    // deterministically so no stale microphone capture survives a restart.
+    var signalSources: [DispatchSourceSignal] = []
+    for value in [SIGTERM, SIGINT, SIGHUP] {
+        signal(value, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: value, queue: .main)
+        source.setEventHandler {
+            listener.stopForExit()
+            exit(EXIT_SUCCESS)
+        }
+        source.resume()
+        signalSources.append(source)
+    }
     listener.begin()
     // All AVAudioEngine/recognizer callbacks capture the listener weakly.
     // Explicitly retain it throughout the run loop: ARC may otherwise
     // release an object after its final direct method call.
     withExtendedLifetime(listener) {
-        RunLoop.main.run()
+        withExtendedLifetime(signalSources) {
+            RunLoop.main.run()
+        }
     }
 } else {
     emit("ERROR invalid_option")
