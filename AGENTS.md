@@ -19,6 +19,16 @@ while independently authorized external providers perform all model inference.
   local embeddings, learned rerankers or training processes in any new path.
   Legacy modules remain for compatibility and isolated tests but must not be
   selected or automatically started by a hosted profile.
+  **Owner-approved exception (2026-11-06):** the quiet wake helper may build
+  an Apple Speech custom vocabulary (`SFCustomLanguageModelData` →
+  `SFSpeechLanguageModel.prepareCustomLanguageModel`, macOS 14+) from fixed,
+  in-source wake phrases and X-SAMPA pronunciations only, and attach it to
+  on-device (`requiresOnDeviceRecognition`) wake requests. Apple's Speech
+  framework compiles and runs it; nothing is downloaded, no audio or user
+  data is used to build it, and it lives only in the user's Caches folder
+  (`local.april.assistant.personal-preview/wake-language-model`; deleting it
+  reverts). If the recognizer rejects it, the helper drops it and continues.
+  This exception covers nothing else.
 - Claude is the coordinator/brain and frontend specialist. OpenAI/ChatGPT/Codex
   is the backend specialist and optional second opinion. Select eligible
   external connections through `services/tri_triag` and `choose_connection()`;

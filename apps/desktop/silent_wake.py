@@ -39,6 +39,8 @@ _BLOCKING_ERRORS = frozenset({
 # Recognition-request settings the helper may fall back through.
 _REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 _WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
+# Owner-approved Apple custom vocabulary lifecycle (fixed codes only).
+_LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
 # Lifecycle states the native helper may report (fixed tokens only).
 _HELPER_STATES = frozenset({
     "starting", "waiting_permission", "recognizing", "recovering",
@@ -296,6 +298,16 @@ class QuietMacWake:
                     event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message.startswith("LANGMODEL|"):
+                parts = message.split("|")
+                if (
+                    len(parts) == 3 and parts[1] in _LANGUAGE_MODEL_STATES
+                    and parts[2].isdigit() and int(parts[2]) <= 99
+                ):
+                    event(
+                        "wake.recognition", state="selected",
+                        language_model=parts[1], count=int(parts[2]),
+                    )
             elif message.startswith("LOCALE|"):
                 locale = message[7:].replace("-", "_")
                 if locale in _WAKE_LOCALES:

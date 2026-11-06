@@ -253,7 +253,11 @@ private func nearestWakeWindow(_ segments: [WakePhraseSegment]) -> NearestWakeWi
 /// when it is a complete utterance on its own: the first word of the task
 /// or after a pause, and either the last word heard or followed by a pause.
 /// "Haber is ..." or "... said haber" never match.
-private let ownerWakeAliases: [String: String] = ["haber": "hey_april"]
+private let ownerWakeAliases: [String: String] = [
+    "haber": "hey_april",
+    // The owner-approved custom vocabulary term (see wakeLanguageModelData).
+    "heyapril": "hey_april",
+]
 
 private func ownerAliasWakePhrase(_ segments: [WakePhraseSegment]) -> String? {
     let requiredPause: TimeInterval = 0.65
@@ -506,6 +510,99 @@ private func policySelfTest() -> Bool {
     return true
 }
 
+// MARK: - Owner-approved custom vocabulary (Apple Speech, macOS 14+)
+
+/// Owner probes (2026-11-06) showed Apple's on-device recognizer hearing a
+/// fast "Hey April" as "Haber", "Hey bro", "Hebbal" or "Hey pal", and
+/// "April wake up" as "Wake up". Apple ignores custom pronunciations for
+/// words it already knows ("April"), so a new single term "Heyapril" is
+/// taught with the pronunciations the probes captured, and the wake phrases
+/// are boosted. Built on this Mac by Apple's Speech framework from these
+/// fixed strings only: no download, no audio, no user data, no APRIL-run
+/// inference. Approved by the owner on 2026-11-06 (AGENTS.md exception).
+private let wakeLanguageModelVersion = "1"
+private let wakeCustomTerm = "Heyapril"
+/// X-SAMPA, one pronunciation per string. Symbols a locale does not
+/// support are filtered out with Apple's supportedPhonemes(locale:).
+private let wakePronunciations = [
+    "h eI eI p r @ l",  // hey april
+    "h eI p r @ l",     // fast "hey-pril"
+    "h eI p r I l",
+    "h eI b @ r",       // heard as "Haber" (en_GB)
+    "h eI b r @ l",
+    "h E b @ l",        // heard as "Hebbal" (en_IN)
+    "h eI p @ l",       // heard as "Hey pal" (en_IN)
+]
+private let wakePhraseCounts: [(String, Int)] = [
+    ("Hey April", 1000),
+    ("Heyapril", 1000),
+    ("April wake up", 1000),
+    ("April", 200),
+]
+
+@available(macOS 14.0, *)
+private func wakeLanguageModelData(locale: Locale) -> (data: SFCustomLanguageModelData, pronunciations: Int) {
+    let data = SFCustomLanguageModelData(
+        locale: locale, identifier: "local.april.assistant.wake", version: wakeLanguageModelVersion
+    )
+    let supported = Set(SFCustomLanguageModelData.supportedPhonemes(locale: locale))
+    let usable = wakePronunciations.filter { pronunciation in
+        pronunciation.split(separator: " ").allSatisfy { supported.contains(String($0)) }
+    }
+    if !usable.isEmpty {
+        data.insert(term: SFCustomLanguageModelData.CustomPronunciation(
+            grapheme: wakeCustomTerm, phonemes: usable
+        ))
+    }
+    for (phrase, count) in wakePhraseCounts {
+        data.insert(phraseCount: SFCustomLanguageModelData.PhraseCount(phrase: phrase, count: count))
+    }
+    return (data, usable.count)
+}
+
+/// Exports the training data and asks Apple to compile it. Completion runs
+/// on an arbitrary thread with (configuration or nil, usable pronunciations,
+/// fixed state code "ready" | "failed").
+@available(macOS 14.0, *)
+private func prepareWakeLanguageModel(
+    locale: Locale,
+    completion: @escaping (SFSpeechLanguageModel.Configuration?, Int, String) -> Void
+) {
+    let built = wakeLanguageModelData(locale: locale)
+    let directory: URL
+    do {
+        directory = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("local.april.assistant.personal-preview/wake-language-model", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [FileAttributeKey.posixPermissions: 0o700]
+        )
+    } catch {
+        completion(nil, built.pronunciations, "failed")
+        return
+    }
+    let tag = "\(locale.identifier)-v\(wakeLanguageModelVersion)"
+    let asset = directory.appendingPathComponent("wake-\(tag).bin")
+    let configuration = SFSpeechLanguageModel.Configuration(
+        languageModel: directory.appendingPathComponent("wake-\(tag).lm"),
+        vocabulary: directory.appendingPathComponent("wake-\(tag).vocab")
+    )
+    let data = built.data
+    let pronunciations = built.pronunciations
+    Task {
+        do {
+            try await data.export(to: asset)
+            try await SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: asset, configuration: configuration
+            )
+            completion(configuration, pronunciations, "ready")
+        } catch {
+            completion(nil, pronunciations, "failed")
+        }
+    }
+}
+
 // MARK: - Listener
 
 /// Helper-side states. "disabled", "stopped" and "failed" are owned by
@@ -564,6 +661,11 @@ private final class WakeListener {
     private var lastDetectionUptime = -Double.infinity
     private var transientFailures = 0
     private var requestProfile: RequestProfile = .contextualSearch
+    /// SFSpeechLanguageModel.Configuration once Apple has compiled the
+    /// custom vocabulary (stored untyped: the type needs macOS 14).
+    private var languageModelConfiguration: NSObject?
+    private var languageModelEnabled = true
+    private var taskUsesLanguageModel = false
     private var serviceMissingFailures = 0
     private var shortRoutineEndings = 0
     private var watchdog: DispatchSourceTimer?
@@ -669,6 +771,14 @@ private final class WakeListener {
         running = true
         emit("PROFILE|\(requestProfile.name)")
         emit("LOCALE|\(selected.locale.identifier)")
+        if #available(macOS 14.0, *) {
+            emit("LANGMODEL|preparing|0")
+            prepareWakeLanguageModel(locale: selected.locale) { configuration, pronunciations, state in
+                self.queue.async {
+                    self.languageModelPrepared(configuration, pronunciations: pronunciations, state: state)
+                }
+            }
+        }
         guard startEngine() else {
             running = false
             fatal("microphone_unavailable")
@@ -810,6 +920,12 @@ private final class WakeListener {
         case .plain:
             break  // exactly the 781dc8d request
         }
+        taskUsesLanguageModel = false
+        if #available(macOS 14.0, *), languageModelEnabled,
+           let configuration = languageModelConfiguration as? SFSpeechLanguageModel.Configuration {
+            next.customizedLanguageModel = configuration
+            taskUsesLanguageModel = true
+        }
         generation += 1
         let current = generation
         taskStartedUptime = uptime()
@@ -866,6 +982,18 @@ private final class WakeListener {
             after: transientRetryDelay(failures: transientFailures),
             rebuildRecognizer: transientFailures >= 3
         )
+    }
+
+    private func languageModelPrepared(_ configuration: NSObject?, pronunciations: Int, state: String) {
+        guard running else { return }
+        emit("LANGMODEL|\(state)|\(min(99, max(0, pronunciations)))")
+        guard let configuration, languageModelEnabled else { return }
+        languageModelConfiguration = configuration
+        // Apply now unless words are arriving; otherwise at the next renewal.
+        let speaking = lastResultUptime != 0 && uptime() - lastResultUptime < renewalSpeechGuard
+        if task != nil && !speaking {
+            restartTask(expected: generation, after: 0.1)
+        }
     }
 
     private func taskReceivedAudio(generation current: Int) {
@@ -991,6 +1119,15 @@ private final class WakeListener {
         if taskAge >= healthyTaskAge {
             transientFailures = 0
             shortRoutineEndings = 0
+        }
+        // A custom vocabulary the recognizer refuses is dropped for the rest
+        // of this helper's life; listening continues exactly as before.
+        if disposition == .transient, taskAge < instantRejectionAge,
+           lastResultUptime == 0, taskUsesLanguageModel {
+            languageModelEnabled = false
+            emit("LANGMODEL|rejected|0")
+            restartTask(expected: current, after: 0.3)
+            return
         }
         // The recognizer rejected the request itself (no audio or result
         // reached it): step down to simpler settings instead of backing off.
@@ -1142,10 +1279,31 @@ private final class TranscriptProbe {
         guard let recognizer = preferredWakeRecognizer(first: locale) else {
             fatal("on_device_speech_unavailable")
         }
+        guard #available(macOS 14.0, *) else {
+            capture(with: recognizer, configuration: nil)
+            return
+        }
+        print("PROBE preparing custom vocabulary for \(recognizer.locale.identifier)...")
+        prepareWakeLanguageModel(locale: recognizer.locale) { configuration, pronunciations, state in
+            DispatchQueue.main.async {
+                print("PROBE custom vocabulary: \(state), \(pronunciations) pronunciations usable")
+                if pronunciations == 0 {
+                    let symbols = SFCustomLanguageModelData.supportedPhonemes(locale: recognizer.locale)
+                    print("PROBE supported X-SAMPA symbols: \(symbols.joined(separator: " "))")
+                }
+                self.capture(with: recognizer, configuration: configuration)
+            }
+        }
+    }
+
+    private func capture(with recognizer: SFSpeechRecognizer, configuration: NSObject?) {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         request.contextualStrings = wakeContextualStrings
+        if #available(macOS 14.0, *), let model = configuration as? SFSpeechLanguageModel.Configuration {
+            request.customizedLanguageModel = model
+        }
         let input = engine.inputNode
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
             request.append(buffer)

@@ -175,7 +175,7 @@ def test_helper_emits_only_fixed_tokens() -> None:
     emitted = re.findall(r'emit\("([^"\\]*)', HELPER)
     allowed_prefixes = (
         "LISTENING", "STATE|", "DETECTED|", "DIAG|", "RECOGNITION_",
-        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|", "LOCALE|",
+        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|", "LOCALE|", "LANGMODEL|",
     )
     assert emitted
     assert all(token.startswith(allowed_prefixes) for token in emitted)
@@ -700,7 +700,7 @@ def test_transcript_probe_is_owner_run_terminal_only() -> None:
 
 def test_owner_alias_counts_only_as_a_whole_utterance() -> None:
     alias = HELPER[HELPER.index("func ownerAliasWakePhrase("):HELPER.index("func matchedWakePhrase(")]
-    assert 'ownerWakeAliases: [String: String] = ["haber": "hey_april"]' in HELPER
+    assert '"haber": "hey_april",' in HELPER
     assert "if index == 0 && segments.count <= 2 { return phrase }" in alias  # timing unknown
     assert "segment.timestamp - (previous.timestamp + previous.duration) >= requiredPause" in alias
     assert "next.timestamp - (segment.timestamp + segment.duration) >= requiredPause" in alias
@@ -715,3 +715,49 @@ def test_probe_can_compare_supported_locales_only() -> None:
     assert 'arguments.first == "--probe-transcripts"' in HELPER
     assert "supportedWakeLocales.contains(arguments[1])" in HELPER
     assert "preferredWakeRecognizer(first: locale)" in HELPER
+
+
+# --- Owner-approved Apple custom vocabulary (2026-11-06) ---------------------
+
+
+def test_custom_vocabulary_is_fixed_on_device_and_falls_back_safely() -> None:
+    section = HELPER[HELPER.index("// MARK: - Owner-approved custom vocabulary"):HELPER.index("// MARK: - Listener")]
+    # Built only from fixed in-source strings; Apple filters unsupported phonemes.
+    assert 'private let wakeCustomTerm = "Heyapril"' in section
+    assert "SFCustomLanguageModelData.supportedPhonemes(locale: locale)" in section
+    assert '"h eI b @ r",       // heard as "Haber" (en_GB)' in section
+    assert "h eI b r @U" not in section  # never teach a real "hey bro"
+    assert "prepareCustomLanguageModel(\n                for: asset, configuration: configuration" in section
+    assert "clientIdentifier" not in section  # deprecated variant not used
+    for forbidden in ("URLSession", "http", "AVAudio", "append("):
+        assert forbidden not in section  # no network, no audio in the data
+    assert "wake-language-model" in section and "posixPermissions: 0o700" in section
+    start = _function("startRecognitionTask")
+    assert "next.customizedLanguageModel = configuration" in start
+    assert start.index("next.requiresOnDeviceRecognition = true") < start.index("customizedLanguageModel")
+    handler = _function("handleTaskError")
+    assert handler.index('emit("LANGMODEL|rejected|0")') < handler.index("let simpler = requestProfile.simpler")
+    assert "languageModelEnabled = false" in handler
+    assert '"heyapril": "hey_april"' in HELPER
+    agents = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
+    assert "Owner-approved exception (2026-11-06)" in agents
+
+
+def test_custom_vocabulary_state_is_logged_as_fixed_codes() -> None:
+    helper = SimpleNamespace(stdout=io.StringIO(
+        "LANGMODEL|preparing|0\nLANGMODEL|ready|5\nLANGMODEL|rejected|0\n"
+        "LANGMODEL|Hey April|1\nLANGMODEL|ready|999\n"
+    ))
+    wake = QuietMacWake(lambda _: None)
+    wake._session, wake._active = 1, True
+    with patch("apps.desktop.silent_wake.event") as log:
+        wake._read_helper(helper, 1)
+    states = [
+        (c.kwargs["language_model"], c.kwargs["count"])
+        for c in log.call_args_list if "language_model" in c.kwargs
+    ]
+    assert states == [("preparing", 0), ("ready", 5), ("rejected", 0)]
+    from apps.desktop.diagnostics import LiveDiagnostics
+
+    assert LiveDiagnostics._fields({"language_model": "ready"}) == {"language_model": "ready"}
+    assert LiveDiagnostics._fields({"language_model": "Hey April"}) == {}
