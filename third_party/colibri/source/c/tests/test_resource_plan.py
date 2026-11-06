@@ -112,44 +112,6 @@ class ResourcePlanTest(unittest.TestCase):
         self.assertFalse(any("jointly constrained" in warning
                              for warning in plan["warnings"]))
 
-    def test_intel_macos_uses_physical_cores_for_openmp(self):
-        responses = {
-            "hw.perflevel0.logicalcpu": "16\n",
-            "hw.physicalcpu": "8\n",
-        }
-
-        def sysctl(argv, **kwargs):
-            self.assertEqual(argv, ["sysctl", "-n", "hw.physicalcpu"])
-            return subprocess.CompletedProcess(argv, 0, responses[argv[-1]], "")
-
-        with mock.patch.object(sys, "platform", "darwin"), \
-             mock.patch("resource_plan.platform.machine", return_value="x86_64"), \
-             mock.patch("resource_plan.subprocess.run", side_effect=sysctl):
-            physical = physical_cpu_count()
-            plan = {"policy": {"name": "quality"},
-                    "cpu": {"physical_cores": physical}, "tune": {},
-                    "tiers": {"ram": {"budget_bytes": 0},
-                              "vram": {"devices": [], "budget_bytes": 0}},
-                    "model": {}}
-            env = environment_for_plan(plan)
-
-        self.assertEqual(physical, 8)
-        self.assertEqual(env["OMP_NUM_THREADS"], "8")
-
-    def test_apple_silicon_keeps_performance_core_policy(self):
-        responses = {
-            "hw.perflevel0.logicalcpu": "10\n",
-            "hw.physicalcpu": "12\n",
-        }
-
-        def sysctl(argv, **kwargs):
-            return subprocess.CompletedProcess(argv, 0, responses[argv[-1]], "")
-
-        with mock.patch.object(sys, "platform", "darwin"), \
-             mock.patch("resource_plan.platform.machine", return_value="arm64"), \
-             mock.patch("resource_plan.subprocess.run", side_effect=sysctl):
-            self.assertEqual(physical_cpu_count(), 10)
-
     def test_glm53_auto_tune_does_not_emit_generic_inert_knobs(self):
         from resource_plan import _auto_tune
 
@@ -1060,8 +1022,7 @@ class PhysicalCpuCountTest(unittest.TestCase):
             return subprocess.CompletedProcess(args=command, returncode=0,
                                                stdout=value, stderr="")
         with mock.patch("resource_plan.subprocess.run", side_effect=sysctl), \
-             mock.patch.object(sys, "platform", "darwin"), \
-             mock.patch("resource_plan.platform.machine", return_value="arm64"):
+             mock.patch.object(sys, "platform", "darwin"):
             self.assertEqual(physical_cpu_count(), 8)
 
 

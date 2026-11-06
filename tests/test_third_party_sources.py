@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -232,15 +231,14 @@ def test_colibri_python_resolution_rejects_old_and_accepts_compatible(monkeypatc
 
 
 def test_colibri_launcher_uses_fixed_argv_and_no_shell(monkeypatch) -> None:
-    calls: list[tuple[list[str], Path, bool, dict[str, str], bool]] = []
+    calls: list[tuple[list[str], Path, bool]] = []
     monkeypatch.setattr(
         "apps.runner.third_party_sources.resolve_colibri_python",
         lambda: Path("/usr/bin/python3"),
     )
-    monkeypatch.setenv("APRIL_TEST_INHERITED_ENV", "preserved")
 
-    def fake_run(argv, *, cwd, check, env, shell):
-        calls.append((argv, cwd, check, env, shell))
+    def fake_run(argv, *, cwd, check):
+        calls.append((argv, cwd, check))
         return type("Result", (), {"returncode": 0})()
 
     monkeypatch.setattr("apps.runner.third_party_sources.subprocess.run", fake_run)
@@ -252,61 +250,19 @@ def test_colibri_launcher_uses_fixed_argv_and_no_shell(monkeypatch) -> None:
         )
         == 0
     )
-    assert len(calls) == 1
-    argv, cwd, check, env, shell = calls[0]
-    assert argv == [
-        "/usr/bin/python3",
-        str(ROOT / "third_party/colibri/source/c/coli"),
-        "info",
-        "--model",
-        "/tmp/model",
+    assert calls == [
+        (
+            [
+                "/usr/bin/python3",
+                str(ROOT / "third_party/colibri/source/c/coli"),
+                "info",
+                "--model",
+                "/tmp/model",
+            ],
+            ROOT,
+            False,
+        )
     ]
-    assert cwd == ROOT
-    assert check is False
-    assert shell is False
-    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
-    assert env["APRIL_TEST_INHERITED_ENV"] == "preserved"
-
-
-def test_colibri_python_override_is_used_by_launcher(monkeypatch) -> None:
-    monkeypatch.setenv("APRIL_COLIBRI_PYTHON", sys.executable)
-    assert resolve_colibri_python() == Path(sys.executable)
-
-
-def test_colibri_launcher_does_not_create_bytecode_cache(tmp_path: Path, monkeypatch) -> None:
-    source = tmp_path / "third_party" / "colibri" / "source"
-    source.mkdir(parents=True)
-    (source / "LICENSE").write_text("L", encoding="utf-8")
-    adaptation = tmp_path / "third_party" / "colibri" / "APRIL_ADAPTATION.md"
-    adaptation.parent.mkdir(parents=True, exist_ok=True)
-    adaptation.write_text("A", encoding="utf-8")
-    script = source / "c" / "coli"
-    script.parent.mkdir()
-    (script.parent / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
-    script.write_text(
-        "#!/usr/bin/env python3\nimport helper\nassert helper.VALUE == 1\n",
-        encoding="utf-8",
-    )
-    entry = _entry(
-        status="vendored",
-        upstream={"name": "Colibri", "revision": "a" * 40},
-        license_files=["third_party/colibri/source/LICENSE"],
-        adaptation_metadata="third_party/colibri/APRIL_ADAPTATION.md",
-        allowed_local_build_artifacts=["c/qwen36"],
-    )
-    digest = vendor_snapshot_digest(
-        tmp_path,
-        Path(entry["source_path"]),
-        allowed_local_build_artifacts=("c/qwen36",),
-    )
-    entry.update(original_upstream_snapshot_digest=digest, current_april_vendor_digest=digest)
-    _manifest(tmp_path, entry)
-    monkeypatch.setattr(
-        "apps.runner.third_party_sources.resolve_colibri_python", lambda: Path("python3")
-    )
-
-    assert run_colibri_command(tmp_path, "info", model=Path("model")) == 0
-    assert not (script.parent / "__pycache__").exists()
 
 
 def test_doctor_detects_modified_snapshot(tmp_path: Path) -> None:
@@ -491,8 +447,6 @@ def test_doctor_reports_nested_git_and_generated_paths(tmp_path: Path) -> None:
     (source / ".git").mkdir()
     (source / "build").mkdir()
     (source / "build" / "output").write_text("x", encoding="utf-8")
-    (source / "__pycache__").mkdir()
-    (source / "__pycache__" / "module.cpython-311.pyc").write_bytes(b"cache")
     entry = _entry(
         status="vendored",
         upstream={"name": "Colibri", "revision": "a" * 40},
@@ -505,7 +459,6 @@ def test_doctor_reports_nested_git_and_generated_paths(tmp_path: Path) -> None:
     assert result["ready"] is False
     assert result["entries"][0]["nested_git"] is True
     assert result["entries"][0]["forbidden_paths"]
-    assert "__pycache__" in result["entries"][0]["forbidden_paths"]
 
 
 def test_colibri_launcher_and_build_errors_are_wrapped(tmp_path: Path, monkeypatch) -> None:

@@ -712,25 +712,23 @@ def physical_cpu_count():
     if sys.platform == "darwin":
         # Apple Silicon's performance cores pace barriered expert matmuls. The
         # physical count includes efficiency cores, which is not the useful
-        # OpenMP team size for this workload. Intel macOS has no performance-
-        # level topology for this purpose: hw.perflevel0.logicalcpu is an SMT
-        # count there, so it must never be preferred over hw.physicalcpu.
-        machine = platform.machine().lower()
-        sysctl_names = (
-            ("hw.physicalcpu",)
-            if machine in {"x86_64", "amd64"}
-            else ("hw.perflevel0.logicalcpu", "hw.physicalcpu")
-        )
-        for name in sysctl_names:
-            try:
-                result = subprocess.run(["sysctl", "-n", name], text=True,
-                                        capture_output=True, check=True, timeout=5)
-                cores = int(result.stdout.strip())
-                if cores > 0:
-                    return cores
-            except (OSError, ValueError, subprocess.SubprocessError):
-                continue
-        _physical_cores_warn("sysctl core probe returned no positive core count")
+        # OpenMP team size for this workload.
+        try:
+            result = subprocess.run(["sysctl", "-n", "hw.perflevel0.logicalcpu"],
+                                    text=True, capture_output=True, check=True, timeout=5)
+            cores = int(result.stdout.strip())
+            if cores > 0:
+                return cores
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        try:
+            result = subprocess.run(["sysctl", "-n", "hw.physicalcpu"], text=True,
+                                    capture_output=True, check=True, timeout=5)
+            cores = int(result.stdout.strip())
+            if cores > 0:
+                return cores
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            _physical_cores_warn(f"sysctl core probe failed: {error}")
     try:
         # Ask lscpu for exactly core,socket and dedupe on (core, socket).
         # Counting un-deduplicated rows would return logical threads (SMT),

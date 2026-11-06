@@ -661,10 +661,8 @@ def run_colibri_command(
     interpreter = resolve_colibri_python()
     argv = [str(interpreter), str(script), subcommand, "--model", str(model)]
     argv.extend(options or [])
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        result = subprocess.run(argv, cwd=root, check=False, env=env, shell=False)
+        result = subprocess.run(argv, cwd=root, check=False)
     except OSError as exc:
         raise ThirdPartySourceError("Colibri launcher could not start.") from exc
     return result.returncode
