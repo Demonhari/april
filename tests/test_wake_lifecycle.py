@@ -688,8 +688,30 @@ def test_transcript_probe_is_owner_run_terminal_only() -> None:
         assert forbidden not in probe
     assert "request.requiresOnDeviceRecognition = true" in probe  # never cloud
     assert "asyncAfter(deadline: .now() + 20)" in probe  # time-boxed
-    assert 'arguments == ["--probe-transcripts"]' in HELPER
+    assert 'arguments.first == "--probe-transcripts"' in HELPER
     # APRIL itself only ever launches the transcript-free listener.
     source = (Path(__file__).resolve().parents[1] / "apps" / "desktop" / "silent_wake.py").read_text()
     assert "--probe" not in source
     assert 'arguments = [str(helper), "--listen"]' in source
+
+
+# --- Probe 13:20 (en_GB): fast "Hey April" -> single word "Haber" ----------
+
+
+def test_owner_alias_counts_only_as_a_whole_utterance() -> None:
+    alias = HELPER[HELPER.index("func ownerAliasWakePhrase("):HELPER.index("func matchedWakePhrase(")]
+    assert 'ownerWakeAliases: [String: String] = ["haber": "hey_april"]' in HELPER
+    assert "if index == 0 && segments.count <= 2 { return phrase }" in alias  # timing unknown
+    assert "segment.timestamp - (previous.timestamp + previous.duration) >= requiredPause" in alias
+    assert "next.timestamp - (segment.timestamp + segment.duration) >= requiredPause" in alias
+    assert "?? ownerAliasWakePhrase(segments)" in HELPER
+    live = HELPER[HELPER.index("func liveCaseSelfTest("):HELPER.index("// MARK: - Recognition lifecycle")]
+    for case in ('segment("Haber", 0), segment("bro", 0)', 'near(["Haber", "is", "a", "chemist"]) != nil',
+                 'near(["They", "said", "Haber"]) != nil', 'segment("well", 0), segment("Haber", 0)'):
+        assert case in live
+
+
+def test_probe_can_compare_supported_locales_only() -> None:
+    assert 'arguments.first == "--probe-transcripts"' in HELPER
+    assert "supportedWakeLocales.contains(arguments[1])" in HELPER
+    assert "preferredWakeRecognizer(first: locale)" in HELPER

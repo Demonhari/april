@@ -247,11 +247,53 @@ private func nearestWakeWindow(_ segments: [WakePhraseSegment]) -> NearestWakeWi
     return NearestWakeWindow(phrase: matched, distance: best)
 }
 
+/// Owner-specific transcriptions, from `--probe-transcripts` on the owner's
+/// Intel Mac (2026-11-06, en_GB): a quickly spoken "Hey April" was returned
+/// as the single word "Haber" in all three attempts. An alias only counts
+/// when it is a complete utterance on its own: the first word of the task
+/// or after a pause, and either the last word heard or followed by a pause.
+/// "Haber is ..." or "... said haber" never match.
+private let ownerWakeAliases: [String: String] = ["haber": "hey_april"]
+
+private func ownerAliasWakePhrase(_ segments: [WakePhraseSegment]) -> String? {
+    let requiredPause: TimeInterval = 0.65
+    let minimumConfidence: Float = 0.35
+    // Probe 13:20: partial results report every word at 0.00 s until Apple
+    // refines them, so pauses cannot be measured yet. Then only a short
+    // utterance that starts with the alias counts ("Haber", "Haber bro").
+    let timingKnown = segments.contains { $0.timestamp > 0 }
+    for index in segments.indices {
+        let segment = segments[index]
+        guard let phrase = ownerWakeAliases[letters(segment.text)] else { continue }
+        guard segment.confidence == 0 || segment.confidence >= minimumConfidence else { continue }
+        if !timingKnown {
+            if index == 0 && segments.count <= 2 { return phrase }
+            continue
+        }
+        if index > 0 {
+            let previous = segments[index - 1]
+            guard segment.timestamp - (previous.timestamp + previous.duration) >= requiredPause else {
+                continue
+            }
+        }
+        if index + 1 < segments.count {
+            let next = segments[index + 1]
+            guard next.timestamp - (segment.timestamp + segment.duration) >= requiredPause else {
+                continue
+            }
+        }
+        return phrase
+    }
+    return nil
+}
+
 private func matchedWakePhrase(_ text: String, segments: [WakePhraseSegment]) -> String? {
     let command = normalized(text)
     if command == "hey april" { return "hey_april" }
     if command == "april wake up" { return "april_wake_up" }
-    return utteranceBoundaryWakePhrase(segments) ?? nearestWakeWindow(segments).phrase
+    return utteranceBoundaryWakePhrase(segments)
+        ?? ownerAliasWakePhrase(segments)
+        ?? nearestWakeWindow(segments).phrase
 }
 
 private func matcherSelfTest() -> Bool {
@@ -332,6 +374,18 @@ private func liveCaseSelfTest() -> Bool {
     if near(["Hailey"]) != nil { return false }
     if near(["I", "said", "hey", "a", "pill"]) != nil { return false }
     if nearestWakeWindow([segment("Hey", 3.6), segment("April", 3.9)]).distance != 0 { return false }
+    // Probe 13:20: fast "Hey April" -> "Haber". Partial results carry 0
+    // timestamps, so a lone first word must still count.
+    if matchedWakePhrase("Haber", segments: [segment("Haber", 0)]) != "hey_april" { return false }
+    if ownerAliasWakePhrase([segment("Haber", 0), segment("bro", 0)]) != "hey_april" { return false }
+    if ownerAliasWakePhrase([segment("Haber", 0), segment("is", 0), segment("a", 0)]) != nil {
+        return false
+    }
+    if ownerAliasWakePhrase([segment("well", 0), segment("Haber", 0)]) != nil { return false }
+    if matchedWakePhrase("Haber", segments: [segment("Haber", 11.52)]) != "hey_april" { return false }
+    if near(["Haber", "is", "a", "chemist"]) != nil { return false }
+    if near(["They", "said", "Haber"]) != nil { return false }
+    if near(["Hey", "bro"]) != nil { return false }
     return nearestWakeWindow([segment("weather", 3.6)]).distance > 2
 }
 
@@ -1045,9 +1099,10 @@ private let wakeContextualStrings = ["Hey April", "April wake up", "April", "Hey
 /// The Mac's own English locale first (it matches the owner's Dictation
 /// setup and accent), then the previously used defaults. Server recognition
 /// is never selected.
-private func preferredWakeRecognizer() -> SFSpeechRecognizer? {
+private func preferredWakeRecognizer(first override: String? = nil) -> SFSpeechRecognizer? {
     let current = String(Locale.current.identifier.prefix(5))
-    let preferred = ([current] + supportedWakeLocales).filter { supportedWakeLocales.contains($0) }
+    let preferred = ([override ?? current, current] + supportedWakeLocales)
+        .filter { supportedWakeLocales.contains($0) }
     var seen = Set<String>()
     let ordered = preferred.filter { seen.insert($0).inserted }
     let candidates = ordered.compactMap {
@@ -1065,8 +1120,13 @@ private func preferredWakeRecognizer() -> SFSpeechRecognizer? {
 /// "Hey April" is being transcribed without adding transcripts to logs.
 private final class TranscriptProbe {
     private let engine = AVAudioEngine()
+    private let locale: String?
     private var task: SFSpeechRecognitionTask?
     private var lastLine = ""
+
+    init(locale: String?) {
+        self.locale = locale
+    }
 
     func start() {
         SFSpeechRecognizer.requestAuthorization { status in
@@ -1079,7 +1139,9 @@ private final class TranscriptProbe {
     }
 
     private func listen() {
-        guard let recognizer = preferredWakeRecognizer() else { fatal("on_device_speech_unavailable") }
+        guard let recognizer = preferredWakeRecognizer(first: locale) else {
+            fatal("on_device_speech_unavailable")
+        }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
@@ -1164,9 +1226,12 @@ if arguments == ["--status"] {
         exit(EXIT_FAILURE)
     }
     emit("MATCHER_TESTS_OK")
-} else if arguments == ["--probe-transcripts"] {
+} else if arguments.first == "--probe-transcripts"
+    && (arguments.count == 1
+        || (arguments.count == 2 && supportedWakeLocales.contains(arguments[1]))) {
+    // Optional second argument: one of supportedWakeLocales, e.g. en_IN.
     setvbuf(stdout, nil, _IOLBF, 0)
-    let probe = TranscriptProbe()
+    let probe = TranscriptProbe(locale: arguments.count == 2 ? arguments[1] : nil)
     probe.start()
     withExtendedLifetime(probe) { RunLoop.main.run() }
 } else if arguments == ["--self-test-policy"] {
