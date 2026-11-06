@@ -36,6 +36,8 @@ _BLOCKING_ERRORS = frozenset({
     "speech_permission_denied", "microphone_permission_denied",
     "on_device_speech_unavailable",
 })
+# Recognition-request settings the helper may fall back through.
+_REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 # Lifecycle states the native helper may report (fixed tokens only).
 _HELPER_STATES = frozenset({
     "starting", "waiting_permission", "recognizing", "recovering",
@@ -283,6 +285,10 @@ class QuietMacWake:
                     event("wake.listener", state="listening", enabled=True)
                 if callback is not None:
                     callback()
+            elif message.startswith("PROFILE|"):
+                profile = message[8:]
+                if profile in _REQUEST_PROFILES:
+                    event("wake.recognition", state="selected", request_profile=profile)
             elif message.startswith("STATE|"):
                 helper_state = message[6:]
                 if helper_state not in _HELPER_STATES:

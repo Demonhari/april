@@ -100,6 +100,7 @@ RECOGNITION_ERROR_CATEGORIES = frozenset({
     "speech_service_other", "recognizer_service_other", "unknown_error",
 })
 WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
+REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 _FIELDS = frozenset({
     "action", "state", "reason", "enabled", "active", "mic_ready",
     "supported", "success", "count", "http_status", "ready_seq",
@@ -112,6 +113,7 @@ _FIELDS = frozenset({
     "latency_ms", "playback_ms",
     "wake_phrase",
     "error_category", "error_code",
+    "request_profile",
 })
 class LiveDiagnostics:
     """Thread-safe, bounded, append-only JSON lines and optional console echo."""
@@ -216,6 +218,11 @@ class LiveDiagnostics:
             elif key == "phrase_category" and isinstance(value, str) and value in PHRASE_CATEGORIES:
                 clean[key] = value
             elif key == "wake_phrase" and isinstance(value, str) and value in WAKE_PHRASES:
+                clean[key] = value
+            elif (
+                key == "request_profile" and isinstance(value, str)
+                and value in REQUEST_PROFILES
+            ):
                 clean[key] = value
             elif (
                 key == "error_category" and isinstance(value, str)

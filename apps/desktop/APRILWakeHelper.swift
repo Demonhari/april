@@ -240,6 +240,33 @@ private let detectionCooldown: TimeInterval = 2
 /// (about a minute of retries). Not a permanent block.
 private let transientFailureLimit = 8
 
+/// Recognition-request settings, richest first. Owner live log (2026-11-06):
+/// with `taskHint = .search` + `contextualStrings` (added in ccf1d01) every
+/// on-device task on the Intel Mac was rejected about 1 ms after creation
+/// with kLSRErrorDomain code 3, before any audio reached it. 781dc8d, the
+/// only build that ever detected "Hey April", used neither (`plain`).
+/// A request rejected before any audio or result steps down once and the
+/// helper stays on the simpler settings for the rest of its life.
+private enum RequestProfile: Int {
+    case contextualSearch = 0
+    case contextual = 1
+    case plain = 2
+
+    var name: String {
+        switch self {
+        case .contextualSearch: return "contextual_search"
+        case .contextual: return "contextual"
+        case .plain: return "plain"
+        }
+    }
+
+    var simpler: RequestProfile? { RequestProfile(rawValue: rawValue + 1) }
+}
+
+/// A non-routine error this soon after task creation is a rejection of the
+/// request settings, not a speech-service outage.
+private let instantRejectionAge: TimeInterval = 0.5
+
 private func transientRetryDelay(failures: Int) -> TimeInterval {
     let step = max(1, min(failures, 6))
     return min(15.0, 0.5 * pow(2.0, Double(step - 1)))
@@ -271,6 +298,9 @@ private func policySelfTest() -> Bool {
     if shouldDeferRenewal(sinceLastResult: 0.4, deferrals: maximumRenewalDeferrals) { return false }
     if shouldDeferRenewal(sinceLastResult: 5, deferrals: 0) { return false }
     if renewalInterval <= 42 { return false }
+    if RequestProfile.contextualSearch.simpler != .contextual { return false }
+    if RequestProfile.contextual.simpler != .plain { return false }
+    if RequestProfile.plain.simpler != nil { return false }
     return true
 }
 
@@ -331,6 +361,7 @@ private final class WakeListener {
     private var wakePhraseLatched = false
     private var lastDetectionUptime = -Double.infinity
     private var transientFailures = 0
+    private var requestProfile: RequestProfile = .contextualSearch
     private var serviceMissingFailures = 0
     private var shortRoutineEndings = 0
     private var watchdog: DispatchSourceTimer?
@@ -437,6 +468,7 @@ private final class WakeListener {
 
         recognizer = selected
         running = true
+        emit("PROFILE|\(requestProfile.name)")
         guard startEngine() else {
             running = false
             fatal("microphone_unavailable")
@@ -569,8 +601,15 @@ private final class WakeListener {
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = true
-        next.taskHint = .search
-        next.contextualStrings = ["Hey April", "April wake up"]
+        switch requestProfile {
+        case .contextualSearch:
+            next.taskHint = .search
+            next.contextualStrings = ["Hey April", "April wake up"]
+        case .contextual:
+            next.contextualStrings = ["Hey April", "April wake up"]
+        case .plain:
+            break  // exactly the 781dc8d request
+        }
         generation += 1
         let current = generation
         taskStartedUptime = uptime()
@@ -750,6 +789,15 @@ private final class WakeListener {
         if taskAge >= healthyTaskAge {
             transientFailures = 0
             shortRoutineEndings = 0
+        }
+        // The recognizer rejected the request itself (no audio or result
+        // reached it): step down to simpler settings instead of backing off.
+        if disposition == .transient, taskAge < instantRejectionAge,
+           lastResultUptime == 0, let simpler = requestProfile.simpler {
+            requestProfile = simpler
+            emit("PROFILE|\(simpler.name)")
+            restartTask(expected: current, after: 0.3)
+            return
         }
         switch disposition {
         case .routine:

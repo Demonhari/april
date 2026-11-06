@@ -175,7 +175,7 @@ def test_helper_emits_only_fixed_tokens() -> None:
     emitted = re.findall(r'emit\("([^"\\]*)', HELPER)
     allowed_prefixes = (
         "LISTENING", "STATE|", "DETECTED|", "DIAG|", "RECOGNITION_",
-        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_",
+        "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|",
     )
     assert emitted
     assert all(token.startswith(allowed_prefixes) for token in emitted)
@@ -568,3 +568,46 @@ def test_speech_service_exit_is_supervised_not_blocking() -> None:
     assert done.wait(2)
     assert exits == [True]
     assert wake.last_error == "speech_service_unavailable"
+
+
+# --- Live log 2026-11-06: kLSRErrorDomain 3 within ~1 ms of every task ------
+
+
+def test_rejected_request_settings_step_down_to_the_proven_781dc8d_request() -> None:
+    handler = _function("handleTaskError")
+    ladder = handler.index("let simpler = requestProfile.simpler")
+    # Decided before ordinary backoff, only for an instant non-routine
+    # rejection with nothing recognized, and without counting a failure.
+    assert ladder < handler.index("switch disposition {")
+    assert "disposition == .transient, taskAge < instantRejectionAge" in handler
+    assert "lastResultUptime == 0, let simpler = requestProfile.simpler" in handler
+    step = handler[ladder:handler.index("switch disposition {")]
+    assert "restartTask(expected: current, after: 0.3)" in step
+    assert "recoverRecognition" not in step
+    # The final rung is exactly what 781dc8d sent: no hint, no strings.
+    start = _function("startRecognitionTask")
+    plain = start[start.index("case .plain:"):start.index("}", start.index("case .plain:"))]
+    assert "taskHint" not in plain
+    assert "contextualStrings" not in plain
+    assert "next.requiresOnDeviceRecognition = true" in start  # never cloud
+    assert "RequestProfile.plain.simpler != nil" in _function("policySelfTest")
+
+
+def test_request_profile_is_logged_as_a_fixed_code() -> None:
+    from apps.desktop.diagnostics import LiveDiagnostics
+
+    helper = SimpleNamespace(stdout=io.StringIO(
+        "PROFILE|contextual_search\nPROFILE|plain\nPROFILE|Hey April\n"
+    ))
+    wake = QuietMacWake(lambda _: None)
+    wake._session, wake._active = 1, True
+    with patch("apps.desktop.silent_wake.event") as log:
+        wake._read_helper(helper, 1)
+    profiles = [
+        c.kwargs["request_profile"] for c in log.call_args_list
+        if c.args == ("wake.recognition",) and "request_profile" in c.kwargs
+    ]
+    assert profiles == ["contextual_search", "plain"]
+    fields = LiveDiagnostics._fields
+    assert fields({"request_profile": "plain"}) == {"request_profile": "plain"}
+    assert fields({"request_profile": "Hey April"}) == {}
