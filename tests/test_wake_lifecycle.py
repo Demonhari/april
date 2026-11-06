@@ -721,7 +721,9 @@ def test_probe_can_compare_supported_locales_only() -> None:
 
 
 def test_custom_vocabulary_is_fixed_on_device_and_falls_back_safely() -> None:
-    section = HELPER[HELPER.index("// MARK: - Owner-approved custom vocabulary"):HELPER.index("// MARK: - Listener")]
+    section = HELPER[
+        HELPER.index("// MARK: - Owner-approved custom vocabulary"):HELPER.index("/// Owner-run experiment")
+    ]
     # Built only from fixed in-source strings; Apple filters unsupported phonemes.
     assert 'private let wakeCustomTerm = "Heyapril"' in section
     assert "SFCustomLanguageModelData.supportedPhonemes(locale: locale)" in section
@@ -761,3 +763,16 @@ def test_custom_vocabulary_state_is_logged_as_fixed_codes() -> None:
 
     assert LiveDiagnostics._fields({"language_model": "ready"}) == {"language_model": "ready"}
     assert LiveDiagnostics._fields({"language_model": "Hey April"}) == {}
+
+
+def test_language_model_probe_is_owner_run_and_cleans_up() -> None:
+    probe = HELPER[HELPER.index("func languageModelProbeVariant("):HELPER.index("// MARK: - Listener")]
+    assert "defer { try? FileManager.default.removeItem(at: directory) }" in probe
+    assert "FileManager.default.temporaryDirectory" in probe
+    for forbidden in ("AVAudio", "installTap", "URLSession"):
+        assert forbidden not in probe  # no microphone, no network
+    for variant in ('"full"', '"phrases_only"', '"no_vocabulary"', '"ignores_cache"', '"client_identifier"'):
+        assert variant in probe
+    assert 'arguments == ["--probe-language-model"]' in HELPER
+    source = (Path(__file__).resolve().parents[1] / "apps" / "desktop" / "silent_wake.py").read_text()
+    assert "--probe" not in source

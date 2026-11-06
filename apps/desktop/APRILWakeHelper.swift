@@ -603,6 +603,89 @@ private func prepareWakeLanguageModel(
     }
 }
 
+/// Owner-run experiment: `APRILWakeHelper --probe-language-model`.
+/// 14:36 probe: prepareCustomLanguageModel failed with kLSRErrorDomain 400
+/// ("Failed to initialize language model") on the owner's Intel Mac.
+/// Tries the build several ways per locale, prints fixed results to the
+/// launching terminal, deletes everything it wrote, and exits. No audio.
+@available(macOS 14.0, *)
+private func languageModelProbeVariant(_ variant: String, locale: Locale) async -> String {
+    let data = SFCustomLanguageModelData(
+        locale: locale, identifier: "local.april.assistant.wake.probe", version: "1"
+    )
+    let supported = Set(SFCustomLanguageModelData.supportedPhonemes(locale: locale))
+    let usable = wakePronunciations.filter { pronunciation in
+        pronunciation.split(separator: " ").allSatisfy { supported.contains(String($0)) }
+    }
+    if variant != "phrases_only" && !usable.isEmpty {
+        data.insert(term: SFCustomLanguageModelData.CustomPronunciation(
+            grapheme: wakeCustomTerm, phonemes: usable
+        ))
+    }
+    for (phrase, count) in wakePhraseCounts {
+        data.insert(phraseCount: SFCustomLanguageModelData.PhraseCount(phrase: phrase, count: count))
+    }
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("april-lm-probe-\(locale.identifier)-\(variant)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    } catch {
+        return "failed: cannot create temporary folder"
+    }
+    let asset = directory.appendingPathComponent("data.bin")
+    let configuration = variant == "no_vocabulary"
+        ? SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model.lm"))
+        : SFSpeechLanguageModel.Configuration(
+            languageModel: directory.appendingPathComponent("model.lm"),
+            vocabulary: directory.appendingPathComponent("model.vocab")
+        )
+    do {
+        try await data.export(to: asset)
+    } catch {
+        let failure = error as NSError
+        return "export failed \(failure.domain) \(failure.code)"
+    }
+    let failure: Error? = await withCheckedContinuation { continuation in
+        let done: @Sendable ((any Error)?) -> Void = { continuation.resume(returning: $0) }
+        switch variant {
+        case "ignores_cache":
+            SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: asset, configuration: configuration, ignoresCache: true, completion: done
+            )
+        case "client_identifier":
+            SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: asset, clientIdentifier: "local.april.assistant.personal-preview",
+                configuration: configuration, completion: done
+            )
+        default:
+            SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: asset, configuration: configuration, completion: done
+            )
+        }
+    }
+    if let failure {
+        let error = failure as NSError
+        return "failed \(error.domain) \(error.code)"
+    }
+    return "READY (\(usable.count) pronunciations usable)"
+}
+
+@available(macOS 14.0, *)
+private func runLanguageModelProbe() {
+    Task {
+        for identifier in ["en_GB", "en_US"] {
+            let locale = Locale(identifier: identifier)
+            for variant in ["full", "phrases_only", "no_vocabulary", "ignores_cache", "client_identifier"] {
+                let outcome = await languageModelProbeVariant(variant, locale: locale)
+                print("LMPROBE \(identifier) \(variant): \(outcome)")
+            }
+        }
+        print("LMPROBE finished")
+        exit(EXIT_SUCCESS)
+    }
+}
+
 // MARK: - Listener
 
 /// Helper-side states. "disabled", "stopped" and "failed" are owned by
@@ -1392,6 +1475,14 @@ if arguments == ["--status"] {
     let probe = TranscriptProbe(locale: arguments.count == 2 ? arguments[1] : nil)
     probe.start()
     withExtendedLifetime(probe) { RunLoop.main.run() }
+} else if arguments == ["--probe-language-model"] {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    if #available(macOS 14.0, *) {
+        runLanguageModelProbe()
+        RunLoop.main.run()
+    } else {
+        print("LMPROBE unavailable: needs macOS 14")
+    }
 } else if arguments == ["--self-test-policy"] {
     guard policySelfTest() else {
         emit("POLICY_TESTS_FAILED")
