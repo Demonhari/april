@@ -292,12 +292,15 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                 raise HTTPException(409, "connection_not_verified")
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
             if lane == "openai_chatgpt_plan" and isinstance(exc, HostedInferenceError):
-                detail = (
-                    exc.reason
-                    if exc.reason
-                    in {"model_required", "model_not_permitted", "model_discovery_failed"}
-                    else None
-                )
+                detail: str | None = exc.reason
+                if detail == "payload_too_large":
+                    detail = "model_discovery_failed"
+                elif detail not in {
+                    "model_required",
+                    "model_not_permitted",
+                    "model_discovery_failed",
+                }:
+                    detail = None
                 if detail:
                     raise HTTPException(409, detail) from exc
             raise HTTPException(
@@ -373,11 +376,12 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
             account=_oauth(app, active), env=await _provider_env(app, active)
         )
         try:
-            models = await providers.chatgpt_models()
+            models = await providers.chatgpt_models(force_refresh=True)
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
             detail = (
                 "model_discovery_failed"
-                if isinstance(exc, HostedInferenceError) and exc.reason == "model_discovery_failed"
+                if isinstance(exc, HostedInferenceError)
+                and exc.reason in {"model_discovery_failed", "payload_too_large"}
                 else "connection_required"
             )
             raise HTTPException(409, detail) from exc
@@ -396,7 +400,8 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
             detail = (
                 "model_discovery_failed"
-                if isinstance(exc, HostedInferenceError) and exc.reason == "model_discovery_failed"
+                if isinstance(exc, HostedInferenceError)
+                and exc.reason in {"model_discovery_failed", "payload_too_large"}
                 else "connection_required"
             )
             raise HTTPException(409, detail) from exc

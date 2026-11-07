@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -18,7 +19,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.diagnostics import event
-from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
+from services.tri_triag.chatgpt_signin import (
+    CHATGPT_MODEL_CACHE_SECONDS,
+    ChatGPTAccount,
+    ChatGPTConnectionError,
+)
 from services.tri_triag.paid_ledger import PaidUsageLedger, SpendCapReached
 from services.tri_triag.policy import (
     ConnectionLane,
@@ -30,12 +35,15 @@ from services.tri_triag.policy import (
 
 MAX_PROMPT_CHARS = 24000
 MAX_REPLY_CHARS = 50000
+MAX_CHATGPT_MODELS_BYTES = 8_000_000
+CHATGPT_MODEL_SIZE_BUCKETS = frozenset({"<1MB", "1-4MB", "4-8MB"})
 HOSTED_INFERENCE_REASONS = frozenset(
     {
         "other",
         "model_required",
         "model_not_permitted",
         "model_discovery_failed",
+        "payload_too_large",
         "connection_required",
         "paid_consent_required",
         "spend_cap_reached",
@@ -51,6 +59,14 @@ class HostedInferenceError(RuntimeError):
             raise ValueError("Invalid hosted inference reason.")
         super().__init__(message)
         self.reason = reason
+
+
+def _chatgpt_model_size_bucket(size_bytes: int) -> str:
+    if size_bytes < 1_000_000:
+        return "<1MB"
+    if size_bytes < 4_000_000:
+        return "1-4MB"
+    return "4-8MB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,8 +332,16 @@ class HostedProviders:
             if self.http is None:
                 await client.aclose()
 
-    async def chatgpt_models(self) -> list[dict[str, str]]:
+    async def chatgpt_models(self, *, force_refresh: bool = False) -> list[dict[str, str]]:
         token = await self.account.access_token()
+        read_record = getattr(self.account, "read", None)
+        record = read_record() if callable(read_record) else None
+        subject = record.get("subject") if record is not None else None
+        read_cache = getattr(self.account, "cached_models", None)
+        if isinstance(subject, str) and subject:
+            cached = read_cache(subject, now=time.monotonic()) if callable(read_cache) else None
+            if cached is not None and not force_refresh:
+                return cached
         client = await self._client()
         try:
             response = await client.get(
@@ -334,10 +358,10 @@ class HostedProviders:
                 raise HostedInferenceError(
                     "ChatGPT model discovery unavailable.", reason="model_discovery_failed"
                 )
-            if len(response.content) > 400000:
-                event("chatgpt.models", state="failed", reason="invalid_payload")
+            if len(response.content) > MAX_CHATGPT_MODELS_BYTES:
+                event("chatgpt.models", state="failed", reason="payload_too_large")
                 raise HostedInferenceError(
-                    "ChatGPT model discovery unavailable.", reason="model_discovery_failed"
+                    "ChatGPT model discovery unavailable.", reason="payload_too_large"
                 )
             try:
                 payload = response.json()
@@ -351,19 +375,34 @@ class HostedProviders:
                 raise HostedInferenceError(
                     "ChatGPT model discovery failed.", reason="model_discovery_failed"
                 )
-            models = [
-                {"slug": row["slug"], "display_name": row.get("display_name", row["slug"])}
-                for row in payload["models"]
-                if isinstance(row, dict)
-                and row.get("visibility") == "list"
-                and isinstance(row.get("slug"), str)
-            ][:100]
+            models: list[dict[str, str]] = []
+            for row in payload["models"]:
+                if not isinstance(row, dict) or row.get("visibility") != "list":
+                    continue
+                slug = row.get("slug")
+                if not isinstance(slug, str) or not slug:
+                    continue
+                display_name = row.get("display_name")
+                label = display_name if isinstance(display_name, str) and display_name else slug
+                models.append({"slug": slug, "display_name": label})
             if not models:
                 event("chatgpt.models", state="failed", reason="empty_list")
                 raise HostedInferenceError(
                     "ChatGPT model discovery failed.", reason="model_discovery_failed"
                 )
-            event("chatgpt.models", state="success", count=len(models))
+            event(
+                "chatgpt.models",
+                state="success",
+                count=len(models),
+                size_bucket=_chatgpt_model_size_bucket(len(response.content)),
+            )
+            write_cache = getattr(self.account, "cache_models", None)
+            if isinstance(subject, str) and subject and callable(write_cache):
+                write_cache(
+                    subject,
+                    models,
+                    expires_at=time.monotonic() + CHATGPT_MODEL_CACHE_SECONDS,
+                )
             return models
         except httpx.HTTPError as exc:
             event("chatgpt.models", state="failed", reason="network_failed")

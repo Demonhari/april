@@ -205,6 +205,7 @@ REASONS = frozenset(
         "model_discovery_failed",
         "http_status",
         "invalid_payload",
+        "payload_too_large",
         "empty_list",
         "terminal_unavailable",
         "not_initiated_or_expired",
@@ -292,6 +293,7 @@ WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
 REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
+CHATGPT_MODEL_SIZE_BUCKETS = frozenset({"<1MB", "1-4MB", "4-8MB"})
 _FIELDS = frozenset(
     {
         "action",
@@ -304,6 +306,7 @@ _FIELDS = frozenset(
         "success",
         "count",
         "http_status",
+        "size_bucket",
         "ready_seq",
         "enrolled_active",
         "reenroll_needed",
@@ -465,6 +468,11 @@ class LiveDiagnostics:
                 or (key == "request_profile" and value in REQUEST_PROFILES)
                 or (key == "locale" and value in WAKE_LOCALES)
                 or (key == "language_model" and value in LANGUAGE_MODEL_STATES)
+                or (
+                    key == "size_bucket"
+                    and event_name == "chatgpt.models"
+                    and value in CHATGPT_MODEL_SIZE_BUCKETS
+                )
             ):
                 clean[key] = value
             elif key == "wake_distance":

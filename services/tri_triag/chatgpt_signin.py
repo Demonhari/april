@@ -31,6 +31,7 @@ RESOURCE = "https://api.openai.com/v1"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 SCOPE_REQUIRED = {"chatgpt.tokens.use.direct", "resource.invoke"}
 MAX_TOKEN_REPLY = 32768
+CHATGPT_MODEL_CACHE_SECONDS = 600
 CHATGPT_ERROR_REASONS = frozenset(
     {
         "not_initiated_or_expired",
@@ -127,6 +128,34 @@ class ChatGPTAccount:
         self.id_token_validator = id_token_validator
         self.credential_store = credential_store
         self.pending: PendingAuthorization | None = None
+        self._chatgpt_model_cache: dict[str, tuple[float, tuple[tuple[str, str], ...]]] = {}
+
+    def invalidate_model_cache(self) -> None:
+        """Drop cached model labels when this account's authorization changes."""
+        self._chatgpt_model_cache.clear()
+
+    def cached_models(self, subject: str, *, now: float) -> list[dict[str, str]] | None:
+        entry = self._chatgpt_model_cache.get(subject)
+        if entry is None:
+            return None
+        expires_at, rows = entry
+        if now >= expires_at:
+            self._chatgpt_model_cache.pop(subject, None)
+            return None
+        return [{"slug": slug, "display_name": label} for slug, label in rows]
+
+    def cache_models(
+        self,
+        subject: str,
+        models: list[dict[str, str]],
+        *,
+        expires_at: float,
+    ) -> None:
+        # Retain only the two labels the picker and permission check need.
+        self._chatgpt_model_cache[subject] = (
+            expires_at,
+            tuple((row["slug"], row["display_name"]) for row in models),
+        )
 
     def _host_id(self) -> str:
         if self.host_path.exists():
@@ -148,6 +177,7 @@ class ChatGPTAccount:
         return value
 
     def _save_record(self, record: dict[str, object]) -> None:
+        self.invalidate_model_cache()
         if self.credential_store is not None:
             self.credential_store.set(
                 CredentialKey.CHATGPT_OAUTH,
@@ -161,6 +191,7 @@ class ChatGPTAccount:
         if self.credential_store is not None:
             raw = self.credential_store.get(CredentialKey.CHATGPT_OAUTH)
             if raw is None:
+                self.invalidate_model_cache()
                 return None
             try:
                 data = json.loads(raw)
@@ -182,6 +213,7 @@ class ChatGPTAccount:
                 )
             value = json.loads(self.identity_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            self.invalidate_model_cache()
             return None
         except (ValueError, OSError) as exc:
             raise ChatGPTConnectionError(
@@ -226,6 +258,7 @@ class ChatGPTAccount:
     def begin(self, *, port: int, returning: bool = False) -> str:
         if not 1024 <= port <= 65535:
             raise ChatGPTConnectionError("A valid local callback port is required.", "other")
+        self.invalidate_model_cache()
         existing = self.read() if returning else None
         if returning and not existing:
             raise ChatGPTConnectionError(
