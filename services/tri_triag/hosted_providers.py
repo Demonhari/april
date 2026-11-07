@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from apps.desktop.diagnostics import event
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from services.tri_triag.paid_ledger import PaidUsageLedger, SpendCapReached
 from services.tri_triag.policy import (
@@ -29,10 +30,27 @@ from services.tri_triag.policy import (
 
 MAX_PROMPT_CHARS = 24000
 MAX_REPLY_CHARS = 50000
+HOSTED_INFERENCE_REASONS = frozenset(
+    {
+        "other",
+        "model_required",
+        "model_not_permitted",
+        "model_discovery_failed",
+        "connection_required",
+        "paid_consent_required",
+        "spend_cap_reached",
+    }
+)
 
 
 class HostedInferenceError(RuntimeError):
     """An inference request failed without exposing credentials or raw prompts."""
+
+    def __init__(self, message: str, *, reason: str = "other") -> None:
+        if reason not in HOSTED_INFERENCE_REASONS:
+            raise ValueError("Invalid hosted inference reason.")
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,19 +324,52 @@ class HostedProviders:
                 "https://api.openai.com/v1/models",
                 headers={"Authorization": "Bearer " + token},
             )
-            if response.status_code != 200 or len(response.content) > 400000:
-                raise HostedInferenceError("ChatGPT model discovery unavailable.")
-            payload = response.json()
-            models = payload.get("models", []) if isinstance(payload, dict) else []
-            return [
+            if response.status_code != 200:
+                event(
+                    "chatgpt.models",
+                    state="failed",
+                    reason="http_status",
+                    http_status=response.status_code,
+                )
+                raise HostedInferenceError(
+                    "ChatGPT model discovery unavailable.", reason="model_discovery_failed"
+                )
+            if len(response.content) > 400000:
+                event("chatgpt.models", state="failed", reason="invalid_payload")
+                raise HostedInferenceError(
+                    "ChatGPT model discovery unavailable.", reason="model_discovery_failed"
+                )
+            try:
+                payload = response.json()
+            except (ValueError, json.JSONDecodeError) as exc:
+                event("chatgpt.models", state="failed", reason="invalid_payload")
+                raise HostedInferenceError(
+                    "ChatGPT model discovery failed.", reason="model_discovery_failed"
+                ) from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+                event("chatgpt.models", state="failed", reason="invalid_payload")
+                raise HostedInferenceError(
+                    "ChatGPT model discovery failed.", reason="model_discovery_failed"
+                )
+            models = [
                 {"slug": row["slug"], "display_name": row.get("display_name", row["slug"])}
-                for row in models
+                for row in payload["models"]
                 if isinstance(row, dict)
                 and row.get("visibility") == "list"
                 and isinstance(row.get("slug"), str)
             ][:100]
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            raise HostedInferenceError("ChatGPT model discovery failed.") from exc
+            if not models:
+                event("chatgpt.models", state="failed", reason="empty_list")
+                raise HostedInferenceError(
+                    "ChatGPT model discovery failed.", reason="model_discovery_failed"
+                )
+            event("chatgpt.models", state="success", count=len(models))
+            return models
+        except httpx.HTTPError as exc:
+            event("chatgpt.models", state="failed", reason="network_failed")
+            raise HostedInferenceError(
+                "ChatGPT model discovery failed.", reason="model_discovery_failed"
+            ) from exc
         finally:
             if self.http is None:
                 await client.aclose()
@@ -327,14 +378,17 @@ class HostedProviders:
         if chatgpt_plan:
             try:
                 key = await self.account.access_token()
-                permitted = {row["slug"] for row in await self.chatgpt_models()}
             except ChatGPTConnectionError as exc:
-                raise HostedInferenceError(str(exc)) from exc
+                raise HostedInferenceError(str(exc), reason="connection_required") from exc
             model = self.env.get("APRIL_CHATGPT_MODEL", "")
+            if not model:
+                raise HostedInferenceError("Choose a ChatGPT model first.", reason="model_required")
+            permitted = {row["slug"] for row in await self.chatgpt_models()}
             if model not in permitted:
                 raise HostedInferenceError(
                     "Selected ChatGPT model unavailable to this account; "
-                    "choose one from /hosted/chatgpt/models."
+                    "choose one from /hosted/chatgpt/models.",
+                    reason="model_not_permitted",
                 )
             lane = ConnectionLane.OPENAI_CHATGPT_PLAN
         else:

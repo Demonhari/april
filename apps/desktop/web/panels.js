@@ -497,6 +497,14 @@
   function laneActions(ctx, lane, data, rerender) {
     if (data.fallback) return [];
     const actions = [];
+    function chatgptMessage(error) {
+      const code = error && error.code;
+      if (code === "model_required") return "Choose a ChatGPT model first.";
+      if (code === "model_not_permitted") return "That model isn't available on your plan; choose another.";
+      if (code === "model_discovery_failed") return "Couldn't load models from ChatGPT (see Diagnostics).";
+      if (code === "connection_required") return "Reconnect ChatGPT.";
+      return error && error.message ? error.message : "ChatGPT could not be verified.";
+    }
     if (lane.id === "openai_chatgpt_plan") {
       actions.push(U.button(lane.state === "connected" ? "Reconnect" : "Connect ChatGPT", async function () {
         const r = await ctx.core.post("/connections/chatgpt/start", { returning: lane.state === "connected" });
@@ -508,18 +516,27 @@
         if (!opened) U.toast("Could not open the system browser for ChatGPT sign-in.");
         U.toast("Finish signing in to ChatGPT in your browser, then come back.");
       }, { kind: "small" }));
-      if (lane.state === "connected") {
+      if (lane.state === "connected" || lane.state === "needs_attention") {
         actions.push(U.button("Choose model", async function () {
           const r = await ctx.core.get("/connections/chatgpt/models");
-          if (!r.ok) { U.toast(r.error.message, "error"); return; }
+          if (!r.ok) { U.toast(chatgptMessage(r.error), "error"); return; }
           const select = h("select", { class: "select", "aria-label": "ChatGPT model" });
           (r.data.models || []).forEach(function (m) { select.append(h("option", { value: m.slug, text: m.label || m.slug, selected: m.slug === lane.model })); });
           const ok = await U.confirmSheet({ title: "ChatGPT model", body: "Models your plan currently allows.", detail: select, confirm: "Use this model" });
           if (!ok) return;
           const s = await ctx.core.put("/connections/chatgpt/model", { model: select.value });
-          U.toast(s.ok ? "Model saved." : s.error.message, s.ok ? null : "error");
+          if (!s.ok) {
+            U.toast(chatgptMessage(s.error), "error");
+            rerender();
+            return;
+          }
+          const verified = await ctx.core.post("/connections/openai_chatgpt_plan/verify", {});
+          U.toast(verified.ok ? "Verified." : chatgptMessage(verified.error), verified.ok ? null : "error");
           rerender();
         }, { kind: "small" }));
+        if (!lane.model) {
+          actions.push(h("p", { class: "help", text: "Choose a model first." }));
+        }
       }
     } else if (lane.id === "claude_api" || lane.id === "openai_api" || lane.id === "free_helper") {
       actions.push(U.button(lane.state === "connected" ? "Replace key" : "Add key", async function () {
@@ -544,11 +561,13 @@
         }, { kind: "small" }));
       }
     }
-    if (lane.state === "connected" || lane.state === "needs_attention" ||
+    if ((lane.id === "openai_chatgpt_plan" && Boolean(lane.model)) ||
+        (lane.id !== "openai_chatgpt_plan" && (lane.state === "connected" || lane.state === "needs_attention")) ||
         lane.id === "claude_code_cli" || lane.id === "codex_cli") {
       actions.push(U.button("Verify", async function () {
         const r = await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
-        U.toast(r.ok ? "Verified." : "Not verified: " + r.error.message, r.ok ? null : "error");
+        U.toast(r.ok ? "Verified." : lane.id === "openai_chatgpt_plan"
+          ? chatgptMessage(r.error) : "Not verified: " + r.error.message, r.ok ? null : "error");
         rerender();
       }, { kind: "small" }));
     }
@@ -1398,5 +1417,8 @@
     SECTIONS: SECTIONS,
   };
   root.AprilPanels = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  if (typeof module !== "undefined" && module.exports) {
+    api._test = { laneActions: laneActions };
+    module.exports = api;
+  }
 })(typeof window !== "undefined" ? window : globalThis);

@@ -7,12 +7,16 @@ import stat
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.desktop.diagnostics import LiveDiagnostics
+from services.api.routes.connections import register_connection_routes
 from services.tri_triag.chatgpt_signin import (
     ChatGPTAccount,
     ChatGPTConnectionError,
@@ -170,6 +174,204 @@ async def test_chatgpt_model_selection_and_completed_stream(tmp_path: Path) -> N
         assert response.content == "Hello April"
         assert response.lane is ConnectionLane.OPENAI_CHATGPT_PLAN
         assert response.usage == {"total_tokens": 9}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 404, 500])
+async def test_chatgpt_model_discovery_failure_is_diagnostic_and_typed(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Account:
+        async def access_token(self) -> str:
+            return "secret-access-token"
+
+    def record(name: str, **metadata: object) -> bool:
+        events.append((name, metadata))
+        return True
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status, json={}))
+    ) as client:
+        providers = HostedProviders(account=Account(), http=client)
+        monkeypatch.setattr("services.tri_triag.hosted_providers.event", record)
+        with pytest.raises(HostedInferenceError) as error:
+            await providers.chatgpt_models()
+    assert error.value.reason == "model_discovery_failed"
+    assert events == [
+        (
+            "chatgpt.models",
+            {"state": "failed", "reason": "http_status", "http_status": status},
+        )
+    ]
+    assert "secret-access-token" not in repr(events)
+
+
+@pytest.mark.asyncio
+async def test_empty_chatgpt_model_discovery_logs_only_empty_category(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class Account:
+        async def access_token(self) -> str:
+            return "private-token"
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200,
+                json={"models": [{"slug": "private-model-slug", "visibility": "internal"}]},
+            )
+        )
+    ) as client:
+        providers = HostedProviders(account=Account(), http=client)
+        diagnostics = LiveDiagnostics(tmp_path / "live.log", echo=False)
+        monkeypatch.setattr("services.tri_triag.hosted_providers.event", diagnostics.emit)
+        with pytest.raises(HostedInferenceError) as error:
+            await providers.chatgpt_models()
+    assert error.value.reason == "model_discovery_failed"
+    log_text = diagnostics.path.read_text(encoding="utf-8")
+    record = json.loads(log_text)
+    assert record["event"] == "chatgpt.models"
+    assert record["reason"] == "empty_list"
+    assert "private-token" not in log_text
+    assert "private-model-slug" not in log_text
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_model_discovery_logs_network_failure_category(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Account:
+        async def access_token(self) -> str:
+            return "private-token"
+
+    def record(name: str, **metadata: object) -> bool:
+        events.append((name, metadata))
+        return True
+
+    def unavailable(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("private network detail")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+        providers = HostedProviders(account=Account(), http=client)
+        monkeypatch.setattr("services.tri_triag.hosted_providers.event", record)
+        with pytest.raises(HostedInferenceError) as error:
+            await providers.chatgpt_models()
+    assert error.value.reason == "model_discovery_failed"
+    assert events == [("chatgpt.models", {"state": "failed", "reason": "network_failed"})]
+    assert "private-token" not in repr(events)
+
+
+def test_chatgpt_verify_route_reports_model_state_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from services.api.routes import connections as connection_routes
+
+    class Account:
+        async def access_token(self) -> str:
+            return "test-token"
+
+        def status(self) -> dict[str, bool]:
+            return {"plan_usage_enabled": True}
+
+    responses: list[httpx.Response] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return responses.pop(0)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text='data: {"type":"response.output_text.delta","delta":"ready"}\n\n'
+            'data: {"type":"response.completed","response":{}}\n\n',
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    selected_model = ""
+
+    class Memory:
+        async def set_scheduler_state(self, *_args: object) -> None:
+            return None
+
+    active = SimpleNamespace(
+        memory=Memory(),
+        settings=SimpleNamespace(home=Path("/tmp")),
+        approvals=SimpleNamespace(audit=SimpleNamespace(write=lambda _record: None)),
+    )
+    app = FastAPI()
+
+    async def authorized() -> object:
+        return active
+
+    async def provider_env(_app: FastAPI, _active: object) -> dict[str, str]:
+        return {"APRIL_CHATGPT_MODEL": selected_model} if selected_model else {}
+
+    async def lane(_app: FastAPI, _active: object, _name: str) -> dict[str, str]:
+        return {"state": "connected"}
+
+    monkeypatch.setattr(connection_routes, "_provider_env", provider_env)
+    monkeypatch.setattr(connection_routes, "_oauth", lambda _app, _active: Account())
+    monkeypatch.setattr(connection_routes, "_lane", lane)
+    monkeypatch.setattr(
+        connection_routes,
+        "HostedProviders",
+        lambda **kwargs: HostedProviders(account=kwargs["account"], http=client, env=kwargs["env"]),
+    )
+    diagnostics = LiveDiagnostics(tmp_path / "live.log", echo=False)
+    monkeypatch.setattr(connection_routes, "event", diagnostics.emit)
+    monkeypatch.setattr("services.tri_triag.hosted_providers.event", diagnostics.emit)
+    register_connection_routes(app, authorized)
+
+    try:
+        with TestClient(app) as web:
+            missing = web.post("/connections/openai_chatgpt_plan/verify")
+            assert missing.status_code == 409
+            assert missing.json()["detail"] == "model_required"
+            selected_model = "allowed-model"
+
+            for status in (401, 404, 500):
+                responses.append(httpx.Response(status, json={}))
+                unavailable = web.post("/connections/openai_chatgpt_plan/verify")
+                assert unavailable.status_code == 409
+                assert unavailable.json()["detail"] == "model_discovery_failed"
+            records = [json.loads(line) for line in diagnostics.path.read_text().splitlines()]
+            assert [row["http_status"] for row in records] == [401, 404, 500]
+            assert all(row["event"] == "chatgpt.models" for row in records)
+
+            responses.append(
+                httpx.Response(
+                    200,
+                    json={"models": [{"slug": "different-model", "visibility": "list"}]},
+                )
+            )
+            not_permitted = web.post("/connections/openai_chatgpt_plan/verify")
+            assert not_permitted.status_code == 409
+            assert not_permitted.json()["detail"] == "model_not_permitted"
+
+            responses.append(
+                httpx.Response(
+                    200,
+                    json={"models": [{"slug": "allowed-model", "visibility": "list"}]},
+                )
+            )
+            success = web.post("/connections/openai_chatgpt_plan/verify")
+            assert success.status_code == 200
+            assert success.json()["state"] == "connected"
+        log_text = diagnostics.path.read_text(encoding="utf-8")
+        records = [json.loads(line) for line in log_text.splitlines()]
+        assert [row["count"] for row in records if row.get("state") == "success"] == [1, 1]
+        assert "test-token" not in log_text
+        assert "allowed-model" not in log_text
+        assert "different-model" not in log_text
+    finally:
+        import asyncio
+
+        asyncio.run(client.aclose())
 
 
 @pytest.mark.asyncio

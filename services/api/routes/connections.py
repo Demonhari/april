@@ -291,9 +291,21 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                 # supported provider-specific call.
                 raise HTTPException(409, "connection_not_verified")
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
+            if lane == "openai_chatgpt_plan" and isinstance(exc, HostedInferenceError):
+                detail = (
+                    exc.reason
+                    if exc.reason
+                    in {"model_required", "model_not_permitted", "model_discovery_failed"}
+                    else None
+                )
+                if detail:
+                    raise HTTPException(409, detail) from exc
             raise HTTPException(
-                409, "spend_cap_reached" if "spend_cap_reached" in str(exc)
-                else "paid_consent_required" if "paid_consent_required" in str(exc)
+                409,
+                "spend_cap_reached"
+                if "spend_cap_reached" in str(exc)
+                else "paid_consent_required"
+                if "paid_consent_required" in str(exc)
                 else "connection_required",
             ) from exc
         await active.memory.set_scheduler_state(_VERIFIED_STATE + lane, utc_now_iso())
@@ -363,12 +375,18 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
         try:
             models = await providers.chatgpt_models()
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
-            raise HTTPException(409, "connection_required") from exc
+            detail = (
+                "model_discovery_failed"
+                if isinstance(exc, HostedInferenceError) and exc.reason == "model_discovery_failed"
+                else "connection_required"
+            )
+            raise HTTPException(409, detail) from exc
         return {"models": [{"slug": row["slug"], "label": row["display_name"]} for row in models]}
 
     @app.put("/connections/chatgpt/model")
     async def select_chatgpt_model(
-        data: ModelSelection, active: ApiContainer = Depends(authorized),
+        data: ModelSelection,
+        active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
         providers = HostedProviders(
             account=_oauth(app, active), env=await _provider_env(app, active)
@@ -376,9 +394,14 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
         try:
             allowed = {row["slug"] for row in await providers.chatgpt_models()}
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
-            raise HTTPException(409, "connection_required") from exc
+            detail = (
+                "model_discovery_failed"
+                if isinstance(exc, HostedInferenceError) and exc.reason == "model_discovery_failed"
+                else "connection_required"
+            )
+            raise HTTPException(409, detail) from exc
         if data.model not in allowed:
-            raise HTTPException(409, "model_unavailable")
+            raise HTTPException(409, "model_not_permitted")
         await active.memory.set_scheduler_state(_MODEL_STATE + "openai_chatgpt_plan", data.model)
         await active.memory.set_scheduler_state(_VERIFIED_STATE + "openai_chatgpt_plan", "")
         return await _lane(app, active, "openai_chatgpt_plan")
