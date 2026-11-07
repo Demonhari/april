@@ -18,6 +18,7 @@ import threading
 import uuid
 import webbrowser
 from contextlib import AsyncExitStack, suppress
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from services.api.application import create_application
 from services.api.dependencies import build_container
 from services.api.readiness import readiness_payload
 from services.april_runtime.server import create_app as create_runtime_app
+from services.tri_triag.chatgpt_signin import CHATGPT_ERROR_REASONS
 
 _WEB_ROOT = Path(__file__).resolve().parent / "web"
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -69,6 +71,20 @@ def _failure(code: str, message: str, status: int = 409) -> dict[str, Any]:
         "data": None,
         "error": {"code": code, "message": message},
     }
+
+
+def _oauth_callback_body(success: bool, reason: object = None) -> bytes:
+    """Build fixed callback HTML with only an allowlisted reason code."""
+    if success:
+        message = "APRIL connection received. Return to the desktop application."
+    else:
+        safe_reason = (
+            reason if isinstance(reason, str) and reason in CHATGPT_ERROR_REASONS else "other"
+        )
+        message = f"APRIL sign-in failed (reason: {safe_reason}). Return to the application."
+    return (
+        "<!doctype html><meta charset='utf-8'><title>APRIL</title><p>" + escape(message) + "</p>"
+    ).encode("utf-8")
 
 
 class DesktopHost:
@@ -231,7 +247,12 @@ class DesktopHost:
         else:
             detail = data.get("detail") if isinstance(data, dict) else None
             code, message = str(detail or "request_failed"), str(detail or "Request failed.")
-        return _failure(code[:100], message[:400], response.status_code)
+        failure = _failure(code[:100], message[:400], response.status_code)
+        if urlsplit(path).path == "/auth/callback":
+            reason = response.headers.get("X-APRIL-Auth-Reason")
+            if reason in CHATGPT_ERROR_REASONS:
+                failure["error"]["reason"] = reason
+        return failure
 
     def request(
         self, method: str, path: str, body: Any = None, raw_type: str | None = None
@@ -405,15 +426,9 @@ class DesktopHost:
                         return
                     outcome = host.request("GET", self.path)
                     good = bool(outcome["ok"])
-                    message = (
-                        "APRIL connection received. Return to the desktop application."
-                        if good
-                        else "APRIL sign-in failed. Return to the application."
-                    )
-                    body = (
-                        "<!doctype html><meta charset='utf-8'><title>APRIL</title>"
-                        "<p>" + message + "</p>"
-                    ).encode("utf-8")
+                    error = outcome.get("error")
+                    reason = error.get("reason") if isinstance(error, dict) else None
+                    body = _oauth_callback_body(good, reason)
                     self.send_response(200 if good else 400)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")

@@ -28,7 +28,7 @@ dependencies = [
 runtime = ["llama-cpp-python>=0.2.90"]
 colibri = ["tokenizers>=0.19.0"]
 documents = ["pypdf>=4.0.0"]
-desktop = ["pywebview>=5.0"]
+desktop = ["pywebview>=5.0", "PyJWT[crypto]>=2.9.0"]
 security = ["cryptography>=43.0.0"]
 hosted = ["PyJWT[crypto]>=2.9.0", "mcp>=1.0.0,<2.0.0"]
 voice = [
@@ -66,6 +66,9 @@ addopts = "-q"
 line-length = 100
 target-version = "py311"
 exclude = ["third_party"]
+
+[tool.uv]
+constraint-dependencies = ["cryptography==46.0.4"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "C4", "PT", "RUF"]

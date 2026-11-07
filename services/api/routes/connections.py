@@ -9,12 +9,12 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from apps.desktop.diagnostics import event
 from april_common.credentials import (
     CredentialKey,
     CredentialStore,
@@ -26,7 +26,7 @@ from services.api.dependencies import ApiContainer
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.paid_ledger import PaidUsageLedger
-from services.tri_triag.policy import ConnectionLane, Provider, Role
+from services.tri_triag.policy import ConnectionLane, Role
 
 _KEYS = {
     "claude_api": CredentialKey.CLAUDE_API_KEY,
@@ -127,7 +127,13 @@ async def _lane(
         model = await active.memory.get_scheduler_state(_MODEL_STATE + name)
     except (CredentialStoreError, ChatGPTConnectionError):
         configured, verified, model = False, None, None
-    state = "connected" if configured and verified else "needs_attention" if configured else "not_connected"
+    state = (
+        "connected"
+        if configured and verified
+        else "needs_attention"
+        if configured
+        else "not_connected"
+    )
     detail = (
         "Verified external provider response."
         if state == "connected" else
@@ -263,7 +269,9 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
             if lane == "claude_api":
                 await provider._claude("APRIL connection check.", "Reply: ready")
             elif lane == "openai_api":
-                await provider._openai("APRIL connection check.", "Reply: ready", chatgpt_plan=False)
+                await provider._openai(
+                    "APRIL connection check.", "Reply: ready", chatgpt_plan=False
+                )
             elif lane == "openai_chatgpt_plan":
                 await provider._openai("APRIL connection check.", "Reply: ready", chatgpt_plan=True)
             elif lane in {"claude_code_cli", "codex_cli"}:
@@ -319,7 +327,13 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                 state=state, code=code, returned_client_id=client_id, error=error,
             )
         except ChatGPTConnectionError as exc:
-            raise HTTPException(400, "connection_required") from exc
+            event("chatgpt.signin", state="failed", reason=exc.reason)
+            raise HTTPException(
+                400,
+                "connection_required",
+                headers={"X-APRIL-Auth-Reason": exc.reason},
+            ) from exc
+        event("chatgpt.signin", state="success")
         return {"connected": bool(result.get("connected")), "plan_usage_enabled":
                 bool(result.get("plan_usage_enabled"))}
 
@@ -327,7 +341,9 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
     async def chatgpt_models(
         active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
-        providers = HostedProviders(account=_oauth(app, active), env=await _provider_env(app, active))
+        providers = HostedProviders(
+            account=_oauth(app, active), env=await _provider_env(app, active)
+        )
         try:
             models = await providers.chatgpt_models()
         except (HostedInferenceError, ChatGPTConnectionError) as exc:
@@ -338,7 +354,9 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
     async def select_chatgpt_model(
         data: ModelSelection, active: ApiContainer = Depends(authorized),
     ) -> dict[str, Any]:
-        providers = HostedProviders(account=_oauth(app, active), env=await _provider_env(app, active))
+        providers = HostedProviders(
+            account=_oauth(app, active), env=await _provider_env(app, active)
+        )
         try:
             allowed = {row["slug"] for row in await providers.chatgpt_models()}
         except (HostedInferenceError, ChatGPTConnectionError) as exc:

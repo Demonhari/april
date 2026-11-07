@@ -112,6 +112,19 @@ def test_unknown_event_and_sensitive_values_are_never_logged(tmp_path: Path) -> 
     }
 
 
+def test_chatgpt_signin_reason_is_allowlisted_and_unknown_reason_is_dropped(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    assert log.emit("chatgpt.signin", state="failed", reason="id_token_library_missing")
+    assert log.emit("chatgpt.signin", state="failed", reason="private_exception")
+    records = _read(path)
+    assert records[0]["reason"] == "id_token_library_missing"
+    assert "reason" not in records[1]
+    assert "private_exception" not in path.read_text(encoding="utf-8")
+
+
 def test_diagnostics_rejects_symlink_and_does_not_write_through_it(tmp_path: Path) -> None:
     destination = tmp_path / "secret.txt"
     destination.write_text("kept", encoding="utf-8")
