@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from april_common.credentials import CredentialKey, CredentialStore
+from april_common.credentials import CredentialKey, CredentialStore, CredentialStoreError
 
 AUTH_ORIGIN = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
@@ -50,6 +50,12 @@ CHATGPT_ERROR_REASONS = frozenset(
         "access_token_missing",
         "credential_file_invalid",
         "reconnect_unavailable",
+        "network_failed",
+        "credential_store_failed",
+        "internal_error",
+        "callback_path_rejected",
+        "native_unavailable",
+        "native_error",
         "other",
     }
 )
@@ -312,7 +318,7 @@ class ChatGPTAccount:
                 )
             except httpx.HTTPError as exc:
                 raise ChatGPTConnectionError(
-                    "ChatGPT token exchange failed.", "token_exchange_failed"
+                    "ChatGPT token exchange failed.", "network_failed"
                 ) from exc
             if response.status_code != 200 or len(response.content) > MAX_TOKEN_REPLY:
                 raise ChatGPTConnectionError(
@@ -335,7 +341,12 @@ class ChatGPTAccount:
                 raise ChatGPTConnectionError(
                     "ChatGPT account identity changed.", "identity_changed"
                 )
-            scopes = set(str(payload.get("scope", "")).split())
+            raw_scope = payload.get("scope", "")
+            if not isinstance(raw_scope, str):
+                raise ChatGPTConnectionError(
+                    "Invalid ChatGPT token response.", "token_response_invalid"
+                )
+            scopes = set(raw_scope.split())
             if not scopes >= SCOPE_REQUIRED:
                 raise ChatGPTConnectionError(
                     "ChatGPT plan inference consent is missing.", "scope_missing"
@@ -363,8 +374,13 @@ class ChatGPTAccount:
                 "scopes": sorted(scopes),
                 "expires_at": time.time() + max(0, int(expires_in)),
             }
-            self._save_record(record)
-            return self.status()
+            try:
+                self._save_record(record)
+                return self.status()
+            except CredentialStoreError as exc:
+                raise ChatGPTConnectionError(
+                    "ChatGPT credentials could not be saved.", "credential_store_failed"
+                ) from exc
         finally:
             if self.http is None:
                 await transport.aclose()

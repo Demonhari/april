@@ -14,7 +14,7 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from apps.desktop.diagnostics import event
+from apps.desktop.diagnostics import event, safe_error_type
 from april_common.credentials import (
     CredentialKey,
     CredentialStore,
@@ -332,6 +332,22 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                 400,
                 "connection_required",
                 headers={"X-APRIL-Auth-Reason": exc.reason},
+            ) from exc
+        except Exception as exc:
+            error_type = safe_error_type(type(exc).__name__)
+            event(
+                "chatgpt.signin",
+                state="failed",
+                reason="internal_error",
+                error_type=error_type,
+            )
+            raise HTTPException(
+                400,
+                "connection_required",
+                headers={
+                    "X-APRIL-Auth-Reason": "internal_error",
+                    "X-APRIL-Auth-Error-Type": error_type,
+                },
             ) from exc
         event("chatgpt.signin", state="success")
         return {"connected": bool(result.get("connected")), "plan_usage_enabled":

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -216,6 +217,11 @@ REASONS = frozenset(
         "access_token_missing",
         "credential_file_invalid",
         "reconnect_unavailable",
+        "network_failed",
+        "credential_store_failed",
+        "internal_error",
+        "callback_path_rejected",
+        "native_error",
         "other",
         "quiet_wake_unavailable",
         "quiet_wake_microphone_unavailable",
@@ -315,12 +321,26 @@ _FIELDS = frozenset(
         "wake_phrase",
         "error_category",
         "error_code",
+        "error_type",
         "request_profile",
         "wake_distance",
         "locale",
         "language_model",
     }
 )
+_ERROR_TYPE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
+
+
+def valid_error_type(value: object) -> bool:
+    """Return whether a class-name token is safe for fixed diagnostics/UI."""
+    return isinstance(value, str) and _ERROR_TYPE_PATTERN.fullmatch(value) is not None
+
+
+def safe_error_type(value: object) -> str:
+    """Reduce a class name to a bounded token, hiding malformed values."""
+    if isinstance(value, str) and _ERROR_TYPE_PATTERN.fullmatch(value) is not None:
+        return value
+    return "Exception"
 
 
 class LiveDiagnostics:
@@ -384,7 +404,7 @@ class LiveDiagnostics:
             os.close(fd)
 
     @staticmethod
-    def _fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    def _fields(metadata: dict[str, Any], event_name: str | None = None) -> dict[str, Any]:
         clean: dict[str, Any] = {}
         for key, value in metadata.items():
             if key not in _FIELDS:
@@ -424,6 +444,9 @@ class LiveDiagnostics:
             elif key == "error_code":
                 if type(value) is int and -100_000 <= value <= 100_000:
                     clean[key] = value
+            elif key == "error_type":
+                if event_name == "chatgpt.signin" and valid_error_type(value):
+                    clean[key] = value
             elif isinstance(value, str) and (
                 (key == "action" and value in ACTIONS)
                 or (key == "state" and value in STATES)
@@ -454,7 +477,7 @@ class LiveDiagnostics:
         payload = {
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "event": event,
-            **self._fields(metadata),
+            **self._fields(metadata, event),
         }
         line = json.dumps(payload, separators=(",", ":"), sort_keys=False)
         with self._lock:

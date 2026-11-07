@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,7 +13,14 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
-from apps.desktop.native_app import DesktopHost, NativeBridge, _safe_path
+from apps.desktop.diagnostics import LiveDiagnostics
+from apps.desktop.native_app import (
+    DesktopHost,
+    NativeBridge,
+    _oauth_callback_body,
+    _oauth_callback_failure,
+    _safe_path,
+)
 from services.april_runtime.client import RuntimeClient
 
 
@@ -23,16 +33,70 @@ def test_native_transport_rejects_untrusted_destinations(path: str) -> None:
         _safe_path(path)
 
 
+def test_long_oauth_callback_path_reaches_core_but_other_path_stays_limited() -> None:
+    host = object.__new__(DesktopHost)
+    seen: list[str] = []
+
+    async def fake_request(
+        method: str, path: str, _body: object, _raw_type: object
+    ) -> dict[str, object]:
+        assert method == "GET"
+        seen.append(path)
+        return {"ok": True, "status": 200, "data": {}, "error": None}
+
+    host._request = fake_request  # type: ignore[method-assign]
+    host._submit = lambda coroutine: asyncio.run(coroutine)
+    callback = "/auth/callback?code=" + "c" * 2980
+    assert len(callback) >= 3000
+    assert host.request("GET", callback)["ok"]
+    assert seen == [callback]
+
+    rejected = host.request("GET", "/other?value=" + "x" * 3000)
+    assert rejected["error"]["code"] == "invalid_path"
+    assert seen == [callback]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("invalid_path", "callback_path_rejected"),
+        ("native_unavailable", "native_unavailable"),
+        ("native_error", "native_error"),
+    ],
+)
+def test_native_oauth_failure_without_reason_gets_safe_reason(
+    code: str, expected: str, tmp_path: Path
+) -> None:
+    log = LiveDiagnostics(tmp_path / "live.log", echo=False)
+    outcome = {
+        "ok": False,
+        "error": {"code": code, "message": "fixed failure"},
+    }
+    with patch("apps.desktop.native_app.event", side_effect=log.emit):
+        reason, error_type = _oauth_callback_failure(outcome)
+    row = json.loads((tmp_path / "live.log").read_text(encoding="utf-8"))
+    assert reason == expected
+    assert error_type is None
+    assert row["reason"] == expected
+    assert f"reason: {expected}".encode() in _oauth_callback_body(False, reason)
+
+
 def test_native_host_uses_embedded_apps_and_no_listening_ports() -> None:
     runtime = FastAPI()
     core = FastAPI()
     core.state.container = object()
     seen: list[str] = []
+    callback_query_lengths: list[int] = []
 
     @core.get("/probe")
     async def probe(request: Request) -> dict[str, str | None]:
         seen.append("core")
         return {"auth": request.headers.get("authorization")}
+
+    @core.get("/auth/callback")
+    async def oauth_callback(request: Request) -> dict[str, str]:
+        callback_query_lengths.append(len(request.url.query))
+        return {"reached": "core"}
 
     @core.get("/capabilities")
     async def features() -> dict[str, object]:
@@ -71,6 +135,11 @@ def test_native_host_uses_embedded_apps_and_no_listening_ports() -> None:
             assert bridge.request("GET", "/probe")["data"]["auth"] == (
                 "Bearer secret-on-python-side"
             )
+            long_callback = "/auth/callback?code=" + "c" * 3000
+            result = bridge.request("GET", long_callback)
+            assert result["ok"] is True
+            assert result["data"]["reached"] == "core"
+            assert callback_query_lengths == [len("code=" + "c" * 3000)]
             assert bridge.request("GET", "/capabilities")["data"]["features"]["events"] is False
             assert bridge.request("GET", "//evil")["status"] == 400
             stream = bridge.stream_start("/chat/stream", {"message": "Hi"})

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from apps.desktop.diagnostics import LiveDiagnostics
 from apps.desktop.native_app import _oauth_callback_body
+from april_common.credentials import CredentialStoreError
 from services.api.routes.connections import register_connection_routes
 from services.tri_triag.chatgpt_signin import (
     CHATGPT_ERROR_REASONS,
@@ -66,7 +67,10 @@ def _pending(account: ChatGPTAccount, *, existing: bool = False) -> PendingAutho
         ("client_changed", "client_id_changed"),
         ("exchange", "token_exchange_failed"),
         ("token_json", "token_response_invalid"),
+        ("token_payload", "token_response_invalid"),
         ("expires", "token_response_invalid"),
+        ("token_type_none", "token_type_invalid"),
+        ("scope_none", "token_response_invalid"),
         ("jwt_missing", "id_token_library_missing"),
         ("jwt_invalid", "id_token_invalid"),
         ("identity", "identity_changed"),
@@ -90,8 +94,14 @@ async def test_finish_failures_have_fixed_reason_codes(
         status = 503
     elif failure == "token_json":
         response_body = {}
+    elif failure == "token_payload":
+        response_body = []  # type: ignore[assignment]
     elif failure == "expires":
         response_body["expires_in"] = float("inf")
+    elif failure == "token_type_none":
+        response_body["token_type"] = None
+    elif failure == "scope_none":
+        response_body["scope"] = None
     elif failure == "jwt_missing":
         validator = None  # type: ignore[assignment]
         real_import = builtins.__import__
@@ -206,6 +216,56 @@ async def test_successful_finish_with_injected_validator_persists_owner_record(
 
 
 @pytest.mark.asyncio
+async def test_finish_network_failure_has_network_reason(tmp_path: Path) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("private connection detail", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as client:
+        account = ChatGPTAccount(
+            tmp_path / "network", http=client, id_token_validator=_valid_claims
+        )
+        pending = _pending(account)
+        with pytest.raises(ChatGPTConnectionError) as caught:
+            await account.finish(
+                state=pending.state,
+                code="authorization-code",
+                returned_client_id="oaiapp_test",
+            )
+    assert caught.value.reason == "network_failed"
+
+
+@pytest.mark.asyncio
+async def test_finish_credential_store_failure_has_store_reason(tmp_path: Path) -> None:
+    class BrokenStore:
+        backend_name = "test"
+
+        def get(self, _key: object) -> None:
+            return None
+
+        def set(self, _key: object, _value: str) -> None:
+            raise CredentialStoreError("private keychain detail")
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_token_payload())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        account = ChatGPTAccount(
+            tmp_path / "store",
+            http=client,
+            id_token_validator=_valid_claims,
+            credential_store=BrokenStore(),  # type: ignore[arg-type]
+        )
+        pending = _pending(account)
+        with pytest.raises(ChatGPTConnectionError) as caught:
+            await account.finish(
+                state=pending.state,
+                code="authorization-code",
+                returned_client_id="oaiapp_test",
+            )
+    assert caught.value.reason == "credential_store_failed"
+
+
+@pytest.mark.asyncio
 async def test_access_token_failures_have_reason_codes(tmp_path: Path) -> None:
     account = ChatGPTAccount(tmp_path / "empty")
     with pytest.raises(ChatGPTConnectionError) as missing:
@@ -234,13 +294,11 @@ def test_callback_route_logs_only_fixed_reason_metadata(tmp_path: Path) -> None:
     app = FastAPI()
 
     class CallbackAccount:
-        fail = False
+        failure: Exception | None = None
 
         async def finish(self, **_kwargs: object) -> dict[str, object]:
-            if self.fail:
-                raise ChatGPTConnectionError(
-                    "generic connection failure", "id_token_library_missing"
-                )
+            if self.failure is not None:
+                raise self.failure
             return {"connected": True, "plan_usage_enabled": True}
 
     account = CallbackAccount()
@@ -262,7 +320,9 @@ def test_callback_route_logs_only_fixed_reason_metadata(tmp_path: Path) -> None:
         success = client.get(
             "/auth/callback", params={"state": "state-secret", "code": "code-secret"}
         )
-        account.fail = True
+        account.failure = ChatGPTConnectionError(
+            "generic connection failure", "id_token_library_missing"
+        )
         failed = client.get(
             "/auth/callback",
             params={
@@ -271,22 +331,47 @@ def test_callback_route_logs_only_fixed_reason_metadata(tmp_path: Path) -> None:
                 "client_id": "client-secret",
             },
         )
+        account.failure = RuntimeError("secret exception text")
+        internal = client.get(
+            "/auth/callback",
+            params={"state": "state-internal", "code": "code-internal"},
+        )
+
+        odd_error = type("Bad-Class!", (RuntimeError,), {})
+        account.failure = odd_error("secret odd exception text")
+        odd = client.get(
+            "/auth/callback",
+            params={"state": "state-odd", "code": "code-odd", "client_id": "client-odd"},
+        )
 
     assert success.status_code == 200
     assert failed.status_code == 400
     assert failed.json()["detail"] == "connection_required"
     assert failed.headers["X-APRIL-Auth-Reason"] == "id_token_library_missing"
+    assert internal.status_code == 400
+    assert internal.headers["X-APRIL-Auth-Reason"] == "internal_error"
+    assert internal.headers["X-APRIL-Auth-Error-Type"] == "RuntimeError"
+    assert odd.status_code == 400
+    assert odd.headers["X-APRIL-Auth-Error-Type"] == "Exception"
     lines = log_path.read_text(encoding="utf-8")
     assert "state-secret" not in lines
     assert "code-secret" not in lines
     assert "client-secret" not in lines
+    assert "secret exception text" not in lines
+    assert "secret odd exception text" not in lines
     events = [json.loads(line) for line in lines.splitlines()]
     assert [(row["event"], row["state"]) for row in events] == [
         ("chatgpt.signin", "success"),
         ("chatgpt.signin", "failed"),
+        ("chatgpt.signin", "failed"),
+        ("chatgpt.signin", "failed"),
     ]
     assert events[1]["reason"] == "id_token_library_missing"
     assert set(events[1]) == {"ts", "event", "state", "reason"}
+    assert events[2]["reason"] == "internal_error"
+    assert events[2]["error_type"] == "RuntimeError"
+    assert events[3]["error_type"] == "Exception"
+    assert events[2]["reason"] == events[3]["reason"] == "internal_error"
 
 
 def test_native_callback_page_escapes_and_allowlists_reason() -> None:
@@ -297,6 +382,10 @@ def test_native_callback_page_escapes_and_allowlists_reason() -> None:
     assert "reason: other" in page
     assert "<script>" not in page
     assert "&lt;script&gt;" not in page
+    assert b"reason: internal_error, KeyError" in _oauth_callback_body(
+        False, "internal_error", "KeyError"
+    )
+    assert b"reason: internal_error)" in _oauth_callback_body(False, "internal_error", "Bad-Class!")
     assert (
         frozenset(
             {
@@ -317,6 +406,12 @@ def test_native_callback_page_escapes_and_allowlists_reason() -> None:
                 "access_token_missing",
                 "credential_file_invalid",
                 "reconnect_unavailable",
+                "network_failed",
+                "credential_store_failed",
+                "internal_error",
+                "callback_path_rejected",
+                "native_unavailable",
+                "native_error",
                 "other",
             }
         )

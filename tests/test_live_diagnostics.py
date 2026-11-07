@@ -119,9 +119,20 @@ def test_chatgpt_signin_reason_is_allowlisted_and_unknown_reason_is_dropped(
     log = LiveDiagnostics(path, echo=False)
     assert log.emit("chatgpt.signin", state="failed", reason="id_token_library_missing")
     assert log.emit("chatgpt.signin", state="failed", reason="private_exception")
+    assert log.emit(
+        "chatgpt.signin",
+        state="failed",
+        reason="internal_error",
+        error_type="KeyError",
+    )
+    assert log.emit("wake.error", state="failed", error_type="KeyError")
+    assert log.emit("chatgpt.signin", state="failed", error_type="Bad-Class!")
     records = _read(path)
     assert records[0]["reason"] == "id_token_library_missing"
     assert "reason" not in records[1]
+    assert records[2]["error_type"] == "KeyError"
+    assert "error_type" not in records[3]
+    assert "error_type" not in records[4]
     assert "private_exception" not in path.read_text(encoding="utf-8")
 
 

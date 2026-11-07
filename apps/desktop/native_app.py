@@ -28,7 +28,7 @@ import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.conversation_mode import ConversationModeSettings
-from apps.desktop.diagnostics import ACTIONS, event
+from apps.desktop.diagnostics import ACTIONS, event, valid_error_type
 from apps.desktop.mac_speech import MacSpeechPlayback
 from apps.desktop.reply_logging import ReplyLogging
 from apps.desktop.voice_style import AprilVoiceStyle
@@ -47,18 +47,24 @@ _WEB_ROOT = Path(__file__).resolve().parent / "web"
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 # No browser should ever forward arbitrary origins or network locations to Core.
 _MAX_PATH_LENGTH = 2048
+_MAX_OAUTH_CALLBACK_PATH_LENGTH = 4096
 _MAX_BINARY_BYTES = 1_000_000
 
 
 def _safe_path(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Invalid native action path.")
+    parsed = urlsplit(value)
+    max_length = (
+        _MAX_OAUTH_CALLBACK_PATH_LENGTH if parsed.path == "/auth/callback" else _MAX_PATH_LENGTH
+    )
     if (
-        not isinstance(value, str)
-        or not value.startswith("/")
+        not value.startswith("/")
         or value.startswith("//")
-        or len(value) > _MAX_PATH_LENGTH
+        or len(value) > max_length
         or any(ord(char) < 32 for char in value)
-        or urlsplit(value).scheme
-        or urlsplit(value).netloc
+        or parsed.scheme
+        or parsed.netloc
     ):
         raise ValueError("Invalid native action path.")
     return value
@@ -73,7 +79,7 @@ def _failure(code: str, message: str, status: int = 409) -> dict[str, Any]:
     }
 
 
-def _oauth_callback_body(success: bool, reason: object = None) -> bytes:
+def _oauth_callback_body(success: bool, reason: object = None, error_type: object = None) -> bytes:
     """Build fixed callback HTML with only an allowlisted reason code."""
     if success:
         message = "APRIL connection received. Return to the desktop application."
@@ -81,10 +87,35 @@ def _oauth_callback_body(success: bool, reason: object = None) -> bytes:
         safe_reason = (
             reason if isinstance(reason, str) and reason in CHATGPT_ERROR_REASONS else "other"
         )
-        message = f"APRIL sign-in failed (reason: {safe_reason}). Return to the application."
+        safe_type = (
+            f", {error_type}"
+            if safe_reason == "internal_error" and valid_error_type(error_type)
+            else ""
+        )
+        message = (
+            f"APRIL sign-in failed (reason: {safe_reason}{safe_type}). Return to the application."
+        )
     return (
         "<!doctype html><meta charset='utf-8'><title>APRIL</title><p>" + escape(message) + "</p>"
     ).encode("utf-8")
+
+
+def _oauth_callback_failure(outcome: dict[str, Any]) -> tuple[str, object]:
+    """Classify and diagnose native callback failures without reflecting data."""
+    error = outcome.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    reason = error.get("reason")
+    error_type = error.get("error_type")
+    if isinstance(reason, str) and reason in CHATGPT_ERROR_REASONS:
+        return reason, error_type
+    code = error.get("code")
+    reason = {
+        "invalid_path": "callback_path_rejected",
+        "native_unavailable": "native_unavailable",
+    }.get(code if isinstance(code, str) else "", "native_error")
+    event("chatgpt.signin", state="failed", reason=reason)
+    return reason, None
 
 
 class DesktopHost:
@@ -252,6 +283,9 @@ class DesktopHost:
             reason = response.headers.get("X-APRIL-Auth-Reason")
             if reason in CHATGPT_ERROR_REASONS:
                 failure["error"]["reason"] = reason
+                error_type = response.headers.get("X-APRIL-Auth-Error-Type")
+                if reason == "internal_error" and valid_error_type(error_type):
+                    failure["error"]["error_type"] = error_type
         return failure
 
     def request(
@@ -426,9 +460,11 @@ class DesktopHost:
                         return
                     outcome = host.request("GET", self.path)
                     good = bool(outcome["ok"])
-                    error = outcome.get("error")
-                    reason = error.get("reason") if isinstance(error, dict) else None
-                    body = _oauth_callback_body(good, reason)
+                    if good:
+                        reason = error_type = None
+                    else:
+                        reason, error_type = _oauth_callback_failure(outcome)
+                    body = _oauth_callback_body(good, reason, error_type)
                     self.send_response(200 if good else 400)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
