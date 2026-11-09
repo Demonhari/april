@@ -68,6 +68,12 @@ def test_native_conversation_start_checks_consent_route_and_end_reason() -> None
         def set_conversation_active(self, active: bool) -> None:
             self.active.append(active)
 
+        def pause_wake(self) -> bool:
+            return True
+
+        def cancel_dictation(self) -> None:
+            pass
+
     wake = Wake()
     settings = SimpleNamespace(enabled=True, microphone_consent=True)
     host = SimpleNamespace(

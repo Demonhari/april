@@ -1,16 +1,17 @@
 "use strict";
 (function (root) {
   const ALLOWED = new Set(["off", "greeting", "listening", "transcribing", "thinking", "speaking", "ending"]);
+  const FATAL_DICTATION = new Set(["on_device_unavailable", "permission_denied", "helper_unavailable"]);
+  const DICTATION_FAILURE = "I can't use on-device dictation right now. Check Settings, Voice.";
+
   class ConversationController {
     constructor(deps) {
       this.d = deps;
       this.state = "off";
-      this.recorder = null;
-      this.recorderPromise = null;
       this.closed = false;
       this.busy = false;
-      this.lastSpeech = 0;
       this.timeoutMs = 60000;
+      this.silenceMs = 0;
       this.timer = null;
       this.routeTimer = null;
       this.expectedSeq = 0;
@@ -30,6 +31,7 @@
       const started = await this.d.native.conversation_start();
       if (!started || !started.ok || !started.input_ready || !started.output_ready) return false;
       this.closed = false;
+      this.silenceMs = 0;
       this.timeoutMs = ({30: 30000, 60: 60000, 120: 120000})[o.timeout] || 60000;
       this.chatVisible = false;
       this._set("greeting");
@@ -47,42 +49,44 @@
       }
     }
     async _listenAfterSpeech() {
-      if (this.recorderPromise) await this.recorderPromise.catch(() => {});
       if (this.closed) return;
-      const seq = this.expectedSeq;
-      const speechDone = await this.d.waitSpeechDone(seq);
+      const speechDone = await this.d.waitSpeechDone(this.expectedSeq);
       if (speechDone === false) return this.end("system_error");
       if (this.closed) return;
       await this.d.delay(400);
       if (this.closed) return;
       if (!await this.d.checkRoute()) return this.end("route_changed");
       this._monitorRoute();
-      this.lastSpeech = this.d.now();
+      const listenSeq = ++this.listenSeq;
       this._set("listening");
-      this._armTimeout();
-      const listen = ++this.listenSeq;
-      try {
-        const opening = Promise.resolve(this.d.record(
-          (wav) => this._utterance(wav), () => this.end("capture_error"),
-        ));
-        this.recorderPromise = opening;
-        const recorder = await opening;
-        if (this.recorderPromise === opening) this.recorderPromise = null;
-        if (this.closed || listen !== this.listenSeq) {
-          await recorder.cancel();
-          return;
+      const startedAt = this.d.now();
+      let response;
+      try { response = await this.d.listen(); }
+      catch (_error) { response = { ok: false, reason: "helper_unavailable" }; }
+      if (this.closed || listenSeq !== this.listenSeq) return;
+      const elapsed = Math.max(1000, Math.min(17000, this.d.now() - startedAt));
+      if (!response || response.ok !== true) {
+        const reason = response && response.reason || "helper_unavailable";
+        if (reason === "cancelled") return;
+        if (reason === "no_speech" || reason === "timeout") {
+          this.silenceMs += elapsed;
+          if (this.silenceMs >= this.timeoutMs) return this.end("silence_timeout");
+          return this._listenAfterSpeech();
         }
-        this.recorder = recorder;
-      } catch (_error) {
-        this.recorderPromise = null;
-        await this.end("capture_error");
+        if (FATAL_DICTATION.has(reason)) {
+          try { await this.d.speakFixed(DICTATION_FAILURE); }
+          catch (_error) { /* The approved output may be unavailable. */ }
+        }
+        return this.end("stt_failure");
       }
-    }
-    _armTimeout() {
-      if (this.timer) this.d.clearTimer(this.timer);
-      this.timer = this.d.setTimer(async () => {
-        if (!this.busy && this.d.now() - this.lastSpeech >= this.timeoutMs) return this.end("silence_timeout");
-      }, this.timeoutMs);
+      const text = String(response.text || "").trim();
+      if (!text || text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) {
+        this.silenceMs += elapsed;
+        if (this.silenceMs >= this.timeoutMs) return this.end("silence_timeout");
+        return this._listenAfterSpeech();
+      }
+      this.silenceMs = 0;
+      return this._utterance(text);
     }
     _monitorRoute() {
       if (this.routeTimer) this.d.clearTimer(this.routeTimer);
@@ -92,37 +96,20 @@
         this._monitorRoute();
       }, 1500);
     }
-    async _utterance(wav) {
+    async _utterance(text) {
       if (this.closed || this.busy || this.state !== "listening") return;
       const operation = ++this.operationSeq;
       this.busy = true;
-      if (this.timer) this.d.clearTimer(this.timer);
       if (this.routeTimer) this.d.clearTimer(this.routeTimer);
-      this.recorder = null;
-      this.lastSpeech = this.d.now();
       this._set("transcribing");
-      let text;
-      try { text = String(await this.d.transcribe(wav) || "").trim(); }
-      catch (_error) {
-        try { await this.d.speakFixed("I couldn't transcribe that. Conversation Mode is ending."); }
-        catch (_speechError) { /* Native output may already be unavailable. */ }
-        await this.end("stt_failure");
-        return;
-      }
       if (this.closed || operation !== this.operationSeq) return;
-      if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) {
-        this.busy = false;
-        await this._listenAfterSpeech();
-        return;
-      }
       const command = this.d.matchCommand(text);
       if (command) {
         this.busy = false;
         await this.d.command(command);
         if (command === "end_conversation") return this.end("goodbye");
         if (command === "stop_speaking") return;
-        if (this.closed) return;
-        await this._listenAfterSpeech();
+        if (!this.closed) await this._listenAfterSpeech();
         return;
       }
       this._set("thinking");
@@ -139,8 +126,7 @@
           await this.d.speakFixed("That needs your approval in chat.");
           this.expectedSeq = Number(await this.d.speechSequence() || this.expectedSeq);
           this.busy = false;
-          await this._listenAfterSpeech();
-          return;
+          return this._listenAfterSpeech();
         }
         this._set("speaking");
         this.expectedSeq = Number(await this.d.speak(result.reply) || this.expectedSeq);
@@ -158,10 +144,10 @@
       this.operationSeq += 1;
       this.listenSeq += 1;
       if (this.d.interruptTurn) this.d.interruptTurn();
+      if (this.d.cancelListen) await this.d.cancelListen();
       await this.d.stopSpeech();
       this.expectedSeq = Number(await this.d.speechSequence() || this.expectedSeq);
       this.busy = false;
-      if (this.recorder) { await this.recorder.cancel(); this.recorder = null; }
       await this._listenAfterSpeech();
       return true;
     }
@@ -173,7 +159,8 @@
       if (this.d.interruptTurn) this.d.interruptTurn();
       this._set("ending");
       if (this.timer) this.d.clearTimer(this.timer);
-      if (this.recorder) { await this.recorder.cancel(); this.recorder = null; }
+      if (this.routeTimer) this.d.clearTimer(this.routeTimer);
+      if (this.d.cancelListen) await this.d.cancelListen();
       await this.d.stopSpeech();
       await this.d.native.conversation_end(reason);
       this.busy = false;

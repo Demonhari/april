@@ -51,7 +51,7 @@ def test_native_helper_keeps_listener_alive_and_has_redacted_recognition_signals
     assert 'emit("RECOGNITION_RESULT")' in source
     assert 'emit("RECOGNITION_NONEXACT")' in source
     assert 'emit("RECOGNITION_ERROR")' in source
-    assert "next.contextualStrings = wakeContextualStrings" in source
+    assert 'next.contextualStrings = wakePhrases + ["APRIL"]' in source
     assert '"Hey April", "April wake up", "April", "Hey, April"' in source
     assert "utteranceBoundaryWakePhrase(segments)" in source
     assert 'case ("kAFAssistantErrorDomain", 1100): return "task_already_active"' in source

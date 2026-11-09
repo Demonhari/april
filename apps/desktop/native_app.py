@@ -15,6 +15,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 from contextlib import AsyncExitStack, suppress
@@ -684,6 +685,29 @@ class NativeBridge:
     def conversation_status(self) -> dict[str, object]:
         return self._host.conversation_route_status()
 
+    def conversation_listen(self) -> dict[str, object]:
+        """Blocking native dictation; pywebview invokes this off the UI thread."""
+        started = time.monotonic()
+        event("conversation.listen", state="started", ms=0, text_bucket="0")
+        result = self._host.voice_wake.dictate(timeout=17.0)
+        elapsed = min(30_000, max(0, int((time.monotonic() - started) * 1000)))
+        reasons = {
+            "no_speech", "on_device_unavailable", "permission_denied",
+            "audio_engine_failed", "cancelled", "timeout", "interrupted",
+            "busy", "helper_unavailable",
+        }
+        if result.reason is None and isinstance(result.text, str):
+            text = result.text[:2000]
+            bucket = "0" if not text else "1-20" if len(text) <= 20 else "21-200" if len(text) <= 200 else "200+"
+            event("conversation.listen", state="result", ms=elapsed, text_bucket=bucket)
+            return {"ok": True, "text": text}
+        reason = result.reason if result.reason in reasons else "helper_unavailable"
+        event("conversation.listen", state="failed", reason=reason, ms=elapsed, text_bucket="0")
+        return {"ok": False, "reason": reason}
+
+    def conversation_cancel_listen(self) -> None:
+        self._host.voice_wake.cancel_dictation()
+
     def conversation_start(self) -> dict[str, object]:
         host = self._host
         settings = host.conversation_settings
@@ -704,6 +728,9 @@ class NativeBridge:
         if speech.get("speaking"):
             return {"ok": False, "error": "speech_in_progress"}
         host.voice_wake.set_conversation_active(True)
+        if not host.voice_wake.pause_wake():
+            host.voice_wake.set_conversation_active(False)
+            return {"ok": False, "error": "helper_unavailable"}
         event("conversation.start", state="started")
         return {**status, "ok": True, "speech_done_seq": speech.get("speech_done_seq", 0)}
 
@@ -721,6 +748,7 @@ class NativeBridge:
             "system_error",
         }:
             return {"ok": False, "error": "invalid_conversation_end_reason"}
+        self._host.voice_wake.cancel_dictation()
         self._host.voice_wake.set_conversation_active(False)
         event("conversation.end", state="stopped", reason=reason)
         return {"ok": True}
@@ -834,6 +862,9 @@ class NativeBridge:
 
     def voice_wake_diagnostics_configure(self, enabled: bool) -> dict[str, object]:
         return self._host.voice_wake.configure_recognition_diagnostics(enabled)
+
+    def voice_wake_phrases_configure(self, phrases: list[str]) -> dict[str, object]:
+        return self._host.voice_wake.configure_phrases(phrases)
 
     def open_macos_voice_control_settings(self) -> bool:
         """Open Apple's settings app; only the owner can change OS feedback."""

@@ -459,12 +459,8 @@
         else if (command === "hide_chat") conversation.setChatVisible(false);
         else if (command === "stop_speaking") await conversation.interrupt();
       },
-      record: function (onUtterance, onError) { return V.startHandsFree({ onUtterance: onUtterance, onError: onError }); },
-      transcribe: async function (wav) {
-        const result = await core.transcribe(wav);
-        if (!result.ok) throw new Error("stt_failure");
-        return result.data && result.data.text || "";
-      },
+      listen: async function () { return api.conversation_listen(); },
+      cancelListen: async function () { return api.conversation_cancel_listen(); },
       send: async function (text, origin) {
         const result = await send(text, origin);
         return result;
@@ -810,80 +806,58 @@
   // Exact-UID activation and greeting are native CoreAudio responsibilities.
   // This UI never chooses devices by name, and never transcribes silence.
   async function stopHandsFree() {
+    const wasHandsFreeActive = handsFreeEnabled || handsFreeProcessing || handsFreeStarting;
     if (handsFreeEnabled) reportNativeAction("handsfree", "handsfree_off");
     handsFreeEnabled = false;
     handsFreeWaitingSpeech = false;
-    const old = handsFreeRecorder;
     handsFreeRecorder = null;
-    if (old) await old.cancel();
+    const api = root.pywebview && root.pywebview.api;
+    if (wasHandsFreeActive && api && typeof api.conversation_cancel_listen === "function") {
+      await api.conversation_cancel_listen();
+      if (typeof api.conversation_end === "function") await api.conversation_end("user_disabled");
+    }
     if (!recorder) store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
     els.orb.style.setProperty("--level", "0");
   }
 
   async function captureHandsFree() {
     if (!handsFreeEnabled || handsFreeFailed || handsFreeStarting ||
-        handsFreeRecorder || handsFreeProcessing || recorder ||
-        store.getState().conversation.streaming || handsFreeWaitingSpeech) return;
-    if (!speechReady()) {
-      handsFreeFailed = true;
-      reportNativeAction("handsfree", "handsfree_error");
-      setHint("AirPods connected. Connect hosted speech-to-text to use hands-free chat.");
-      return;
-    }
+        handsFreeProcessing || recorder || store.getState().conversation.streaming ||
+        handsFreeWaitingSpeech) return;
+    const api = root.pywebview && root.pywebview.api;
+    if (!api || typeof api.conversation_listen !== "function") return;
     handsFreeStarting = true;
+    handsFreeProcessing = true;
     try {
-      const current = await V.startHandsFree({
-        onLevel: function (level) { els.orb.style.setProperty("--level", level.toFixed(2)); },
-        onUtterance: function (wav) {
-          handsFreeRecorder = null;
-          onHandsFreeUtterance(wav);
-        },
-        onError: function () {
-          handsFreeFailed = true;
-          reportNativeAction("handsfree", "handsfree_error");
-          stopHandsFree();
-        },
-      });
-      if (!handsFreeEnabled) await current.cancel();
-      else {
-        handsFreeRecorder = current;
-        store.dispatch({ type: "VOICE", patch: { mic: "listening" } });
-        idleHint();
+      store.dispatch({ type: "VOICE", patch: { mic: "listening" } });
+      const result = await api.conversation_listen();
+      if (!handsFreeEnabled) return;
+      if (result && result.ok && result.text) {
+        const text = String(result.text).trim();
+        if (text) {
+          store.dispatch({ type: "VOICE", patch: { mic: "transcribing" } });
+          const command = VoiceCommands.matchVoiceCommand(text);
+          if (command === "end_conversation") { await stopHandsFree(); return; }
+          if (command === "show_chat") { if (conversation) conversation.setChatVisible(true); return; }
+          if (command === "hide_chat") { if (conversation) conversation.setChatVisible(false); return; }
+          if (!command) await send(text, "voice");
+        }
+      } else if (result && ["no_speech", "cancelled", "timeout"].includes(result.reason)) {
+        // Silence is normal; the poll loop will start the next 15-second window.
+      } else {
+        handsFreeFailed = true;
+        reportNativeAction("handsfree", "handsfree_error");
+        setHint("I can't use on-device dictation right now. Check Settings, Voice.");
       }
-    } catch (err) {
+    } catch (_error) {
       handsFreeFailed = true;
       reportNativeAction("handsfree", "handsfree_error");
-      setHint(err && err.name === "NotAllowedError"
-        ? "Microphone permission is required for AirPods hands-free mode."
-        : "The AirPods microphone could not start. Check Mac microphone permissions.");
+      setHint("I can't use on-device dictation right now. Check Settings, Voice.");
     } finally {
       handsFreeStarting = false;
-    }
-  }
-
-  async function onHandsFreeUtterance(wav) {
-    if (!handsFreeEnabled || !core || handsFreeProcessing) return;
-    handsFreeProcessing = true;
-    store.dispatch({ type: "VOICE", patch: { mic: "transcribing" } });
-    try {
-      const api = root.pywebview && root.pywebview.api;
-      const status = api && await api.airpods_status();
-      if (!status || !status.active || !status.mic_ready) return;
-      const result = await core.transcribe(wav);
-      if (!result.ok) {
-        handsFreeFailed = true;
-        setHint(C.FRIENDLY[result.error.code] || "Hosted transcription is unavailable.");
-        return;
-      }
-      const text = String((result.data && result.data.text) || "").trim();
-      if (text && handsFreeEnabled) await send(text, "voice");
-    } catch (_err) {
-      handsFreeFailed = true;
-      setHint("AirPods hands-free transcription could not complete.");
-    } finally {
       handsFreeProcessing = false;
       store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
-      refreshHeadphones();
+      if (handsFreeEnabled) refreshHeadphones();
     }
   }
 
@@ -902,30 +876,17 @@
         handsFreeFailed = false;
         return;
       }
-      if (!speechReady()) {
-        if (handsFreeEnabled) await stopHandsFree();
-        // APRIL's separately enabled on-device wake listener may reclaim only
-        // the owner-enrolled AirPods after transcription proves unavailable.
-        // Report this once even when AirPods were already active at app launch.
-        if (!handsFreeFailed && !status.greeting) {
-          handsFreeFailed = true;
-          reportNativeAction("handsfree", "handsfree_error");
-          setHint("AirPods connected. Say Hey April for the on-device greeting; " +
-            "full voice chat still needs speech-to-text.");
-        }
-        handsFreeLastSeq = Math.max(handsFreeLastSeq, Number(status.ready_seq || 0));
-        return;
-      }
       if (status.ready_seq > handsFreeLastSeq) {
         handsFreeLastSeq = status.ready_seq;
-        // A successful AirPods greeting is NOT proof that speech-to-text is
-        // configured. Do not advertise hands-free activation before we can
-        // actually capture and transcribe a conversation.
-        if (!speechReady()) {
-          handsFreeEnabled = false;
+        // Enrolled AirPods plus explicit Conversation Mode microphone consent.
+        if (!conversationSettings.enabled || !conversationSettings.microphone_consent) {
+          setHint("Enable Conversation Mode microphone consent in Settings → Voice.");
+          return;
+        }
+        const session = await api.conversation_start();
+        if (!session || !session.ok) {
           handsFreeFailed = true;
           reportNativeAction("handsfree", "handsfree_error");
-          setHint("AirPods greeting works, but speech-to-text is unavailable.");
           return;
         }
         handsFreeEnabled = true;

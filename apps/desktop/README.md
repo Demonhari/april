@@ -275,3 +275,19 @@ start, ask follow-up questions, and say “goodbye April” to finish. “Bring 
 chat section” and “hide chat” switch between transcript and orb-only view. Esc,
 orb click, or Option-Space interrupts speech. Microphone audio is sent only to
 the existing hosted transcription service; APRIL does not log transcripts.
+
+
+### On-device dictation and custom wake phrases
+
+The installed Mac app uses the signed Apple Speech helper, not WebView
+`getUserMedia`, for Conversation Mode and consented AirPods hands-free turns.
+On-device recognition is compulsory (`requiresOnDeviceRecognition = true`);
+missing Apple assets, unsupported locales and denied permissions **fail closed**.
+The browser companion's `/voice/transcribe` and WAV recorder are unchanged.
+
+In **Settings → Voice → Wake phrases**, add or remove phrases then Save. Every
+phrase must contain **April**, use 2–5 words and be at most 40 characters;
+1–8 unique phrases can be stored. Example: “April, you up?” and “Wake up April”.
+The default is **hey april**. The owner-only preference is saved atomically;
+Speech automatically restarts with the new list. Diagnostics write only a
+numeric `phrase_index` and fixed states, never user words or transcripts.

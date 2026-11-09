@@ -14,7 +14,11 @@ while independently authorized external providers perform all model inference.
   default off. Capture is half-duplex and uses the approved live Mac route.
 - Fixed whole-utterance voice UI commands are deterministic and never reach a
   model. Transcripts, prompts and replies are not logged.
-- Voice turns use only existing hosted STT and authorized hosted provider lanes;
+- Native Mac wake and Conversation Mode / AirPods dictation may use Apple's Speech framework
+  only when each request sets `requiresOnDeviceRecognition = true`; unavailable
+  locale/assets/permissions fail closed, never server recognition or an unapproved
+  provider. Browser companion `/voice/transcribe` remains separate.
+- Voice turns use authorized hosted *answer* provider lanes;
   the selected lane fails closed without paid API fallback. macOS `say` receives
   sanitized plain speech through the selected output route.
 
@@ -31,14 +35,20 @@ while independently authorized external providers perform all model inference.
   selected or automatically started by a hosted profile.
   **Owner-approved exception (2026-11-06):** the quiet wake helper may build
   an Apple Speech custom vocabulary (`SFCustomLanguageModelData` →
-  `SFSpeechLanguageModel.prepareCustomLanguageModel`, macOS 14+) from fixed,
-  in-source wake phrases and X-SAMPA pronunciations only, and attach it to
+  `SFSpeechLanguageModel.prepareCustomLanguageModel`, macOS 14+) from
+  validated owner-private wake phrases and vetted X-SAMPA pronunciations;
+  the compiled vocabulary is attached to
   on-device (`requiresOnDeviceRecognition`) wake requests. Apple's Speech
-  framework compiles and runs it; nothing is downloaded, no audio or user
-  data is used to build it, and it lives only in the user's Caches folder
+  framework compiles and runs it; nothing is downloaded and no microphone
+  audio is used to build it. Assets live only in the user's Caches folder
   (`local.april.assistant.personal-preview/wake-language-model`; deleting it
   reverts). If the recognizer rejects it, the helper drops it and continues.
-  This exception covers nothing else.
+  **Widened owner exception (2026-11-09):** Apple's on-device Speech is also
+  permitted for Conversation Mode and enrolled AirPods hands-free dictation.
+  Every request MUST set `requiresOnDeviceRecognition = true`, verify locale
+  support and fail closed if unavailable. Never fall back to Apple servers,
+  another STT provider or APRIL-managed/downloaded models. The custom wake
+  vocabulary may use only validated owner-private wake phrases.
 - Claude is the coordinator/brain and frontend specialist. OpenAI/ChatGPT/Codex
   is the backend specialist and optional second opinion. Select eligible
   external connections through `services/tri_triag` and `choose_connection()`;
@@ -108,7 +118,9 @@ while independently authorized external providers perform all model inference.
 
 - Tests must not require network access, GGUF files, microphones, speakers, whisper.cpp, Piper, openWakeWord, or `llama-cpp-python`.
 - Fake runtime backends are valid in isolated tests only; a hosted profile must never serve a simulated answer.
-- Hosted speech adapters must remain isolated and must never activate a local inference binary. Legacy llama.cpp and local voice modules are inactive in the hosted profile.
+- Hosted speech adapters must remain isolated and never activate a local inference binary.
+  Native on-device Apple Speech is permitted only for wake and consented dictation.
+  Legacy llama.cpp and local voice modules are inactive in the hosted profile.
 - Opt-in AirPods voice activation binds an exact persistent CoreAudio UID to a selected Bluetooth output. The owner must consent before microphone auto-capture, and route changes must revoke capture. macOS built-in say may speak only through the enrolled output (no APRIL-managed TTS model). No in-ear detection or automatic enrollment may be claimed.
 - Mac voice profiles are an original system-voice approximation, not an actor
   voice clone or reused audio from a film. One owner-private preset controls

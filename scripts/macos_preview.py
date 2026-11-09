@@ -226,10 +226,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
                 "NSMicrophoneUsageDescription": (
-                    "April listens for your wake phrase only after you enable it."
+                    "APRIL uses the mic for enabled wake phrases and consented on-device dictation."
                 ),
                 "NSSpeechRecognitionUsageDescription": (
-                    "Use macOS speech recognition for the optional April wake command."
+                    "Use on-device Apple Speech for optional wake phrases and consented dictation."
                 ),
                 "NSAppleEventsUsageDescription": (
                     "Open a local Terminal window showing April's live diagnostics."
@@ -253,10 +253,10 @@ def build_app(repo: Path, app: Path, commit: str) -> None:
                 "CFBundleVersion": "1",
                 "LSMinimumSystemVersion": "13.0",
                 "NSMicrophoneUsageDescription": (
-                    "APRIL uses the microphone only for the wake phrase you enable."
+                    "APRIL uses the mic for enabled wake phrases and consented on-device dictation."
                 ),
                 "NSSpeechRecognitionUsageDescription": (
-                    "APRIL uses Apple's on-device speech recognition for your enabled wake phrase."
+                    "APRIL uses on-device Apple Speech for enabled wake phrases and consented dictation."
                 ),
             },
             stream,

@@ -21,3 +21,37 @@ End on goodbye, owner-selected 30/60/120 second silence, app hide, route change,
 Conversation Mode and microphone consent are separate owner-private settings; both default off. The native bridge rechecks consent and live CoreAudio input/output UIDs before capture. Built-in endpoints and exactly enrolled AirPods are accepted only when alive and selected. No device identity is inferred from its displayed name.
 
 The voice brain setting travels through typed Core and Runtime request fields. Voice turns add a fixed concise-answer system hint. The ChatGPT plan lane uses subscription authentication and limits, not API billing; explicit Codex CLI is also a subscription lane. Auto follows existing provider policy. Non-voice lane selection is unchanged, and all unavailable selected lanes fail closed.
+
+
+## Native Apple Speech bridge (owner-approved, November 2026)
+
+The **signed `APRILWakeHelper` is the only Mac microphone consumer** in wake,
+Conversation Mode and enrolled AirPods hands-free. The WebView never calls
+`getUserMedia` for these native workflows. Existing browser WAV capture and
+`/voice/transcribe` remain for the optional browser companion.
+
+APRIL sends line-delimited JSON commands over the existing helper stdin pipe:
+`wake_pause`, `wake_resume`, `wake_phrases`, `dictate_start` with a request ID,
+locale, 15,000 ms maximum and 1,200 ms endpoint silence, and `dictate_cancel`.
+The helper replies on its existing stdout pipe with bounded `DICTATION_RESULT`
+(base64 UTF-8) or fixed `DICTATION_ERROR` codes. Only the parent's pending
+request receives text. Neither process emits transcripts to logs or stderr.
+The Speech request always sets `requiresOnDeviceRecognition = true`, and
+rejects unsupported locales/permissions without network fallback.
+
+Wake stays paused from `conversation_start` until `conversation_end` (also on
+interrupts and route changes); it is never independently restarted during
+one conversation. Listening is strictly half-duplex, beginning 400 ms after
+system speech finishes. An empty dictation counts toward the configured
+30/60/120 second silence limit; deterministic UI commands never reach the AI.
+On transient capture errors the user sees a fixed reason, not raw errors or
+transcripts. Speech is cancelled on Esc, orb interruption or session end.
+
+The owner can save 1–8 validated wake phrases in Settings → Voice. Every phrase
+must include `april` and have 2–5 words. The helper maps matches to bounded
+`phrase_index` integers for diagnostics, without printing owner text. On a
+locale/model build failure, contextual phrase hints are used, still on-device.
+
+AirPods require the exact enrolled audio route, explicit consent, and the
+same native dictation; the route change is debounced, then repeated failures
+back off 2, 4, 8 ... 30 seconds without additional engine instances.

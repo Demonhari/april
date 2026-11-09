@@ -435,6 +435,7 @@ def test_both_phrases_reach_greeting_after_cooldown(tmp_path: Path) -> None:
     spoken: list[list[str]] = []
     clock = [100.0]
     wake = _wake(tmp_path, route, speak=spoken.append, now=lambda: clock[0])
+    wake._wake_phrases = ["hey april", "april wake up"]  # Explicitly opt in to legacy extra.
     wake._window = Window()
     with (
         patch.dict("sys.modules", {"AppKit": _appkit()}),
@@ -678,7 +679,7 @@ def test_wake_distance_and_locale_are_logged_as_bounded_codes() -> None:
 
 def test_wake_hints_bias_toward_april_in_both_deliveries() -> None:
     assert 'wakeContextualStrings = ["Hey April", "April wake up", "April", "Hey, April"]' in HELPER
-    assert HELPER.count("next.contextualStrings = wakeContextualStrings") == 2
+    assert HELPER.count('next.contextualStrings = wakePhrases + ["APRIL"]') == 2
 
 
 def test_transcript_probe_is_owner_run_terminal_only() -> None:

@@ -65,6 +65,7 @@ EVENTS = frozenset(
         "wake.route",
         "wake.recognition",
         "conversation.start",
+        "conversation.listen",
         "conversation.end",
         "conversation.route",
         "chatgpt.signin",
@@ -144,6 +145,7 @@ STATES = frozenset(
         "idle",
         "listening",
         "transcribing",
+        "result",
         "active",
         "inactive",
         "pending",
@@ -156,6 +158,7 @@ STATES = frozenset(
         "waiting_permission",
         "recognizing",
         "recovering",
+        "backoff",
     }
 )
 REASONS = frozenset(
@@ -253,6 +256,19 @@ REASONS = frozenset(
         "app_hidden",
         "user_disabled",
         "system_error",
+        "no_speech",
+        "on_device_unavailable",
+        "audio_engine_failed",
+        "cancelled",
+        "timeout",
+        "interrupted",
+        "busy",
+        "helper_unavailable",
+        "unsupported_os",
+        "prepare_failed",
+        "compile_failed",
+        "assets_unavailable",
+        "locale_mismatch",
     }
 )
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
@@ -289,7 +305,8 @@ RECOGNITION_ERROR_CATEGORIES = frozenset(
         "unknown_error",
     }
 )
-WAKE_PHRASES = frozenset({"none", "hey_april", "april_wake_up"})
+TEXT_BUCKETS = frozenset({"0", "1-20", "21-200", "200+"})
+LANGUAGE_MODEL_REASONS = frozenset({"unsupported_os", "prepare_failed", "compile_failed", "assets_unavailable", "locale_mismatch"})
 REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
@@ -328,7 +345,11 @@ _FIELDS = frozenset(
         "detected_emitted",
         "latency_ms",
         "playback_ms",
-        "wake_phrase",
+        "phrase_index",
+        "attempt",
+        "ms",
+        "text_bucket",
+        "language_model_reason",
         "error_category",
         "error_code",
         "error_type",
@@ -447,8 +468,15 @@ class LiveDiagnostics:
                 "alternative_count",
                 "latency_ms",
                 "playback_ms",
+                "ms",
+                "attempt",
+                "phrase_index",
             }:
-                maximum = 300_000 if key in {"task_age_ms", "playback_ms"} else 100_000
+                maximum = (300_000 if key in {"task_age_ms", "playback_ms"} else 30_000 if key == "ms" else 100_000)
+                if key == "phrase_index":
+                    maximum = 7
+                if key == "attempt":
+                    maximum = 1000
                 if type(value) is int and 0 <= value <= maximum:
                     clean[key] = value
             elif key == "error_code":
@@ -464,7 +492,8 @@ class LiveDiagnostics:
                 or (key in {"input_route", "output_route"} and value in ROUTES)
                 or (key == "result_kind" and value in RECOGNITION_KINDS)
                 or (key == "phrase_category" and value in PHRASE_CATEGORIES)
-                or (key == "wake_phrase" and value in WAKE_PHRASES)
+                or (key == "text_bucket" and value in TEXT_BUCKETS and event_name == "conversation.listen")
+                or (key == "language_model_reason" and value in LANGUAGE_MODEL_REASONS)
                 or (key == "request_profile" and value in REQUEST_PROFILES)
                 or (key == "locale" and value in WAKE_LOCALES)
                 or (key == "language_model" and value in LANGUAGE_MODEL_STATES)

@@ -645,6 +645,36 @@
         } else U.toast("Conversation Mode settings could not be saved.", "error");
       }, { kind: "primary" }));
     }
+    if (native && typeof native.voice_wake_status === "function" &&
+        typeof native.voice_wake_phrases_configure === "function") {
+      const wake = await native.voice_wake_status();
+      const phrases = Array.isArray(wake.wake_phrases) ? wake.wake_phrases.slice() : ["hey april"];
+      const list = h("div", { class: "wake-phrase-editor" });
+      function renderPhrases() {
+        list.replaceChildren();
+        phrases.forEach(function (phrase, index) {
+          const input = h("input", { type: "text", class: "input", value: phrase,
+            "aria-label": "Wake phrase " + (index + 1), maxlength: "40" });
+          input.addEventListener("input", function () { phrases[index] = input.value; });
+          const remove = U.button("Remove", function () {
+            phrases.splice(index, 1); renderPhrases();
+          }, { kind: "small" });
+          list.append(h("div", { class: "row" }, [input, remove]));
+        });
+      }
+      renderPhrases();
+      body.append(h("h4", { text: "Wake phrases" }),
+        h("p", { class: "help", text: "Every phrase must include 'April'. Example: 'April, you up?', 'Wake up April'." }),
+        list,
+        U.button("Add phrase", function () {
+          if (phrases.length < 8) { phrases.push(""); renderPhrases(); }
+        }, { kind: "small" }),
+        U.button("Save wake phrases", async function () {
+          const result = await native.voice_wake_phrases_configure(phrases);
+          if (result && result.ok) { U.toast("Wake phrases saved."); rerender(); }
+          else U.toast("Wake phrases not saved: " + String(result && result.error || "invalid_option"), "error");
+        }, { kind: "primary" }));
+    }
     if (native && typeof native.voice_style_status === "function") {
       const style = await native.voice_style_status();
       body.append(
@@ -790,7 +820,7 @@
       const state = response.status || {};
       body.append(h("h4", { text: "My AirPods — automatic voice" }),
         h("p", { class: "help", text:
-          "Select your exact Bluetooth headphones once. When they become your Mac's audio output, April says 'Welcome back sir' using a female Mac voice, then offers hands-free conversation. Not an in-ear sensor. Voice capture requires your AirPods microphone and hosted speech transcription." }));
+          "Select your exact Bluetooth headphones once. When they become your Mac's audio output, April says 'Welcome back sir' using a female Mac voice, then offers hands-free conversation. Not an in-ear sensor. Voice capture uses the on-device Apple Speech helper; enable Conversation Mode microphone consent." }));
       if (!response.supported) {
         body.append(notAvailable("CoreAudio headphone discovery is unavailable on this Mac."));
       } else {
