@@ -432,7 +432,8 @@ class DesktopVoiceWake:
     def cancel_dictation(self) -> None:
         self._quiet.cancel_dictation()
 
-    def set_handsfree_state(self, action: str) -> None:        """Transfer microphone ownership using a fixed trusted WebView event.
+    def set_handsfree_state(self, action: str) -> None:
+        """Transfer microphone ownership using a fixed trusted WebView event.
 
         A successful hands-free session owns headset capture. Only an explicit
         failure permits on-device wake on the previously enrolled headset.
