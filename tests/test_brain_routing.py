@@ -180,7 +180,8 @@ async def test_voice_runtime_refuses_cli_fallback_even_with_invalid_injected_con
         with pytest.raises(RuntimeUnavailableError) as caught:
             await _turn(backend, origin="voice")
     assert caught.value.details == {"reason": "provider_unavailable"}
-    assert [entry[0] for entry in requests] == ["models", "/v1/responses"]
+    # Save/run validation rejects the injected voice graph before any provider call.
+    assert requests == []
 
 
 def test_defaults_are_role_config_not_provider_lane_defaults() -> None:

@@ -431,6 +431,27 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brain-locked-rules { margin-top: 16px; }
 .brain-locked-rules ul { padding-left: 22px; color: var(--mist); }
 .brain-locked-rules li + li { margin-top: 5px; }
+.brain-tabs, .workflow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workflow-editor { display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) minmax(180px, 240px); gap: 12px; min-height: 520px; }
+.workflow-list, .workflow-stage, .workflow-config { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); padding: 10px; background: var(--glass); }
+.workflow-list { display: flex; flex-direction: column; gap: 6px; }
+.workflow-row { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 9px; color: var(--ink); background: transparent; border: 1px solid transparent; border-radius: 8px; }
+.workflow-row[aria-current="true"] { border-color: var(--line); background: var(--surface); }
+.workflow-status { color: var(--faint); font-size: 11px; }
+.workflow-palette { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+.workflow-canvas { position: relative; min-height: 330px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+.workflow-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.workflow-edges path { fill: none; stroke: var(--amber); stroke-width: 2; }
+.workflow-edges path.is-test-path { stroke: var(--leaf); stroke-width: 4; }
+.workflow-node.is-test-path { border-color: var(--leaf); box-shadow: 0 0 0 2px color-mix(in srgb, var(--leaf) 22%, transparent); }
+.workflow-node { position: absolute; z-index: 1; width: 170px; min-height: 56px; display: flex; justify-content: space-between; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-sm); cursor: move; }
+.workflow-node:focus-visible { outline: 2px solid var(--amber); }
+.workflow-node.is-invalid { border-color: var(--coral); box-shadow: 0 0 0 2px color-mix(in srgb, var(--coral) 20%, transparent); }
+.workflow-config, .workflow-fields { display: flex; flex-direction: column; gap: 8px; }
+.workflow-errors { color: var(--coral); font-size: 12px; }
+.workflow-test { display: grid; gap: 12px; }
+.workflow-test-result { border: 1px solid var(--line); border-radius: var(--r-card); padding: 14px; }
+@media (max-width: 900px) { .workflow-editor { grid-template-columns: 1fr; } .workflow-list { flex-direction: row; overflow-x: auto; } }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th, .table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
 .table th { color: var(--faint); font-weight: 500; }

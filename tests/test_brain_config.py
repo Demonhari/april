@@ -109,7 +109,10 @@ def test_history_cap_restore_reset_and_private_atomic_files(tmp_path: Path) -> N
     assert restored_version > previous_version
     reset_version = store.reset()
     assert reset_version > restored_version
-    assert store.load().as_dict() == _raw()
+    loaded = store.load().as_dict()
+    assert {key: value for key, value in loaded.items() if key != "version"} == {
+        key: value for key, value in _raw().items() if key != "version"
+    }
     paths = [store.path, *[path for _, path in store._history_files()]]
     for path in paths:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600

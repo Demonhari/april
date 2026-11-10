@@ -101,6 +101,18 @@ async function main() {
   const source = require("node:fs").readFileSync("apps/desktop/web/panels.js", "utf8");
   assert.ok(source.includes("Voice uses your Everyday brain (APRIL Brain)."));
   assert.ok(!source.includes("Voice answer connection"));
+  const assistantSource = require("node:fs").readFileSync("apps/desktop/web/assistant.js", "utf8");
+  assert.ok(assistantSource.includes("state.brain.config.roles.everyday"));
+  assert.ok(!assistantSource.includes("state.connections.chat_primary"));
+
+  const advancedCalls = [];
+  const advancedCtx = {
+    store: { getState() { return { features: { developer_preview: false } }; } },
+    core: { async get(path) { advancedCalls.push(path); return { ok: false, error: { message: "not available" } }; } },
+    openClassic() {},
+  };
+  await panels._test.sectionAdvanced(advancedCtx, element("div"), () => {});
+  assert.ok(!advancedCalls.includes("/developer/status"), "Advanced does not request an endpoint the capability denies");
 }
 
 main().catch((error) => {

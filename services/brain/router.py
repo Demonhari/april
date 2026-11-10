@@ -148,3 +148,41 @@ class BrainRouter:
             runtime_timing=dict(getattr(outcome, "runtime_timing", {})),
             runtime_prefix_cache=dict(getattr(outcome, "runtime_prefix_cache", {})),
         )
+
+
+def route_turn(
+    workflows: list[dict[str, object]],
+    text: str,
+    origin: str,
+    *,
+    roles: dict[str, dict[str, object]] | None = None,
+    paid_authorized: bool = False,
+) -> dict[str, object] | None:
+    """Pick the highest-priority enabled, valid workflow for a turn."""
+    from services.brain.graph import validate_workflow, workflow_matches
+
+    if origin not in {"voice", "text"}:
+        return None
+    valid = [
+        workflow
+        for workflow in workflows
+        if workflow.get("enabled") is True
+        and not validate_workflow(workflow, roles=roles or {}, paid_authorized=paid_authorized)
+    ]
+
+    def sort_key(item: dict[str, object]) -> tuple[int, str]:
+        priority_value = item.get("priority")
+        priority = priority_value if type(priority_value) is int else 0
+        return -priority, str(item.get("id", ""))
+
+    custom = [
+        workflow for workflow in valid if workflow.get("id") not in {"voice-chat", "text-chat"}
+    ]
+    custom.sort(key=sort_key)
+    match = next(
+        (workflow for workflow in custom if workflow_matches(workflow, text, origin)), None
+    )
+    if match is not None:
+        return match
+    default_id = "voice-chat" if origin == "voice" else "text-chat"
+    return next((workflow for workflow in valid if workflow.get("id") == default_id), None)

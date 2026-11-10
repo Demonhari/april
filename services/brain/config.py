@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from services.brain.graph import default_workflows, validate_workflow
+
 ROLE_ORDER = ("everyday", "deep_thinker", "coder", "reviewer")
 ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
     "everyday": ("openai_chatgpt_plan", "claude_api", "openai_api"),
@@ -63,6 +65,22 @@ BRAIN_ERROR_CODES = frozenset(
         "fallback_invalid",
         "daily_limit_invalid",
         "roles_invalid",
+        "workflows_invalid",
+        "workflow_invalid",
+        "one_trigger_required",
+        "unknown_node_type",
+        "dangling_edge",
+        "port_mismatch",
+        "cycle_without_loop",
+        "loop_over_limit",
+        "commit_requires_approval",
+        "commit_requires_worktree",
+        "voice_never_cli",
+        "voice_needs_speak",
+        "paid_requires_consent",
+        "max_nodes",
+        "approval_not_removable",
+        "invalid_config",
     }
 )
 
@@ -71,9 +89,13 @@ BRAIN_ERROR_CODES = frozenset(
 class BrainValidationError:
     field: str
     code: str
+    node_ids: tuple[str, ...] = ()
 
-    def as_dict(self) -> dict[str, str]:
-        return {"field": self.field, "code": self.code}
+    def as_dict(self) -> dict[str, object]:
+        result: dict[str, object] = {"field": self.field, "code": self.code}
+        if self.node_ids:
+            result["node_ids"] = list(self.node_ids)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,11 +119,15 @@ class RoleConfig:
 class BrainConfig:
     schema: int
     roles: dict[str, RoleConfig]
+    workflows: list[dict[str, object]]
+    version: int = 1
 
     def as_dict(self) -> dict[str, object]:
         return {
             "schema": self.schema,
+            "version": self.version,
             "roles": {name: self.roles[name].as_dict(name) for name in ROLE_ORDER},
+            "workflows": self.workflows,
         }
 
 
@@ -126,13 +152,14 @@ class BrainConfigStorageError(OSError):
 
 def default_config() -> BrainConfig:
     return BrainConfig(
-        schema=1,
+        schema=2,
         roles={
             "everyday": RoleConfig(CHATGPT_PROVIDER, "ask"),
             "deep_thinker": RoleConfig(CHATGPT_PROVIDER, "ask"),
             "coder": RoleConfig("codex_cli", "ask"),
             "reviewer": RoleConfig("claude_code_cli", "ask", daily_limit=5),
         },
+        workflows=default_workflows(),
     )
 
 
@@ -249,11 +276,17 @@ class BrainConfigStore:
         errors: list[BrainValidationError] = []
         if not isinstance(raw, dict):
             return [BrainValidationError("", "schema_invalid")]
+        schema = raw.get("schema")
+        allowed_keys = (
+            {"schema", "roles"} if schema == 1 else {"schema", "version", "roles", "workflows"}
+        )
         for key in raw:
-            if key not in {"schema", "roles"}:
+            if key not in allowed_keys:
                 errors.append(BrainValidationError(str(key)[:80], "unknown_field"))
-        if type(raw.get("schema")) is not int or raw.get("schema") != 1:
+        if type(schema) is not int or schema not in {1, 2}:
             errors.append(BrainValidationError("schema", "schema_invalid"))
+        if schema == 2 and (type(raw.get("version")) is not int or raw.get("version", 0) < 1):
+            errors.append(BrainValidationError("version", "schema_invalid"))
         roles = raw.get("roles")
         if not isinstance(roles, dict):
             errors.append(BrainValidationError("roles", "roles_invalid"))
@@ -302,6 +335,8 @@ class BrainConfigStore:
                     not isinstance(model, str) or not model or len(model) > 128
                 ):
                     errors.append(BrainValidationError(f"{field}.model", "model_invalid"))
+                elif model is not None and provider != CHATGPT_PROVIDER:
+                    errors.append(BrainValidationError(f"{field}.model", "model_invalid"))
                 elif (
                     model is not None
                     and provider == CHATGPT_PROVIDER
@@ -315,6 +350,61 @@ class BrainConfigStore:
                     errors.append(
                         BrainValidationError(f"{field}.daily_limit", "daily_limit_invalid")
                     )
+        if schema == 2:
+            workflows = raw.get("workflows")
+            if not isinstance(workflows, list):
+                errors.append(BrainValidationError("workflows", "workflows_invalid"))
+            else:
+                role_rows = {
+                    name: value for name, value in roles.items() if isinstance(value, dict)
+                }
+                seen_ids: set[str] = set()
+                for index, workflow in enumerate(workflows):
+                    if not isinstance(workflow, dict):
+                        errors.append(
+                            BrainValidationError(f"workflows.{index}", "workflow_invalid")
+                        )
+                        continue
+                    workflow_id = workflow.get("id")
+                    if (
+                        not isinstance(workflow_id, str)
+                        or not workflow_id
+                        or len(workflow_id) > 64
+                        or workflow_id in seen_ids
+                    ):
+                        errors.append(
+                            BrainValidationError(f"workflows.{index}.id", "workflow_invalid")
+                        )
+                    else:
+                        seen_ids.add(workflow_id)
+                    if (
+                        not isinstance(workflow.get("name"), str)
+                        or not workflow.get("name")
+                        or len(workflow["name"]) > 100
+                    ):
+                        errors.append(
+                            BrainValidationError(f"workflows.{index}.name", "workflow_invalid")
+                        )
+                    priority = workflow.get("priority")
+                    if (
+                        type(workflow.get("enabled")) is not bool
+                        or type(priority) is not int
+                        or not 0 <= priority <= 10_000
+                    ):
+                        errors.append(
+                            BrainValidationError(f"workflows.{index}", "workflow_invalid")
+                        )
+                    graph_errors = validate_workflow(
+                        workflow,
+                        roles=role_rows if workflow.get("enabled") is True else {},
+                        paid_authorized=self._paid_ok(),
+                    )
+                    for graph_error in graph_errors:
+                        errors.append(
+                            BrainValidationError(
+                                f"workflows.{index}", graph_error.code, graph_error.node_ids
+                            )
+                        )
         return errors
 
     def _parse(self, raw: object) -> BrainConfig:
@@ -333,7 +423,14 @@ class BrainConfigStore:
                 model=value.get("model"),
                 daily_limit=value.get("daily_limit"),
             )
-        return BrainConfig(schema=1, roles=roles)
+        workflows_raw = raw.get("workflows") if raw.get("schema") == 2 else default_workflows()
+        assert isinstance(workflows_raw, list)
+        return BrainConfig(
+            schema=2,
+            version=raw.get("version", 1) if raw.get("schema") == 2 else 1,
+            roles=roles,
+            workflows=workflows_raw,
+        )
 
     def _migration_config(self) -> BrainConfig:
         seed = self._legacy()
@@ -346,7 +443,7 @@ class BrainConfigStore:
         model = seed.model if provider == CHATGPT_PROVIDER else None
         roles = dict(config.roles)
         roles["everyday"] = RoleConfig(provider, "ask", model=model)
-        migrated = BrainConfig(schema=1, roles=roles)
+        migrated = BrainConfig(schema=2, roles=roles, workflows=default_workflows())
         if seed.voice_brain in {"codex_cli", "auto"}:
             self._atomic_writer(
                 self.notice_path,
@@ -378,6 +475,12 @@ class BrainConfigStore:
 
     def _save_validated(self, config: BrainConfig) -> int:
         version = self._next_version()
+        config = BrainConfig(
+            schema=2,
+            version=version,
+            roles=config.roles,
+            workflows=config.workflows,
+        )
         timestamp = datetime.now(UTC).isoformat(timespec="seconds")
         encoded_config = json.dumps(
             config.as_dict(), sort_keys=True, separators=(",", ":")
@@ -399,10 +502,13 @@ class BrainConfigStore:
             raw = self._read_json(self.path)
             if raw is None:
                 config = self._migration_config()
-                version = self._save_validated(config)
-                del version
-                return config
-            return self._parse(raw)
+                self._save_validated(config)
+                return self._parse(self._read_json(self.path))
+            config = self._parse(raw)
+            if isinstance(raw, dict) and raw.get("schema") == 1:
+                self._save_validated(config)
+                return self._parse(self._read_json(self.path))
+            return config
 
     def save(self, new: object) -> int:
         with self._lock:

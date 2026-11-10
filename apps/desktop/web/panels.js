@@ -466,7 +466,25 @@
       return;
     }
     const data = response.data;
+    if (ctx.store) ctx.store.dispatch({ type: "BRAIN", data: data });
     if (data.notice) U.toast(String(data.notice));
+    const workflowUi = root.AprilWorkflowUI;
+    const activeBrainTab = workflowUi && workflowUi.getTab ? workflowUi.getTab() : "roles";
+    const brainTabs = h("div", { class: "brain-tabs", role: "tablist", "aria-label": "APRIL Brain settings" });
+    ["roles", "workflows", "test"].forEach(function (tab) {
+      const label = tab === "test" ? "Test" : tab.charAt(0).toUpperCase() + tab.slice(1);
+      brainTabs.append(h("button", { type: "button", role: "tab", "aria-selected": String(activeBrainTab === tab), class: "button button-small", text: label, onclick: function () {
+        if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
+        rerender();
+      } }));
+    });
+    body.append(brainTabs);
+    if (workflowUi && activeBrainTab !== "roles") {
+      await workflowUi.render(ctx, body, data, rerender);
+      const lockedRules = h("section", { class: "brain-locked-rules" }, [h("h4", { text: "🔒 Locked rules" }), h("ul", {}, (data.locked_rules || []).map(function (rule) { return h("li", { text: rule }); }))]);
+      body.append(lockedRules);
+      return;
+    }
     const config = JSON.parse(JSON.stringify(data.config));
     const allowed = data.allowed_providers || {};
     const statuses = data.connection_status || {};
@@ -1540,9 +1558,14 @@
     } else body.append(notAvailable("Learning status unavailable."));
 
     body.append(h("h4", { text: "Developer work" }));
-    const dev = await ctx.core.get("/developer/status");
-    body.append(h("p", { class: "help", text: dev.ok ? "Developer mode is on. Claude Code and Codex use your own signed-in subscriptions, up to four calls per proposal." : "Developer mode is off in this April Core." }));
-    if (dev.ok) body.append(U.button("New code proposal", function () { openNewWork(ctx); }, { kind: "small" }));
+    const features = ctx.store.getState().features || {};
+    if (features.developer_preview) {
+      const dev = await ctx.core.get("/developer/status");
+      body.append(h("p", { class: "help", text: dev.ok ? "Developer mode is on. Claude Code and Codex use your own signed-in subscriptions, up to four calls per proposal." : "Developer mode is off in this April Core." }));
+      if (dev.ok) body.append(U.button("New code proposal", function () { openNewWork(ctx); }, { kind: "small" }));
+    } else {
+      body.append(h("p", { class: "help", text: "Developer preview is unavailable in this APRIL Core." }));
+    }
 
     body.append(h("h4", { text: "Classic view" }), U.button("Open classic view", function () { ctx.openClassic(); }, { kind: "small" }));
   }
@@ -1570,7 +1593,7 @@
   };
   root.AprilPanels = api;
   if (typeof module !== "undefined" && module.exports) {
-    api._test = { laneActions: laneActions, sectionBrain: sectionBrain };
+    api._test = { laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced };
     module.exports = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

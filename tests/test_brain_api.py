@@ -97,10 +97,112 @@ def test_save_reset_history_and_restore(tmp_path: Path, monkeypatch: Any) -> Non
     assert history[0]["version"] == saved_version
     reset = client.post("/brain/reset")
     assert reset.status_code == 200
-    assert client.get("/brain").json()["config"] == default_config().as_dict()
+    config_after_reset = client.get("/brain").json()["config"]
+    assert {key: value for key, value in config_after_reset.items() if key != "version"} == {
+        key: value for key, value in default_config().as_dict().items() if key != "version"
+    }
     restored = client.post(f"/brain/restore/{saved_version}")
     assert restored.status_code == 200
-    assert client.get("/brain").json()["config"] == raw
+    assert {
+        key: value
+        for key, value in client.get("/brain").json()["config"].items()
+        if key != "version"
+    } == {key: value for key, value in raw.items() if key != "version"}
+
+
+def test_workflow_crud_validation_and_dryrun_never_calls_provider(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    workflow = {
+        "id": "manual-show",
+        "name": "Manual",
+        "enabled": True,
+        "priority": 20,
+        "nodes": [
+            {"id": "trigger", "type": "trigger.manual", "config": {}, "position": {"x": 0, "y": 0}},
+            {
+                "id": "show",
+                "type": "out.show",
+                "config": {"template": "workflow_complete"},
+                "position": {"x": 200, "y": 0},
+            },
+        ],
+        "edges": [
+            {
+                "id": "e",
+                "from": {"node": "trigger", "port": "out"},
+                "to": {"node": "show", "port": "in"},
+            }
+        ],
+    }
+    assert client.post("/brain/workflows", json=workflow).status_code == 200
+    assert client.get("/brain/workflows/manual-show").json()["status"] == "valid"
+    assert client.post("/brain/workflows/manual-show/validate").json()["valid"] is True
+    result = client.post("/brain/dryrun", json={"text": "question", "origin": "text"})
+    assert result.status_code == 200
+    assert result.json()["workflow_id"] == "text-chat"
+    assert result.json()["would_call_models"] is False
+    assert client.put("/brain/workflows/manual-show", json=workflow).status_code == 200
+    assert client.delete("/brain/workflows/manual-show").status_code == 200
+
+
+def test_role_change_disables_invalid_voice_workflow(tmp_path: Path, monkeypatch: Any) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    raw = default_config().as_dict()
+    raw["roles"]["reviewer"]["provider"] = "openai_chatgpt_plan"
+    raw["workflows"].append(
+        {
+            "id": "review-by-voice",
+            "name": "Voice review",
+            "enabled": True,
+            "priority": 5,
+            "nodes": [
+                {
+                    "id": "voice",
+                    "type": "trigger.voice_turn",
+                    "config": {},
+                    "position": {"x": 0, "y": 0},
+                },
+                {
+                    "id": "review",
+                    "type": "ai.ask_role",
+                    "config": {
+                        "role": "reviewer",
+                        "instruction": "Review {{input}}",
+                        "output_format": "text",
+                    },
+                    "position": {"x": 150, "y": 0},
+                },
+                {
+                    "id": "speak",
+                    "type": "out.speak",
+                    "config": {"template": "answer"},
+                    "position": {"x": 300, "y": 0},
+                },
+            ],
+            "edges": [
+                {
+                    "id": "a",
+                    "from": {"node": "voice", "port": "out"},
+                    "to": {"node": "review", "port": "in"},
+                },
+                {
+                    "id": "b",
+                    "from": {"node": "review", "port": "out"},
+                    "to": {"node": "speak", "port": "in"},
+                },
+            ],
+        }
+    )
+    assert client.put("/brain", json=raw).status_code == 200
+    changed = client.get("/brain").json()["config"]
+    changed["roles"]["reviewer"]["provider"] = "codex_cli"
+    saved = client.put("/brain", json=changed)
+    assert saved.status_code == 200
+    assert saved.json()["disabled_workflows"] == ["review-by-voice"]
+    workflow = client.get("/brain/workflows/review-by-voice").json()
+    assert workflow["enabled"] is False and workflow["status"] == "invalid"
 
 
 def test_brain_diagnostics_keep_only_allowlisted_reason_and_version(tmp_path: Path) -> None:

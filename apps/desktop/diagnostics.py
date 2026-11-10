@@ -71,6 +71,7 @@ EVENTS = frozenset(
         "chatgpt.signin",
         "chatgpt.models",
         "brain.save",
+        "workflow.run",
         "terminal.open",
         "terminal.failed",
     }
@@ -160,6 +161,8 @@ STATES = frozenset(
         "recognizing",
         "recovering",
         "backoff",
+        "step",
+        "finished",
     }
 )
 REASONS = frozenset(
@@ -190,6 +193,7 @@ REASONS = frozenset(
         "permission_denied",
         "microphone_unavailable",
         "provider_unavailable",
+        "rate_limited",
         "device_changed",
         "app_exception",
         "webview_timeout",
@@ -211,6 +215,12 @@ REASONS = frozenset(
         "invalid_payload",
         "payload_too_large",
         "empty_list",
+        "validation_failed",
+        "not_runnable_until_b4",
+        "step_limit",
+        "origin_invalid",
+        "workflow_disabled",
+        "trigger_mismatch",
         "schema_invalid",
         "field_missing",
         "unknown_field",
@@ -371,6 +381,8 @@ _FIELDS = frozenset(
         "wake_distance",
         "locale",
         "language_model",
+        "workflow_index",
+        "node_type",
     }
 )
 _ERROR_TYPE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
@@ -485,6 +497,7 @@ class LiveDiagnostics:
                 "ms",
                 "attempt",
                 "phrase_index",
+                "workflow_index",
             }:
                 maximum = (300_000 if key in {"task_age_ms", "playback_ms"} else 30_000 if key == "ms" else 100_000)
                 if key == "phrase_index":
@@ -501,6 +514,11 @@ class LiveDiagnostics:
                     clean[key] = value
             elif key == "error_type":
                 if event_name == "chatgpt.signin" and valid_error_type(value):
+                    clean[key] = value
+            elif key == "node_type" and event_name == "workflow.run":
+                from services.brain.graph import PORTS
+
+                if value in PORTS:
                     clean[key] = value
             elif isinstance(value, str) and (
                 (key == "action" and value in ACTIONS)

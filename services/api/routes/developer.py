@@ -42,8 +42,8 @@ class ReviewDecisionRequest(BaseModel):
     notes: str = Field(default="", max_length=3000)
 
 
-def _require_local(request: Request, active: ApiContainer) -> None:
-    """A bearer token alone must never make this a remote code-execution tool."""
+def developer_preview_allowed(request: Request, active: ApiContainer) -> bool:
+    """Mirror the existing developer-route boundary for safe capability discovery."""
     if (
         os.environ.get("APRIL_DEVELOPER_ENABLED") != "1"
         or active.settings.environment != "development"
@@ -54,10 +54,17 @@ def _require_local(request: Request, active: ApiContainer) -> None:
         or request.client.host not in {"127.0.0.1", "::1"}
         or request.url.hostname not in {"127.0.0.1", "::1"}
     ):
-        raise HTTPException(status_code=403, detail="Local developer preview is disabled.")
+        return False
     origin = request.headers.get("origin")
     if origin is not None and origin != str(request.base_url).rstrip("/"):
-        raise HTTPException(status_code=403, detail="Cross-origin developer request denied.")
+        return False
+    return True
+
+
+def _require_local(request: Request, active: ApiContainer) -> None:
+    """A bearer token alone must never make this a remote code-execution tool."""
+    if not developer_preview_allowed(request, active):
+        raise HTTPException(status_code=403, detail="Local developer preview is disabled.")
 
 
 def register_developer_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:

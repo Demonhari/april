@@ -2,7 +2,8 @@
 
 APRIL keeps conversation state, permissions and durable records in Core. External
 providers perform all model inference; the owner selects the Brain roles and
-approves consequential actions.
+approves consequential actions. Workflows are owner-editable free-form graphs;
+Core validates each graph when it is saved and again before every run.
 
 ## Layers
 
@@ -38,7 +39,31 @@ approves consequential actions.
 | Phase | Scope |
 | --- | --- |
 | B1 | Brain roles configuration and the Roles tab. |
-| B2 | Workflows tab. |
-| B3 | Test (dry-run) and Usage tabs. |
+| B2 | Workflows canvas and Test (dry-run) tab. |
+| B3 | Usage tab. |
 | B4 | Fix-code workflow execution. |
 | Later | Wake-phrase polish, camera presence using Apple Vision, and Touch ID approvals. |
+
+## Workflow graphs (B2)
+
+Each workflow has one trigger and typed nodes connected through named ports.
+The offline canvas is intentionally free-form; safety comes from validation,
+not from restricting what can be drawn. Node configuration is strict and
+bounded, and templates accept only `{{input}}` and `{{prev}}`.
+
+| Palette | Node types |
+| --- | --- |
+| Triggers | `trigger.voice_turn`, `trigger.text_turn`, `trigger.phrase`, `trigger.shortcut`, `trigger.manual` |
+| AI roles | `ai.ask_role` for Everyday, Deep thinker, Coder, or Reviewer |
+| Logic | `logic.if`, `logic.loop` (the only cycle), `logic.merge` |
+| Output | `out.show`, `out.speak`, `out.notify` |
+| Development | `dev.worktree_create`, `dev.run_tests`, `dev.show_diff`, locked `dev.approval`, `dev.commit_branch` |
+| Memory | Read-only `mem.recall` |
+
+The save-time and run-time validator checks one trigger, node/edge/port schemas,
+cycles and loop limits, worktree-before-write and approval-before-commit paths,
+voice-safe provider and fallback resolution, voice speech output, paid consent
+and spend caps, the 40-node limit, and that approval nodes cannot be disabled.
+Invalid graphs never execute. Role edits automatically disable workflows that
+become invalid and show their validation status. Dry-run uses the same router
+and validator but never calls a provider.

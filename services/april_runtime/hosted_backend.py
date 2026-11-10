@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
+from apps.desktop.diagnostics import event
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
 from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat
@@ -26,15 +26,25 @@ from services.brain.config import (
     default_config,
     permitted_model_slugs,
 )
+from services.brain.engine import WorkflowRunError, run_workflow
+from services.brain.router import route_turn
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.policy import ConnectionLane, Role
 
 EVERYDAY_UNAVAILABLE_MESSAGE = "Your Everyday brain (ChatGPT) isn't available right now."
+_ROLE_UNAVAILABLE_MESSAGES = {
+    "everyday": EVERYDAY_UNAVAILABLE_MESSAGE,
+    "deep_thinker": "Your Deep thinker brain isn't available right now.",
+    "coder": "Your Coding worker isn't available right now.",
+    "reviewer": "Your Reviewer isn't available right now.",
+}
 _FALLBACK_NOTICES = {
     "openai_chatgpt_plan": "Using ChatGPT as your fallback.",
     "claude_api": "Using Claude as your fallback.",
     "openai_api": "Using OpenAI as your fallback.",
+    "codex_cli": "Using Codex as your fallback.",
+    "claude_code_cli": "Using Claude Code as your fallback.",
 }
 
 
@@ -67,9 +77,7 @@ def _brain_config(providers: HostedProviders) -> Any:
             if exc.errors and exc.errors[0].code in {"paid_consent_required"}
             else "provider_unavailable"
         )
-        raise RuntimeUnavailableError(
-            EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}
-        ) from exc
+        raise RuntimeUnavailableError(EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}) from exc
 
 
 def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
@@ -280,87 +288,148 @@ class HostedBackend(RuntimeBackend):
         if self._managed_providers and providers.env.get("APRIL_PERSONAL_MAC_DESKTOP") == "1":
             _refresh_personal_mac_provider_config(providers)
         brain = _brain_config(providers)
-        everyday = brain.roles["everyday"]
-        if turn_origin == "voice":
-            if everyday.provider not in {"openai_chatgpt_plan", "claude_api", "openai_api"}:
-                raise RuntimeUnavailableError(
-                    EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": "provider_unavailable"}
-                )
+        role_rows: dict[str, dict[str, object]] = {}
+        for name, role in brain.roles.items():
+            if callable(getattr(role, "as_dict", None)):
+                role_rows[name] = role.as_dict(name)
+            else:
+                role_rows[name] = {
+                    key: getattr(role, key)
+                    for key in ("provider", "model", "fallback", "daily_limit")
+                    if hasattr(role, key)
+                }
+        workflows = getattr(brain, "workflows", None)
+        if not isinstance(workflows, list):
+            workflows = default_config().workflows
+        origin = turn_origin if turn_origin in {"text", "voice"} else "text"
+        current_text = next(
+            (entry.content for entry in reversed(messages) if entry.role == "user"), ""
+        )
+        workflow = route_turn(
+            workflows,
+            current_text,
+            origin,
+            roles=role_rows,
+            paid_authorized=bool(getattr(providers, "paid_allowed", False)),
+        )
+        if workflow is None:
+            default_id = "voice-chat" if origin == "voice" else "text-chat"
+            workflow = next((item for item in workflows if item.get("id") == default_id), None)
+        if workflow is None:
+            raise RuntimeUnavailableError(
+                EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": "provider_unavailable"}
+            )
+        if origin == "voice":
             system += (
                 "\nThis reply will be spoken aloud. Answer in 1–3 short conversational "  # noqa: RUF001
                 "sentences, no markdown, lists or code unless asked; if detail is needed, "
                 "say you've put it in chat."
             )
 
-        async def generate_for(provider_name: str) -> Any:
-            if turn_origin == "voice" and provider_name in {"codex_cli", "claude_code_cli"}:
-                raise HostedInferenceError(
-                    "Voice cannot use a CLI provider.", reason="provider_unavailable"
-                )
+        notices: list[str] = []
+        selected_lanes: dict[str, str] = {}
+
+        async def ask_role(role_name: str, role_instruction: str, output_format: str) -> str:
+            role_config = brain.roles[role_name]
+
+            async def invoke(provider_name: str) -> Any:
+                if origin == "voice" and provider_name in {"codex_cli", "claude_code_cli"}:
+                    raise HostedInferenceError(
+                        "Voice cannot use a CLI provider.", reason="provider_unavailable"
+                    )
+                try:
+                    lane = ConnectionLane(provider_name)
+                except ValueError as exc:
+                    raise HostedInferenceError(
+                        "Configured provider is invalid.", reason="provider_unavailable"
+                    ) from exc
+                options: dict[str, Any] = {
+                    "role": Role.BACKEND if lane is ConnectionLane.OPENAI_API else Role.BRAIN,
+                    "system": system
+                    + (
+                        " Return exactly one JSON object with a string field named verdict."
+                        if output_format == "verdict_json"
+                        else ""
+                    ),
+                    "prompt": role_instruction,
+                    "developer": lane in {ConnectionLane.CODEX_CLI, ConnectionLane.CLAUDE_CODE_CLI},
+                    "model_override": (
+                        role_config.model or ""
+                        if lane is ConnectionLane.OPENAI_CHATGPT_PLAN
+                        else None
+                    ),
+                }
+                if lane in {ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.CODEX_CLI}:
+                    options["owner_subscription_lane"] = lane
+                else:
+                    options["required_lane"] = lane
+                return await providers.generate(**options)
+
             try:
-                lane = ConnectionLane(provider_name)
-            except ValueError as exc:
-                raise HostedInferenceError(
-                    "The configured Everyday provider is invalid.", reason="provider_unavailable"
-                ) from exc
-            selected_role = Role.BACKEND if lane is ConnectionLane.OPENAI_API else Role.BRAIN
-            model_override: str | None
-            if provider_name == everyday.provider:
-                model_override = everyday.model
-                if lane is ConnectionLane.OPENAI_CHATGPT_PLAN and model_override is None:
-                    model_override = ""
-            elif lane is ConnectionLane.OPENAI_CHATGPT_PLAN:
-                model_override = ""
-            else:
-                model_override = None
-            options: dict[str, Any] = {
-                "role": selected_role,
-                "system": system,
-                "prompt": history,
-                "developer": False,
-                "model_override": model_override,
-            }
-            if lane is ConnectionLane.OPENAI_CHATGPT_PLAN:
-                options["owner_subscription_lane"] = lane
-            else:
-                options["required_lane"] = lane
-            return await providers.generate(**options)
+                result = await invoke(role_config.provider)
+                selected_lanes[role_name] = role_config.provider
+                return result.content
+            except HostedInferenceError as exc:
+                reason = "rate_limited" if exc.reason == "rate_limited" else "provider_unavailable"
+                if role_config.fallback in {"ask", "none"}:
+                    raise RuntimeUnavailableError(
+                        _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": reason}
+                    ) from exc
+                try:
+                    result = await invoke(role_config.fallback)
+                except HostedInferenceError as fallback_error:
+                    fallback_reason = (
+                        "rate_limited"
+                        if fallback_error.reason == "rate_limited"
+                        else "provider_unavailable"
+                    )
+                    raise RuntimeUnavailableError(
+                        _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": fallback_reason}
+                    ) from fallback_error
+                selected_lanes[role_name] = role_config.fallback
+                notices.append(
+                    _FALLBACK_NOTICES.get(
+                        role_config.fallback, "Using your selected provider as your fallback."
+                    )
+                )
+                return result.content
 
         try:
-            answer = await generate_for(everyday.provider)
-            fallback_notice = None
-        except HostedInferenceError as exc:
-            if exc.reason in {"paid_consent_required", "spend_cap_reached"}:
-                raise RuntimeUnavailableError(
-                    EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": exc.reason}
-                ) from exc
-            reason = "rate_limited" if exc.reason == "rate_limited" else "provider_unavailable"
-            if everyday.fallback in {"ask", "none"}:
-                raise RuntimeUnavailableError(
-                    EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}
-                ) from exc
-            try:
-                answer = await generate_for(everyday.fallback)
-            except HostedInferenceError as fallback_error:
-                reason = (
-                    fallback_error.reason
-                    if fallback_error.reason in {"provider_unavailable", "rate_limited"}
-                    else "provider_unavailable"
-                )
-                raise RuntimeUnavailableError(
-                    EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}
-                ) from fallback_error
-            fallback_notice = _FALLBACK_NOTICES[everyday.fallback]
-            answer = replace(answer, fallback_notice=fallback_notice)
-        self.last_usage = dict(answer.usage)
+            result_text = await run_workflow(
+                workflow,
+                history,
+                origin,
+                roles=role_rows,
+                ask_role=ask_role,
+                paid_authorized=bool(getattr(providers, "paid_allowed", False)),
+                workflow_index=next(
+                    (index for index, item in enumerate(workflows) if item.get("id") == workflow.get("id")),
+                    0,
+                ),
+                emit=event,
+            )
+        except WorkflowRunError as exc:
+            reason = (
+                exc.reason
+                if exc.reason in {"provider_unavailable", "rate_limited"}
+                else "provider_unavailable"
+            )
+            raise RuntimeUnavailableError(EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}) from exc
+        fallback_notice = notices[0] if notices else None
+        self.last_usage = {}
         self.last_metadata = {
-            "everyday_provider": everyday.provider,
+            "resolved_roles": selected_lanes,
+            **(
+                {"everyday_provider": selected_lanes["everyday"]}
+                if "everyday" in selected_lanes
+                else {}
+            ),
             **({"fallback_notice": fallback_notice} if fallback_notice else {}),
         }
         input_count = await self.count_tokens(history)
-        output_count = await self.count_tokens(answer.content)
+        output_count = await self.count_tokens(result_text)
         return GenerationResult(
-            text=(f"{fallback_notice}\n{answer.content}" if fallback_notice else answer.content),
+            text=(f"{fallback_notice}\n{result_text}" if fallback_notice else result_text),
             input_tokens=input_count,
             output_tokens=output_count,
             metadata=self.last_metadata.copy(),

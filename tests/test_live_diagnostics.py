@@ -176,6 +176,29 @@ def test_native_ui_bridge_accepts_only_fixed_event_codes() -> None:
         assert calls[1].kwargs == {"action": "airpods_select"}
 
 
+def test_workflow_run_diagnostics_are_fixed_metadata_only(tmp_path: Path) -> None:
+    diagnostics = LiveDiagnostics(tmp_path / "workflow.log", echo=False)
+    assert diagnostics.emit(
+        "workflow.run",
+        state="step",
+        workflow_index=2,
+        node_type="ai.ask_role",
+        ms=14,
+        input="private prompt",
+        output="private answer",
+        reason="provider_unavailable",
+    )
+    assert diagnostics.emit(
+        "workflow.run", state="failed", reason="not-a-fixed-reason", node_type="secret.node"
+    )
+    lines = [json.loads(line) for line in diagnostics.path.read_text().splitlines()]
+    assert lines[0]["node_type"] == "ai.ask_role"
+    assert lines[0]["workflow_index"] == 2
+    assert "input" not in lines[0] and "output" not in lines[0]
+    assert "reason" not in lines[1] and "node_type" not in lines[1]
+    assert "private prompt" not in diagnostics.path.read_text()
+
+
 def test_airpods_route_and_enrollment_logs_never_expose_device_uid(
     tmp_path: Path,
 ) -> None:

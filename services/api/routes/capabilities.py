@@ -11,10 +11,11 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.api.dependencies import ApiContainer
+from services.api.routes.developer import developer_preview_allowed
 from services.capabilities.registry import (
     capability_inventory,
     navigation_target,
@@ -90,13 +91,14 @@ def register_capability_routes(
     authorized: Callable[..., Any],
 ) -> None:
     @app.get("/capabilities")
-    async def capabilities(active: ApiContainer = Depends(authorized)) -> dict[str, Any]:
+    async def capabilities(request: Request, active: ApiContainer = Depends(authorized)) -> dict[str, Any]:
         return public_capabilities(features={
             "chat_origin": True,
             "conversations": True,
             "active_project": True,
             "work": True, "events": True, "connections": True,
             "usage": True, "hosted_readiness": True,
+            "developer_preview": developer_preview_allowed(request, active),
             "speech": {
                 "transcribe": hosted_speech_available(app),
                 "speak": False,

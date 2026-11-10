@@ -165,13 +165,16 @@
     let word = "Checking";
     if (!state.online) { tone = "bad"; word = "Offline"; }
     else if (simulated) { tone = "warn"; word = "Simulated replies"; }
-    else if (state.connections && !state.connections.fallback) {
-      const selected = state.connections.chat_primary || "claude_api";
-      const chat = (state.connections.lanes || []).filter(function (l) {
-        return l.id === selected && l.state === "connected";
-      });
-      tone = chat.length ? "ok" : "warn";
-      word = chat.length ? chat.map(function (l) { return l.label; }).join(" + ") : "No AI connected";
+    else if (state.brain && state.brain.config && state.brain.connection_status) {
+      const everyday = state.brain && state.brain.config && state.brain.config.roles && state.brain.config.roles.everyday;
+      const selected = everyday && everyday.provider || "openai_chatgpt_plan";
+      const lane = (state.connections && state.connections.lanes || []).find(function (l) { return l.id === selected; });
+      const status = state.brain.connection_status[selected] || lane || {};
+      const connected = status.state === "connected";
+      tone = connected ? "ok" : "warn";
+      const label = status.label || lane && lane.label || ({ openai_chatgpt_plan: "ChatGPT plan", claude_api: "Claude", openai_api: "OpenAI" }[selected] || selected);
+      const model = everyday && everyday.model;
+      word = connected ? (label + (model ? " · " + model : "")) : label + " · Not connected";
     } else if (state.connections) { word = "Connections"; }
     els.connection.dataset.state = tone;
     els.connectionText.textContent = word;
@@ -677,6 +680,9 @@
     } else if (what === "connections") {
       const data = await core.connections();
       if (data) store.dispatch({ type: "CONNECTIONS", data: data });
+    } else if (what === "brain") {
+      const result = await core.get("/brain");
+      if (result.ok && result.data) store.dispatch({ type: "BRAIN", data: result.data });
     } else if (what === "conversations") {
       if (!core.has("conversations")) return;
       const r = await core.get("/conversations?limit=30");
@@ -1236,7 +1242,7 @@
     idleHint();
     await Promise.all([
       refresh("approvals"), refresh("work"), refresh("projects"), refresh("connections"),
-      refresh("conversations"), refresh("diagnostics"),
+      refresh("conversations"), refresh("diagnostics"), refresh("brain"),
     ]);
     startPolling();
     els.input.focus();

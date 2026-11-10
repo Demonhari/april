@@ -59,6 +59,10 @@ while independently authorized external providers perform all model inference.
   approval is required before any commit; APRIL never reinstalls itself; the
   permission engine overrides workflows; and APRIL never silently switches to
   a provider the owner did not choose.
+- Workflows are free-form graphs. Core validates locked rules at save time and
+  immediately before every run; graphs cannot grant permissions or bypass the
+  L0–L5 permission engine. A workflow invalidated by a role change is disabled
+  and visibly marked invalid.
 - Never scrape the ChatGPT website or reuse browser tokens. The ChatGPT plan
   lane uses its supported authorization flow.
 - The hosted profile must fail closed without a verified, authorized provider:
