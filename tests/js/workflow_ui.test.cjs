@@ -1,17 +1,32 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 class FakeNode {
-  constructor(tag) { this.tagName = tag; this.nodeType = 1; this.children = []; this.attributes = {}; this.listeners = {}; this.style = {}; this.value = ""; this.textContent = ""; }
-  setAttribute(key, value) { this.attributes[key] = value; if (key === "value") this.value = value; }
+  constructor(tag) {
+    this.tagName = tag; this.nodeType = 1; this.children = []; this.attributes = {}; this.listeners = {}; this.style = {}; this.value = ""; this._text = ""; this.parentNode = null;
+    this.classList = {
+      contains: (name) => String(this.className || "").split(/\s+/).includes(name),
+      add: (name) => { if (!this.classList.contains(name)) this.className = (this.className ? this.className + " " : "") + name; },
+      remove: (name) => { this.className = String(this.className || "").split(/\s+/).filter((part) => part !== name).join(" "); },
+      toggle: (name) => { if (this.classList.contains(name)) { this.classList.remove(name); return false; } this.classList.add(name); return true; },
+    };
+  }
+  get textContent() { return this._text + this.children.map((child) => child.textContent || "").join(""); }
+  set textContent(value) { this._text = String(value); }
+  setAttribute(key, value) { this.attributes[key] = String(value); if (key === "value") this.value = value; }
+  getAttribute(key) { return this.attributes[key] || null; }
   addEventListener(key, fn) { this.listeners[key] = fn; }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
+  append(...nodes) { nodes.forEach((node) => { if (node && typeof node === "object") node.parentNode = this; this.children.push(node); }); }
+  replaceChildren(...nodes) { this.children.forEach((child) => { if (child) child.parentNode = null; }); this.children = []; this.append(...nodes); }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((child) => child !== this); }
+  querySelector(selector) { if (selector === ".workflow-full-editor") return this.all().find((node) => this.classListContains(node, "workflow-full-editor")) || null; return null; }
+  classListContains(node, name) { return String(node.className || "").split(/\s+/).includes(name); }
   setPointerCapture() {}
   getBoundingClientRect() { return { left: 0, top: 0 }; }
   click(extra = {}) { return this.listeners.click && this.listeners.click(Object.assign({ target: this, ctrlKey: false, metaKey: false }, extra)); }
-  key(key) { return this.listeners.keydown && this.listeners.keydown({ key, preventDefault() {} }); }
+  key(key, extra = {}) { return this.listeners.keydown && this.listeners.keydown(Object.assign({ key, preventDefault() {}, stopPropagation() {} }, extra)); }
   all() { return [this].concat(...this.children.filter((child) => child && child.nodeType).map((child) => child.all())); }
 }
 
@@ -19,7 +34,10 @@ global.document = {
   createElement: (tag) => new FakeNode(tag),
   createTextNode: (text) => Object.assign(new FakeNode("#text"), { textContent: text }),
   createElementNS: (_ns, tag) => new FakeNode(tag),
+  getElementById: (id) => id === "app" ? app : null,
 };
+const app = new FakeNode("div");
+app.className = "app";
 global.AprilUI = { toast() {} };
 const workflowUI = require("../../apps/desktop/web/workflow_ui.js");
 
@@ -42,7 +60,10 @@ async function main() {
       if (path === "/brain/workflows") return { ok: true, data: { workflows: [workflow] } };
       if (path === "/brain/workflows/voice-chat") return { ok: true, data: workflow };
       return { ok: true, data: { nodes: [
-        { type: "logic.merge", label: "Merge", inputs: ["in"], outputs: ["out"], config_schema: {}, locked: false },
+        { type: "trigger.voice_turn", label: "Voice turn", inputs: [], outputs: ["out"], config_schema: {} },
+        { type: "ai.ask_role", label: "Ask role", inputs: ["in"], outputs: ["out"], config_schema: { role: "everyday|deep_thinker|coder|reviewer", output_format: "text|verdict_json" } },
+        { type: "out.speak", label: "Speak", inputs: ["in"], outputs: [], config_schema: {} },
+        { type: "logic.merge", label: "Merge node", inputs: ["in"], outputs: ["out"], config_schema: {}, locked: false },
       ] } };
     },
     async post(path, body) {
@@ -53,50 +74,81 @@ async function main() {
     async put(path, body) { calls.push(["put", path, body]); return { ok: false, data: { errors: [{ code: "port_mismatch", node_ids: ["voice"] }] } }; },
     async del() { return { ok: true, data: {} }; },
   } };
-  let host = new FakeNode("main");
-  await workflowUI.render(ctx, host, {}, () => {});
+  let host = new FakeNode("section");
+  await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}) });
   let elements = host.all();
-  const add = elements.find((node) => node.textContent === "+ Merge");
-  assert.ok(add, "palette renders a typed node");
-  add.click();
-  assert.equal(workflowUI._state.draft.nodes.length, 4, "palette adds a node");
-  host = new FakeNode("main");
-  await workflowUI.render(ctx, host, {}, () => {});
-  elements = host.all();
-  const voiceCard = elements.find((node) => node.attributes["aria-label"] === "trigger.voice_turn node");
-  voiceCard.click();
-  const connect = elements.find((node) => node.textContent === "Connect selected to next node");
-  connect.click();
-  assert.equal(workflowUI._state.draft.edges.length, 3, "selected nodes can be connected");
-  host = new FakeNode("main");
-  await workflowUI.render(ctx, host, {}, () => {});
-  elements = host.all();
-  const added = workflowUI._state.draft.nodes[3];
-  workflowUI._state.selectedNodes = [added.id];
-  const addedCard = elements.find((node) => node.attributes["aria-label"] === "logic.merge node");
-  addedCard.key("Delete");
-  assert.equal(workflowUI._state.draft.nodes.length, 3, "Delete removes the selected node");
+  assert.ok(elements.find((node) => node.textContent === "Voice chat"), "drawer lists workflows");
+  assert.ok(elements.find((node) => node.textContent === "Valid"), "drawer shows status");
+  assert.ok(elements.find((node) => node.textContent === "Open editor"), "drawer offers editor action");
+  assert.equal(elements.some((node) => (node.className || "").includes("workflow-canvas")), false, "drawer has no canvas");
+  await elements.find((node) => node.textContent === "Open editor").click();
 
-  host = new FakeNode("main");
-  await workflowUI.render(ctx, host, {}, () => {});
-  elements = host.all();
-  const save = elements.find((node) => node.textContent === "Save workflow");
+  let editor = app.querySelector(".workflow-full-editor");
+  assert.ok(editor, "opening editor mounts a full-window view");
+  elements = editor.all();
+  ["Workflow actions", "Node palette", "Workflow canvas area", "Node settings"].forEach((label) => assert.ok(elements.find((node) => node.attributes["aria-label"] === label), label + " region exists"));
+  const canvas = elements.find((node) => (node.className || "").includes("workflow-canvas") && !(node.className || "").includes("workflow-test-canvas"));
+  assert.ok(canvas, "editor has a canvas");
+  assert.equal(canvas.style.minWidth, undefined, "canvas uses a CSS min-width rule");
+  const css = fs.readFileSync("apps/desktop/web/assistant.css", "utf8");
+  assert.match(css, /\.workflow-editor-layout\s*\{[^}]*grid-template-columns:\s*240px\s+minmax\(480px,\s*1fr\)\s+320px/s, "editor grid reserves the 480px canvas minimum");
+  assert.match(css, /\.workflow-editor-layout\s*\{[^}]*min-width:\s*1040px/s, "narrow windows retain a horizontal-scroll canvas");
+  const palette = elements.find((node) => (node.className || "").includes("workflow-palette"));
+  const paletteItem = palette.all().find((node) => (node.className || "").includes("workflow-palette-item"));
+  assert.ok(paletteItem && paletteItem.textContent === "Voice turn", "palette label is one horizontal text element");
+  assert.equal(paletteItem.children.filter((child) => child && child.nodeType).length, 0, "palette label has no per-word markup");
+  const banner = elements.find((node) => (node.className || "").includes("workflow-locked-banner"));
+  assert.equal(banner.tagName, "details");
+  assert.equal(banner.attributes.open, undefined, "locked rules are collapsed by default");
+  assert.match(css, /\.workflow-locked-banner\s*\{[^}]*\}/s);
+  const bannerRule = css.match(/\.workflow-locked-banner\s*\{([^}]*)\}/s)[1];
+  assert.doesNotMatch(bannerRule, /position\s*:\s*(?:absolute|fixed)/, "locked rules stay in normal flow");
+
+  const add = elements.find((node) => node.textContent === "Merge node");
+  add.click();
+  assert.equal(workflowUI._state.draft.nodes.length, 4, "palette click adds a node");
+  await workflowUI.mountFullEditor(ctx, () => {});
+  editor = app.querySelector(".workflow-full-editor");
+  elements = editor.all();
+  const outputPort = elements.find((node) => node.attributes["aria-label"] === "trigger.voice_turn output out");
+  const inputPort = elements.find((node) => node.attributes["aria-label"] === "ai.ask_role input in");
+  outputPort.click({ stopPropagation() {} });
+  inputPort.click({ stopPropagation() {} });
+  assert.equal(workflowUI._state.draft.edges.length, 3, "matching output and input ports create an edge");
+  const save = elements.find((node) => node.textContent === "Save");
   await save.click();
   assert.equal(calls.find((call) => call[0] === "put")[1], "/brain/workflows/voice-chat");
-  assert.equal(calls.find((call) => call[0] === "put")[2].nodes.length, 3, "save sends graph payload");
-  host = new FakeNode("main");
-  await workflowUI.render(ctx, host, {}, () => {});
-  assert.ok(host.all().some((node) => (node.className || "").includes("is-invalid")), "invalid save highlights offending nodes");
+  assert.equal(calls.find((call) => call[0] === "put")[2].nodes.length, 4, "Save sends the graph payload");
+  assert.ok(workflowUI._state.errors.some((error) => error.code === "port_mismatch"), "validation errors are retained for highlighting");
+  await workflowUI.mountFullEditor(ctx, () => {});
+  editor = app.querySelector(".workflow-full-editor");
+  const addedCard = editor.all().find((node) => node.attributes["aria-label"] === "logic.merge node");
+  addedCard.key("Delete");
+  assert.equal(workflowUI._state.draft.nodes.length, 3, "Delete removes a selected node");
+
+  await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}) });
+  elements = host.all();
+  const open = elements.find((node) => node.textContent === "Open editor");
+  let returned = false;
+  await workflowUI.mountFullEditor(ctx, () => { returned = true; });
+  editor = app.querySelector(".workflow-full-editor");
+  editor.key("Escape");
+  assert.equal(returned, true, "Escape returns to the workflow list callback");
+  assert.equal(app.classList.contains("has-workflow-editor"), false, "Escape closes the editor view");
+  void open;
 
   workflowUI.setTab("test");
-  host = new FakeNode("main");
+  host = new FakeNode("section");
   await workflowUI.render(ctx, host, {}, () => {});
   elements = host.all();
   await elements.find((node) => node.textContent === "Dry run").click();
   assert.ok(host.all().some((node) => node.textContent === "voice"));
-  assert.ok(host.all().some((node) => (node.className || "").includes("workflow-test-canvas")));
+  const testCanvas = host.all().find((node) => (node.className || "").includes("workflow-test-canvas"));
+  assert.ok(testCanvas, "Test renders the shared read-only canvas");
+  assert.equal(testCanvas.className.includes("workflow-test-canvas"), true);
+  assert.match(css, /\.workflow-test-canvas\s*\{[^}]*height:\s*420px/s, "Test uses the same canvas at a fixed 420px height");
   assert.ok(host.all().some((node) => node.textContent === "No model was called."));
-  process.stdout.write("APRIL workflow canvas: PASS\n");
+  process.stdout.write("APRIL workflow editor UI: PASS\n");
 }
 
 main().catch((error) => { process.stderr.write(String(error.stack || error) + "\n"); process.exitCode = 1; });

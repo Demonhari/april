@@ -480,9 +480,15 @@
     });
     body.append(brainTabs);
     if (workflowUi && activeBrainTab !== "roles") {
-      await workflowUi.render(ctx, body, data, rerender);
-      const lockedRules = h("section", { class: "brain-locked-rules" }, [h("h4", { text: "🔒 Locked rules" }), h("ul", {}, (data.locked_rules || []).map(function (rule) { return h("li", { text: rule }); }))]);
-      body.append(lockedRules);
+      await workflowUi.render(ctx, body, data, rerender, {
+        openEditor: function () {
+          close();
+          workflowUi.mountFullEditor(ctx, function () {
+            workflowUi.setTab("workflows");
+            openSettings(ctx, "brain");
+          });
+        },
+      });
       return;
     }
     const config = JSON.parse(JSON.stringify(data.config));
