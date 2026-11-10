@@ -85,6 +85,10 @@ def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
                     except OSError:
                         continue
                     if entry.is_dir(follow_symlinks=False):
+                        if Path(directory).name == "backups" and entry.name.endswith(".app"):
+                            # update.sh intentionally retains old application bundles here;
+                            # they are install artifacts, not the owner's APRIL profile.
+                            continue
                         pending.append(entry.path)
                     else:
                         inventory[entry.path] = (
@@ -443,7 +447,9 @@ def main() -> int:
             status = 1
         else:
             lines.append(
-                "- Owner-profile isolation: **PASS** (no owner files created or modified)."
+                "- Owner-profile isolation: **PASS** (owner data and logs unchanged; "
+                "retained application bundles under Application Support/APRIL/backups are "
+                "excluded as installer artifacts)."
             )
         _write_report(report_path, lines)
         print(report_path)

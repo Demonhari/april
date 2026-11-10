@@ -1260,7 +1260,6 @@
     ]);
     startPolling();
     els.input.focus();
-    reportNativeUi("ui_ready");
     if (nativeApi && typeof nativeApi.verification_run === "function") {
       try { Promise.resolve(nativeApi.verification_run()).catch(function () {}); }
       catch (_error) { /* Verification is opt-in and must not block the UI. */ }
@@ -1282,12 +1281,13 @@
               : screen === "brain.projects" ? "projects"
                 : screen === "brain.usage" ? "usage" : "roles";
           if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
-          P.openSettings(ctx, "brain");
+          await P.openSettings(ctx, "brain");
         } else {
-          P.openSettings(ctx, screen);
+          await P.openSettings(ctx, screen);
         }
       }
     }
+    reportNativeUi("ui_ready");
     } catch (_error) {
       // A JavaScript bootstrap failure must show a visible error, not a blank
       // dark WebView. Only a fixed status code is reported to Python.

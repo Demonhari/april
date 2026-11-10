@@ -382,7 +382,7 @@
     ["advanced", "Advanced"],
   ];
 
-  function openSettings(ctx, section) {
+  async function openSettings(ctx, section) {
     const titleId = "settings-title";
     const panel = h("section", { class: "sheet" });
     const nav = h("nav", { class: "sheet-nav", "aria-label": "Settings sections" });
@@ -419,7 +419,7 @@
     panel.append(h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "Settings" }), closeButton("Close settings")]), nav, body);
     renderNav();
     mountLayer(panel, titleId);
-    renderSection();
+    await renderSection();
   }
 
   const LANE_TONE = { connected: "ok", not_connected: null, needs_attention: "warn", disabled: null, unknown: null };

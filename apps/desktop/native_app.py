@@ -736,7 +736,15 @@ class NativeBridge:
             )
             dryrun_data = dryrun.get("data")
             path = dryrun_data.get("path", []) if isinstance(dryrun_data, dict) else []
-            report["dryrun"] = "passed" if dryrun.get("ok") and "deep-think" in path else "failed"
+            report["dryrun"] = (
+                "passed"
+                if dryrun.get("ok")
+                and isinstance(dryrun_data, dict)
+                and dryrun_data.get("workflow_id") == "deep-think"
+                and isinstance(path, list)
+                and bool(path)
+                else "failed"
+            )
             report["dryrun_provider_called"] = False
 
             invalid = copy.deepcopy(config)
