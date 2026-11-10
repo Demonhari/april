@@ -24,6 +24,7 @@ _JS = (
     "voice_commands.js",
     "conversation_controller.js",
     "cards.js",
+    "workflow_ui.js",
     "panels.js",
     "assistant.js",
 )
