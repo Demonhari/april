@@ -1,7 +1,7 @@
-"""Hosted inference and approved personal CLI lanes for APRIL TRI-TRIAG.
+"""Hosted inference and approved personal CLI lanes for APRIL.
 
 No model loader, inference package, browser scraping or implicit paid fallback.
-FreeLLMAPI is an OPTIONAL helper, never a replacement for the Claude brain.
+FreeLLMAPI is an optional helper, never a replacement for the selected Brain role.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ HOSTED_INFERENCE_REASONS = frozenset(
         "connection_required",
         "paid_consent_required",
         "spend_cap_reached",
+        "provider_unavailable",
+        "rate_limited",
     }
 )
 
@@ -77,6 +79,7 @@ class InferenceResult:
     model: str
     usage: dict[str, object]
     routed_via: str | None = None
+    fallback_notice: str | None = None
 
 
 def _valid_text(value: str, *, name: str, limit: int) -> None:
@@ -151,7 +154,8 @@ class HostedProviders:
             ).reserve(lane, budget)
         except (ValueError, SpendCapReached) as exc:
             raise HostedInferenceError(
-                str(exc) if isinstance(exc, SpendCapReached) else "spend_cap_reached"
+                "The configured paid request limit was reached.",
+                reason="spend_cap_reached",
             ) from exc
 
     def _record_usage(self, lane: str, reservation: int | None, usage: dict[str, object]) -> None:
@@ -218,9 +222,12 @@ class HostedProviders:
         opinion_provider: Provider = Provider.OPENAI,
         required_lane: ConnectionLane | None = None,
         owner_subscription_lane: ConnectionLane | None = None,
+        model_override: str | None = None,
     ) -> InferenceResult:
         _valid_text(prompt, name="prompt", limit=MAX_PROMPT_CHARS)
         _valid_text(system, name="system", limit=8000)
+        if model_override:
+            _valid_text(model_override, name="model override", limit=128)
         available = await self._available(
             developer=developer,
             owner_subscription_lane=owner_subscription_lane,
@@ -240,13 +247,16 @@ class HostedProviders:
                 owner_subscription_lane=owner_subscription_lane,
             )
         except ConnectionUnavailable as exc:
-            raise HostedInferenceError(str(exc)) from exc
+            raise HostedInferenceError(
+                str(exc), reason="provider_unavailable"
+            ) from exc
         if lane in (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CODEX_CLI):
             return await self._cli(lane, system, prompt)
         if lane is ConnectionLane.CLAUDE_API:
-            return await self._claude(system, prompt)
+            return await self._claude(system, prompt, model_override=model_override)
         return await self._openai(
-            system, prompt, chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN
+            system, prompt, chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN,
+            model_override=model_override,
         )
 
     async def _cli(self, lane: ConnectionLane, system: str, prompt: str) -> InferenceResult:
@@ -281,9 +291,11 @@ class HostedProviders:
             {"known": False},
         )
 
-    async def _claude(self, system: str, prompt: str) -> InferenceResult:
+    async def _claude(
+        self, system: str, prompt: str, *, model_override: str | None = None
+    ) -> InferenceResult:
         key = self.env.get("ANTHROPIC_API_KEY", "")
-        model = self.env.get("APRIL_CLAUDE_MODEL", "")
+        model = model_override or self.env.get("APRIL_CLAUDE_MODEL", "")
         if not self.paid_allowed or not key or not model:
             raise HostedInferenceError("Claude API billing/model is not authorized.")
         reservation = self._reserve_paid("claude_api")
@@ -305,7 +317,12 @@ class HostedProviders:
             )
             if response.status_code != 200 or len(response.content) > 512000:
                 raise HostedInferenceError(
-                    f"Claude unavailable (HTTP {response.status_code}); no silent fallback."
+                    "Claude is unavailable or returned an invalid response.",
+                    reason=(
+                        "rate_limited"
+                        if response.status_code == 429
+                        else "provider_unavailable"
+                    ),
                 )
             try:
                 body = response.json()
@@ -327,7 +344,9 @@ class HostedProviders:
                 usage,
             )
         except httpx.HTTPError as exc:
-            raise HostedInferenceError("Claude network error; task is preserved.") from exc
+            raise HostedInferenceError(
+                "Claude network error; task is preserved.", reason="provider_unavailable"
+            ) from exc
         finally:
             if self.http is None:
                 await client.aclose()
@@ -413,16 +432,34 @@ class HostedProviders:
             if self.http is None:
                 await client.aclose()
 
-    async def _openai(self, system: str, prompt: str, *, chatgpt_plan: bool) -> InferenceResult:
+    async def _openai(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        chatgpt_plan: bool,
+        model_override: str | None = None,
+    ) -> InferenceResult:
         if chatgpt_plan:
             try:
                 key = await self.account.access_token()
             except ChatGPTConnectionError as exc:
                 raise HostedInferenceError(str(exc), reason="connection_required") from exc
-            model = self.env.get("APRIL_CHATGPT_MODEL", "")
+            model = (
+                model_override
+                if model_override is not None
+                else self.env.get("APRIL_CHATGPT_MODEL", "")
+            )
+            if not model and model_override is None:
+                raise HostedInferenceError(
+                    "Choose a ChatGPT model first.", reason="model_required"
+                )
+            discovered = await self.chatgpt_models()
+            permitted = {row["slug"] for row in discovered}
+            if not model and discovered:
+                model = discovered[0]["slug"]
             if not model:
                 raise HostedInferenceError("Choose a ChatGPT model first.", reason="model_required")
-            permitted = {row["slug"] for row in await self.chatgpt_models()}
             if model not in permitted:
                 raise HostedInferenceError(
                     "Selected ChatGPT model unavailable to this account; "
@@ -434,7 +471,11 @@ class HostedProviders:
             if not self.paid_allowed:
                 raise HostedInferenceError("OpenAI paid API is not authorized.")
             key = self.env.get("OPENAI_API_KEY", "")
-            model = self.env.get("APRIL_OPENAI_MODEL", "")
+            model = (
+                model_override
+                if model_override is not None
+                else self.env.get("APRIL_OPENAI_MODEL", "")
+            )
             if not key or not model:
                 raise HostedInferenceError("OpenAI API credentials or model missing.")
             lane = ConnectionLane.OPENAI_API
@@ -458,8 +499,12 @@ class HostedProviders:
             ) as response:
                 if response.status_code != 200:
                     raise HostedInferenceError(
-                        f"OpenAI unavailable (HTTP {response.status_code}); "
-                        "no paid/browser fallback."
+                        "OpenAI is unavailable.",
+                        reason=(
+                            "rate_limited"
+                            if response.status_code == 429
+                            else "provider_unavailable"
+                        ),
                     )
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
@@ -500,7 +545,9 @@ class HostedProviders:
                 usage,
             )
         except httpx.HTTPError as exc:
-            raise HostedInferenceError("OpenAI network failure; task is preserved.") from exc
+            raise HostedInferenceError(
+                "OpenAI network failure; task is preserved.", reason="provider_unavailable"
+            ) from exc
         finally:
             if self.http is None:
                 await client.aclose()

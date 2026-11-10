@@ -107,7 +107,7 @@
       h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "April" }), closeButton("Close drawer")]),
       tabs, body,
       h("div", { class: "panel-head" }, [
-        U.button("Settings", function () { openSettings(ctx, "connections"); }, { kind: "quiet" }),
+        U.button("Settings", function () { openSettings(ctx, "brain"); }, { kind: "quiet" }),
       ]),
     );
     renderTabs();
@@ -371,6 +371,7 @@
   //  SETTINGS
   // ===========================================================================
   const SECTIONS = [
+    ["brain", "APRIL Brain"],
     ["connections", "Connections"],
     ["voice", "Voice"],
     ["memory", "Memory & privacy"],
@@ -386,7 +387,7 @@
     const panel = h("section", { class: "sheet" });
     const nav = h("nav", { class: "sheet-nav", "aria-label": "Settings sections" });
     const body = h("div", { class: "sheet-body", tabindex: "-1" });
-    let current = SECTIONS.some(function (s) { return s[0] === section; }) ? section : "connections";
+    let current = SECTIONS.some(function (s) { return s[0] === section; }) ? section : "brain";
 
     function renderNav() {
       nav.replaceChildren();
@@ -424,6 +425,186 @@
   const LANE_TONE = { connected: "ok", not_connected: null, needs_attention: "warn", disabled: null, unknown: null };
   const LANE_WORD = { connected: "Connected", not_connected: "Not connected", needs_attention: "Needs attention", disabled: "Off", unknown: "Unknown" };
 
+  const BRAIN_ERROR_TEXT = {
+    paid_consent_required: "Enable paid API consent and set spend caps in Connections.",
+    model_required: "Choose a ChatGPT model first.",
+    model_not_permitted: "That model isn't available on your plan; choose another.",
+    model_discovery_failed: "Couldn't load models from ChatGPT (see Diagnostics).",
+    connection_required: "Reconnect ChatGPT.",
+    model_not_available: "That ChatGPT model isn't in the available list; choose another.",
+    provider_unavailable: "Your Everyday brain (ChatGPT) isn't available right now.",
+    rate_limited: "Your Everyday brain (ChatGPT) isn't available right now.",
+    provider_not_allowed: "That provider isn't allowed for this APRIL Brain role.",
+    fallback_invalid: "Choose a permitted fallback different from the main provider.",
+    daily_limit_invalid: "Reviewer daily limit must be between 0 and 50.",
+  };
+  const BRAIN_PROVIDER_LABEL = {
+    openai_chatgpt_plan: "ChatGPT plan",
+    claude_api: "Claude API",
+    openai_api: "OpenAI API",
+    codex_cli: "Codex CLI",
+    claude_code_cli: "Claude Code CLI",
+  };
+  const BRAIN_ROLE_PURPOSE = {
+    everyday: "Answers every voice and text conversation.",
+    deep_thinker: "Takes on a larger, deeper reasoning pass.",
+    coder: "Works on code in an isolated git worktree.",
+    reviewer: "Reviews proposed code changes without editing them.",
+  };
+
+  function brainToastError(result, fallback) {
+    const firstValidation = result && result.data && Array.isArray(result.data.errors)
+      ? result.data.errors[0] : null;
+    const code = firstValidation && firstValidation.code || result && result.error && result.error.code;
+    U.toast(BRAIN_ERROR_TEXT[code] || fallback, "error");
+  }
+
+  async function sectionBrain(ctx, body, rerender) {
+    const response = await ctx.core.get("/brain");
+    if (!response.ok || !response.data) {
+      body.append(notAvailable("APRIL Brain settings could not be loaded."));
+      return;
+    }
+    const data = response.data;
+    if (data.notice) U.toast(String(data.notice));
+    const config = JSON.parse(JSON.stringify(data.config));
+    const allowed = data.allowed_providers || {};
+    const statuses = data.connection_status || {};
+    let chatgptModels = Array.isArray(data.chatgpt_models) ? data.chatgpt_models : [];
+    if (!chatgptModels.length) {
+      const refreshed = await ctx.core.get("/connections/chatgpt/models");
+      if (refreshed.ok && refreshed.data && Array.isArray(refreshed.data.models)) {
+        chatgptModels = refreshed.data.models.map(function (model) {
+          return { slug: model.slug, display_name: model.label || model.slug };
+        });
+      } else if (!refreshed.error || refreshed.error.code !== "connection_required") {
+        brainToastError(refreshed, "Couldn't load models from ChatGPT (see Diagnostics).");
+      }
+    }
+    const cards = h("div", { class: "brain-roles" });
+    const providerNames = function (provider) {
+      const status = statuses[provider];
+      const label = BRAIN_PROVIDER_LABEL[provider] || provider;
+      return label + (status && status.state !== "connected" ? " · Connect in Connections" : "");
+    };
+    Object.keys(BRAIN_ROLE_PURPOSE).forEach(function (role) {
+      const roleConfig = config.roles[role];
+      const providers = Array.isArray(allowed[role]) ? allowed[role] : [];
+      const card = h("section", { class: "brain-role-card", "aria-labelledby": "brain-role-" + role });
+      const status = statuses[roleConfig.provider];
+      card.append(
+        h("div", { class: "panel-head" }, [
+          h("h4", { id: "brain-role-" + role, text: role.replace(/_/g, " ").replace(/^./, function (s) { return s.toUpperCase(); }) }),
+          h("span", { class: "brain-status", "data-tone": LANE_TONE[(status && status.state) || "unknown"] }, [
+            h("span", { class: "brain-status-dot", "aria-hidden": "true" }),
+            h("span", { text: LANE_WORD[(status && status.state) || "unknown"] }),
+          ]),
+        ]),
+        h("p", { class: "help", text: BRAIN_ROLE_PURPOSE[role] }),
+      );
+      const providerSelect = h("select", { class: "select", "aria-label": role + " provider" });
+      providers.forEach(function (provider) {
+        const providerStatus = statuses[provider];
+        const connected = providerStatus && providerStatus.state === "connected";
+        providerSelect.append(h("option", {
+          value: provider,
+          selected: provider === roleConfig.provider,
+          disabled: !connected,
+          text: providerNames(provider),
+        }));
+      });
+      providerSelect.value = roleConfig.provider;
+      providerSelect.addEventListener("change", function () {
+        roleConfig.provider = providerSelect.value;
+        if (role !== "everyday" || roleConfig.provider !== "openai_chatgpt_plan") roleConfig.model = null;
+        rerender();
+      });
+      card.append(h("label", { class: "field" }, ["Provider", providerSelect]));
+      if ((role === "everyday" || role === "deep_thinker") && roleConfig.provider === "openai_chatgpt_plan") {
+        const modelSelect = h("select", { class: "select", "aria-label": role + " ChatGPT model" });
+        modelSelect.append(h("option", { value: "", selected: !roleConfig.model, text: "Lane default" }));
+        chatgptModels.forEach(function (model) {
+          modelSelect.append(h("option", {
+            value: model.slug,
+            selected: model.slug === roleConfig.model,
+            text: model.display_name || model.slug,
+          }));
+        });
+        modelSelect.value = roleConfig.model || "";
+        modelSelect.addEventListener("change", function () {
+          roleConfig.model = modelSelect.value || null;
+        });
+        card.append(h("label", { class: "field" }, ["Model", modelSelect]));
+        if (role === "everyday") {
+          const verifyButton = U.button("Verify ChatGPT", async function () {
+            const saved = await ctx.core.put("/brain", config);
+            if (!saved.ok) { brainToastError(saved, "APRIL Brain settings could not be saved."); return; }
+            const verified = await ctx.core.post("/connections/openai_chatgpt_plan/verify", {});
+            if (!verified.ok) brainToastError(verified, "Reconnect ChatGPT.");
+            else U.toast("ChatGPT verified.");
+            rerender();
+          }, { kind: "small" });
+          card.append(verifyButton);
+        }
+      }
+      const fallbackSelect = h("select", { class: "select", "aria-label": role + " fallback" });
+      ["ask", "none"].concat(providers.filter(function (provider) { return provider !== roleConfig.provider; }))
+        .forEach(function (fallback) {
+          const selected = fallback === roleConfig.fallback;
+          const connection = statuses[fallback];
+          const connected = connection && connection.state === "connected";
+          fallbackSelect.append(h("option", {
+            value: fallback,
+            selected: selected,
+            disabled: !["ask", "none"].includes(fallback) && !connected && !selected,
+            text: ["ask", "none"].includes(fallback) ? (fallback === "ask" ? "Ask me" : "None") : providerNames(fallback),
+          }));
+        });
+      fallbackSelect.value = roleConfig.fallback;
+      fallbackSelect.addEventListener("change", function () { roleConfig.fallback = fallbackSelect.value; });
+      card.append(h("label", { class: "field" }, ["Fallback", fallbackSelect]));
+      if (role === "reviewer") {
+        const limit = h("input", { class: "input", type: "number", min: "0", max: "50", value: String(roleConfig.daily_limit) });
+        limit.addEventListener("change", function () { roleConfig.daily_limit = Number(limit.value); });
+        card.append(h("label", { class: "field" }, ["Daily review limit", limit]));
+      }
+      cards.append(card);
+    });
+    const locked = h("section", { class: "brain-locked-rules", "aria-labelledby": "brain-locked-title" });
+    locked.append(h("h4", { id: "brain-locked-title", text: "🔒 Locked rules" }));
+    const list = h("ul");
+    (data.locked_rules || []).forEach(function (rule) { list.append(h("li", { text: rule })); });
+    locked.append(list);
+    const actions = h("div", { class: "row" });
+    actions.append(U.button("Save", async function () {
+      const result = await ctx.core.put("/brain", config);
+      if (!result.ok) { brainToastError(result, "APRIL Brain settings could not be saved."); return; }
+      U.toast("APRIL Brain saved.");
+      const everyday = config.roles && config.roles.everyday;
+      if (everyday && everyday.provider === "openai_chatgpt_plan") {
+        const verified = await ctx.core.post("/connections/openai_chatgpt_plan/verify", {});
+        if (!verified.ok) brainToastError(verified, "Reconnect ChatGPT.");
+      }
+      rerender();
+    }, { kind: "primary" }));
+    actions.append(U.button("Undo", async function () {
+      const history = await ctx.core.get("/brain/history");
+      const entries = history.ok && history.data && history.data.history || [];
+      if (entries.length < 2) { U.toast("There is no previous Brain version to restore."); return; }
+      const restored = await ctx.core.post("/brain/restore/" + entries[1].version, {});
+      if (!restored.ok) { brainToastError(restored, "The previous Brain version could not be restored."); return; }
+      U.toast("Previous APRIL Brain version restored.");
+      rerender();
+    }, { kind: "quiet" }));
+    actions.append(U.button("Reset to defaults", async function () {
+      const result = await ctx.core.post("/brain/reset", {});
+      if (!result.ok) { brainToastError(result, "APRIL Brain could not be reset."); return; }
+      U.toast("APRIL Brain reset to defaults.");
+      rerender();
+    }, { kind: "quiet" }));
+    body.append(cards, locked, actions);
+  }
+
   async function sectionConnections(ctx, body, rerender) {
     const data = await ctx.core.connections();
     ctx.store.dispatch({ type: "CONNECTIONS", data: data });
@@ -458,29 +639,6 @@
       }));
       return;
     }
-    if (root.pywebview && root.pywebview.api) {
-      const primary = data.chat_primary || "claude_api";
-      const chatEngine = h("select", { class: "select", "aria-label": "Personal chat engine" }, [
-        h("option", { value: "claude_api", text: "Claude API (paid)", selected: primary === "claude_api" }),
-        h("option", { value: "claude_code_cli", text: "Claude Code subscription (CLI)", selected: primary === "claude_code_cli" }),
-      ]);
-      chatEngine.addEventListener("change", async function () {
-        const r = await ctx.core.put("/connections/chat-primary", { lane: chatEngine.value });
-        if (!r.ok) {
-          chatEngine.value = primary;
-          U.toast("Verify the selected connection before using it for chat.", "error");
-          return;
-        }
-        U.toast("Personal chat engine updated.");
-        rerender();
-      });
-      body.append(h("h4", { text: "Everyday Mac chat" }),
-        h("label", { class: "field" }, ["Chat provider", chatEngine]),
-        h("p", { class: "help", text:
-          "Claude Code runs tool-free through your existing CLI subscription when explicitly selected. " +
-          "Subscription limits apply. It never silently falls back to paid API usage. " +
-          "Project actions still require April's normal approvals." }));
-    }
     const consent = h("input", { type: "checkbox", id: "paid-consent", checked: data.paid_api_allowed === true });
     consent.addEventListener("change", async function () {
       if (consent.checked) {
@@ -497,14 +655,6 @@
   function laneActions(ctx, lane, data, rerender) {
     if (data.fallback) return [];
     const actions = [];
-    function chatgptMessage(error) {
-      const code = error && error.code;
-      if (code === "model_required") return "Choose a ChatGPT model first.";
-      if (code === "model_not_permitted") return "That model isn't available on your plan; choose another.";
-      if (code === "model_discovery_failed") return "Couldn't load models from ChatGPT (see Diagnostics).";
-      if (code === "connection_required") return "Reconnect ChatGPT.";
-      return error && error.message ? error.message : "ChatGPT could not be verified.";
-    }
     if (lane.id === "openai_chatgpt_plan") {
       actions.push(U.button(lane.state === "connected" ? "Reconnect" : "Connect ChatGPT", async function () {
         const r = await ctx.core.post("/connections/chatgpt/start", { returning: lane.state === "connected" });
@@ -516,28 +666,7 @@
         if (!opened) U.toast("Could not open the system browser for ChatGPT sign-in.");
         U.toast("Finish signing in to ChatGPT in your browser, then come back.");
       }, { kind: "small" }));
-      if (lane.state === "connected" || lane.state === "needs_attention") {
-        actions.push(U.button("Choose model", async function () {
-          const r = await ctx.core.get("/connections/chatgpt/models");
-          if (!r.ok) { U.toast(chatgptMessage(r.error), "error"); return; }
-          const select = h("select", { class: "select", "aria-label": "ChatGPT model" });
-          (r.data.models || []).forEach(function (m) { select.append(h("option", { value: m.slug, text: m.label || m.slug, selected: m.slug === lane.model })); });
-          const ok = await U.confirmSheet({ title: "ChatGPT model", body: "Models your plan currently allows.", detail: select, confirm: "Use this model" });
-          if (!ok) return;
-          const s = await ctx.core.put("/connections/chatgpt/model", { model: select.value });
-          if (!s.ok) {
-            U.toast(chatgptMessage(s.error), "error");
-            rerender();
-            return;
-          }
-          const verified = await ctx.core.post("/connections/openai_chatgpt_plan/verify", {});
-          U.toast(verified.ok ? "Verified." : chatgptMessage(verified.error), verified.ok ? null : "error");
-          rerender();
-        }, { kind: "small" }));
-        if (!lane.model) {
-          actions.push(h("p", { class: "help", text: "Choose a model first." }));
-        }
-      }
+      actions.push(h("p", { class: "help", text: "Choose a ChatGPT model under APRIL Brain." }));
     } else if (lane.id === "claude_api" || lane.id === "openai_api" || lane.id === "free_helper") {
       actions.push(U.button(lane.state === "connected" ? "Replace key" : "Add key", async function () {
         const secret = h("input", { class: "input", type: "password", autocomplete: "off", "aria-label": lane.label + " key" });
@@ -561,13 +690,11 @@
         }, { kind: "small" }));
       }
     }
-    if ((lane.id === "openai_chatgpt_plan" && Boolean(lane.model)) ||
-        (lane.id !== "openai_chatgpt_plan" && (lane.state === "connected" || lane.state === "needs_attention")) ||
+    if ((lane.id !== "openai_chatgpt_plan" && (lane.state === "connected" || lane.state === "needs_attention")) ||
         lane.id === "claude_code_cli" || lane.id === "codex_cli") {
       actions.push(U.button("Verify", async function () {
         const r = await ctx.core.post("/connections/" + encodeURIComponent(lane.id) + "/verify", {});
-        U.toast(r.ok ? "Verified." : lane.id === "openai_chatgpt_plan"
-          ? chatgptMessage(r.error) : "Not verified: " + r.error.message, r.ok ? null : "error");
+        U.toast(r.ok ? "Verified." : "Not verified: " + r.error.message, r.ok ? null : "error");
         rerender();
       }, { kind: "small" }));
     }
@@ -625,19 +752,13 @@
         h("option", { value: "60", text: "60 seconds", selected: !settings.silence_timeout || settings.silence_timeout === 60 }),
         h("option", { value: "120", text: "120 seconds", selected: settings.silence_timeout === 120 }),
       ]);
-      const brain = h("select", { class: "select" }, [
-        h("option", { value: "openai_chatgpt_plan", text: "ChatGPT plan", selected: !settings.voice_brain || settings.voice_brain === "openai_chatgpt_plan" }),
-        h("option", { value: "codex_cli", text: "Codex CLI", selected: settings.voice_brain === "codex_cli" }),
-        h("option", { value: "auto", text: "Automatic connection policy", selected: settings.voice_brain === "auto" }),
-      ]);
       body.append(h("label", { class: "field" }, ["Enable Conversation Mode", enabled]));
       body.append(h("label", { class: "field" }, ["I consent to microphone capture during Conversation Mode", consent]));
       body.append(h("label", { class: "field" }, ["End after silence", timeout]));
-      body.append(h("label", { class: "field" }, ["Voice answer connection", brain]));
-      body.append(h("p", { class: "help", text: "ChatGPT plan uses Hari's ChatGPT plan limits, not API billing. Automatic policy can use a paid API lane only with existing paid consent and spend caps." }));
+      body.append(h("p", { class: "help", text: "Voice uses your Everyday brain (APRIL Brain)." }));
       body.append(U.button("Save Conversation Mode", async function () {
         const result = await native.conversation_configure(
-          enabled.checked, consent.checked, Number(timeout.value), brain.value, false,
+          enabled.checked, consent.checked, Number(timeout.value), settings.voice_brain || "openai_chatgpt_plan", false,
         );
         if (result && result.ok) {
           ctx.setConversationSettings(result.settings);
@@ -1427,6 +1548,7 @@
   }
 
   const RENDERERS = {
+    brain: sectionBrain,
     connections: sectionConnections,
     voice: sectionVoice,
     memory: sectionMemory,
@@ -1448,7 +1570,7 @@
   };
   root.AprilPanels = api;
   if (typeof module !== "undefined" && module.exports) {
-    api._test = { laneActions: laneActions };
+    api._test = { laneActions: laneActions, sectionBrain: sectionBrain };
     module.exports = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

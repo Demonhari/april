@@ -1,0 +1,462 @@
+"""Owner-private APRIL Brain roles configuration and version history."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import stat
+import tempfile
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+ROLE_ORDER = ("everyday", "deep_thinker", "coder", "reviewer")
+ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "everyday": ("openai_chatgpt_plan", "claude_api", "openai_api"),
+    "deep_thinker": (
+        "openai_chatgpt_plan",
+        "claude_code_cli",
+        "codex_cli",
+        "claude_api",
+        "openai_api",
+    ),
+    "coder": ("codex_cli", "claude_code_cli"),
+    "reviewer": ("claude_code_cli", "codex_cli", "openai_chatgpt_plan"),
+}
+PAID_PROVIDERS = frozenset({"claude_api", "openai_api"})
+CHATGPT_PROVIDER = "openai_chatgpt_plan"
+VOICE_EVERYDAY_NOTICE = "Voice now uses your Everyday brain."
+LOCKED_RULES = (
+    "No paid API without owner consent and configured spend caps.",
+    "Voice never uses CLI provider lanes.",
+    "Code changes run in a worktree on a branch.",
+    "Owner approval is required before any commit.",
+    "APRIL never reinstalls itself.",
+    "The permission engine overrides every workflow.",
+    "APRIL never silently switches to a provider the owner did not choose.",
+)
+MAX_HISTORY = 20
+_BRAIN_LOCK = threading.RLock()
+_HISTORY_PATTERN = re.compile(r"^brain-v([0-9]{8})\.json$")
+_ROLE_FIELDS = {
+    "everyday": frozenset({"provider", "model", "fallback"}),
+    "deep_thinker": frozenset({"provider", "model", "fallback"}),
+    "coder": frozenset({"provider", "fallback"}),
+    "reviewer": frozenset({"provider", "daily_limit", "fallback"}),
+}
+BRAIN_ERROR_CODES = frozenset(
+    {
+        "schema_invalid",
+        "field_missing",
+        "unknown_field",
+        "provider_invalid",
+        "provider_not_allowed",
+        "paid_consent_required",
+        "model_invalid",
+        "model_not_available",
+        "fallback_invalid",
+        "daily_limit_invalid",
+        "roles_invalid",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BrainValidationError:
+    field: str
+    code: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"field": self.field, "code": self.code}
+
+
+@dataclass(frozen=True, slots=True)
+class RoleConfig:
+    provider: str
+    fallback: str
+    model: str | None = None
+    daily_limit: int | None = None
+
+    def as_dict(self, role: str) -> dict[str, object]:
+        value: dict[str, object] = {"provider": self.provider}
+        if role in {"everyday", "deep_thinker"}:
+            value["model"] = self.model
+        if role == "reviewer":
+            value["daily_limit"] = self.daily_limit
+        value["fallback"] = self.fallback
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class BrainConfig:
+    schema: int
+    roles: dict[str, RoleConfig]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "schema": self.schema,
+            "roles": {name: self.roles[name].as_dict(name) for name in ROLE_ORDER},
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationSeed:
+    chat_primary: str | None = None
+    voice_brain: str | None = None
+    model: str | None = None
+
+
+class BrainConfigError(ValueError):
+    """Fixed, safe configuration failure."""
+
+    def __init__(self, errors: Sequence[BrainValidationError]) -> None:
+        self.errors = tuple(errors)
+        super().__init__("brain_config_invalid")
+
+
+class BrainConfigStorageError(OSError):
+    """Owner-private Brain configuration could not be read or written."""
+
+
+def default_config() -> BrainConfig:
+    return BrainConfig(
+        schema=1,
+        roles={
+            "everyday": RoleConfig(CHATGPT_PROVIDER, "ask"),
+            "deep_thinker": RoleConfig(CHATGPT_PROVIDER, "ask"),
+            "coder": RoleConfig("codex_cli", "ask"),
+            "reviewer": RoleConfig("claude_code_cli", "ask", daily_limit=5),
+        },
+    )
+
+
+def _default_raw() -> dict[str, object]:
+    return default_config().as_dict()
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise BrainConfigStorageError("Unsafe brain configuration path.")
+    os.chmod(path.parent, 0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".brain-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(payload)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class BrainConfigStore:
+    """Strict Brain config persistence, migration, and bounded history."""
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        database_path: Path | None = None,
+        paid_authorized: bool | Callable[[], bool] = False,
+        available_chatgpt_models: Sequence[str] | None = None,
+        migration_seed: MigrationSeed | Callable[[], MigrationSeed] | None = None,
+        atomic_writer: Callable[[Path, bytes], None] | None = None,
+    ) -> None:
+        self.path = home / "data" / "brain.json"
+        self.history_path = home / "data" / "history"
+        self.notice_path = home / "data" / "brain-notice.json"
+        self.database_path = database_path or home / "data" / "april.db"
+        self._paid_authorized = paid_authorized
+        self._models = (
+            tuple(available_chatgpt_models) if available_chatgpt_models is not None else None
+        )
+        self._migration_seed = migration_seed
+        self._atomic_writer = atomic_writer or _atomic_write
+        self._lock = _BRAIN_LOCK
+
+    def _paid_ok(self) -> bool:
+        authorized = (
+            self._paid_authorized() if callable(self._paid_authorized) else self._paid_authorized
+        )
+        return bool(authorized)
+
+    def _read_json(self, path: Path) -> object | None:
+        if path.is_symlink():
+            raise BrainConfigStorageError("Unsafe brain configuration path.")
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise BrainConfigStorageError("Brain configuration could not be read.") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise BrainConfigStorageError("Brain configuration must be owner-only.")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise BrainConfigStorageError("Brain configuration could not be read.") from exc
+
+    def _legacy(self) -> MigrationSeed:
+        seed = self._migration_seed
+        if callable(seed):
+            return seed()
+        if seed is not None:
+            return seed
+        values: dict[str, str | None] = {}
+        database = self.database_path
+        if database.is_file() and not database.is_symlink():
+            try:
+                with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as conn:
+                    for key in ("assistant.connection.chat_primary",):
+                        row = conn.execute(
+                            "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                        ).fetchone()
+                        values[key] = str(row[0]) if row and row[0] is not None else None
+                    model_key = "assistant.connection.model.openai_chatgpt_plan"
+                    row = conn.execute(
+                        "SELECT value FROM scheduler_state WHERE key=?", (model_key,)
+                    ).fetchone()
+                    values[model_key] = str(row[0]) if row and row[0] is not None else None
+            except sqlite3.Error:
+                pass
+        voice_brain: str | None = None
+        legacy_path = self.path.parent / "conversation_mode.json"
+        raw = self._read_json(legacy_path)
+        if isinstance(raw, dict) and raw.get("version") == 1:
+            value = raw.get("voice_brain")
+            voice_brain = value if isinstance(value, str) else None
+        return MigrationSeed(
+            chat_primary=values.get("assistant.connection.chat_primary"),
+            voice_brain=voice_brain,
+            model=values.get("assistant.connection.model.openai_chatgpt_plan"),
+        )
+
+    def validate(self, raw: object) -> list[BrainValidationError]:
+        errors: list[BrainValidationError] = []
+        if not isinstance(raw, dict):
+            return [BrainValidationError("", "schema_invalid")]
+        for key in raw:
+            if key not in {"schema", "roles"}:
+                errors.append(BrainValidationError(str(key)[:80], "unknown_field"))
+        if type(raw.get("schema")) is not int or raw.get("schema") != 1:
+            errors.append(BrainValidationError("schema", "schema_invalid"))
+        roles = raw.get("roles")
+        if not isinstance(roles, dict):
+            errors.append(BrainValidationError("roles", "roles_invalid"))
+            return errors
+        for role in ROLE_ORDER:
+            if role not in roles:
+                errors.append(BrainValidationError(f"roles.{role}", "field_missing"))
+        for role in roles:
+            if role not in _ROLE_FIELDS:
+                errors.append(BrainValidationError(f"roles.{str(role)[:64]}", "unknown_field"))
+        for role in ROLE_ORDER:
+            value = roles.get(role)
+            if value is None:
+                continue
+            field = f"roles.{role}"
+            if not isinstance(value, dict):
+                errors.append(BrainValidationError(field, "schema_invalid"))
+                continue
+            expected = _ROLE_FIELDS[role]
+            for key in value:
+                if key not in expected:
+                    errors.append(BrainValidationError(f"{field}.{str(key)[:64]}", "unknown_field"))
+            for key in expected:
+                if key not in value:
+                    errors.append(BrainValidationError(f"{field}.{key}", "field_missing"))
+            provider = value.get("provider")
+            allowed = ALLOWED_PROVIDERS[role]
+            if not isinstance(provider, str):
+                errors.append(BrainValidationError(f"{field}.provider", "provider_invalid"))
+            elif provider not in allowed:
+                errors.append(BrainValidationError(f"{field}.provider", "provider_not_allowed"))
+            elif provider in PAID_PROVIDERS and not self._paid_ok():
+                errors.append(BrainValidationError(f"{field}.provider", "paid_consent_required"))
+            fallback = value.get("fallback")
+            if (
+                not isinstance(fallback, str)
+                or fallback not in {"ask", "none", *allowed}
+                or fallback == provider
+            ):
+                errors.append(BrainValidationError(f"{field}.fallback", "fallback_invalid"))
+            elif fallback in PAID_PROVIDERS and not self._paid_ok():
+                errors.append(BrainValidationError(f"{field}.fallback", "paid_consent_required"))
+            if "model" in expected:
+                model = value.get("model")
+                if model is not None and (
+                    not isinstance(model, str) or not model or len(model) > 128
+                ):
+                    errors.append(BrainValidationError(f"{field}.model", "model_invalid"))
+                elif (
+                    model is not None
+                    and provider == CHATGPT_PROVIDER
+                    and self._models is not None
+                    and model not in self._models
+                ):
+                    errors.append(BrainValidationError(f"{field}.model", "model_not_available"))
+            if role == "reviewer":
+                limit = value.get("daily_limit")
+                if type(limit) is not int or not 0 <= limit <= 50:
+                    errors.append(
+                        BrainValidationError(f"{field}.daily_limit", "daily_limit_invalid")
+                    )
+        return errors
+
+    def _parse(self, raw: object) -> BrainConfig:
+        errors = self.validate(raw)
+        if errors:
+            raise BrainConfigError(errors)
+        assert isinstance(raw, dict)
+        assert isinstance(raw["roles"], dict)
+        roles_raw = raw["roles"]
+        roles: dict[str, RoleConfig] = {}
+        for role in ROLE_ORDER:
+            value = roles_raw[role]
+            roles[role] = RoleConfig(
+                provider=value["provider"],
+                fallback=value["fallback"],
+                model=value.get("model"),
+                daily_limit=value.get("daily_limit"),
+            )
+        return BrainConfig(schema=1, roles=roles)
+
+    def _migration_config(self) -> BrainConfig:
+        seed = self._legacy()
+        config = default_config()
+        provider = seed.chat_primary
+        if provider not in ALLOWED_PROVIDERS["everyday"]:
+            provider = "openai_chatgpt_plan"
+        if provider in PAID_PROVIDERS and not self._paid_ok():
+            provider = "openai_chatgpt_plan"
+        model = seed.model if provider == CHATGPT_PROVIDER else None
+        roles = dict(config.roles)
+        roles["everyday"] = RoleConfig(provider, "ask", model=model)
+        migrated = BrainConfig(schema=1, roles=roles)
+        if seed.voice_brain in {"codex_cli", "auto"}:
+            self._atomic_writer(
+                self.notice_path,
+                json.dumps({"notice": "voice_everyday"}, separators=(",", ":")).encode(),
+            )
+        return migrated
+
+    def _history_files(self) -> list[tuple[int, Path]]:
+        if not self.history_path.exists():
+            return []
+        if self.history_path.is_symlink():
+            raise BrainConfigStorageError("Unsafe brain history path.")
+        try:
+            directory_info = self.history_path.stat()
+        except OSError as exc:
+            raise BrainConfigStorageError("Brain history could not be read.") from exc
+        if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_mode & 0o077:
+            raise BrainConfigStorageError("Brain history must be owner-only.")
+        files: list[tuple[int, Path]] = []
+        for path in self.history_path.iterdir():
+            match = _HISTORY_PATTERN.fullmatch(path.name)
+            if match:
+                files.append((int(match.group(1)), path))
+        return sorted(files)
+
+    def _next_version(self) -> int:
+        files = self._history_files()
+        return (files[-1][0] if files else 0) + 1
+
+    def _save_validated(self, config: BrainConfig) -> int:
+        version = self._next_version()
+        timestamp = datetime.now(UTC).isoformat(timespec="seconds")
+        encoded_config = json.dumps(
+            config.as_dict(), sort_keys=True, separators=(",", ":")
+        ).encode()
+        history = json.dumps(
+            {"version": version, "timestamp": timestamp, "config": config.as_dict()},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        self._atomic_writer(self.path, encoded_config)
+        self._atomic_writer(self.history_path / f"brain-v{version:08d}.json", history)
+        for old_version, old_path in self._history_files()[:-MAX_HISTORY]:
+            del old_version
+            old_path.unlink(missing_ok=True)
+        return version
+
+    def load(self) -> BrainConfig:
+        with self._lock:
+            raw = self._read_json(self.path)
+            if raw is None:
+                config = self._migration_config()
+                version = self._save_validated(config)
+                del version
+                return config
+            return self._parse(raw)
+
+    def save(self, new: object) -> int:
+        with self._lock:
+            return self._save_validated(self._parse(new))
+
+    def history(self) -> list[dict[str, object]]:
+        with self._lock:
+            entries: list[dict[str, object]] = []
+            for _version, path in reversed(self._history_files()):
+                raw = self._read_json(path)
+                if (
+                    isinstance(raw, dict)
+                    and type(raw.get("version")) is int
+                    and isinstance(raw.get("timestamp"), str)
+                ):
+                    try:
+                        config = self._parse(raw.get("config")).as_dict()
+                    except BrainConfigError:
+                        continue
+                    entries.append(
+                        {
+                            "version": raw["version"],
+                            "timestamp": raw["timestamp"],
+                            "config": config,
+                        }
+                    )
+            return entries
+
+    def restore(self, version: int) -> int:
+        if type(version) is not int or version < 1:
+            raise ValueError("brain_version_invalid")
+        with self._lock:
+            target = self.history_path / f"brain-v{version:08d}.json"
+            raw = self._read_json(target)
+            if not isinstance(raw, dict) or type(raw.get("version")) is not int:
+                raise FileNotFoundError("brain_version_not_found")
+            return self._save_validated(self._parse(raw.get("config")))
+
+    def reset(self) -> int:
+        with self._lock:
+            return self._save_validated(default_config())
+
+    def consume_notice(self) -> str | None:
+        with self._lock:
+            raw = self._read_json(self.notice_path)
+            if not isinstance(raw, dict) or raw.get("notice") != "voice_everyday":
+                return None
+            with suppress(OSError):
+                self.notice_path.unlink()
+            return VOICE_EVERYDAY_NOTICE
+
+
+def permitted_model_slugs(rows: Sequence[Mapping[str, Any]] | None) -> list[str] | None:
+    """Return only model identifiers from an already cached picker response."""
+    if rows is None:
+        return None
+    return [row["slug"] for row in rows if isinstance(row.get("slug"), str)]

@@ -70,6 +70,7 @@ EVENTS = frozenset(
         "conversation.route",
         "chatgpt.signin",
         "chatgpt.models",
+        "brain.save",
         "terminal.open",
         "terminal.failed",
     }
@@ -210,6 +211,18 @@ REASONS = frozenset(
         "invalid_payload",
         "payload_too_large",
         "empty_list",
+        "schema_invalid",
+        "field_missing",
+        "unknown_field",
+        "provider_invalid",
+        "provider_not_allowed",
+        "paid_consent_required",
+        "model_invalid",
+        "model_not_available",
+        "fallback_invalid",
+        "daily_limit_invalid",
+        "roles_invalid",
+        "storage_failed",
         "terminal_unavailable",
         "not_initiated_or_expired",
         "state_mismatch",
@@ -322,6 +335,7 @@ _FIELDS = frozenset(
         "supported",
         "success",
         "count",
+        "version",
         "http_status",
         "size_bucket",
         "ready_seq",
@@ -478,6 +492,9 @@ class LiveDiagnostics:
                 if key == "attempt":
                     maximum = 1000
                 if type(value) is int and 0 <= value <= maximum:
+                    clean[key] = value
+            elif key == "version" and event_name == "brain.save":
+                if type(value) is int and 1 <= value <= 100_000:
                     clean[key] = value
             elif key == "error_code":
                 if type(value) is int and -100_000 <= value <= 100_000:

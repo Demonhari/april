@@ -61,6 +61,7 @@ desktop-js:
 		node tests/js/voice_commands.test.cjs; \
 		node tests/js/conversation_controller.test.cjs; \
 		node tests/js/chatgpt_model_settings.test.cjs; \
+		node tests/js/brain_settings.test.cjs; \
 		node --check apps/desktop/web/classic/app.js; \
 		node --check apps/desktop/web/classic/developer.js; \
 		for f in apps/desktop/web/*.js apps/cloud_web/*.js; do node --check "$$f"; done; \

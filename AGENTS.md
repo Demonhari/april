@@ -49,10 +49,18 @@ while independently authorized external providers perform all model inference.
   support and fail closed if unavailable. Never fall back to Apple servers,
   another STT provider or APRIL-managed/downloaded models. The custom wake
   vocabulary may use only validated owner-private wake phrases.
-- Claude is the coordinator/brain and frontend specialist. OpenAI/ChatGPT/Codex
-  is the backend specialist and optional second opinion. Select eligible
-  external connections through `services/tri_triag` and `choose_connection()`;
-  never scrape the ChatGPT website or reuse browser tokens.
+- **APRIL v3: ChatGPT-led, Claude reviews, owner approves.** See
+  [`docs/ARCHITECTURE-v3.md`](docs/ARCHITECTURE-v3.md) for the roles, planned
+  workflows and build order. The owner-editable APRIL Brain config selects
+  provider roles; eligible external connections still pass through
+  `services/tri_triag` and `choose_connection()`.
+- Locked workflow rules: no paid API without explicit consent and spend caps;
+  voice never uses CLI lanes; code changes run only in a branch worktree; owner
+  approval is required before any commit; APRIL never reinstalls itself; the
+  permission engine overrides workflows; and APRIL never silently switches to
+  a provider the owner did not choose.
+- Never scrape the ChatGPT website or reuse browser tokens. The ChatGPT plan
+  lane uses its supported authorization flow.
 - The hosted profile must fail closed without a verified, authorized provider:
   `connection_required`, `paid_consent_required`, or `spend_cap_reached`.
   A paid API lane requires durable explicit consent **and** an enforceable

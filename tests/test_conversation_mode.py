@@ -212,7 +212,7 @@ def test_voice_provider_lane_is_required_and_text_lane_is_unchanged() -> None:
         )
     )
     voice_call = providers.calls[-1]
-    assert voice_call["required_lane"] is None
+    assert "required_lane" not in voice_call
     assert voice_call["owner_subscription_lane"] is ConnectionLane.OPENAI_CHATGPT_PLAN
     assert "This reply will be spoken aloud." in str(voice_call["system"])
     asyncio.run(
@@ -225,8 +225,8 @@ def test_voice_provider_lane_is_required_and_text_lane_is_unchanged() -> None:
         )
     )
     text_call = providers.calls[-1]
-    assert text_call["required_lane"] is None
-    assert "owner_subscription_lane" not in text_call
+    assert "required_lane" not in text_call
+    assert text_call["owner_subscription_lane"] is ConnectionLane.OPENAI_CHATGPT_PLAN
     assert "This reply will be spoken aloud." not in str(text_call["system"])
 
 
@@ -343,9 +343,6 @@ async def test_voice_chatgpt_lane_runs_through_real_policy_and_provider(
 async def test_signed_out_voice_chatgpt_does_not_fall_back_to_paid_claude(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        "services.april_runtime.hosted_backend._personal_mac_cli_selected", lambda _env: False
-    )
     ledger = PaidUsageLedger(tmp_path / "data" / "hosted" / "usage.db")
     ledger.consent(True)
     ledger.limits(1.0, 2.0)
@@ -363,7 +360,7 @@ async def test_signed_out_voice_chatgpt_does_not_fall_back_to_paid_claude(
             },
         )
         backend = _hosted_backend(providers)
-        with pytest.raises(RuntimeUnavailableError, match="connection_required"):
+        with pytest.raises(RuntimeUnavailableError) as caught:
             await backend.generate_messages(
                 "Question",
                 messages=[ChatMessage(role="user", content="Question")],
@@ -372,16 +369,14 @@ async def test_signed_out_voice_chatgpt_does_not_fall_back_to_paid_claude(
                 turn_origin="voice",
                 voice_brain="openai_chatgpt_plan",
             )
+    assert caught.value.details == {"reason": "provider_unavailable"}
     assert requests == []
 
 
 @pytest.mark.asyncio
-async def test_explicit_voice_brain_overrides_personal_cli_but_text_keeps_it(
+async def test_legacy_voice_brain_and_personal_cli_do_not_override_everyday_role(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "services.april_runtime.hosted_backend._personal_mac_cli_selected", lambda _env: True
-    )
     requests: list[httpx.Request] = []
     systems: list[str] = []
     selected = _capture_selected_lanes(monkeypatch)
@@ -400,7 +395,7 @@ async def test_explicit_voice_brain_overrides_personal_cli_but_text_keeps_it(
             temperature=0.2,
             max_output_tokens=30,
             turn_origin="voice",
-            voice_brain="openai_chatgpt_plan",
+            voice_brain="codex_cli",
         )
         text_result = await backend.generate_messages(
             "Question",
@@ -411,36 +406,36 @@ async def test_explicit_voice_brain_overrides_personal_cli_but_text_keeps_it(
             voice_brain="openai_chatgpt_plan",
         )
     assert voice_result.text == "Hosted answer."
-    assert selected == [ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.CLAUDE_CODE_CLI]
-    assert cli.calls == [("status", "claude"), ("status", "codex"), ("generate", "claude")]
-    assert text_result.text == "Answer from claude CLI."
+    assert selected == [ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.OPENAI_CHATGPT_PLAN]
+    assert cli.calls == []
+    assert text_result.text == "Hosted answer."
 
 
 @pytest.mark.asyncio
-async def test_explicit_codex_voice_brain_uses_authenticated_cli(
+async def test_legacy_codex_voice_brain_does_not_route_to_cli(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "services.april_runtime.hosted_backend._personal_mac_cli_selected", lambda _env: False
-    )
     selected = _capture_selected_lanes(monkeypatch)
     cli = _FakeCLI()
-    providers = HostedProviders(
-        account=_FakeChatGPTAccount(signed_in=False),  # type: ignore[arg-type]
-        env={},
-        cli=cli,
-    )
-    backend = _hosted_backend(providers)
-    result = await backend.generate_messages(
-        "Question",
-        messages=[ChatMessage(role="user", content="Question")],
-        temperature=0.2,
-        max_output_tokens=30,
-        turn_origin="voice",
-        voice_brain="codex_cli",
-    )
-    assert selected == [ConnectionLane.CODEX_CLI]
-    assert result.text == "Answer from codex CLI."
+    async with httpx.AsyncClient(transport=_openai_mock_transport([], [])) as client:
+        providers = HostedProviders(
+            account=_FakeChatGPTAccount(),  # type: ignore[arg-type]
+            env={"APRIL_CHATGPT_MODEL": "test-model"},
+            http=client,
+            cli=cli,
+        )
+        backend = _hosted_backend(providers)
+        result = await backend.generate_messages(
+            "Question",
+            messages=[ChatMessage(role="user", content="Question")],
+            temperature=0.2,
+            max_output_tokens=30,
+            turn_origin="voice",
+            voice_brain="codex_cli",
+        )
+    assert selected == [ConnectionLane.OPENAI_CHATGPT_PLAN]
+    assert result.text == "Hosted answer."
+    assert not cli.calls
 
 
 def test_text_runtime_payload_does_not_gain_voice_fields() -> None:

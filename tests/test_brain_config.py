@@ -1,0 +1,189 @@
+"""Networkless validation and persistence tests for APRIL Brain roles."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import stat
+from pathlib import Path
+
+import pytest
+
+from services.brain.config import (
+    ALLOWED_PROVIDERS,
+    BrainConfigError,
+    BrainConfigStore,
+    MigrationSeed,
+    default_config,
+)
+
+
+def _raw() -> dict[str, object]:
+    return default_config().as_dict()
+
+
+def test_defaults_and_strict_schema(tmp_path: Path) -> None:
+    store = BrainConfigStore(tmp_path)
+    config = store.load()
+    assert config.as_dict() == _raw()
+    assert store.validate({**_raw(), "unexpected": True})[0].code == "unknown_field"
+    assert store.validate({"schema": 1, "roles": {}})
+    assert store.validate(_raw())[0:0] == []
+
+
+@pytest.mark.parametrize(
+    ("role", "provider"),
+    [(role, provider) for role, providers in ALLOWED_PROVIDERS.items() for provider in providers],
+)
+def test_role_provider_allowlists_are_enforced(tmp_path: Path, role: str, provider: str) -> None:
+    store = BrainConfigStore(tmp_path, paid_authorized=True)
+    raw = _raw()
+    roles = raw["roles"]
+    assert isinstance(roles, dict)
+    role_config = roles[role]
+    assert isinstance(role_config, dict)
+    role_config["provider"] = provider
+    errors = store.validate(raw)
+    assert not any(error.code == "provider_not_allowed" for error in errors)
+    if provider in {"claude_api", "openai_api"}:
+        assert not errors
+
+
+@pytest.mark.parametrize("provider", ["codex_cli", "claude_code_cli"])
+def test_everyday_rejects_cli_lanes(tmp_path: Path, provider: str) -> None:
+    raw = _raw()
+    roles = raw["roles"]
+    assert isinstance(roles, dict)
+    assert isinstance(roles["everyday"], dict)
+    roles["everyday"]["provider"] = provider
+    errors = BrainConfigStore(tmp_path).validate(raw)
+    assert any(error.code == "provider_not_allowed" for error in errors)
+
+
+def test_paid_provider_requires_consent_and_caps(tmp_path: Path) -> None:
+    raw = _raw()
+    roles = raw["roles"]
+    assert isinstance(roles, dict)
+    assert isinstance(roles["everyday"], dict)
+    roles["everyday"]["provider"] = "claude_api"
+    assert any(
+        error.code == "paid_consent_required"
+        for error in BrainConfigStore(tmp_path, paid_authorized=False).validate(raw)
+    )
+    assert not BrainConfigStore(tmp_path, paid_authorized=True).validate(raw)
+
+
+def test_fallback_model_and_daily_limit_validation(tmp_path: Path) -> None:
+    raw = _raw()
+    roles = raw["roles"]
+    assert isinstance(roles, dict)
+    everyday = roles["everyday"]
+    reviewer = roles["reviewer"]
+    assert isinstance(everyday, dict)
+    assert isinstance(reviewer, dict)
+    everyday.update(model="missing-model", fallback="openai_chatgpt_plan")
+    reviewer["daily_limit"] = 51
+    store = BrainConfigStore(tmp_path, available_chatgpt_models=["allowed"])
+    codes = {error.code for error in store.validate(raw)}
+    assert {"model_not_available", "fallback_invalid", "daily_limit_invalid"} <= codes
+
+
+def test_history_cap_restore_reset_and_private_atomic_files(tmp_path: Path) -> None:
+    store = BrainConfigStore(tmp_path)
+    store.load()
+    for limit in range(20):
+        raw = _raw()
+        roles = raw["roles"]
+        assert isinstance(roles, dict)
+        assert isinstance(roles["reviewer"], dict)
+        roles["reviewer"]["daily_limit"] = limit
+        store.save(raw)
+    entries = store.history()
+    assert len(entries) == 20
+    assert [entry["version"] for entry in entries] == sorted(
+        (entry["version"] for entry in entries), reverse=True
+    )
+    previous_version = entries[1]["version"]
+    assert isinstance(previous_version, int)
+    restored_version = store.restore(previous_version)
+    assert restored_version > previous_version
+    reset_version = store.reset()
+    assert reset_version > restored_version
+    assert store.load().as_dict() == _raw()
+    paths = [store.path, *[path for _, path in store._history_files()]]
+    for path in paths:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(store.path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(store.history_path.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize(
+    ("legacy_provider", "voice_brain", "paid", "expected", "notice"),
+    [
+        (None, None, False, "openai_chatgpt_plan", None),
+        ("openai_chatgpt_plan", "openai_chatgpt_plan", False, "openai_chatgpt_plan", None),
+        ("claude_api", "auto", True, "claude_api", "Voice now uses your Everyday brain."),
+        (
+            "claude_api",
+            "codex_cli",
+            False,
+            "openai_chatgpt_plan",
+            "Voice now uses your Everyday brain.",
+        ),
+        ("codex_cli", "auto", True, "openai_chatgpt_plan", "Voice now uses your Everyday brain."),
+    ],
+)
+def test_legacy_settings_migrate_once(
+    tmp_path: Path,
+    legacy_provider: str | None,
+    voice_brain: str | None,
+    paid: bool,
+    expected: str,
+    notice: str | None,
+) -> None:
+    store = BrainConfigStore(
+        tmp_path,
+        paid_authorized=paid,
+        migration_seed=MigrationSeed(
+            chat_primary=legacy_provider,
+            voice_brain=voice_brain,
+            model="legacy-model",
+        ),
+    )
+    config = store.load()
+    assert config.roles["everyday"].provider == expected
+    assert config.roles["everyday"].model == (
+        "legacy-model" if expected == "openai_chatgpt_plan" else None
+    )
+    assert store.consume_notice() == notice
+    assert store.consume_notice() is None
+
+
+def test_save_rejects_invalid_raw_without_overwriting(tmp_path: Path) -> None:
+    store = BrainConfigStore(tmp_path)
+    original = store.load().as_dict()
+    with pytest.raises(BrainConfigError):
+        store.save({"schema": 2})
+    assert json.loads(store.path.read_text()) == original
+
+
+def test_first_load_migrates_chat_primary_and_chatgpt_model_from_scheduler_state(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "data" / "april.db"
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE scheduler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.executemany(
+            "INSERT INTO scheduler_state(key, value) VALUES (?, ?)",
+            [
+                ("assistant.connection.chat_primary", "claude_api"),
+                ("assistant.connection.model.openai_chatgpt_plan", "fast-model"),
+            ],
+        )
+    store = BrainConfigStore(tmp_path, paid_authorized=True)
+    migrated = store.load()
+    assert migrated.roles["everyday"].provider == "claude_api"
+    assert migrated.roles["everyday"].model is None

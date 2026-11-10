@@ -280,6 +280,15 @@ class DesktopHost:
             detail = data.get("detail") if isinstance(data, dict) else None
             code, message = str(detail or "request_failed"), str(detail or "Request failed.")
         failure = _failure(code[:100], message[:400], response.status_code)
+        if path == "/brain" and response.status_code == 422 and isinstance(data, dict):
+            from services.brain.config import BRAIN_ERROR_CODES
+
+            errors = data.get("errors")
+            first = errors[0] if isinstance(errors, list) and errors else None
+            reason = first.get("code") if isinstance(first, dict) else None
+            if isinstance(reason, str) and reason in BRAIN_ERROR_CODES:
+                failure["error"]["code"] = reason
+                failure["data"] = data
         if urlsplit(path).path == "/auth/callback":
             reason = response.headers.get("X-APRIL-Auth-Reason")
             if reason in CHATGPT_ERROR_REASONS:

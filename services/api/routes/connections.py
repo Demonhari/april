@@ -273,7 +273,27 @@ def register_connection_routes(app: FastAPI, authorized: Callable[..., Any]) -> 
                     "APRIL connection check.", "Reply: ready", chatgpt_plan=False
                 )
             elif lane == "openai_chatgpt_plan":
-                await provider._openai("APRIL connection check.", "Reply: ready", chatgpt_plan=True)
+                from services.brain.config import BrainConfigStore
+
+                brain_path = active.settings.home / "data" / "brain.json"
+                model_override = env.get("APRIL_CHATGPT_MODEL")
+                if brain_path.is_file():
+                    brain = BrainConfigStore(
+                        active.settings.home,
+                        database_path=getattr(
+                            active.settings,
+                            "database_path",
+                            active.settings.home / "data" / "april.db",
+                        ),
+                        paid_authorized=provider.paid_allowed,
+                    ).load()
+                    everyday = brain.roles["everyday"]
+                    if everyday.provider == "openai_chatgpt_plan":
+                        model_override = everyday.model or ""
+                await provider._openai(
+                    "APRIL connection check.", "Reply: ready", chatgpt_plan=True,
+                    model_override=model_override,
+                )
             elif lane in {"claude_code_cli", "codex_cli"}:
                 provider.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
                 await provider.generate(

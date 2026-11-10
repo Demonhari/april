@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -8,48 +7,22 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header
 from fastapi.responses import StreamingResponse
 
-from april_common.credentials import CredentialKey, CredentialStoreError
 from april_common.errors import AprilError
 from services.api.dependencies import ApiContainer
-from services.api.routes.connections import _store
 from services.api.schemas import ChatRequest, ChatResponse
 from services.brain.request_context import RequestContext
 from services.capabilities.navigation import resolve_navigation
-from services.tri_triag.paid_ledger import PaidUsageLedger
 
 
 async def _hosted_gate(
     app: FastAPI,
     active: ApiContainer,
-    voice_lane: str | None = None,
+    _legacy_voice_lane: str | None = None,
 ) -> str | None:
-    if active.settings.runtime.backend != "hosted":
-        return None
-    # Subscription lanes are independently authenticated by TRI-TRIAG. They do
-    # not require API billing consent or API spend caps.
-    if voice_lane in {"openai_chatgpt_plan", "codex_cli"}:
-        return None
-    if os.environ.get("APRIL_PERSONAL_MAC_DESKTOP") == "1":
-        preferred = await active.memory.get_scheduler_state("assistant.connection.chat_primary")
-        if preferred == "claude_code_cli":
-            # Only the explicit owner choice bypasses API billing gates.
-            # The provider re-checks live CLI subscription authentication.
-            verified = await active.memory.get_scheduler_state(
-                "assistant.connection.verified.claude_code_cli"
-            )
-            return None if verified else "connection_required"
-    try:
-        if not _store(app, active).exists(CredentialKey.CLAUDE_API_KEY):
-            return "connection_required"
-    except CredentialStoreError:
-        return "connection_required"
-    policy = PaidUsageLedger(active.settings.home / "data" / "hosted" / "usage.db").policy()
-    if not policy["allowed"]:
-        return "paid_consent_required"
-    if policy["daily_usd"] <= 0 or policy["monthly_usd"] <= 0:
-        return "spend_cap_reached"
-    if not await active.memory.get_scheduler_state("assistant.connection.verified.claude_api"):
-        return "connection_required"
+    # Provider authorization is checked against APRIL Brain and the selected
+    # lane's consent/cap at the hosted provider boundary. A Claude-only gate
+    # here would block ChatGPT and configured fallbacks before routing.
+    del app, active, _legacy_voice_lane
     return None
 
 

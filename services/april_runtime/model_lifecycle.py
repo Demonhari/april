@@ -13,7 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from april_common.errors import AprilError, ModelUnavailableError, NotFoundError
+from april_common.errors import (
+    AprilError,
+    ModelUnavailableError,
+    NotFoundError,
+    RuntimeUnavailableError,
+)
 from april_common.time import utc_now_iso
 from services.april_runtime.backend import RuntimeBackend
 from services.april_runtime.colibri_backend import colibri_manifest_digest
@@ -784,8 +789,18 @@ class ModelLifecycle:
                 # native state. Close it before exposing the error so a later
                 # load cannot retain a live, poisoned instance.
                 await self._close_failed_state(state)
+                details: dict[str, object] = {"cause": str(exc)}
+                if isinstance(exc, RuntimeUnavailableError):
+                    reason = exc.details.get("reason")
+                    if reason in {
+                        "provider_unavailable",
+                        "rate_limited",
+                        "paid_consent_required",
+                        "spend_cap_reached",
+                    }:
+                        details["reason"] = reason
                 raise ModelUnavailableError(
-                    request.model_id, "Generation failed.", {"cause": str(exc)}
+                    request.model_id, "Generation failed.", details
                 ) from exc
             finally:
                 state.active_requests = max(0, state.active_requests - 1)
@@ -835,6 +850,7 @@ class ModelLifecycle:
                 "was not verified for this request."
             )
         diagnostics = {
+            "generation_metadata": result.metadata,
             "prompt_path": getattr(state.backend, "last_prompt_path", None),
             "structured_output_fallback": structured_fallback,
             "structured_output_fallback_reason": getattr(
