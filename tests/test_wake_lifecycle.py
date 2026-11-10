@@ -187,6 +187,23 @@ def test_helper_emits_only_fixed_tokens() -> None:
     assert HELPER.count('emit("DICTATION_RESULT|') == 1
 
 
+def test_every_language_model_preparation_call_passes_phrases() -> None:
+    matches = list(re.finditer(r"\bprepareWakeLanguageModel\s*\(", HELPER))
+    calls = [match for match in matches if HELPER[match.start() - 5:match.start()] != "func "]
+    assert len(calls) == 2
+    for match in calls:
+        depth = 1
+        end = match.end()
+        while depth and end < len(HELPER):
+            if HELPER[end] == "(":
+                depth += 1
+            elif HELPER[end] == ")":
+                depth -= 1
+            end += 1
+        assert depth == 0
+        assert "phrases:" in HELPER[match.end():end - 1]
+
+
 def test_policy_self_test_is_part_of_the_installed_bundle_probe() -> None:
     source = (Path(__file__).resolve().parents[1] / "scripts" / "check_mac_bundle.py").read_text()
     assert '"--self-test-policy"' in source

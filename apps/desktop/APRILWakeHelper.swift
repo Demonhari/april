@@ -782,7 +782,7 @@ private final class WakeListener {
         var lastPartialAt: TimeInterval
     }
     private var wakePaused = false
-    private var wakePhrases: [String] = ["hey april"]
+    private var wakePhrases: [String] = defaultWakePhrases
     private var dictation: DictationSession?
     private var dictationRecognizer: SFSpeechRecognizer?
     private var languageModelPreparing = false
@@ -1601,6 +1601,10 @@ private final class WakeListener {
 }
 
 private let supportedWakeLocales = ["en_GB", "en_US", "en_IE", "en_IN", "en_AU"]
+private let defaultWakePhrases = ["hey april"]
+private let wakeLanguageModelFailureReasons: Set<String> = [
+    "assets_unavailable", "prepare_failed", "compile_failed",
+]
 
 /// Word hints for Apple's on-device recognizer. Live log 13:13: said with a
 /// small pause, "Hey ... April" was recognized; said quickly, "April" came
@@ -1659,9 +1663,17 @@ private final class TranscriptProbe {
             return
         }
         print("PROBE preparing custom vocabulary for \(recognizer.locale.identifier)...")
-        prepareWakeLanguageModel(locale: recognizer.locale) { configuration, pronunciations, state in
+        prepareWakeLanguageModel(
+            locale: recognizer.locale, phrases: defaultWakePhrases
+        ) { configuration, pronunciations, state, reason in
             DispatchQueue.main.async {
-                print("PROBE custom vocabulary: \(state), \(pronunciations) pronunciations usable")
+                let reasonCode = reason.flatMap { reason in
+                    wakeLanguageModelFailureReasons.contains(reason) ? reason : nil
+                } ?? "none"
+                print(
+                    "PROBE custom vocabulary: \(state), \(pronunciations) pronunciations usable, "
+                        + "reason=\(reasonCode)"
+                )
                 if pronunciations == 0 {
                     let symbols = SFCustomLanguageModelData.supportedPhonemes(locale: recognizer.locale)
                     print("PROBE supported X-SAMPA symbols: \(symbols.joined(separator: " "))")
