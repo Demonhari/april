@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from apps.desktop.diagnostics import LiveDiagnostics
 from services.api.routes import brain as brain_routes
 from services.api.routes.brain import register_brain_routes
-from services.brain.config import default_config
+from services.brain.config import BrainConfigStore, default_config
 from services.brain.usage import UsageStore
 
 
@@ -255,3 +255,38 @@ def test_projects_crud_and_usage_are_owner_private_and_owner_selected(
     assert usage["reviewer_calls"] == 1
     assert usage["providers"]["claude_code_cli"]["avg_ms"] == 250
     assert "APRIL only counts its own calls" in usage["notice"]
+
+
+def test_invalid_brain_get_returns_repair_status_and_restore_reset_work(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    store = BrainConfigStore(tmp_path)
+    good = store.load().as_dict()
+    invalid = json.loads(json.dumps(good))
+    invalid["roles"]["everyday"]["provider"] = "codex_cli"
+    store.path.write_text(json.dumps(invalid), encoding="utf-8")
+    store.path.chmod(0o600)
+
+    response = client.get("/brain")
+    assert response.status_code == 200
+    repair = response.json()
+    assert repair["status"] == "needs_repair"
+    assert {
+        (error["code"], error["path"]) for error in repair["errors"]
+    } == {
+        ("provider_not_allowed", "roles.everyday.provider"),
+        ("voice_never_cli", "workflows.0"),
+    }
+    assert repair["last_good_version"] == 1
+    assert repair["config"]["roles"]["everyday"]["provider"] == "openai_chatgpt_plan"
+
+    restored = client.post(f"/brain/restore/{repair['last_good_version']}")
+    assert restored.status_code == 200
+    assert client.get("/brain").json()["status"] == "ok"
+
+    store.path.write_text(json.dumps(invalid), encoding="utf-8")
+    store.path.chmod(0o600)
+    reset = client.post("/brain/reset", json={})
+    assert reset.status_code == 200
+    assert client.get("/brain").json()["status"] == "ok"

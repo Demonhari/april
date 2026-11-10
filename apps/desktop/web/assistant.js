@@ -1261,6 +1261,33 @@
     startPolling();
     els.input.focus();
     reportNativeUi("ui_ready");
+    if (nativeApi && typeof nativeApi.verification_run === "function") {
+      try { Promise.resolve(nativeApi.verification_run()).catch(function () {}); }
+      catch (_error) { /* Verification is opt-in and must not block the UI. */ }
+    }
+    if (nativeApi && typeof nativeApi.verification_open_screen === "function") {
+      const screen = await nativeApi.verification_open_screen();
+      if (screen && screen !== "chat") {
+        if (screen.startsWith("brain.editor:")) {
+          const workflowUi = root.AprilWorkflowUI;
+          const workflowId = screen.slice("brain.editor:".length);
+          if (workflowUi && workflowUi.selectWorkflow) workflowUi.selectWorkflow(workflowId);
+          if (workflowUi && workflowUi.mountFullEditor) {
+            await workflowUi.mountFullEditor(ctx, function () {}, store.getState().brain);
+          }
+        } else if (screen.startsWith("brain.")) {
+          const workflowUi = root.AprilWorkflowUI;
+          const tab = screen === "brain.workflows" || screen.startsWith("brain.editor:")
+            ? "workflows" : screen === "brain.test" ? "test"
+              : screen === "brain.projects" ? "projects"
+                : screen === "brain.usage" ? "usage" : "roles";
+          if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
+          P.openSettings(ctx, "brain");
+        } else {
+          P.openSettings(ctx, screen);
+        }
+      }
+    }
     } catch (_error) {
       // A JavaScript bootstrap failure must show a visible error, not a blank
       // dark WebView. Only a fixed status code is reported to Python.

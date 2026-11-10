@@ -357,6 +357,9 @@
     mountFullEditor: mountFullEditor,
     setTab: function (tab) { state.tab = tab; },
     getTab: function () { return state.tab; },
+    selectWorkflow: function (id) {
+      if (typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id)) state.selected = id;
+    },
     _state: state,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = root.AprilWorkflowUI;

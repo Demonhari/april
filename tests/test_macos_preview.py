@@ -377,6 +377,43 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert yaml_path.read_text(encoding="utf-8") == previous_yaml
 
 
+def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) -> None:
+    state = tmp_path / "APRIL-verify"
+    bootstrap(Path(__file__).resolve().parents[1], state)
+    captured: dict[str, str | None] = {}
+
+    def capture_native_start() -> None:
+        captured["home"] = os.environ.get("APRIL_HOME")
+        captured["env"] = os.environ.get("APRIL_ENV")
+        captured["profile"] = os.environ.get("APRIL_PROFILE")
+        captured["log"] = os.environ.get("APRIL_LOG_PATH")
+        captured["screen"] = os.environ.get("APRIL_VERIFY_OPEN_SCREEN")
+
+    with (
+        patch.dict(
+            os.environ,
+            {"APRIL_HOME": str(state), "HOME": os.environ["HOME"]},
+            clear=True,
+        ),
+        patch("apps.macos_preview.launch.bootstrap", return_value=state),
+        patch("apps.macos_preview.launch.owner_application_lock", return_value=nullcontext()),
+        patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
+        patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
+        patch("apps.desktop.diagnostics.event"),
+        patch("sys.argv", ["APRIL", "--profile", "verify", "--open", "brain.workflows"]),
+    ):
+        main()
+
+    assert captured == {
+        "home": str(state),
+        "env": "development",
+        "profile": "verify",
+        "log": str(Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"),
+        "screen": "brain.workflows",
+    }
+    logs.assert_not_called()
+
+
 
 def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
     state = tmp_path / "existing-april-profile"

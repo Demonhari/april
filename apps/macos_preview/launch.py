@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from apps.desktop.diagnostics import event
-from apps.desktop.live_log_terminal import start_terminal_log_window
 from apps.macos_preview.locking import owner_application_lock
 
 USER_HOME = Path.home() / "Library" / "Application Support" / "APRIL" / "personal-preview"
@@ -50,7 +49,11 @@ def bootstrap(source: Path = APP_SOURCE, home: Path = USER_HOME) -> Path:
 
 
 def native_desktop_environment(
-    home: Path, inherited: Mapping[str, str] | None = None
+    home: Path,
+    inherited: Mapping[str, str] | None = None,
+    *,
+    verify_profile: bool = False,
+    open_screen: str | None = None,
 ) -> dict[str, str]:
     """Choose the installed app profile without rewriting owner configuration.
 
@@ -78,23 +81,76 @@ def native_desktop_environment(
         "APRIL_RUNTIME_BACKEND": "hosted",
         "APRIL_RUNTIME_PREFIX_PREWARM": "false",
     })
+    if verify_profile:
+        env["APRIL_PROFILE"] = "verify"
+        env["APRIL_LOG_PATH"] = str(
+            Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
+        )
+        if open_screen is not None:
+            env["APRIL_VERIFY_OPEN_SCREEN"] = open_screen
     return env
 
 
+_VERIFY_SCREENS = frozenset({
+    "brain.roles", "brain.workflows", "brain.test", "brain.projects",
+    "brain.usage", "connections", "voice", "chat",
+})
+
+
+def start_terminal_log_window() -> None:
+    """Import diagnostics only after selecting the correct profile paths."""
+    from apps.desktop.live_log_terminal import start_terminal_log_window as start
+
+    start()
+
+
 def main() -> None:
-    # Only the owner-installed LaunchAgent supplies this optional argument.
-    # Normal manual launches always display the April window.
     args = [arg for arg in sys.argv[1:] if not arg.startswith("-psn_")]
-    if args not in ([], ["--background"]):
+    profile_index = args.index("--profile") if "--profile" in args else -1
+    verify_profile = (
+        profile_index >= 0 and args[profile_index + 1 : profile_index + 2] == ["verify"]
+    )
+    open_screen: str | None = None
+    if verify_profile:
+        remaining = list(args)
+        remaining.remove("--profile")
+        remaining.remove("verify")
+        if "--open" in remaining:
+            index = remaining.index("--open")
+            if index + 1 >= len(remaining):
+                raise SystemExit("--open requires an allowed screen.")
+            open_screen = remaining[index + 1]
+            del remaining[index : index + 2]
+        editor_screen = bool(
+            open_screen
+            and re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", open_screen)
+        )
+        screen_invalid = (
+            open_screen is not None
+            and open_screen not in _VERIFY_SCREENS
+            and not editor_screen
+        )
+        if remaining or screen_invalid:
+            raise SystemExit("Unknown APRIL verification option.")
+    elif args not in ([], ["--background"]):
+        # Verification navigation and profile flags are ignored unless the
+        # explicit profile selector was supplied; ordinary unknown flags fail.
         raise SystemExit("Unknown APRIL launch option.")
-    start_hidden = args == ["--background"]
-    event("app.launch", state="started")
-    home = bootstrap()
-    env = native_desktop_environment(home)
+    start_hidden = not verify_profile and args == ["--background"]
+    home = (
+        Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        if verify_profile
+        else USER_HOME
+    )
+    home = bootstrap(home=home)
+    env = native_desktop_environment(home, verify_profile=verify_profile, open_screen=open_screen)
     # Local modules use the app-owned APRIL_HOME and the installed runtime.
     # There is no Uvicorn listener, desktop URL or separate model server.
     os.environ.clear()
     os.environ.update(env)
+    from apps.desktop.diagnostics import event
+
+    event("app.launch", state="started")
     from apps.desktop.native_app import launch_native
 
     try:
@@ -103,10 +159,12 @@ def main() -> None:
             if start_hidden:
                 # A wake-at-login background launch must remain unobtrusive.
                 launch_native(start_hidden=True)
-            else:
+            elif not verify_profile:
                 # Open one dedicated live diagnostics window. The AppleScript
                 # call runs off-thread and never holds up April's own WebView.
                 start_terminal_log_window()
+                launch_native()
+            else:
                 launch_native()
     except BaseException:
         event("app.failed", state="failed", reason="app_exception")

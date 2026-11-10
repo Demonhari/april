@@ -113,6 +113,24 @@ async function main() {
   };
   await panels._test.sectionAdvanced(advancedCtx, element("div"), () => {});
   assert.ok(!advancedCalls.includes("/developer/status"), "Advanced does not request an endpoint the capability denies");
+
+  const repairBody = element("div");
+  const repairCtx = {
+    core: {
+      async get() { return { ok: true, data: {
+        status: "needs_repair",
+        errors: [{ code: "invalid_config", path: "workflows.4" }],
+        last_good_version: 1,
+      } }; },
+      async post(path) { calls.push(["repair", path]); return { ok: true, data: {} }; },
+    },
+  };
+  await panels._test.sectionBrain(repairCtx, repairBody, () => {});
+  const repairNodes = walk(repairBody);
+  assert.ok(repairNodes.some((node) => node.props && node.props.text === "invalid_config · workflows.4"));
+  assert.ok(repairNodes.some((node) => node.props && node.props.text === "Restore last good version"));
+  assert.ok(repairNodes.some((node) => node.props && node.props.text === "Reset to defaults"));
+  assert.ok(!repairNodes.some((node) => node.props && node.props.text === "Connections"), "repair view must not fall through to another settings section");
 }
 
 main().catch((error) => {

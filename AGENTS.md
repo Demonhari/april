@@ -150,6 +150,17 @@ while independently authorized external providers perform all model inference.
 
 ## Implementation Rules
 
+- Tests set an isolated APRIL home and log before importing application modules.
+  They compare the owner profile and live-log inventories before and after the
+  session and fail if either changes. Tests never read or write those profile
+  folders. The explicit verify profile may read existing Keychain connections
+  but writes only under `APRIL-verify`.
+- On macOS, definition of done includes `make verify-live`, with each skipped
+  step explained, a review of captured screenshots, and the generated report
+  path in the change summary. Unit tests alone are not live verification.
+- Verify-profile launching is explicit and off by default. It uses separate
+  data and log directories and must not write the owner profile.
+
 - Tests must not require network access, GGUF files, microphones, speakers, whisper.cpp, Piper, openWakeWord, or `llama-cpp-python`.
 - Fake runtime backends are valid in isolated tests only; a hosted profile must never serve a simulated answer.
 - Hosted speech adapters must remain isolated and never activate a local inference binary.

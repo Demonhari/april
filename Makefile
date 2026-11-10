@@ -3,7 +3,7 @@ VENV ?= .venv
 PIP := $(VENV)/bin/pip
 PY := $(VENV)/bin/python
 
-.PHONY: install install-dev test coverage lint format format-check typecheck swift-check dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global
+.PHONY: install install-dev test coverage lint format format-check typecheck swift-check dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global verify-live
 
 install:
 	$(PYTHON) -m venv $(VENV)
@@ -42,6 +42,9 @@ swift-check:
 			-framework AVFoundation -framework Speech \
 			apps/desktop/APRILWakeHelper.swift; \
 	fi
+
+verify-live:
+	$(PY) scripts/verify_live.py
 
 dependency-drift:
 	$(PYTHON) scripts/check_dependency_drift.py

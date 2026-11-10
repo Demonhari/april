@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, AudioDevice, AudioSnapshot
-from apps.desktop.diagnostics import LiveDiagnostics
+from apps.desktop.diagnostics import DEFAULT_LOG, LiveDiagnostics
 from apps.desktop.native_app import NativeBridge
 
 
 def _read(path: Path) -> list[dict[str, object]]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_test_profile_uses_an_isolated_default_live_log() -> None:
+    assert os.environ.get("APRIL_ENV") == "test"
+    assert Path(os.environ["APRIL_LOG_PATH"]) == DEFAULT_LOG
 
 
 def test_live_log_flushes_immediately_in_fixed_private_location(tmp_path: Path) -> None:

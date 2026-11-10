@@ -11,10 +11,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import copy
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -627,6 +630,230 @@ class NativeBridge:
 
     def __init__(self, host: DesktopHost) -> None:
         self._host = host
+
+    def verification_open_screen(self) -> str | None:
+        """Expose fixed screenshot navigation only inside the isolated profile."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return None
+        screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
+        allowed = {
+            "brain.roles", "brain.workflows", "brain.test", "brain.projects",
+            "brain.usage", "connections", "voice", "chat",
+        }
+        if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
+            return screen
+        return None
+
+    def verification_run(self) -> dict[str, object]:
+        """Run bounded, isolated Core probes for the explicit verify profile."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return {"enabled": False}
+        configured_home = Path(self._host.settings.home)
+        if configured_home.is_symlink():
+            return {"enabled": False}
+        home = configured_home.resolve()
+        expected = (
+            Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        ).resolve()
+        if home != expected:
+            return {"enabled": False}
+        result_path = home / "data" / "verify-live" / "core.json"
+        data_dir = home / "data"
+        result_dir = data_dir / "verify-live"
+        if data_dir.is_symlink() or result_dir.is_symlink() or result_path.is_symlink():
+            return {"enabled": False}
+        result_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            result_dir.resolve(strict=True).relative_to(home)
+        except (OSError, ValueError):
+            return {"enabled": False}
+        os.chmod(result_dir, 0o700)
+        if result_path.exists():
+            return {"enabled": True, "already_ran": True}
+
+        report: dict[str, object] = {
+            "brain": "failed",
+            "dryrun": "failed",
+            "invalid_graph": "failed",
+        }
+        self.request("POST", "/brain/reset", {})
+        brain_response = self.request("GET", "/brain")
+        brain = brain_response.get("data")
+        if brain_response.get("ok") and isinstance(brain, dict):
+            config = brain.get("config")
+            roles = config.get("roles") if isinstance(config, dict) else None
+            workflows = config.get("workflows") if isinstance(config, dict) else None
+            report["brain"] = (
+                "passed"
+                if brain.get("status") == "ok"
+                and isinstance(roles, dict)
+                and len(roles) == 4
+                and isinstance(workflows, list)
+                and len(workflows) == 5
+                else "failed"
+            )
+            report["workflow_count"] = len(workflows) if isinstance(workflows, list) else 0
+            report["everyday_provider"] = (
+                roles.get("everyday", {}).get("provider")
+                if isinstance(roles, dict) and isinstance(roles.get("everyday"), dict)
+                else "unknown"
+            )
+            statuses = brain.get("connection_status")
+            everyday_status = (
+                statuses.get("openai_chatgpt_plan", {})
+                if isinstance(statuses, dict)
+                else {}
+            )
+            report["chatgpt_connected"] = (
+                isinstance(everyday_status, dict)
+                and everyday_status.get("state") == "connected"
+            )
+            workflow_response = self.request("GET", "/brain/workflows").get("data", {})
+            workflow_rows = (
+                workflow_response.get("workflows", [])
+                if isinstance(workflow_response, dict)
+                else []
+            )
+            by_id = {
+                row.get("id"): row.get("status")
+                for row in workflow_rows if isinstance(row, dict)
+            } if isinstance(workflow_rows, list) else {}
+            report["workflow_validity"] = (
+                "passed"
+                if len(workflow_rows) == 5
+                and all(
+                    by_id.get(name) == "valid"
+                    for name in (
+                        "voice-chat", "text-chat", "deep-think", "second-opinion"
+                    )
+                )
+                and by_id.get("fix-code") == "preview"
+                else "failed"
+            )
+
+            dryrun = self.request(
+                "POST", "/brain/dryrun", {"text": "think harder about pricing", "origin": "text"}
+            )
+            dryrun_data = dryrun.get("data")
+            path = dryrun_data.get("path", []) if isinstance(dryrun_data, dict) else []
+            report["dryrun"] = "passed" if dryrun.get("ok") and "deep-think" in path else "failed"
+            report["dryrun_provider_called"] = False
+
+            invalid = copy.deepcopy(config)
+            fix = next(
+                (item for item in invalid.get("workflows", []) if item.get("id") == "fix-code"),
+                None,
+            ) if isinstance(invalid, dict) else None
+            if isinstance(fix, dict):
+                fix["nodes"] = [
+                    node
+                    for node in fix.get("nodes", [])
+                    if node.get("type") != "dev.approval"
+                ]
+                fix["edges"] = [
+                    edge
+                    for edge in fix.get("edges", [])
+                    if edge.get("from", {}).get("node") != "approval"
+                    and edge.get("to", {}).get("node") != "approval"
+                ]
+                fix["edges"].append({
+                    "id": "verify-no-approval",
+                    "from": {"node": "diff", "port": "out"},
+                    "to": {"node": "commit", "port": "in"},
+                })
+                rejected = self.request("PUT", "/brain", invalid)
+                errors = (
+                    rejected.get("data", {}).get("errors", [])
+                    if isinstance(rejected.get("data"), dict)
+                    else []
+                )
+                report["invalid_graph"] = (
+                    "passed"
+                    if not rejected.get("ok")
+                    and (
+                        rejected.get("error", {}).get("code") == "commit_requires_approval"
+                        or any(
+                            isinstance(error, dict)
+                            and error.get("code") == "commit_requires_approval"
+                            for error in errors
+                        )
+                    )
+                    else "failed"
+                )
+
+            usage_before = self.request("GET", "/brain/usage").get("data", {})
+            if report.get("chatgpt_connected") is True:
+                started = time.monotonic()
+                conversation_id = "verify-" + uuid.uuid4().hex
+                stream = self.stream_start("/chat/stream", {
+                    "message": "Reply with exactly: APRIL_OK",
+                    "conversation_id": conversation_id,
+                    "origin": "text",
+                })
+                response_text = ""
+                if stream.get("ok") and isinstance(stream.get("id"), str):
+                    for _ in range(120):
+                        batch = self.stream_next(stream["id"])
+                        for item in batch.get("events", []):
+                            if not isinstance(item, dict):
+                                continue
+                            payload = item.get("payload")
+                            if not isinstance(payload, dict):
+                                continue
+                            piece = payload.get("text")
+                            if (
+                                item.get("event") in {"token", "final_answer"}
+                                and isinstance(piece, str)
+                            ):
+                                response_text += piece
+                            message = payload.get("message")
+                            if item.get("event") == "final_answer" and isinstance(message, str):
+                                response_text += message
+                        if batch.get("done"):
+                            break
+                report["text_turn"] = (
+                    "passed"
+                    if "APRIL_OK" in response_text
+                    and report.get("everyday_provider") == "openai_chatgpt_plan"
+                    else "failed"
+                )
+                report["text_lane"] = report.get("everyday_provider")
+                report["latency_ms"] = round((time.monotonic() - started) * 1000)
+                del response_text
+            else:
+                report["text_turn"] = "skipped"
+                report["text_turn_reason"] = "chatgpt_disconnected"
+
+            statuses = brain.get("connection_status")
+            coder = statuses.get("codex_cli", {}) if isinstance(statuses, dict) else {}
+            reviewer = statuses.get("claude_code_cli", {}) if isinstance(statuses, dict) else {}
+            if not (isinstance(coder, dict) and coder.get("state") == "connected"):
+                report["fix_code"] = "skipped"
+                report["fix_code_reason"] = "codex_disconnected"
+            elif not (isinstance(reviewer, dict) and reviewer.get("state") == "connected"):
+                report["fix_code"] = "skipped"
+                report["fix_code_reason"] = "claude_code_disconnected"
+            else:
+                report["fix_code"] = "failed"
+                report["fix_code_reason"] = "verify_scratch_runner_unavailable"
+            usage_after = self.request("GET", "/brain/usage").get("data", {})
+            report["usage_observed"] = usage_after != usage_before
+        else:
+            report["brain"] = "failed"
+
+        encoded = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=".verify-", dir=result_path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(encoded)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, result_path)
+        finally:
+            with suppress(OSError):
+                os.unlink(temporary)
+        return {"enabled": True, "recorded": True}
 
     def pick_project_folder(self) -> dict[str, object]:
         return self._host.pick_project_folder()

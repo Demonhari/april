@@ -475,6 +475,34 @@
     }
     const data = response.data;
     if (ctx.store) ctx.store.dispatch({ type: "BRAIN", data: data });
+    if (data.status === "needs_repair") {
+      body.append(h("section", { class: "card brain-repair", role: "alert" }, [
+        h("h3", { class: "card-title", text: "APRIL Brain needs repair" }),
+        h("p", { class: "help", text: "The saved Brain settings are invalid. APRIL is using the last valid configuration until you restore or reset it." }),
+        h("ul", { class: "brain-repair-errors", "aria-label": "Brain configuration problems" },
+          (Array.isArray(data.errors) ? data.errors : []).map(function (error) {
+            return h("li", { text: String(error.code || "invalid_config") + " · " + String(error.path || "$") });
+          })
+        ),
+        h("p", { class: "help", text: data.last_good_version ? "Last good version: " + data.last_good_version : "No valid history version is available." }),
+        h("div", { class: "card-actions" }, [
+          U.button("Restore last good version", async function () {
+            if (!Number.isInteger(data.last_good_version) || data.last_good_version < 1) return;
+            const result = await ctx.core.post("/brain/restore/" + data.last_good_version, {});
+            if (!result.ok) { brainToastError(result, "Could not restore the last good APRIL Brain version."); return; }
+            U.toast("Last good APRIL Brain version restored.");
+            rerender();
+          }, { kind: "primary", disabled: !Number.isInteger(data.last_good_version) }),
+          U.button("Reset to defaults", async function () {
+            const result = await ctx.core.post("/brain/reset", {});
+            if (!result.ok) { brainToastError(result, "APRIL Brain could not be reset."); return; }
+            U.toast("APRIL Brain reset to defaults.");
+            rerender();
+          }, { kind: "quiet" }),
+        ]),
+      ]));
+      return;
+    }
     if (data.notice) U.toast(String(data.notice));
     const workflowUi = root.AprilWorkflowUI;
     const activeBrainTab = workflowUi && workflowUi.getTab ? workflowUi.getTab() : "roles";

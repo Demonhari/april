@@ -190,3 +190,57 @@ def test_first_load_migrates_chat_primary_and_chatgpt_model_from_scheduler_state
     migrated = store.load()
     assert migrated.roles["everyday"].provider == "claude_api"
     assert migrated.roles["everyday"].model is None
+
+
+def test_invalid_schema_two_worktree_config_is_preserved_for_repair(
+    tmp_path: Path,
+) -> None:
+    store = BrainConfigStore(tmp_path)
+    store.load()
+    raw = store._read_json(store.path)
+    assert isinstance(raw, dict)
+    raw["schema"] = 2
+    raw.pop("projects", None)
+    for workflow in raw["workflows"]:
+        for node in workflow["nodes"]:
+            if node["type"] == "dev.worktree_create":
+                node["config"] = {}
+    store.path.write_text(json.dumps(raw), encoding="utf-8")
+    store.path.chmod(0o600)
+
+    original = store.path.read_bytes()
+    loaded = store.load()
+    assert loaded.status == "needs_repair"
+    assert loaded.errors[0].field == "workflows.4"
+    assert loaded.last_good_version == 1
+    assert loaded.workflows == default_config().workflows
+    assert store.path.read_bytes() == original
+
+
+def test_invalid_saved_brain_uses_last_good_without_overwriting_and_can_repair(
+    tmp_path: Path,
+) -> None:
+    store = BrainConfigStore(tmp_path)
+    original = store.load().as_dict()
+    invalid = json.loads(json.dumps(original))
+    invalid["roles"]["everyday"]["provider"] = "codex_cli"
+    store.path.write_text(json.dumps(invalid), encoding="utf-8")
+    store.path.chmod(0o600)
+    invalid_bytes = store.path.read_bytes()
+
+    loaded = store.load()
+    assert loaded.status == "needs_repair"
+    assert loaded.errors[0].code == "provider_not_allowed"
+    assert loaded.errors[0].field == "roles.everyday.provider"
+    assert loaded.last_good_version == 1
+    assert loaded.roles["everyday"].provider == "openai_chatgpt_plan"
+    assert store.path.read_bytes() == invalid_bytes
+
+    restored_version = store.restore(loaded.last_good_version)
+    assert restored_version == 2
+    assert store.load().status == "ok"
+    store.path.write_bytes(invalid_bytes)
+    store.path.chmod(0o600)
+    assert store.load().status == "needs_repair"
+    store.reset()
+    assert store.load().status == "ok"

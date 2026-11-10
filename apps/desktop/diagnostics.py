@@ -17,9 +17,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Deliberately use one fixed user-private path regardless of where APRIL_HOME
-# points; Finder launches and terminal launches then share the same live log.
-DEFAULT_LOG = Path.home() / "Library" / "Logs" / "APRIL" / "live.log"
+# Production launches share one owner-private log. Isolated test and verify
+# profiles may provide a dedicated path so they can never touch that log.
+def _default_log_path() -> Path:
+    isolated = (
+        os.environ.get("APRIL_ENV") == "test"
+        or os.environ.get("APRIL_PROFILE") == "verify"
+    )
+    configured = os.environ.get("APRIL_LOG_PATH")
+    if isolated and configured:
+        return Path(configured).expanduser()
+    if isolated:
+        home = Path(os.environ.get("APRIL_HOME", Path.home() / ".april"))
+        return home / "logs" / "live.log"
+    return Path.home() / "Library" / "Logs" / "APRIL" / "live.log"
+
+
+DEFAULT_LOG = _default_log_path()
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
 EVENTS = frozenset(

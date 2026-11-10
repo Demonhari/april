@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -31,6 +32,13 @@ from services.april_runtime.client import RuntimeClient
 def test_native_transport_rejects_untrusted_destinations(path: str) -> None:
     with pytest.raises(ValueError, match="Invalid native"):
         _safe_path(path)
+
+
+def test_verify_bridge_is_disabled_without_explicit_verify_profile() -> None:
+    bridge = NativeBridge(object())  # type: ignore[arg-type]
+    with patch.dict(os.environ, {}, clear=True):
+        assert bridge.verification_open_screen() is None
+        assert bridge.verification_run() == {"enabled": False}
 
 
 def test_long_oauth_callback_path_reaches_core_but_other_path_stays_limited() -> None:

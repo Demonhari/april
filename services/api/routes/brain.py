@@ -104,6 +104,12 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             statuses[provider] = await _lane(app, active, provider)
         return {
             "config": config.as_dict(),
+            "status": config.status,
+            "errors": [
+                {"code": error.code, "path": error.field or "$"}
+                for error in config.errors
+            ],
+            "last_good_version": config.last_good_version,
             "allowed_providers": {role: list(lanes) for role, lanes in ALLOWED_PROVIDERS.items()},
             "connection_status": statuses,
             "chatgpt_models": _cached_models(app, active),

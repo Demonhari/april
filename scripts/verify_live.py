@@ -1,0 +1,430 @@
+"""Run APRIL's isolated installed-app verification profile on macOS."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path.home() / "Applications" / "APRIL.app"
+VERIFY_HOME = Path.home() / "Library" / "Application Support" / "APRIL-verify"
+VERIFY_LOG = Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
+SCREENS = (
+    "brain.roles",
+    "brain.workflows",
+    "brain.editor:fix-code",
+    "brain.test",
+    "brain.projects",
+    "brain.usage",
+    "connections",
+    "voice",
+    "chat",
+)
+SENTINELS = (
+    "Reply with exactly: APRIL_OK",
+    "APRIL_OK",
+    "fix: make add() return a+b",
+    "return a+b",
+    str(ROOT),
+    str(VERIFY_HOME),
+)
+
+
+class _StopVerification(Exception):
+    """Stop after a recorded failed preflight step."""
+
+
+def run(command: list[str], *, timeout: int = 1800) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=os.environ.copy(),
+    )
+
+
+def _write_report(path: Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_text("# APRIL verify-live\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
+    roots = (
+        Path.home() / "Library" / "Application Support" / "APRIL",
+        Path.home() / "Library" / "Logs" / "APRIL",
+    )
+    inventory: dict[str, tuple[int, int, int, int]] = {}
+    for root in roots:
+        if not root.exists():
+            continue
+        for directory, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = [name for name in dirnames if not (Path(directory) / name).is_symlink()]
+            for filename in filenames:
+                path = Path(directory) / filename
+                try:
+                    stat_result = path.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                inventory[str(path)] = (
+                    stat_result.st_mtime_ns,
+                    stat_result.st_ctime_ns,
+                    stat_result.st_size,
+                    stat_result.st_ino,
+                )
+    return inventory
+
+
+def _pid_for_verify_profile() -> int | None:
+    lock_path = VERIFY_HOME / "application.lock"
+    if lock_path.exists():
+        lock_owner = subprocess.run(
+            ["/usr/sbin/lsof", "-t", str(lock_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for value in lock_owner.stdout.splitlines():
+            try:
+                return int(value.strip())
+            except ValueError:
+                continue
+    listing = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=False
+    )
+    for line in listing.stdout.splitlines():
+        fields = line.strip().split(maxsplit=1)
+        if len(fields) != 2 or fields[1].rsplit("/", 1)[-1] != "APRIL":
+            continue
+        try:
+            pid = int(fields[0])
+        except ValueError:
+            continue
+        envline = subprocess.run(
+            ["/bin/ps", "eww", "-p", str(pid)], capture_output=True, text=True, check=False
+        ).stdout
+        if "APRIL_PROFILE=verify" in envline:
+            return pid
+    return None
+
+
+def _window_id(pid: int, helper: Path) -> str | None:
+    result = subprocess.run(
+        [str(helper), str(pid)], capture_output=True, text=True, check=False, timeout=20
+    )
+    value = result.stdout.strip()
+    return value if value.isdigit() else None
+
+
+def _launch(screen: str | None = None) -> tuple[int | None, str]:
+    log_offset = VERIFY_LOG.stat().st_size if VERIFY_LOG.exists() else 0
+    command = ["/usr/bin/open", "-n", str(APP), "--args", "--profile", "verify"]
+    if screen is not None:
+        command.extend(["--open", screen])
+    launched = subprocess.run(command, capture_output=True, text=True, check=False)
+    if launched.returncode:
+        return None, "open_failed"
+    deadline = time.monotonic() + 90
+    pid = None
+    while time.monotonic() < deadline:
+        pid = _pid_for_verify_profile()
+        if pid is not None and VERIFY_LOG.exists():
+            try:
+                with VERIFY_LOG.open("rb") as log_file:
+                    log_file.seek(log_offset)
+                    appended = log_file.read().decode("utf-8", errors="replace")
+                records = [json.loads(row) for row in appended.splitlines()]
+            except (OSError, ValueError):
+                records = []
+            if any(
+                isinstance(item, dict) and item.get("event") == "webview.ui_ready"
+                for item in records
+            ):
+                return pid, "ready"
+        time.sleep(1)
+    return pid, "startup_timeout"
+
+
+def _stop(pid: int | None) -> None:
+    if pid is None:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.25)
+
+
+def _snapshot_helper(directory: Path) -> Path:
+    source = directory / "window_id.swift"
+    binary = directory / "window_id"
+    source.write_text(
+        """import CoreGraphics
+import Foundation
+guard CommandLine.arguments.count == 2,
+      let pid = Int32(CommandLine.arguments[1]) else { exit(2) }
+let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+for row in rows {
+    let owner = row[kCGWindowOwnerPID as String] as? Int
+    let layer = row[kCGWindowLayer as String] as? Int
+    if owner == Int(pid) && layer == 0,
+       let window = row[kCGWindowNumber as String] {
+        print(window)
+        exit(0)
+    }
+}
+exit(1)
+""",
+        encoding="utf-8",
+    )
+    compiled = subprocess.run(
+        ["/usr/bin/swiftc", str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if compiled.returncode:
+        raise RuntimeError("window_id_helper_failed")
+    return binary
+
+
+def _isolated_core_result() -> dict[str, Any] | None:
+    result = VERIFY_HOME / "data" / "verify-live" / "core.json"
+    try:
+        raw = json.loads(result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def main() -> int:
+    if sys.platform != "darwin":
+        print("verify-live is a macOS-only check; no-op on this host.")
+        return 0
+
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    report_path = ROOT / "dist" / "verify-live" / stamp / "report.md"
+    lines = [
+        f"- Host: macOS {platform.mac_ver()[0]}, {platform.machine()}",
+        f"- Installed app: `{APP}`",
+    ]
+    owner_before = _owner_inventory()
+    status = 0
+    try:
+        (VERIFY_HOME / "data" / "verify-live" / "core.json").unlink(missing_ok=True)
+        porcelain = run(["/usr/bin/git", "status", "--porcelain"], timeout=30)
+        if porcelain.returncode or porcelain.stdout.strip():
+            lines.append("- Preflight git status: **FAIL** (working tree must be clean).")
+            status = 1
+            raise _StopVerification
+        branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
+        if branch.returncode or branch.stdout.strip() != "feat/april-brain-b4":
+            lines.append("- Branch check: **FAIL** (expected feat/april-brain-b4).")
+            status = 1
+            raise _StopVerification
+        for label, command in (
+            ("make typecheck", ["make", "typecheck"]),
+            ("make desktop-js", ["make", "desktop-js"]),
+            ("make swift-check", ["make", "swift-check"]),
+            ("isolated pytest", [".venv/bin/python", "-m", "pytest", "-q"]),
+        ):
+            started = time.monotonic()
+            completed = run(command)
+            elapsed = time.monotonic() - started
+            check_state = "PASS" if completed.returncode == 0 else "FAIL"
+            lines.append(f"- Preflight {label}: **{check_state}** ({elapsed:.1f}s).")
+            if completed.returncode:
+                lines.append(f"  - Exit code: `{completed.returncode}`.")
+                status = 1
+                raise _StopVerification
+
+        update_started = time.monotonic()
+        update = run(["./update.sh"], timeout=2400)
+        update_state = "PASS" if update.returncode == 0 else "FAIL"
+        lines.append(
+            f"- Build/install `./update.sh`: **{update_state}** "
+            f"({time.monotonic() - update_started:.1f}s)."
+        )
+        lines.append("- Installer output (last 40 lines):")
+        lines.extend(
+            "  - " + row[:300] for row in (update.stdout + update.stderr).splitlines()[-40:]
+        )
+        if update.returncode:
+            status = 1
+            raise _StopVerification
+        if not APP.exists():
+            lines.append("- Installed app launch: **FAIL** (APRIL.app is missing).")
+            status = 1
+            raise _StopVerification
+
+        launch_started = time.monotonic()
+        first_pid, ready = _launch()
+        launch_elapsed = time.monotonic() - launch_started
+        launch_state = "PASS" if ready == "ready" else "FAIL"
+        lines.append(
+            f"- Verify-profile app launch and WebView: **{launch_state}** "
+            f"(`{ready}`, {launch_elapsed:.1f}s)."
+        )
+        if ready != "ready":
+            status = 1
+        else:
+            deadline = time.monotonic() + 180
+            core = _isolated_core_result()
+            while core is None and time.monotonic() < deadline:
+                time.sleep(1)
+                core = _isolated_core_result()
+            if core is None:
+                lines.append(
+                    "- Core verification through the native bridge: **FAIL** (no result file)."
+                )
+                status = 1
+            else:
+                for key in (
+                    "brain",
+                    "workflow_validity",
+                    "dryrun",
+                    "invalid_graph",
+                    "text_turn",
+                    "fix_code",
+                ):
+                    value = core.get(key, "failed")
+                    label = (
+                        "SKIPPED" if value == "skipped" else "PASS" if value == "passed" else "FAIL"
+                    )
+                    reason = core.get(key + "_reason")
+                    suffix = f" — `{reason}`" if isinstance(reason, str) else ""
+                    lines.append(f"- Core {key}: **{label}**{suffix}.")
+                    if label == "FAIL":
+                        status = 1
+                if isinstance(core.get("latency_ms"), int):
+                    lines.append(f"- Real text-turn latency: `{core['latency_ms']} ms`.")
+                usage_state = "PASS" if core.get("usage_observed") else "SKIPPED"
+                lines.append(f"- Usage counters observed: **{usage_state}**.")
+
+        visual_findings: list[str] = []
+        screenshot_paths: list[str] = []
+        all_screens_captured = True
+        with tempfile.TemporaryDirectory(prefix="april-verify-helper-") as temporary:
+            helper = _snapshot_helper(Path(temporary))
+            for screen in SCREENS:
+                screen_started = time.monotonic()
+                _stop(first_pid)
+                pid, screen_ready = _launch(screen)
+                if screen_ready != "ready" or pid is None:
+                    all_screens_captured = False
+                    lines.append(
+                        f"- Screenshot `{screen}`: **SKIPPED** "
+                        f"(`{screen_ready}`, {time.monotonic() - screen_started:.1f}s)."
+                    )
+                    first_pid = pid
+                    continue
+                window = _window_id(pid, helper)
+                target = report_path.parent / (screen.replace(":", "-") + ".png")
+                if window is None:
+                    all_screens_captured = False
+                    lines.append(
+                        f"- Screenshot `{screen}`: **SKIPPED** "
+                        f"(window unavailable, {time.monotonic() - screen_started:.1f}s)."
+                    )
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    capture = subprocess.run(
+                        ["/usr/sbin/screencapture", "-l", window, str(target)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=30,
+                    )
+                    if capture.returncode == 0 and target.is_file():
+                        target.chmod(0o600)
+                        screenshot_paths.append(str(target.relative_to(ROOT)))
+                        lines.append(
+                            f"- Screenshot `{screen}`: **PASS** "
+                            f"(`{target.relative_to(ROOT)}`, "
+                            f"{time.monotonic() - screen_started:.1f}s)."
+                        )
+                    else:
+                        all_screens_captured = False
+                        lines.append(
+                            f"- Screenshot `{screen}`: **SKIPPED** "
+                            f"(capture unavailable, {time.monotonic() - screen_started:.1f}s)."
+                        )
+                first_pid = pid
+            _stop(first_pid)
+
+        lines.append("- Screenshot visual review: **PENDING**; review all captured files.")
+        lines.extend(f"  - `{path}`" for path in screenshot_paths)
+        if not screenshot_paths:
+            visual_findings.append(
+                "No window screenshots captured; screen capture or window discovery blocked."
+            )
+            status = 1
+        if not all_screens_captured:
+            status = 1
+        lines.extend(f"- Visual finding: {finding}" for finding in visual_findings)
+
+        try:
+            log_text = VERIFY_LOG.read_text(encoding="utf-8")
+        except OSError:
+            log_text = ""
+        leaked = any(sentinel in log_text for sentinel in SENTINELS)
+        log_state = "FAIL" if leaked else "PASS"
+        lines.append(
+            f"- Verify-profile log audit: **{log_state}** (sentinel text absent: {not leaked})."
+        )
+        if leaked:
+            status = 1
+        lines.append(f"- Verification home: `{VERIFY_HOME}`; owner profile was not selected.")
+    except _StopVerification:
+        pass
+    except Exception as exc:
+        # Report only a fixed exception class token, never exception text.
+        error_type = type(exc).__name__
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,40}", error_type):
+            error_type = "Exception"
+        lines.append(f"- Verification runner: **FAIL** (`{error_type}`).")
+        status = 1
+    finally:
+        owner_after = _owner_inventory()
+        if owner_after != owner_before:
+            old, new = set(owner_before), set(owner_after)
+            changed = len(old ^ new) + sum(
+                owner_before[path] != owner_after[path] for path in old & new
+            )
+            lines.append(
+                f"- Owner-profile isolation: **FAIL** ({changed} file changes; "
+                "paths suppressed)."
+            )
+            status = 1
+        else:
+            lines.append(
+                "- Owner-profile isolation: **PASS** (no owner files created or modified)."
+            )
+        _write_report(report_path, lines)
+        print(report_path)
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

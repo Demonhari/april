@@ -131,6 +131,9 @@ class BrainConfig:
     workflows: list[dict[str, object]]
     projects: list[dict[str, object]]
     version: int = 1
+    status: str = "ok"
+    errors: tuple[BrainValidationError, ...] = ()
+    last_good_version: int | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -159,6 +162,10 @@ class BrainConfigError(ValueError):
 
 class BrainConfigStorageError(OSError):
     """Owner-private Brain configuration could not be read or written."""
+
+
+class BrainConfigInvalidJSONError(BrainConfigStorageError):
+    """The owner-private Brain file exists but does not contain valid JSON."""
 
 
 def default_config() -> BrainConfig:
@@ -246,7 +253,11 @@ class BrainConfigStore:
             raise BrainConfigStorageError("Brain configuration must be owner-only.")
         try:
             return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (UnicodeError, ValueError) as exc:
+            raise BrainConfigInvalidJSONError(
+                "Brain configuration is not valid JSON."
+            ) from exc
+        except OSError as exc:
             raise BrainConfigStorageError("Brain configuration could not be read.") from exc
 
     def _legacy(self) -> MigrationSeed:
@@ -609,16 +620,73 @@ class BrainConfigStore:
 
     def load(self) -> BrainConfig:
         with self._lock:
-            raw = self._read_json(self.path)
+            try:
+                raw = self._read_json(self.path)
+            except BrainConfigInvalidJSONError:
+                return self._repair_fallback(
+                    (BrainValidationError("$", "schema_invalid"),)
+                )
             if raw is None:
                 config = self._migration_config()
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
-            config = self._parse(raw)
+            try:
+                config = self._parse(raw)
+            except BrainConfigError as exc:
+                return self._repair_fallback(exc.errors)
+            except (AssertionError, AttributeError, KeyError, TypeError, ValueError):
+                return self._repair_fallback(
+                    (BrainValidationError("$", "invalid_config"),)
+                )
             if isinstance(raw, dict) and raw.get("schema") in {1, 2}:
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
             return config
+
+    def _repair_fallback(
+        self, errors: Sequence[BrainValidationError]
+    ) -> BrainConfig:
+        """Return the newest valid history snapshot, or defaults, without writes."""
+        try:
+            history_files = self._history_files()
+        except BrainConfigStorageError:
+            history_files = []
+        for version, path in reversed(history_files):
+            try:
+                envelope = self._read_json(path)
+                candidate = envelope.get("config") if isinstance(envelope, dict) else None
+                parsed = self._parse(candidate)
+            except (
+                AssertionError,
+                AttributeError,
+                BrainConfigError,
+                BrainConfigStorageError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ):
+                continue
+            return BrainConfig(
+                schema=parsed.schema,
+                roles=parsed.roles,
+                workflows=parsed.workflows,
+                projects=parsed.projects,
+                version=parsed.version,
+                status="needs_repair",
+                errors=tuple(errors),
+                last_good_version=version,
+            )
+        fallback = default_config()
+        return BrainConfig(
+            schema=fallback.schema,
+            roles=fallback.roles,
+            workflows=fallback.workflows,
+            projects=fallback.projects,
+            version=fallback.version,
+            status="needs_repair",
+            errors=tuple(errors),
+            last_good_version=None,
+        )
 
     def save(self, new: object) -> int:
         with self._lock:

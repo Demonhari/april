@@ -1,27 +1,107 @@
 from __future__ import annotations
 
+# Establish an isolated profile before importing any APRIL module below.
+# Pytest loads conftest before test modules, so this bootstrap also protects
+# module-level diagnostics singletons and subprocesses spawned by tests.
 import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-import anyio
-import pytest
-from starlette.testclient import TestClient
+_BootstrapPath = Path
+_OWNER_HOME = Path.home()
 
-import april_common.settings as settings_module
-from april_common.errors import ModelUnavailableError
-from april_common.settings import AprilSettings, load_settings, reset_settings_cache
-from services.api.dependencies import ApiContainer
-from services.april_runtime.fake_backend import FakeBackend
-from services.april_runtime.schemas import ChatMessage, ChatResponse, Usage
-from services.memory.database import Database
-from services.tool_worker.executor import ToolWorkerExecutor
-from services.tool_worker.schemas import ToolWorkerRequest, ToolWorkerResponse
+_TEST_HOME = _BootstrapPath(tempfile.mkdtemp(prefix="april-pytest-")).resolve()
+(_TEST_HOME / "logs").mkdir(mode=0o700)
+_REPOSITORY_ROOT = _BootstrapPath(__file__).resolve().parents[1]
+for _directory in ("configs", "agents"):
+    shutil.copytree(_REPOSITORY_ROOT / _directory, _TEST_HOME / _directory)
+    (_TEST_HOME / _directory).chmod(0o700)
+os.environ["APRIL_HOME"] = str(_TEST_HOME)
+os.environ["APRIL_ENV"] = "test"
+os.environ["APRIL_LOG_PATH"] = str(_TEST_HOME / "logs" / "live.log")
+os.environ["HOME"] = str(_TEST_HOME)
+
+_PROTECTED_TEST_ROOTS = (
+    _OWNER_HOME / "Library" / "Application Support" / "APRIL",
+    _OWNER_HOME / "Library" / "Logs" / "APRIL",
+)
+
+
+def _protected_inventory() -> dict[str, tuple[int, int, int, int]]:
+    """Return metadata only, without reading owner-profile file contents."""
+    inventory: dict[str, tuple[int, int, int, int]] = {}
+    for root in _PROTECTED_TEST_ROOTS:
+        if not root.exists():
+            continue
+        for directory, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not (_BootstrapPath(directory) / name).is_symlink()
+            ]
+            for filename in filenames:
+                path = _BootstrapPath(directory) / filename
+                try:
+                    info = path.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                inventory[str(path)] = (
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                    info.st_size,
+                    info.st_ino,
+                )
+    return inventory
+
+
+_OWNER_PROFILE_INVENTORY = _protected_inventory()
+
+import anyio  # noqa: E402
+import pytest  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+
+import april_common.settings as settings_module  # noqa: E402
+from april_common.errors import ModelUnavailableError  # noqa: E402
+from april_common.settings import (  # noqa: E402
+    AprilSettings,
+    load_settings,
+    reset_settings_cache,
+)
+from services.api.dependencies import ApiContainer  # noqa: E402
+from services.april_runtime.fake_backend import FakeBackend  # noqa: E402
+from services.april_runtime.schemas import ChatMessage, ChatResponse, Usage  # noqa: E402
+from services.memory.database import Database  # noqa: E402
+from services.tool_worker.executor import ToolWorkerExecutor  # noqa: E402
+from services.tool_worker.schemas import (  # noqa: E402
+    ToolWorkerRequest,
+    ToolWorkerResponse,
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_april_profile() -> Iterator[None]:
+    """Keep the test process and all APRIL diagnostics out of Hari's profile."""
+    yield
+    changed = _protected_inventory()
+    if changed != _OWNER_PROFILE_INVENTORY:
+        before = _OWNER_PROFILE_INVENTORY
+        created = set(changed) - set(before)
+        removed = set(before) - set(changed)
+        modified = {
+            path for path in set(before) & set(changed) if before[path] != changed[path]
+        }
+        pytest.fail(
+            "Tests changed protected owner-profile files "
+            f"(created={len(created)}, modified={len(modified)}, removed={len(removed)}); "
+            "paths are intentionally suppressed."
+        )
 
 
 def pytest_sessionfinish() -> None:
@@ -139,6 +219,9 @@ def clean_april_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for key in tuple(os.environ):
         if key.startswith("APRIL_"):
             monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("APRIL_HOME", str(_TEST_HOME))
+    monkeypatch.setenv("APRIL_ENV", "test")
+    monkeypatch.setenv("APRIL_LOG_PATH", str(_TEST_HOME / "logs" / "live.log"))
     real_read_dotenv = settings_module._read_dotenv
     repository_env = (settings_module.project_root() / ".env").resolve()
 
