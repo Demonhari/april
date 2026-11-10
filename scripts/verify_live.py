@@ -265,7 +265,24 @@ def main() -> int:
             if completed.returncode:
                 lines.append(f"  - Exit code: `{completed.returncode}`.")
                 status = 1
-                raise _StopVerification
+                if label == "isolated pytest":
+                    summary = next(
+                        (
+                            row.strip("= ")
+                            for row in reversed(completed.stdout.splitlines())
+                            if re.search(r"\b\d+ failed\b", row)
+                            and re.search(r"\b\d+ passed\b", row)
+                        ),
+                        None,
+                    )
+                    if summary is not None and re.fullmatch(
+                        r"[0-9, ]*(?:failed|passed|skipped|error|errors|warning|warnings|in|s|\.)*",
+                        summary,
+                    ):
+                        lines.append(f"  - Pytest summary: `{summary}`.")
+                    lines.append("  - Continuing with build and isolated-app checks.")
+                else:
+                    raise _StopVerification
 
         update_started = time.monotonic()
         update = run(["./update.sh"], timeout=2400)
