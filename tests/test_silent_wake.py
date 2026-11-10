@@ -134,9 +134,15 @@ def test_owner_diagnostics_log_each_result_callback_as_redacted_metadata() -> No
     assert details[0]["phrase_match"] is True
     assert details[0]["detected_emitted"] is True
     assert details[0]["alternative_wake_token"] is True
-    assert details[0]["wake_phrase"] == "hey_april"
+    assert details[0]["phrase_index"] == 0
+    assert isinstance(details[0]["phrase_index"], int)
     assert details[1]["result_kind"] == "final"
     assert details[1]["phrase_category"] == "phrase_with_extra_words"
+    assert all("wake_phrase" not in call.kwargs for call in log.call_args_list)
+    assert all(
+        value not in {"Hey April", "hey april", "april wake up"}
+        for call in log.call_args_list for value in call.kwargs.values()
+    )
     assert not any("Hey April" in str(call) for call in log.call_args_list)
 
 

@@ -97,7 +97,9 @@ def test_routine_no_speech_endings_restart_promptly_without_backoff() -> None:
     # never feeds the exponential backoff unless tasks die instantly.
     assert routine.index("restartTask") < routine.index('emit("RECOGNITION_ERROR")')
     assert "consecutiveTaskFailures" not in HELPER
-    assert "min(30.0" not in HELPER
+    assert not re.search(r"\b(backoff|pow|min)\s*\(", routine)
+    assert "min(30.0" in _function("recoverEngine")
+    assert "min(30.0" in _function("audioConfigurationChanged")
 
 
 def test_transient_errors_back_off_boundedly_and_keep_the_audio_engine() -> None:
@@ -176,11 +178,13 @@ def test_helper_emits_only_fixed_tokens() -> None:
     allowed_prefixes = (
         "LISTENING", "STATE|", "DETECTED|", "DIAG|", "RECOGNITION_",
         "ERROR ", "STATUS ", "MATCHER_TESTS_", "POLICY_TESTS_", "PROFILE|", "LOCALE|", "LANGMODEL|",
+        "DICTATION_RESULT|", "DICTATION_ERROR|", "DICTATION_STATE|", "BACKOFF|",
     )
     assert emitted
     assert all(token.startswith(allowed_prefixes) for token in emitted)
     # Recognized words never reach the pipe, in any token.
     assert not re.search(r"emit\([^\n]*\\\((text|spoken|segmentData|alternatives)\b", HELPER)
+    assert HELPER.count('emit("DICTATION_RESULT|') == 1
 
 
 def test_policy_self_test_is_part_of_the_installed_bundle_probe() -> None:
@@ -679,7 +683,7 @@ def test_wake_distance_and_locale_are_logged_as_bounded_codes() -> None:
 
 def test_wake_hints_bias_toward_april_in_both_deliveries() -> None:
     assert 'wakeContextualStrings = ["Hey April", "April wake up", "April", "Hey, April"]' in HELPER
-    assert HELPER.count('next.contextualStrings = wakePhrases + ["APRIL"]') == 2
+    assert HELPER.count('next.contextualStrings = wakePhrases + ["APRIL"]') == 3
 
 
 def test_transcript_probe_is_owner_run_terminal_only() -> None:

@@ -890,7 +890,7 @@ private final class WakeListener {
             return
         }
         endCurrentTask()
-        if engine?.isRunning != true && !startEngine() {
+        guard engine?.isRunning == true else {
             emit("DICTATION_ERROR|\(requestID)|audio_engine_failed")
             return
         }
@@ -917,12 +917,15 @@ private final class WakeListener {
             guard let self else { return }
             self.queue.async {
                 self.handleDictationCallback(
-                    generation: current, result: result, error: error
+                    requestID: requestID, generation: current, result: result, error: error
                 )
             }
         }
+        emit("DICTATION_STATE|listening")
         queue.asyncAfter(deadline: .now() + .milliseconds(maxMilliseconds)) { [weak self] in
-            guard let self, let session = self.dictation, session.generation == current else { return }
+            guard let self, let session = self.dictation,
+                  session.requestID == requestID, session.generation == current,
+                  self.generation == current else { return }
             if session.partial.isEmpty {
                 self.finishDictation(requestID, reason: "no_speech")
             } else {
@@ -932,9 +935,11 @@ private final class WakeListener {
     }
 
     private func handleDictationCallback(
-        generation current: Int, result: SFSpeechRecognitionResult?, error: Error?
+        requestID: String, generation current: Int,
+        result: SFSpeechRecognitionResult?, error: Error?
     ) {
-        guard var session = dictation, session.generation == current else { return }
+        guard var session = dictation, session.requestID == requestID,
+              session.generation == current, generation == current else { return }
         if let result {
             let words = result.bestTranscription.formattedString
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -945,7 +950,8 @@ private final class WakeListener {
                 let duration = session.endpointSilenceMilliseconds
                 queue.asyncAfter(deadline: .now() + .milliseconds(duration)) { [weak self] in
                     guard let self, let latest = self.dictation,
-                          latest.generation == current, !latest.partial.isEmpty,
+                          latest.requestID == requestID, latest.generation == current,
+                          self.generation == current, !latest.partial.isEmpty,
                           uptime() - latest.lastPartialAt >= Double(duration) / 1000 else { return }
                     self.finishDictation(latest.requestID, text: latest.partial)
                 }
@@ -978,11 +984,14 @@ private final class WakeListener {
         dictation = nil
         dictationRecognizer = nil
         endCurrentTask()
+        emit("DICTATION_STATE|finished")
         // No text reaches diagnostics, stderr, files or an unrelated parent.
         if let text, !text.isEmpty {
             let bounded = String(text.prefix(2000))
-            let encoded = Data(bounded.utf8).base64EncodedString()
-            emit("DICTATION_RESULT|\(requestID)|\(encoded)")
+                .replacingOccurrences(of: "|", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            emit("DICTATION_RESULT|\(requestID)|\(bounded)")
         } else {
             let allowed: Set<String> = [
                 "no_speech", "on_device_unavailable", "permission_denied",
@@ -1254,8 +1263,8 @@ private final class WakeListener {
     }
 
     private func startRecognitionTask() {
-        guard running, !wakePaused, task == nil, !taskStartPending, !engineRecoveryPending,
-              engine?.isRunning == true, let recognizer else { return }
+        guard running, task == nil, !taskStartPending, !engineRecoveryPending else { return }
+        guard !wakePaused, engine?.isRunning == true, let recognizer else { return }
         guard recognizer.isAvailable else {
             recoverRecognition()
             return
@@ -1381,7 +1390,8 @@ private final class WakeListener {
         generation current: Int, result: SFSpeechRecognitionResult?, error: Error?
     ) {
         // Stale callback from a task we already ended.
-        guard running, generation == current, !wakePaused else { return }
+        guard running, generation == current else { return }
+        guard !wakePaused else { return }
         callbackCount += 1
         let callback = callbackCount
         let now = uptime()

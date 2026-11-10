@@ -1,17 +1,16 @@
 """Quiet macOS wake through APRIL's signed native Apple Speech helper.
 
 The helper uses only Apple's on-device Speech and AVAudioEngine APIs. It emits
-fixed state tokens and never sends APRIL transcripts, audio, or wake text over
-its pipe. PyObjC AVFoundation is not imported because its CoreMedia wheel can
+fixed wake-state tokens and returns dictation text only to its waiting caller.
+PyObjC AVFoundation is not imported because its CoreMedia wheel can
 require Swift libraries absent from a host macOS installation.
 """
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 import re
 import subprocess
@@ -41,7 +40,7 @@ _LANGUAGE_MODEL_REASONS = frozenset({
 class DictationResult:
     """Unlogged text OR one allowlisted failure reason (never both)."""
 
-    text: str | None = None
+    text: str | None = field(default=None, repr=False)
     reason: str | None = None
 
 _WS = re.compile(r"\s+")
@@ -387,7 +386,7 @@ class QuietMacWake:
         if process.stdout is None:
             return
         for raw in process.stdout:
-            # 2000 UTF-8 scalars can use up to 8000 bytes before base64.
+            # Bound protocol input before parsing, including UTF-8 expansion.
             if len(raw) > 16000:
                 continue
             message = raw.strip()
@@ -396,13 +395,11 @@ class QuietMacWake:
                     return
             if message.startswith("DICTATION_RESULT|"):
                 fields = message.split("|", 2)
-                if len(fields) == 3 and fields[1].isdigit() and len(fields[1]) <= 12:
-                    try:
-                        text = base64.b64decode(fields[2], validate=True).decode("utf-8")
-                        if len(text) <= 2000:
-                            self._complete_dictation(fields[1], DictationResult(text=text))
-                    except (ValueError, UnicodeError):
-                        self._complete_dictation(fields[1], DictationResult(reason="audio_engine_failed"))
+                if (
+                    len(fields) == 3 and fields[1].isdigit() and len(fields[1]) <= 12
+                    and len(fields[2]) <= 2000
+                ):
+                    self._complete_dictation(fields[1], DictationResult(text=fields[2]))
                 continue
             elif message.startswith("DICTATION_ERROR|"):
                 fields = message.split("|", 2)
@@ -414,6 +411,9 @@ class QuietMacWake:
                 if attempt.isdigit() and 1 <= int(attempt) <= 1000:
                     event("wake.listener", state="backoff", attempt=int(attempt))
                 continue
+            elif message.startswith("DICTATION_STATE|"):
+                if message.partition("|")[2] in {"listening", "finished", "failed"}:
+                    continue
             if message == "LISTENING":
                 # The helper sends this only once microphone buffers are
                 # flowing into an active recognition task.
@@ -468,6 +468,13 @@ class QuietMacWake:
                 if diagnostic is None:
                     continue
                 kind = str(diagnostic["kind"])
+                wake_phrase = diagnostic["wake_phrase"]
+                phrase_index: int | None = None
+                if isinstance(wake_phrase, str):
+                    if wake_phrase.isdigit():
+                        phrase_index = int(wake_phrase)
+                    else:
+                        phrase_index = {"hey_april": 0, "april_wake_up": 1}.get(wake_phrase)
                 state = (
                     "started" if kind == "task"
                     else "failed" if kind == "error"
@@ -486,9 +493,7 @@ class QuietMacWake:
                     alternative_wake_token=diagnostic["alternative_wake_token"],
                     phrase_match=diagnostic["wake_candidate"],
                     detected_emitted=diagnostic["wake_emitted"],
-                    phrase_index=(int(diagnostic["wake_phrase"])
-                        if str(diagnostic["wake_phrase"]).isdigit()
-                        else {"hey_april": 0, "april_wake_up": 1}.get(str(diagnostic["wake_phrase"]))),
+                    phrase_index=phrase_index,
                     error_category=diagnostic["error_category"],
                     error_code=diagnostic["error_code"],
                     wake_distance=diagnostic["wake_distance"],

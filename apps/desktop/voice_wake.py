@@ -37,7 +37,7 @@ _MIN_GREET_INTERVAL = 12.0
 _WAKE_DIAGNOSTICS_SECONDS = 300
 # Supervised helper restarts: 2, 4, 8, 16, 32, 60, 60 ... seconds. A helper
 # that stayed listening this long before exiting resets the backoff.
-_HELPER_RESTART_MAX_DELAY = 30.0
+_HELPER_RESTART_MAX_DELAY = 60.0
 _HELPER_STABLE_SECONDS = 60.0
 # CoreAudio reads can fail or report a device "not alive" for a moment
 # during sleep/wake or when another app reconfigures the device. Do not tear

@@ -50,5 +50,5 @@ def validate_wake_phrases(values: Sequence[str]) -> list[str]:
 
 
 def recovery_backoff(attempt: int) -> float:
-    """First actual retry at 2 s, then 4, 8, ... capped at 30 seconds."""
-    return min(30.0, 2.0 ** max(1, min(attempt, 10)))
+    """First actual retry at 2 s, then 4, 8, ... capped at 60 seconds."""
+    return min(60.0, 2.0 ** max(1, min(attempt, 10)))

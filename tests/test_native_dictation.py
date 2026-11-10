@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import threading
@@ -57,7 +56,7 @@ def test_reject_wake_phrases_atomically(raw: list[str], reason: str) -> None:
 
 def test_phrase_normalization_and_backoff_are_bounded() -> None:
     assert normalize_wake_phrase("April...you up?") == "april you up"
-    assert [recovery_backoff(i) for i in (1, 2, 3, 4, 5, 7)] == [2, 4, 8, 16, 30, 30]
+    assert [recovery_backoff(i) for i in (1, 2, 3, 4, 5, 6, 7)] == [2, 4, 8, 16, 32, 60, 60]
 
 
 class FakeProcess:
@@ -93,20 +92,24 @@ def wait_for_request(fake: FakeProcess) -> str:
     raise AssertionError("request was not sent to helper")
 
 
-def test_dictation_success_only_returns_private_text_to_waiter() -> None:
+def test_dictation_result_is_private_to_waiter_and_never_logged(tmp_path: Path) -> None:
+    from apps.desktop.diagnostics import LiveDiagnostics
+
     wake, fake = make_wake()
     results: list[DictationResult] = []
     worker = threading.Thread(target=lambda: results.append(wake.dictate()), daemon=True)
     worker.start()
     request_id = wait_for_request(fake)
-    private = "PRIVATE spoken words 837321"
-    encoded = base64.b64encode(private.encode()).decode()
-    fake.stdout = io.StringIO(f"DICTATION_RESULT|{request_id}|{encoded}\n")
-    with patch("apps.desktop.silent_wake.event") as diagnostics:
+    sentinel = "SENTINEL PRIVATE spoken words 837321"
+    fake.stdout = io.StringIO(f"DICTATION_RESULT|{request_id}|{sentinel}\n")
+    diagnostics = LiveDiagnostics(tmp_path / "live.log", echo=False)
+    with patch("apps.desktop.silent_wake.event", side_effect=diagnostics.emit) as log:
         wake._read_helper(fake, 1)
     worker.join(timeout=2)
-    assert results == [DictationResult(text=private)]
-    assert private not in repr(diagnostics.call_args_list)
+    assert len(results) == 1 and results[0].text == sentinel
+    assert sentinel not in repr(results[0])
+    assert sentinel not in repr(log.call_args_list)
+    assert sentinel not in (tmp_path / "live.log").read_text(encoding="utf-8")
     assert fake.stdin.getvalue().count("dictate_start") == 1
 
 
