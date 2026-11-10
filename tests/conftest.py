@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 _BootstrapPath = Path
-_OWNER_HOME = Path.home()
 
 _TEST_HOME = _BootstrapPath(tempfile.mkdtemp(prefix="april-pytest-")).resolve()
 (_TEST_HOME / "logs").mkdir(mode=0o700)
@@ -26,11 +25,11 @@ for _directory in ("configs", "agents"):
 os.environ["APRIL_HOME"] = str(_TEST_HOME)
 os.environ["APRIL_ENV"] = "test"
 os.environ["APRIL_LOG_PATH"] = str(_TEST_HOME / "logs" / "live.log")
-os.environ["HOME"] = str(_TEST_HOME)
 
 _PROTECTED_TEST_ROOTS = (
-    _OWNER_HOME / "Library" / "Application Support" / "APRIL",
-    _OWNER_HOME / "Library" / "Logs" / "APRIL",
+    Path.home() / "Library" / "Application Support" / "APRIL",
+    Path.home() / "Library" / "Logs" / "APRIL",
+    Path.home() / ".april",
 )
 
 
@@ -40,24 +39,28 @@ def _protected_inventory() -> dict[str, tuple[int, int, int, int]]:
     for root in _PROTECTED_TEST_ROOTS:
         if not root.exists():
             continue
-        for directory, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [
-                name
-                for name in dirnames
-                if not (_BootstrapPath(directory) / name).is_symlink()
-            ]
-            for filename in filenames:
-                path = _BootstrapPath(directory) / filename
-                try:
-                    info = path.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                inventory[str(path)] = (
-                    info.st_mtime_ns,
-                    info.st_ctime_ns,
-                    info.st_size,
-                    info.st_ino,
-                )
+        pending = [str(root)]
+        while pending:
+            directory = pending.pop()
+            try:
+                entries = os.scandir(directory)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    else:
+                        inventory[entry.path] = (
+                            info.st_mtime_ns,
+                            info.st_ctime_ns,
+                            info.st_size,
+                            info.st_ino,
+                        )
     return inventory
 
 
@@ -94,9 +97,7 @@ def isolated_april_profile() -> Iterator[None]:
         before = _OWNER_PROFILE_INVENTORY
         created = set(changed) - set(before)
         removed = set(before) - set(changed)
-        modified = {
-            path for path in set(before) & set(changed) if before[path] != changed[path]
-        }
+        modified = {path for path in set(before) & set(changed) if before[path] != changed[path]}
         pytest.fail(
             "Tests changed protected owner-profile files "
             f"(created={len(created)}, modified={len(modified)}, removed={len(removed)}); "

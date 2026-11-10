@@ -71,20 +71,28 @@ def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
     for root in roots:
         if not root.exists():
             continue
-        for directory, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [name for name in dirnames if not (Path(directory) / name).is_symlink()]
-            for filename in filenames:
-                path = Path(directory) / filename
-                try:
-                    stat_result = path.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                inventory[str(path)] = (
-                    stat_result.st_mtime_ns,
-                    stat_result.st_ctime_ns,
-                    stat_result.st_size,
-                    stat_result.st_ino,
-                )
+        pending = [str(root)]
+        while pending:
+            directory = pending.pop()
+            try:
+                entries = os.scandir(directory)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        stat_result = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    else:
+                        inventory[entry.path] = (
+                            stat_result.st_mtime_ns,
+                            stat_result.st_ctime_ns,
+                            stat_result.st_size,
+                            stat_result.st_ino,
+                        )
     return inventory
 
 
@@ -413,8 +421,7 @@ def main() -> int:
                 owner_before[path] != owner_after[path] for path in old & new
             )
             lines.append(
-                f"- Owner-profile isolation: **FAIL** ({changed} file changes; "
-                "paths suppressed)."
+                f"- Owner-profile isolation: **FAIL** ({changed} file changes; paths suppressed)."
             )
             status = 1
         else:
