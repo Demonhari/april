@@ -138,6 +138,80 @@
     return h("article", { class: "card card-done" }, [h("p", { class: "card-status", text: summary })]);
   }
 
+  function renderBrainRun(card, ctx) {
+    const run = card.run || {};
+    const state = String(run.state || "created");
+    const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted" };
+    const article = h("article", { class: "card card-brain-run", "data-run-id": run.run_id || "" });
+    article.append(h("h3", { class: "card-title", text: "Fix code · " + (words[state] || "Running") }));
+    if (run.branch) article.append(h("p", { class: "card-status", text: "Branch: " + run.branch }));
+    if (Array.isArray(run.steps)) article.append(h("ol", { class: "brain-run-steps" }, run.steps.map(function (step) {
+      const at = Number(step.at || 0) * 1000;
+      const elapsed = at > 0 ? Math.max(0, Math.round((Date.now() - at) / 1000)) + "s ago" : "";
+      return h("li", { "data-state": String(step.state || ""), text: String(step.state || "Step").replace(/_/g, " ") + (elapsed ? " · " + elapsed : "") });
+    })));
+    if (run.diff_stats) article.append(h("pre", { class: "brain-run-stats", text: String(run.diff_stats).slice(0, 20000) }));
+    if (run.test_summary) article.append(h("p", { class: "card-status", text: (run.test_summary.passed ? "Tests passed" : "Tests failed") + " · " + ((run.test_summary.commands || []).length) + " command(s)" }));
+    if (run.review_verdict) article.append(h("p", { class: "card-status", text: "Review: " + String(run.review_verdict) }));
+    if (run.review_fallback_used) article.append(h("p", { class: "card-status", text: "Reviewer fallback used: " + String(run.review_provider || "configured CLI") }));
+    if (state === "awaiting_review_choice") article.append(h("p", { class: "card-status", text: "The reviewer's daily limit is reached. Choose how to continue." }));
+    if (Array.isArray(run.review_findings) && run.review_findings.length) article.append(U.disclosure("Review findings", h("ul", {}, run.review_findings.map(function (finding) {
+      return h("li", {}, [U.button(String(finding.file) + ":" + String(finding.line), async function () {
+        let diff = card.diff;
+        if (!diff) {
+          const result = await ctx.core.get("/brain/runs/" + encodeURIComponent(run.run_id));
+          if (!result.ok) return;
+          diff = String(result.data.diff || "");
+        }
+        const lines = diff.split("\n");
+        const header = lines.findIndex(function (line) { return line === "+++ b/" + String(finding.file); });
+        let start = Math.max(0, header);
+        let newLine = null;
+        for (let index = Math.max(0, header + 1); index < lines.length; index += 1) {
+          const hunk = lines[index].match(/^@@ .* \+(\d+)/);
+          if (hunk) { newLine = Number(hunk[1]); continue; }
+          if (lines[index].startsWith("+++ b/")) break;
+          if (newLine === Number(finding.line)) { start = Math.max(header, index - 10); break; }
+          if (newLine !== null && !lines[index].startsWith("-")) newLine += 1;
+        }
+        ctx.store.dispatch({ type: "CARD_UPSERT", card: { id: card.id, run: run, diff: diff, diffStartLine: start, diffLinesShown: start + 400 } });
+      }, { kind: "small" }), " · " + String(finding.severity) + " · " + String(finding.reason)]);
+    }))));
+    if (card.diff) {
+      const lines = String(card.diff).split("\n"); const start = Number(card.diffStartLine || 0); const shown = Number(card.diffLinesShown || 400);
+      article.append(U.disclosure("View diff", h("div", { class: "brain-run-diff-wrap" }, [h("pre", { class: "brain-run-diff", text: lines.slice(start, shown).join("\n") }), shown < lines.length ? U.button("Load next 400 lines", function () { ctx.store.dispatch({ type: "CARD_UPSERT", card: { id: card.id, diffLinesShown: shown + 400 } }); }, { kind: "small" }) : null])));
+    } else article.append(U.button("View diff", async function () {
+      const result = await ctx.core.get("/brain/runs/" + encodeURIComponent(run.run_id));
+      if (!result.ok) { U.toast("Run details could not be loaded.", "error"); return; }
+      ctx.store.dispatch({ type: "CARD_UPSERT", card: { id: card.id, run: result.data, diff: result.data.diff || "", diffLinesShown: 400 } });
+    }, { kind: "small" }));
+    const actions = [];
+    if (state === "interrupted") {
+      actions.push(U.button("Retry from last completed step", async function () {
+        const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/retry", {});
+        if (!result.ok) U.toast("This run cannot be retried with the current workflow or project.", "error");
+      }, { kind: "primary" }));
+      actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
+    }
+    if (state === "awaiting_review_choice") {
+      const choose = function (choice) { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/review-choice", { choice: choice }); };
+      actions.push(U.button("Skip review", function () { return choose("skip_review"); }, { kind: "small" }));
+      actions.push(U.button("Wait until tomorrow", function () { return choose("wait"); }, { kind: "small" }));
+      if (run.review_fallback_available) actions.push(U.button("Use configured fallback", function () { return choose("use_fallback"); }, { kind: "small" }));
+    }
+    if (state === "awaiting_approval") {
+      actions.push(U.button("Approve", async function () { if (typeof root.confirm !== "function" || !root.confirm("Approve this reviewed change for a commit on its APRIL branch?")) return; const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/approve", { confirm: true }); if (!result.ok) U.toast("Run could not be approved.", "error"); }, { kind: "primary" }));
+      actions.push(U.button("Reject", async function () { if (typeof root.confirm !== "function" || !root.confirm("Reject this run and remove its worktree?")) return; await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/reject", {}); }, { kind: "quiet" }));
+    }
+    if (["created", "worktree", "coding", "testing", "reviewing", "fixing", "awaiting_approval", "awaiting_review_choice"].includes(state)) actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
+    if (run.worktree_path) actions.push(U.button("Open worktree in Finder", async function () { const api = root.pywebview && root.pywebview.api; if (!api || !api.open_brain_worktree || !(await api.open_brain_worktree(run.run_id))) U.toast("Worktree could not be opened.", "error"); }, { kind: "small" }));
+    if (run.branch) actions.push(U.button("Copy branch name", async function () { try { await root.navigator.clipboard.writeText(String(run.branch)); U.toast("Branch name copied."); } catch (_error) { U.toast("Clipboard is unavailable.", "error"); } }, { kind: "small" }));
+    if (run.cleanup_available) actions.push(U.button("Remove worktree", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cleanup", {}); }, { kind: "small" }));
+    if (run.is_self) article.append(h("p", { class: "card-status", text: "Merge, then run ./update.sh yourself." }));
+    if (actions.length) article.append(h("div", { class: "card-actions" }, actions));
+    return article;
+  }
+
   function workStateWord(state) {
     return {
       queued: "Queued",
@@ -165,6 +239,7 @@
       case "error": return renderError(card, ctx);
       case "needs_input": return renderNeedsInput(card, ctx);
       case "work": return renderWork(card, ctx);
+      case "brain_run": return renderBrainRun(card, ctx);
       case "result": return renderResult(card, ctx);
       default: return null;
     }

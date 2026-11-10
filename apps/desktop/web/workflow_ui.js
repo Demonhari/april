@@ -55,7 +55,7 @@
   }
   function render(ctx, host, brainData, rerender, options) {
     if (state.tab === "test") return renderTest(ctx, host, brainData, rerender);
-    return renderList(ctx, host, options || {});
+    return renderList(ctx, host, Object.assign({}, options || {}, { brainData: brainData }));
   }
   async function renderList(ctx, host, options) {
     await load(ctx);
@@ -83,6 +83,16 @@
         el("strong", { class: "workflow-row-name", text: item.name }),
         el("span", { class: "workflow-status", text: statusOf(item), "data-status": statusOf(item).toLowerCase() }),
         el("label", { class: "workflow-enabled" }, ["Enabled", el("input", { type: "checkbox", checked: item.enabled, "aria-label": "Enable " + item.name, onchange: async function (ev) {
+          if (item.id === "fix-code" && ev.target.checked) {
+            const projectsResponse = await ctx.core.get("/brain/projects");
+            const projects = projectsResponse.ok && projectsResponse.data && projectsResponse.data.projects || [];
+            if (!projects.length) { ev.target.checked = false; root.AprilUI.toast("Add a project before enabling Fix code.", "error"); return; }
+            const statuses = options.brainData && options.brainData.connection_status || {};
+            const codex = statuses.codex_cli && statuses.codex_cli.state === "connected";
+            const claude = statuses.claude_code_cli && statuses.claude_code_cli.state === "connected";
+            const checklist = "Fix code checklist:\n" + (codex ? "✓" : "□") + " Codex connected\n" + (claude ? "✓" : "□") + " Claude Code connected\n✓ Project added\n\nContinue enabling?";
+            if (typeof root.confirm !== "function" || !root.confirm(checklist)) { ev.target.checked = false; return; }
+          }
           item.enabled = ev.target.checked;
           const result = await ctx.core.put("/brain/workflows/" + encodeURIComponent(item.id), graphOnly(item));
           if (!result.ok) { item.enabled = !ev.target.checked; root.AprilUI.toast("Workflow could not be updated.", "error"); }
@@ -116,7 +126,7 @@
     section.append(actions, list);
     host.append(section);
   }
-  function mountFullEditor(ctx, onClose) {
+  function mountFullEditor(ctx, onClose, brainData) {
     const app = document.getElementById("app");
     if (!app) return;
     const previous = app.querySelector(".workflow-full-editor");
@@ -128,14 +138,14 @@
       if (ev.key === "Escape") { ev.preventDefault(); closeFullEditor(app, view, onClose); }
     });
     app.append(view);
-    const rerender = function () { return renderEditor(ctx, view, rerender, onClose); };
+    const rerender = function () { return renderEditor(ctx, view, rerender, onClose, brainData); };
     return rerender();
   }
   function closeFullEditor(app, view, onClose) {
     view.remove(); app.classList.remove("has-workflow-editor"); state.editorOpen = false;
     if (onClose) onClose();
   }
-  async function renderEditor(ctx, host, onRerender, onClose) {
+  async function renderEditor(ctx, host, onRerender, onClose, brainData) {
     await load(ctx);
     const shell = el("div", { class: "workflow-editor-shell" });
     const toolbar = el("div", { class: "workflow-editor-toolbar", role: "toolbar", "aria-label": "Workflow actions" });
@@ -180,7 +190,7 @@
     const canvasScroll = el("div", { class: "workflow-canvas-scroll" });
     const canvas = buildCanvas(state.draft, state.palette, state.errors, function (node) { state.selectedNodes = [node.id]; state.activeNode = node; onRerender(); }, function (node, dx, dy) { checkpoint(); node.position = { x: Math.max(0, point(node).x + dx), y: Math.max(0, point(node).y + dy) }; onRerender(); }, function (from, to, fromPort, toPort) {
       checkpoint(); state.draft.edges.push({ id: id("edge"), from: { node: from, port: fromPort }, to: { node: to, port: toPort } }); onRerender();
-    }, false, null, onRerender);
+    }, false, null, onRerender, brainData);
     canvas.style.zoom = String(state.zoom || 1);
     canvasScroll.append(canvas); stage.append(canvasScroll);
     const config = buildConfigPanel(state.draft, state.palette, state.errors, function (node) { state.selectedNodes = [node.id]; state.activeNode = node; onRerender(); });
@@ -245,7 +255,30 @@
     search.addEventListener("input", function () { const query = search.value.toLowerCase(); entries.forEach(function (entry) { entry.node.hidden = !((entry.item.label || entry.item.type).toLowerCase().includes(query) || entry.item.type.includes(query)); }); });
     return pane;
   }
-  function buildCanvas(graph, paletteData, errors, select, nudge, connect, readOnly, highlighted, onChange) {
+  function nodeTitle(node, paletteData) {
+    const item = paletteData.find(function (candidate) { return candidate.type === node.type; });
+    return item && item.label ? String(item.label).replace(/\s+node$/i, "") : node.type;
+  }
+  function nodeSubtitle(node, brainData) {
+    const config = node.config || {};
+    if (node.type === "ai.ask_role") {
+      const role = brainData && brainData.config && brainData.config.roles && brainData.config.roles[config.role];
+      const providerLabels = { openai_chatgpt_plan: "ChatGPT plan", codex_cli: "Codex", claude_code_cli: "Claude Code", claude_api: "Claude API", openai_api: "OpenAI API" };
+      return [config.role, role && providerLabels[role.provider] || role && role.provider, role && role.model].filter(Boolean).join(" · ");
+    }
+    if (node.type === "trigger.phrase") return (config.phrases || []).join(", ") || "Phrase trigger";
+    if (node.type === "logic.loop") return "max " + String(config.max_rounds || 1) + " rounds";
+    if (node.type === "dev.approval") return "🔒 required";
+    if (node.type === "dev.worktree_create" && config.project_id) return "Project · " + config.project_id;
+    if (node.type === "dev.run_tests" && config.command) return "Owner configured tests";
+    if (node.type === "logic.if") return String(config.condition || "condition").replace(/_/g, " ");
+    return "";
+  }
+  function category(nodeType) {
+    const prefix = nodeType.split(".")[0];
+    return { trigger: ["⚡", "trigger"], ai: ["✦", "ai"], logic: ["◇", "logic"], out: ["↗", "output"], dev: ["⌘", "dev"], mem: ["◌", "memory"] }[prefix] || ["•", "other"];
+  }
+  function buildCanvas(graph, paletteData, errors, select, nudge, connect, readOnly, highlighted, onChange, brainData) {
     const canvas = el("div", { class: "workflow-canvas" + (readOnly ? " workflow-test-canvas" : ""), tabindex: "0", "aria-label": "Workflow canvas" });
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "workflow-edges");
     (graph.edges || []).forEach(function (edge) {
@@ -256,7 +289,8 @@
     });
     canvas.append(svg);
     (graph.nodes || []).forEach(function (node) {
-      const pos = point(node); const card = el("article", { class: "workflow-node" + (state.selectedNodes.includes(node.id) ? " is-selected" : "") + (errors.some(function (error) { return (error.node_ids || []).includes(node.id); }) ? " is-invalid" : "") + (highlighted && highlighted.has(node.id) ? " is-test-path" : ""), tabindex: "0", role: "button", "aria-label": node.type + " node", style: "left:" + pos.x + "px;top:" + pos.y + "px", onclick: function () { if (!readOnly) select(node); } }, [el("strong", { text: node.type }), node.type === "dev.approval" ? el("span", { text: " 🔒" }) : null]);
+      const pos = point(node); const group = category(node.type); const title = nodeTitle(node, paletteData); const subtitle = nodeSubtitle(node, brainData);
+      const card = el("article", { class: "workflow-node workflow-node-" + group[1] + (state.selectedNodes.includes(node.id) ? " is-selected" : "") + (errors.some(function (error) { return (error.node_ids || []).includes(node.id); }) ? " is-invalid" : "") + (highlighted && highlighted.has(node.id) ? " is-test-path" : ""), tabindex: "0", role: "button", "aria-label": title + " node" + (subtitle ? ": " + subtitle : ""), style: "left:" + pos.x + "px;top:" + pos.y + "px", onclick: function () { if (!readOnly) select(node); } }, [el("span", { class: "workflow-node-heading" }, [el("span", { class: "workflow-node-icon", "aria-hidden": "true", text: group[0] }), el("strong", { text: title })]), subtitle ? el("span", { class: "workflow-node-subtitle", text: subtitle }) : null]);
       const ports = paletteData.find(function (item) { return item.type === node.type; }) || {};
       (ports.inputs || ["in"]).forEach(function (port) { card.append(el("button", { type: "button", class: "workflow-port-btn workflow-port-input-dot", "aria-label": node.type + " input " + port, title: "Input: " + port, text: "", onclick: function (ev) { ev.stopPropagation(); if (readOnly || !state.pendingPort) return; connect(state.pendingPort.node, node.id, state.pendingPort.port, port); state.pendingPort = null; } })); });
       (ports.outputs || ["out"]).forEach(function (port) { card.append(el("button", { type: "button", class: "workflow-port-btn workflow-port-output-dot", "aria-label": node.type + " output " + port, title: "Output: " + port, text: "", onclick: function (ev) { ev.stopPropagation(); if (!readOnly) state.pendingPort = { node: node.id, port: port }; } })); });
@@ -312,7 +346,7 @@
       const graphResult = await ctx.core.get("/brain/workflows/" + encodeURIComponent(data.workflow_id));
       if (graphResult.ok && graphResult.data) {
         const graph = graphResult.data; const highlighted = new Set(data.path || []);
-        output.append(buildCanvas(graph, state.palette, [], function () {}, function () {}, function () {}, true, highlighted));
+        output.append(buildCanvas(graph, state.palette, [], function () {}, function () {}, function () {}, true, highlighted, null, brainData));
       }
     } }), output);
     if (brainData && brainData.locked_rules) form.append(el("p", { class: "help", text: "Dry run validates the graph and never calls a provider." }));

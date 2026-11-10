@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -12,6 +13,8 @@ from services.api.dependencies import ApiContainer
 from services.api.schemas import ChatRequest, ChatResponse
 from services.brain.request_context import RequestContext
 from services.capabilities.navigation import resolve_navigation
+from services.api.routes.brain import _paid_authorized, _store, get_brain_run_manager
+from services.brain.router import route_turn
 
 
 async def _hosted_gate(
@@ -143,6 +146,60 @@ def register_chat_routes(
                 yield sse_event("done", request_id, {"conversation_id": conversation_id})
 
             return StreamingResponse(navigation_events(), media_type="text/event-stream")
+        if request.origin == "text":
+            brain_store = _store(app, active)
+            brain_config = brain_store.load()
+            role_rows = {name: role.as_dict(name) for name, role in brain_config.roles.items()}
+            fix_workflow = route_turn(
+                brain_config.workflows, request.message, "text", roles=role_rows,
+                paid_authorized=_paid_authorized(active),
+            )
+            if fix_workflow is not None and fix_workflow.get("id") == "fix-code":
+                manager = get_brain_run_manager(app, active)
+                run_id = manager.launch(
+                    fix_workflow,
+                    request.message,
+                    projects=brain_config.projects,
+                    roles=role_rows,
+                    paid_authorized=_paid_authorized(active),
+                )
+
+                async def brain_run_events() -> AsyncIterator[str]:
+                    conversation_id = request.conversation_id or await active.memory.create_conversation(
+                        project_id=request.project_id,
+                    )
+                    if request.conversation_id is not None:
+                        await active.memory.ensure_conversation(
+                            conversation_id, project_id=request.project_id,
+                        )
+                    await active.memory.add_message(conversation_id, "user", request.message)
+                    yield sse_event("meta", request_id, {"conversation_id": conversation_id})
+                    previous = None
+                    while True:
+                        run = manager.get(run_id)
+                        if run != previous:
+                            yield sse_event("workflow_run", request_id, {"run": run})
+                            previous = run
+                        state = run.get("state")
+                        if state in {"committed", "rejected", "failed", "cancelled", "interrupted"}:
+                            break
+                        await asyncio.sleep(0.5)
+                    branch = run.get("branch")
+                    if state == "committed":
+                        message = "Fix-code run committed on " + str(branch or "its APRIL branch") + ". Review the branch before merging."
+                    elif state == "rejected":
+                        message = "Fix-code run rejected. The worktree is ready for cleanup."
+                    elif state == "cancelled":
+                        message = "Fix-code run cancelled."
+                    elif state == "interrupted":
+                        message = "Fix-code run was interrupted by an app restart. Retry or cancel it from the run card."
+                    else:
+                        message = "Fix-code run stopped safely. Check the run card for the failed step."
+                    await active.memory.add_message(conversation_id, "assistant", message)
+                    yield sse_event("final_answer", request_id, {"message": message})
+                    yield sse_event("done", request_id, {"conversation_id": conversation_id})
+
+                return StreamingResponse(brain_run_events(), media_type="text/event-stream")
         connection_error = await _hosted_gate(
             app,
             active,

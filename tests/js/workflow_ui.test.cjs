@@ -74,8 +74,9 @@ async function main() {
     async put(path, body) { calls.push(["put", path, body]); return { ok: false, data: { errors: [{ code: "port_mismatch", node_ids: ["voice"] }] } }; },
     async del() { return { ok: true, data: {} }; },
   } };
+  const brainData = { config: { roles: { everyday: { provider: "openai_chatgpt_plan", model: "fast" } } } };
   let host = new FakeNode("section");
-  await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}) });
+  await workflowUI.render(ctx, host, brainData, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}, brainData) });
   let elements = host.all();
   assert.ok(elements.find((node) => node.textContent === "Voice chat"), "drawer lists workflows");
   assert.ok(elements.find((node) => node.textContent === "Valid"), "drawer shows status");
@@ -89,6 +90,10 @@ async function main() {
   ["Workflow actions", "Node palette", "Workflow canvas area", "Node settings"].forEach((label) => assert.ok(elements.find((node) => node.attributes["aria-label"] === label), label + " region exists"));
   const canvas = elements.find((node) => (node.className || "").includes("workflow-canvas") && !(node.className || "").includes("workflow-test-canvas"));
   assert.ok(canvas, "editor has a canvas");
+  const voiceCard = elements.find((node) => node.attributes["aria-label"] === "Voice turn node");
+  assert.ok(voiceCard, "canvas cards use the palette title instead of raw node IDs");
+  assert.ok(String(voiceCard.className).includes("workflow-node-trigger"), "node accent identifies its category");
+  assert.ok(elements.some((node) => node.attributes["aria-label"] === "Ask role node: everyday · ChatGPT plan · fast"), "AI card shows its selected role/provider/model subtitle");
   assert.equal(canvas.style.minWidth, undefined, "canvas uses a CSS min-width rule");
   const css = fs.readFileSync("apps/desktop/web/assistant.css", "utf8");
   assert.match(css, /\.workflow-editor-layout\s*\{[^}]*grid-template-columns:\s*240px\s+minmax\(480px,\s*1fr\)\s+320px/s, "editor grid reserves the 480px canvas minimum");
@@ -122,7 +127,7 @@ async function main() {
   assert.ok(workflowUI._state.errors.some((error) => error.code === "port_mismatch"), "validation errors are retained for highlighting");
   await workflowUI.mountFullEditor(ctx, () => {});
   editor = app.querySelector(".workflow-full-editor");
-  const addedCard = editor.all().find((node) => node.attributes["aria-label"] === "logic.merge node");
+  const addedCard = editor.all().find((node) => node.attributes["aria-label"] === "Merge node");
   addedCard.key("Delete");
   assert.equal(workflowUI._state.draft.nodes.length, 3, "Delete removes a selected node");
 

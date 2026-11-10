@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException
@@ -20,6 +21,15 @@ from services.brain.config import (
     permitted_model_slugs,
 )
 from services.brain.graph import NODE_PALETTE, planned_path, validate_workflow
+from services.brain.projects import (
+    april_repo_path,
+    is_git_repository,
+    project_error_dicts,
+    validate_project,
+)
+from services.brain.usage import UsageStore
+from services.brain.runs import BrainRunManager
+from services.developer.providers import Providers
 from services.brain.router import route_turn
 from services.tri_triag.paid_ledger import PaidUsageLedger
 
@@ -52,6 +62,17 @@ def _store(app: FastAPI, active: ApiContainer) -> BrainConfigStore:
         paid_authorized=_paid_authorized(active),
         available_chatgpt_models=(permitted_model_slugs(models) if models else None),
     )
+
+
+def get_brain_run_manager(app: FastAPI, active: ApiContainer) -> BrainRunManager:
+    manager = getattr(app.state, "brain_run_manager", None)
+    if manager is None:
+        manager = BrainRunManager(
+            active.settings.home / "data",
+            Providers(active.settings.home / "data" / "developer-preview" / "cli"),
+        )
+        app.state.brain_run_manager = manager
+    return manager
 
 
 def _workflow_status(workflow: dict[str, object], errors: list[Any]) -> str:
@@ -178,6 +199,267 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
     async def brain_nodes(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
         del active
         return {"nodes": list(NODE_PALETTE)}
+
+    @app.get("/brain/projects")
+    async def list_brain_projects(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+        config = _store(app, active).load()
+        suggestion_path = april_repo_path()
+        suggested = suggestion_path.is_dir() and is_git_repository(suggestion_path)
+        return {
+            "projects": config.projects,
+            "april_repo_available": suggested,
+            "april_repo_added": any(project.get("is_self") is True for project in config.projects),
+        }
+
+    @app.get("/brain/usage")
+    async def brain_usage(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+        config = _store(app, active).load()
+        summary = UsageStore(active.settings.home / "data" / "brain" / "usage.json").summary()
+        provider_rows = summary.get("providers")
+        reviewer = (
+            provider_rows.get(config.roles["reviewer"].provider, {})
+            if isinstance(provider_rows, dict)
+            else {}
+        )
+        return {
+            **summary,
+            "reviewer_provider": config.roles["reviewer"].provider,
+            "reviewer_daily_limit": config.roles["reviewer"].daily_limit or 0,
+            "reviewer_calls": reviewer.get("reviewer_calls", 0)
+            if isinstance(reviewer, dict)
+            else 0,
+            "notice": "ChatGPT and Claude plan limits are set by OpenAI/Anthropic; APRIL only counts its own calls.",
+        }
+
+    @app.post("/brain/projects")
+    async def add_brain_project(
+        raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> object:
+        store = _store(app, active)
+        validation = validate_project(
+            raw,
+            data_dir=active.settings.home / "data",
+            installed_bundle=Path("/Applications/APRIL.app"),
+        )
+        if validation.errors:
+            return JSONResponse(
+                status_code=422, content={"errors": project_error_dicts(validation)}
+            )
+        assert validation.project is not None
+        config = store.load().as_dict()
+        projects_raw = config.get("projects")
+        projects = list(projects_raw) if isinstance(projects_raw, list) else []
+        if any(project.get("id") == validation.project["id"] for project in projects):
+            return JSONResponse(
+                status_code=422,
+                content={"errors": [{"field": "id", "code": "project_id_invalid"}]},
+            )
+        projects.append(validation.project)
+        config["projects"] = projects
+        errors = store.validate(config)
+        if errors:
+            return JSONResponse(
+                status_code=422, content={"errors": [error.as_dict() for error in errors]}
+            )
+        version = store.save(config)
+        return {"version": version, "project": validation.project}
+
+    @app.post("/brain/projects/april")
+    async def add_april_project(active: ApiContainer = Depends(authorized)) -> object:
+        project_path = april_repo_path()
+        if not project_path.is_dir() or not is_git_repository(project_path):
+            raise HTTPException(404, "project_not_git")
+        project = {
+            "id": "april-self",
+            "name": "APRIL",
+            "repo_path": str(project_path.resolve()),
+            "base_branch": "main",
+            "test_commands": [],
+            "allow_push": False,
+            "max_parallel_runs": 1,
+            "is_self": True,
+        }
+        store = _store(app, active)
+        config = store.load().as_dict()
+        projects_raw = config.get("projects")
+        projects = list(projects_raw) if isinstance(projects_raw, list) else []
+        if any(item.get("id") == "april-self" for item in projects):
+            return {"version": config["version"], "project": project, "existing": True}
+        validation = validate_project(
+            project, data_dir=active.settings.home / "data",
+            installed_bundle=Path("/Applications/APRIL.app"),
+        )
+        if validation.errors:
+            return JSONResponse(
+                status_code=422, content={"errors": project_error_dicts(validation)}
+            )
+        assert validation.project is not None
+        projects.append(validation.project)
+        config["projects"] = projects
+        workflows = config["workflows"]
+        if isinstance(workflows, list):
+            for workflow in workflows:
+                if not isinstance(workflow, dict) or workflow.get("id") != "fix-code":
+                    continue
+                nodes = workflow.get("nodes")
+                if isinstance(nodes, list):
+                    for node in nodes:
+                        if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                            node["config"] = {"project_id": "april-self"}
+        version = store.save(config)
+        return {"version": version, "project": validation.project, "existing": False}
+
+    @app.put("/brain/projects/{project_id}")
+    async def update_brain_project(
+        project_id: str, raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> object:
+        if not isinstance(raw, dict) or raw.get("id") != project_id:
+            raise HTTPException(422, "project_invalid")
+        store = _store(app, active)
+        validation = validate_project(
+            raw, data_dir=active.settings.home / "data",
+            installed_bundle=Path("/Applications/APRIL.app"),
+        )
+        if validation.errors:
+            return JSONResponse(
+                status_code=422, content={"errors": project_error_dicts(validation)}
+            )
+        assert validation.project is not None
+        config = store.load().as_dict()
+        projects_raw = config.get("projects")
+        projects = list(projects_raw) if isinstance(projects_raw, list) else []
+        if not any(item.get("id") == project_id for item in projects):
+            raise HTTPException(404, "project_not_found")
+        config["projects"] = [
+            validation.project if item.get("id") == project_id else item for item in projects
+        ]
+        return {"version": store.save(config)}
+
+    @app.delete("/brain/projects/{project_id}")
+    async def delete_brain_project(
+        project_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, int]:
+        store = _store(app, active)
+        config = store.load().as_dict()
+        projects_raw = config.get("projects")
+        projects = list(projects_raw) if isinstance(projects_raw, list) else []
+        if not any(item.get("id") == project_id for item in projects):
+            raise HTTPException(404, "project_not_found")
+        config["projects"] = [item for item in projects if item.get("id") != project_id]
+        workflows = config.get("workflows")
+        for workflow in workflows if isinstance(workflows, list) else []:
+            if not isinstance(workflow, dict):
+                continue
+            if any(
+                isinstance(node, dict)
+                and node.get("type") == "dev.worktree_create"
+                and isinstance(node.get("config"), dict)
+                and node["config"].get("project_id") == project_id
+                for node in workflow.get("nodes", [])
+            ):
+                workflow["enabled"] = False
+        return {"version": store.save(config)}
+
+    @app.get("/brain/runs")
+    async def list_brain_runs(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+        return {"runs": get_brain_run_manager(app, active).list()}
+
+    @app.get("/brain/runs/{run_id}")
+    async def get_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+        try:
+            return get_brain_run_manager(app, active).get(run_id, include_diff=True)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+
+    @app.post("/brain/runs/{run_id}/approve")
+    async def approve_brain_run(
+        run_id: str, raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
+        confirm = isinstance(raw, dict) and raw.get("confirm") is True
+        manager = get_brain_run_manager(app, active)
+        try:
+            approved = manager.approve(run_id, confirm=confirm)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        if not approved:
+            raise HTTPException(409, "run_not_awaiting_approval")
+        return {"approved": True}
+
+    @app.post("/brain/runs/{run_id}/reject")
+    async def reject_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+        manager = get_brain_run_manager(app, active)
+        try:
+            rejected = manager.reject(run_id)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        if not rejected:
+            raise HTTPException(409, "run_not_awaiting_approval")
+        return {"rejected": True}
+
+    @app.post("/brain/runs/{run_id}/review-choice")
+    async def choose_brain_run_review(
+        run_id: str, raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
+        choice = raw.get("choice") if isinstance(raw, dict) else None
+        if not isinstance(choice, str) or choice not in {"skip_review", "wait", "use_fallback"}:
+            raise HTTPException(422, "review_choice_invalid")
+        manager = get_brain_run_manager(app, active)
+        try:
+            accepted = manager.choose_review(run_id, choice)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        if not accepted:
+            raise HTTPException(409, "review_choice_unavailable")
+        return {"accepted": True}
+
+    @app.post("/brain/runs/{run_id}/cancel")
+    async def cancel_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+        manager = get_brain_run_manager(app, active)
+        cancelled = manager.cancel(run_id)
+        if not cancelled:
+            raise HTTPException(409, "run_not_active")
+        return {"cancelled": True}
+
+    @app.post("/brain/runs/{run_id}/retry")
+    async def retry_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+        store = _store(app, active)
+        config = store.load()
+        manager = get_brain_run_manager(app, active)
+        try:
+            old_run = manager.runner.get_run(run_id)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        workflow_id = old_run.get("workflow_id")
+        workflow = next((row for row in config.workflows if row.get("id") == workflow_id), None)
+        if workflow is None:
+            raise HTTPException(409, "workflow_unavailable")
+        roles = {name: role.as_dict(name) for name, role in config.roles.items()}
+        if validate_workflow(workflow, roles=roles, paid_authorized=_paid_authorized(active)):
+            raise HTTPException(409, "workflow_invalid")
+        retried = manager.retry(
+            run_id, workflow, projects=config.projects, roles=roles,
+            paid_authorized=_paid_authorized(active),
+        )
+        if not retried:
+            raise HTTPException(409, "run_not_interrupted")
+        return {"retried": True}
+
+    @app.post("/brain/runs/{run_id}/cleanup")
+    async def cleanup_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+        config = _store(app, active).load()
+        try:
+            cleaned = get_brain_run_manager(app, active).cleanup(run_id, config.projects)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        if not cleaned:
+            raise HTTPException(409, "run_cleanup_unavailable")
+        return {"cleaned": True}
 
     @app.get("/brain/workflows")
     async def list_workflows(active: ApiContainer = Depends(authorized)) -> dict[str, object]:

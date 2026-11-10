@@ -479,7 +479,17 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .workflow-edges path { fill: none; stroke: var(--amber); stroke-width: 2; }
 .workflow-edges path.is-test-path { stroke: var(--leaf); stroke-width: 4; }
 .workflow-node.is-test-path { border-color: var(--leaf); box-shadow: 0 0 0 2px color-mix(in srgb, var(--leaf) 22%, transparent); }
-.workflow-node { position: absolute; z-index: 1; width: 190px; min-height: 64px; display: flex; justify-content: space-between; align-items: center; gap: 7px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-sm); cursor: move; }
+.workflow-node { position: absolute; z-index: 1; width: 190px; min-width: 180px; min-height: 64px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--cyan); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-sm); cursor: move; }
+.workflow-node-heading { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.workflow-node-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-node-icon { flex: 0 0 auto; color: var(--cyan); }
+.workflow-node-subtitle { max-width: 100%; overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-node-trigger { border-left-color: var(--amber); } .workflow-node-trigger .workflow-node-icon { color: var(--amber); }
+.workflow-node-ai { border-left-color: var(--violet); } .workflow-node-ai .workflow-node-icon { color: var(--violet); }
+.workflow-node-logic { border-left-color: var(--cyan); }
+.workflow-node-output { border-left-color: var(--leaf); } .workflow-node-output .workflow-node-icon { color: var(--leaf); }
+.workflow-node-dev { border-left-color: var(--coral); } .workflow-node-dev .workflow-node-icon { color: var(--coral); }
+.workflow-node-memory { border-left-color: var(--blue); } .workflow-node-memory .workflow-node-icon { color: var(--blue); }
 .workflow-node:focus-visible { outline: 2px solid var(--amber); }
 .workflow-node.is-selected { border-color: var(--cyan); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cyan) 24%, transparent); }
 .workflow-port-btn { position: absolute; width: 12px; height: 12px; min-width: 12px; padding: 0; border: 2px solid var(--night); border-radius: 50%; background: var(--cyan); cursor: crosshair; }

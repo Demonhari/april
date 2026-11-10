@@ -1,0 +1,61 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+function h(tag, attrs, children) {
+  const node = { tag, attrs: attrs || {}, children: [], textContent: attrs && attrs.text || "", hidden: attrs && attrs.hidden || false,
+    append(...items) { this.children.push(...items.filter(Boolean)); }, querySelector(selector) { if (selector === ".brain-run-diff") return walk(this).find((item) => String(item.attrs.class || "").includes("brain-run-diff")) || null; return null; }, scrollIntoView() {} };
+  (Array.isArray(children) ? children : children ? [children] : []).forEach((child) => node.append(child));
+  return node;
+}
+function walk(node, result = []) { if (!node || typeof node !== "object") return result; result.push(node); (node.children || []).forEach((child) => walk(child, result)); return result; }
+const toasts = [];
+global.AprilUI = {
+  h,
+  button(label, onclick) { return h("button", { text: label, onclick }); },
+  disclosure(label, content) { return h("details", { text: label }, [h("summary", { text: label }), content]); },
+  toast(message) { toasts.push(message); },
+  describeApproval() { return { title: "Approval", lines: [], risk: "High" }; },
+  timeOfDay() { return ""; }, shortId(value) { return value; },
+};
+global.confirm = () => true;
+Object.defineProperty(global, "navigator", { configurable: true, value: { clipboard: { async writeText(value) { global.copied = value; } } } });
+const cards = require("../../apps/desktop/web/cards.js");
+
+async function main() {
+  const calls = [];
+  const dispatched = [];
+  global.pywebview = { api: { async open_brain_worktree(runId) { global.opened = runId; return true; } } };
+  const ctx = {
+    state: { approvals: [], work: [] }, approvalsLoaded: true,
+    core: {
+      async get(path) { calls.push(["get", path]); return { ok: true, data: { diff: "diff --git a/a.py b/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n" } }; },
+      async post(path, data) { calls.push(["post", path, data]); return { ok: true }; },
+    },
+    store: { dispatch(action) { dispatched.push(action); } },
+    refresh() {}, open() {}, recover() {},
+  };
+  const run = {
+    run_id: "run-12345678", state: "awaiting_approval", branch: "april/april-20261110-1200",
+    worktree_path: "/private/april/worktree", is_self: true,
+    steps: [{ state: "coding", at: Date.now() / 1000 }], diff_stats: "1 file changed",
+    test_summary: { passed: true, commands: [{ exit_code: 0 }] },
+    review_verdict: "approve", review_findings: [{ file: "a.py", line: 1, severity: "low", reason: "Review note" }],
+  };
+  const card = { id: "brain-run-run-12345678", kind: "brain_run", run };
+  const rendered = cards.renderCard(card, ctx);
+  let nodes = walk(rendered);
+  const text = nodes.map((node) => node.textContent || node.attrs.text || "").join(" ");
+  ["Fix code", "Branch:", "coding", "1 file changed", "Tests passed", "Review: approve", "Review findings", "Approve", "Reject", "Open worktree in Finder", "Copy branch name", "Merge, then run ./update.sh yourself."].forEach((label) => assert.ok(text.includes(label), label));
+  for (const label of ["Approve", "Reject", "Cancel", "Open worktree in Finder", "Copy branch name", "View diff"]) assert.ok(nodes.some((node) => node.tag === "button" && node.attrs.text === label), label + " action exists");
+  await nodes.find((node) => node.attrs.text === "Approve").attrs.onclick();
+  assert.deepEqual(calls.find((call) => call[0] === "post"), ["post", "/brain/runs/run-12345678/approve", { confirm: true }]);
+  await nodes.find((node) => node.attrs.text === "Open worktree in Finder").attrs.onclick();
+  assert.equal(global.opened, run.run_id);
+  await nodes.find((node) => node.attrs.text === "Copy branch name").attrs.onclick();
+  assert.equal(global.copied, run.branch);
+  await nodes.find((node) => node.attrs.text === "View diff").attrs.onclick();
+  assert.ok(calls.some((call) => call[0] === "get" && call[1] === "/brain/runs/run-12345678"));
+  assert.ok(dispatched.some((action) => action.card && action.card.diff));
+  console.log("APRIL Fix Code run card: PASS");
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });

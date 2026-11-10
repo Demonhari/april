@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from apps.desktop.diagnostics import LiveDiagnostics
 from services.api.routes import brain as brain_routes
 from services.api.routes.brain import register_brain_routes
 from services.brain.config import default_config
+from services.brain.usage import UsageStore
 
 
 class FakeAccount:
@@ -217,3 +219,39 @@ def test_brain_diagnostics_keep_only_allowlisted_reason_and_version(tmp_path: Pa
     assert records[1]["reason"] == "provider_not_allowed"
     assert "reason" not in records[2]
     assert "private-token" not in log_text
+
+
+def test_projects_crud_and_usage_are_owner_private_and_owner_selected(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    repo = tmp_path / "sample"
+    subprocess.run(
+        ["/usr/bin/git", "init", "--initial-branch=main", str(repo)],
+        check=True,
+        capture_output=True,
+    )
+    project = {
+        "id": "sample", "name": "Sample", "repo_path": str(repo),
+        "base_branch": "main", "test_commands": [["make", "typecheck"]],
+        "allow_push": False, "max_parallel_runs": 1, "is_self": False,
+    }
+    added = client.post("/brain/projects", json=project)
+    assert added.status_code == 200
+    assert client.get("/brain/projects").json()["projects"] == [project]
+
+    edited = {**project, "name": "Sample repository"}
+    assert client.put("/brain/projects/sample", json=edited).status_code == 200
+    assert client.get("/brain/projects").json()["projects"][0]["name"] == "Sample repository"
+    assert client.delete("/brain/projects/sample").status_code == 200
+    assert client.get("/brain/projects").json()["projects"] == []
+
+    usage_path = tmp_path / "data" / "brain" / "usage.json"
+    UsageStore(usage_path).record(
+        "claude_code_cli", "reviewer", success=True, rate_limited=False, ms=250
+    )
+    usage = client.get("/brain/usage").json()
+    assert usage["reviewer_provider"] == "claude_code_cli"
+    assert usage["reviewer_calls"] == 1
+    assert usage["providers"]["claude_code_cli"]["avg_ms"] == 250
+    assert "APRIL only counts its own calls" in usage["notice"]

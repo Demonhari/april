@@ -63,13 +63,27 @@ def test_default_graphs_are_valid_and_schema_v1_migrates(tmp_path) -> None:
     legacy = default_config().as_dict()
     legacy.pop("version")
     legacy.pop("workflows")
+    legacy.pop("projects")
     legacy["schema"] = 1
     store.path.parent.mkdir(parents=True, exist_ok=True)
     store.path.write_text(__import__("json").dumps(legacy), encoding="utf-8")
     store.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
     migrated = store.load()
-    assert migrated.schema == 2 and len(migrated.workflows) == 5
-    assert migrated.as_dict()["schema"] == 2
+    assert migrated.schema == 3 and len(migrated.workflows) == 5
+    assert migrated.as_dict()["schema"] == 3
+
+
+def test_schema_v2_migrates_to_v3_with_empty_projects(tmp_path) -> None:
+    store = BrainConfigStore(tmp_path)
+    legacy = default_config().as_dict()
+    legacy.pop("projects")
+    legacy["schema"] = 2
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(__import__("json").dumps(legacy), encoding="utf-8")
+    store.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    migrated = store.load()
+    assert migrated.schema == 3
+    assert migrated.projects == []
 
 
 @pytest.mark.parametrize(

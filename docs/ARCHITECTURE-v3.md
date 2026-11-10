@@ -67,3 +67,28 @@ and spend caps, the 40-node limit, and that approval nodes cannot be disabled.
 Invalid graphs never execute. Role edits automatically disable workflows that
 become invalid and show their validation status. Dry-run uses the same router
 and validator but never calls a provider.
+
+## B4 development runs, projects and usage
+
+The Projects registry is part of schema v3 `brain.json`. A project is added
+only after Hari chooses a Git root through the native folder picker, or
+explicitly clicks **Add APRIL repo**. Project records pin the base branch,
+owner-entered test argv, push permission (off by default) and one active run.
+APRIL data and installed app bundles are never valid project roots.
+
+| Run stage | Guard and result |
+| --- | --- |
+| Worktree | Fetch the configured base when available, then create an `april/*` branch worktree under APRIL's private data directory. The base branch is never changed. |
+| Coding | Codex CLI runs with workspace-write sandbox rooted at the worktree. An unavailable or unsupported sandbox fails closed. |
+| Tests | Only project-registered argv commands run in the worktree. They have a 15-minute combined budget; logs stay in the private run folder and only a bounded failing tail can reach the reviewer/coder. |
+| Review | Claude Code CLI runs in read-only plan mode with only read/search tools. It returns schema-checked JSON and gets one retry for invalid JSON. Reviewer daily limits use APRIL's local usage counter. |
+| Approval and commit | The workflow pauses for an explicit Run-card click and a second confirmation. Commit checks that the current branch is the APRIL run branch. Push is possible only when the project explicitly allows it, and only to that branch. |
+
+Run state, step timestamps, exit codes, test summaries and review findings are
+stored under `data/brain/runs/<run_id>/` with owner-only permissions. A restart
+marks an in-flight run interrupted; it never resumes automatically. Run output,
+diffs and paths are excluded from `live.log`. A self-project card directs Hari
+to merge and run `./update.sh` himself; APRIL never invokes its installer or
+updater. Usage rolls provider calls, failures, rate limits, latency and reviewer
+counts by UTC day, retaining 30 days. Provider plans remain governed by
+OpenAI/Anthropic limits; APRIL reports only its own call counts.

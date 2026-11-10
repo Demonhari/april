@@ -8,7 +8,7 @@ from typing import Any, Literal
 from agents.base import USER_FACING_ASSISTANT_NAME, USER_FACING_IDENTITY_RULE
 from agents.registry import AgentRegistry
 from april_common.settings import AprilSettings
-from services.april_runtime.model_registry import ModelRegistry
+from services.april_runtime.model_registry import ModelDefinition, ModelRegistry
 from services.brain.request_context import RequestContext, render_request_context
 from services.memory.schemas import Message
 from skills.registry import ToolRegistry
@@ -257,15 +257,24 @@ def _render_capability_lines(
             configured_registry = None
 
     known_roles = {role for _, role, _ in _MODEL_ROLES}
-    models_by_role = (
-        {
-            str(model.role): model
-            for model in configured_registry.list()
+    if configured_registry is None:
+        models_by_role: dict[str, ModelDefinition] = {}
+    else:
+        definitions = configured_registry.list()
+        active_backend = settings.runtime.backend
+        selected_models = [
+            model
+            for model in definitions
             if model.role in known_roles
-        }
-        if configured_registry is not None
-        else {}
-    )
+            and (
+                model.backend == "hosted"
+                if active_backend == "hosted"
+                else model.backend != "hosted"
+            )
+        ]
+        models_by_role = {}
+        for model in selected_models:
+            models_by_role.setdefault(str(model.role), model)
     runtime_models = {
         str(item["id"]): item
         for item in (runtime_evidence or {}).get("models", [])

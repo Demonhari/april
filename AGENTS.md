@@ -63,6 +63,28 @@ while independently authorized external providers perform all model inference.
   immediately before every run; graphs cannot grant permissions or bypass the
   L0–L5 permission engine. A workflow invalidated by a role change is disabled
   and visibly marked invalid.
+- Fix-code runs use only owner-registered Git projects and APRIL-created
+  `april/*` worktrees. Git and tests run as argv arrays with `shell=False`, in
+  the worktree, with bounded time and output; configured test commands are
+  strict argv lists, never shell command strings. Run logs stay in the private
+  run directory and never enter `live.log`.
+- Codex may write only inside the run worktree using its workspace-write
+  sandbox. Claude review is read-only with only read/search tools; if the
+  installed CLI cannot enforce the requested mode, fail closed with
+  `cli_cannot_sandbox`. Model prompts are fixed by Core and include only the
+  owner task, worktree diff and bounded test failure tail.
+- Every commit is on the run branch after explicit owner approval in the Run
+  card and a second confirmation. A typed or spoken reply cannot approve. A
+  push is allowed only when the owner enabled it for that project, and only
+  for the run branch; APRIL never merges, rebases or force-pushes.
+- APRIL's self project may not run installer/updater commands and never
+  reinstalls the app. Its Run card tells the owner to merge and run
+  `./update.sh` themselves. Project registration requires an owner-selected
+  native folder picker; the APRIL checkout is offered explicitly and never
+  added silently.
+- Run records and per-provider Usage counters are owner-private. Diagnostics
+  contain only workflow/node codes, state, bounded durations and exit codes;
+  prompts, diffs, paths, provider output and transcripts never enter live logs.
 - Never scrape the ChatGPT website or reuse browser tokens. The ChatGPT plan
   lane uses its supported authorization flow.
 - The hosted profile must fail closed without a verified, authorized provider:

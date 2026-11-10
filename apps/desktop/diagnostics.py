@@ -163,6 +163,17 @@ STATES = frozenset(
         "backoff",
         "step",
         "finished",
+        "created",
+        "worktree",
+        "coding",
+        "testing",
+        "reviewing",
+        "fixing",
+        "awaiting_approval",
+        "awaiting_review_choice",
+        "committing",
+        "committed",
+        "cancelled",
     }
 )
 REASONS = frozenset(
@@ -218,6 +229,35 @@ REASONS = frozenset(
         "validation_failed",
         "not_runnable_until_b4",
         "step_limit",
+        "project_required",
+        "worktree_required",
+        "cli_cannot_sandbox",
+        "reviewer_limit_reached",
+        "sensitive_file_blocked",
+        "branch_exists",
+        "project_run_active",
+        "run_interrupted",
+        "argv_invalid",
+        "commit_branch_mismatch",
+        "commit_invalid",
+        "diff_failed",
+        "git_add_failed",
+        "git_commit_failed",
+        "git_push_failed",
+        "git_status_failed",
+        "process_unavailable",
+        "project_invalid",
+        "push_branch_invalid",
+        "run_exists",
+        "run_id_invalid",
+        "run_invalid",
+        "test_command_invalid",
+        "test_command_unsafe",
+        "test_commands_invalid",
+        "self_install_forbidden",
+        "worktree_create_failed",
+        "worktree_path_invalid",
+        "worktree_remove_failed",
         "origin_invalid",
         "workflow_disabled",
         "trigger_mismatch",
@@ -498,12 +538,15 @@ class LiveDiagnostics:
                 "attempt",
                 "phrase_index",
                 "workflow_index",
+                "exit_code",
             }:
                 maximum = (300_000 if key in {"task_age_ms", "playback_ms"} else 30_000 if key == "ms" else 100_000)
                 if key == "phrase_index":
                     maximum = 7
                 if key == "attempt":
                     maximum = 1000
+                if key == "exit_code":
+                    maximum = 255
                 if type(value) is int and 0 <= value <= maximum:
                     clean[key] = value
             elif key == "version" and event_name == "brain.save":

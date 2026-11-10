@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -49,6 +49,7 @@ HOSTED_INFERENCE_REASONS = frozenset(
         "spend_cap_reached",
         "provider_unavailable",
         "rate_limited",
+        "cli_cannot_sandbox",
     }
 )
 
@@ -105,7 +106,14 @@ class CodingCLI(Protocol):
     def status(self, name: str) -> dict[str, Any]: ...
 
     def generate(
-        self, name: str, prompt: str, schema: dict[str, Any], cancelled: threading.Event
+        self,
+        name: str,
+        prompt: str,
+        schema: dict[str, Any],
+        cancelled: threading.Event,
+        *,
+        cwd: Path | None = None,
+        mode: Literal["write_worktree", "read_only"] = "read_only",
     ) -> dict[str, Any]: ...
 
 
@@ -223,6 +231,8 @@ class HostedProviders:
         required_lane: ConnectionLane | None = None,
         owner_subscription_lane: ConnectionLane | None = None,
         model_override: str | None = None,
+        cwd: Path | None = None,
+        mode: Literal["write_worktree", "read_only"] = "read_only",
     ) -> InferenceResult:
         _valid_text(prompt, name="prompt", limit=MAX_PROMPT_CHARS)
         _valid_text(system, name="system", limit=8000)
@@ -251,7 +261,7 @@ class HostedProviders:
                 str(exc), reason="provider_unavailable"
             ) from exc
         if lane in (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CODEX_CLI):
-            return await self._cli(lane, system, prompt)
+            return await self._cli(lane, system, prompt, cwd=cwd, mode=mode)
         if lane is ConnectionLane.CLAUDE_API:
             return await self._claude(system, prompt, model_override=model_override)
         return await self._openai(
@@ -259,7 +269,15 @@ class HostedProviders:
             model_override=model_override,
         )
 
-    async def _cli(self, lane: ConnectionLane, system: str, prompt: str) -> InferenceResult:
+    async def _cli(
+        self,
+        lane: ConnectionLane,
+        system: str,
+        prompt: str,
+        *,
+        cwd: Path | None = None,
+        mode: Literal["write_worktree", "read_only"] = "read_only",
+    ) -> InferenceResult:
         from services.developer.providers import Providers
 
         cli = self.cli or Providers(
@@ -274,10 +292,19 @@ class HostedProviders:
             "additionalProperties": False,
         }
         try:
-            result = await asyncio.to_thread(
-                cli.generate, name, system + "\n\n" + prompt, schema, threading.Event()
-            )
+            arguments = (name, system + "\n\n" + prompt, schema, threading.Event())
+            if cwd is None:
+                result = await asyncio.to_thread(cli.generate, *arguments)
+            else:
+                result = await asyncio.to_thread(
+                    cli.generate, *arguments, cwd=cwd, mode=mode
+                )
         except Exception as exc:
+            if str(exc) == "cli_cannot_sandbox":
+                raise HostedInferenceError(
+                    "The selected CLI cannot be restricted to this workflow.",
+                    reason="cli_cannot_sandbox",
+                ) from None
             raise HostedInferenceError(f"{name} CLI generation failed or was unavailable.") from exc
         answer = result.get("answer") if isinstance(result, dict) else None
         if not isinstance(answer, str):

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -151,6 +152,44 @@ class DesktopHost:
         self._oauth_server: ThreadingHTTPServer | None = None
         self._oauth_thread: threading.Thread | None = None
         self._oauth_expiry: threading.Timer | None = None
+        self._window: Any | None = None
+
+    def pick_project_folder(self) -> dict[str, object]:
+        """Open an owner-driven native folder picker and return only a git root."""
+        window = self._window
+        if window is None or sys.platform != "darwin":
+            return {"ok": False, "error": "picker_unavailable"}
+        try:
+            import webview
+
+            selected = window.create_file_dialog(webview.FOLDER_DIALOG, allow_multiple=False)
+            if not selected:
+                return {"ok": False, "error": "cancelled"}
+            from services.brain.projects import is_git_repository
+
+            candidate = Path(selected[0]).resolve(strict=True)
+            if not candidate.is_dir() or not is_git_repository(candidate):
+                return {"ok": False, "error": "project_not_git"}
+            return {"ok": True, "path": str(candidate)}
+        except Exception:
+            return {"ok": False, "error": "picker_failed"}
+
+    def open_brain_worktree(self, run_id: str) -> bool:
+        """Open only a persisted APRIL run worktree in Finder."""
+        if sys.platform != "darwin" or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", run_id):
+            return False
+        root = Path(self.settings.home) / "data" / "brain" / "worktrees"
+        target = root / run_id
+        try:
+            resolved_root = root.resolve(strict=True)
+            resolved_target = target.resolve(strict=True)
+            resolved_target.relative_to(resolved_root)
+            if not resolved_target.is_dir():
+                return False
+            subprocess.Popen(["/usr/bin/open", str(resolved_target)], shell=False)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def start(self) -> None:
         if self.settings.runtime.backend != "hosted":
@@ -589,6 +628,12 @@ class NativeBridge:
     def __init__(self, host: DesktopHost) -> None:
         self._host = host
 
+    def pick_project_folder(self) -> dict[str, object]:
+        return self._host.pick_project_folder()
+
+    def open_brain_worktree(self, run_id: str) -> bool:
+        return self._host.open_brain_worktree(run_id)
+
     def request(
         self, method: str, path: str, body: Any = None, raw_type: str | None = None
     ) -> dict[str, Any]:
@@ -976,6 +1021,7 @@ def launch_native(*, start_hidden: bool = False) -> None:
             min_size=(860, 560),
             hidden=start_hidden,
         )
+        host._window = window
         event("webview.window_created", state="started")
 
         def after_window_start() -> None:

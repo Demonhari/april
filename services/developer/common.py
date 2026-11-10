@@ -59,6 +59,10 @@ BLOCKED_SUFFIXES = {
 class DeveloperError(RuntimeError):
     """A preview error. Callers must redact diagnostics before displaying them."""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        self.reason = reason
+        super().__init__(message)
+
 
 def digest(value: Any) -> str:
     content = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

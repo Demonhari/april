@@ -11,6 +11,7 @@ Token counts are conservative, deterministic *estimates*, not provider tokens.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from services.brain.config import (
 )
 from services.brain.engine import WorkflowRunError, run_workflow
 from services.brain.router import route_turn
+from services.brain.usage import UsageStore
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.policy import ConnectionLane, Role
@@ -328,11 +330,16 @@ class HostedBackend(RuntimeBackend):
 
         notices: list[str] = []
         selected_lanes: dict[str, str] = {}
+        usage_store = (
+            UsageStore(Path(providers.env["APRIL_HOME"]) / "data" / "brain" / "usage.json")
+            if providers.env.get("APRIL_HOME")
+            else None
+        )
 
         async def ask_role(role_name: str, role_instruction: str, output_format: str) -> str:
             role_config = brain.roles[role_name]
 
-            async def invoke(provider_name: str) -> Any:
+            async def invoke(provider_name: str, *, is_fallback: bool = False) -> Any:
                 if origin == "voice" and provider_name in {"codex_cli", "claude_code_cli"}:
                     raise HostedInferenceError(
                         "Voice cannot use a CLI provider.", reason="provider_unavailable"
@@ -363,7 +370,30 @@ class HostedBackend(RuntimeBackend):
                     options["owner_subscription_lane"] = lane
                 else:
                     options["required_lane"] = lane
-                return await providers.generate(**options)
+                started = time.monotonic()
+                try:
+                    result = await providers.generate(**options)
+                except HostedInferenceError as exc:
+                    if usage_store is not None:
+                        usage_store.record(
+                            provider_name,
+                            role_name,
+                            success=False,
+                            rate_limited=exc.reason == "rate_limited",
+                            ms=round((time.monotonic() - started) * 1000),
+                            fallback=is_fallback,
+                        )
+                    raise
+                if usage_store is not None:
+                    usage_store.record(
+                        provider_name,
+                        role_name,
+                        success=True,
+                        rate_limited=False,
+                        ms=round((time.monotonic() - started) * 1000),
+                        fallback=is_fallback,
+                    )
+                return result
 
             try:
                 result = await invoke(role_config.provider)
@@ -376,7 +406,7 @@ class HostedBackend(RuntimeBackend):
                         _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": reason}
                     ) from exc
                 try:
-                    result = await invoke(role_config.fallback)
+                    result = await invoke(role_config.fallback, is_fallback=True)
                 except HostedInferenceError as fallback_error:
                     fallback_reason = (
                         "rate_limited"

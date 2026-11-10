@@ -62,6 +62,8 @@ desktop-js:
 		node tests/js/conversation_controller.test.cjs; \
 		node tests/js/chatgpt_model_settings.test.cjs; \
 		node tests/js/brain_settings.test.cjs; \
+		node tests/js/brain_projects_usage.test.cjs; \
+		node tests/js/brain_run_card.test.cjs; \
 		node tests/js/workflow_ui.test.cjs; \
 		node --check apps/desktop/web/classic/app.js; \
 		node --check apps/desktop/web/classic/developer.js; \

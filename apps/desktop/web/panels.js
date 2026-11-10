@@ -437,6 +437,14 @@
     provider_not_allowed: "That provider isn't allowed for this APRIL Brain role.",
     fallback_invalid: "Choose a permitted fallback different from the main provider.",
     daily_limit_invalid: "Reviewer daily limit must be between 0 and 50.",
+    project_invalid: "Check the project details.",
+    project_id_invalid: "That project ID is invalid or already in use.",
+    project_name_invalid: "Enter a project name.",
+    project_path_invalid: "Choose an existing absolute repository folder.",
+    project_path_denied: "APRIL's installed app and data folders cannot be projects.",
+    project_not_git: "Choose the root of a git repository.",
+    project_commands_invalid: "Test commands must be up to ten argv arrays with at most twenty arguments each.",
+    project_command_unsafe: "Shell commands and shell control arguments are not allowed.",
   };
   const BRAIN_PROVIDER_LABEL = {
     openai_chatgpt_plan: "ChatGPT plan",
@@ -471,7 +479,7 @@
     const workflowUi = root.AprilWorkflowUI;
     const activeBrainTab = workflowUi && workflowUi.getTab ? workflowUi.getTab() : "roles";
     const brainTabs = h("div", { class: "brain-tabs", role: "tablist", "aria-label": "APRIL Brain settings" });
-    ["roles", "workflows", "test"].forEach(function (tab) {
+    ["roles", "workflows", "test", "projects", "usage"].forEach(function (tab) {
       const label = tab === "test" ? "Test" : tab.charAt(0).toUpperCase() + tab.slice(1);
       brainTabs.append(h("button", { type: "button", role: "tab", "aria-selected": String(activeBrainTab === tab), class: "button button-small", text: label, onclick: function () {
         if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
@@ -479,16 +487,24 @@
       } }));
     });
     body.append(brainTabs);
-    if (workflowUi && activeBrainTab !== "roles") {
+    if (workflowUi && ["workflows", "test"].includes(activeBrainTab)) {
       await workflowUi.render(ctx, body, data, rerender, {
         openEditor: function () {
           close();
           workflowUi.mountFullEditor(ctx, function () {
             workflowUi.setTab("workflows");
             openSettings(ctx, "brain");
-          });
+          }, data);
         },
       });
+      return;
+    }
+    if (activeBrainTab === "projects") {
+      await sectionBrainProjects(ctx, body, data, rerender);
+      return;
+    }
+    if (activeBrainTab === "usage") {
+      await sectionBrainUsage(ctx, body);
       return;
     }
     const config = JSON.parse(JSON.stringify(data.config));
@@ -627,6 +643,133 @@
       rerender();
     }, { kind: "quiet" }));
     body.append(cards, locked, actions);
+  }
+
+  async function sectionBrainProjects(ctx, body, brainData, rerender) {
+    const response = await ctx.core.get("/brain/projects");
+    if (!response.ok || !response.data) {
+      body.append(notAvailable("APRIL Brain projects could not be loaded."));
+      return;
+    }
+    const projects = Array.isArray(response.data.projects) ? response.data.projects : [];
+    body.append(h("p", { class: "help", text: "Projects are explicit owner-selected git checkouts. Test commands are argv lists and run only in a temporary APRIL worktree." }));
+    if (response.data.april_repo_available && !response.data.april_repo_added) {
+      body.append(U.button("Add APRIL repo", async function () {
+        const result = await ctx.core.post("/brain/projects/april", {});
+        if (!result.ok) { brainToastError(result, "APRIL repo could not be added."); return; }
+        U.toast("APRIL repo added.");
+        rerender();
+      }, { kind: "small" }));
+    }
+    let editing = null;
+    const name = h("input", { class: "input", maxlength: "100", "aria-label": "Project name" });
+    const path = h("input", { class: "input", readonly: "readonly", "aria-label": "Selected git repository path" });
+    const branch = h("input", { class: "input", value: "main", "aria-label": "Base branch" });
+    const commands = h("textarea", {
+      class: "input",
+      rows: "4",
+      "aria-label": "Test commands as JSON argv arrays",
+      placeholder: '[["make","typecheck"],[".venv/bin/python","-m","pytest","-q"]]',
+    });
+    const allowPush = h("input", { type: "checkbox", "aria-label": "Allow pushing run branches" });
+    const form = h("section", { class: "brain-project-form" }, [
+      h("h4", { text: "Add or edit project" }),
+      h("label", { class: "field" }, ["Name", name]),
+      h("label", { class: "field" }, ["Git repository", path]),
+      U.button("Choose git folder", async function () {
+        const native = root.pywebview && root.pywebview.api;
+        if (!native || typeof native.pick_project_folder !== "function") { U.toast("Native folder picker is unavailable.", "error"); return; }
+        try {
+          const selected = await native.pick_project_folder();
+          if (!selected || !selected.ok) { if (selected && selected.error !== "cancelled") U.toast("Choose a valid git repository.", "error"); return; }
+          path.value = selected.path;
+        } catch (_error) { U.toast("Folder picker could not open.", "error"); }
+      }, { kind: "small" }),
+      h("label", { class: "field" }, ["Base branch", branch]),
+      h("label", { class: "field" }, ["Test commands (JSON argv arrays)", commands]),
+      h("label", { class: "field" }, ["Allow pushing branches", allowPush]),
+      U.button("Save project", async function () {
+        let testCommands;
+        try { testCommands = JSON.parse(commands.value || "[]"); }
+        catch (_error) { U.toast("Test commands must be valid JSON argv arrays.", "error"); return; }
+        const projectName = name.value.trim();
+        const projectId = editing || projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+        const existing = projects.find(function (item) { return item.id === editing; });
+        const row = {
+          id: projectId, name: projectName, repo_path: path.value, base_branch: branch.value.trim(),
+          test_commands: testCommands, allow_push: allowPush.checked, max_parallel_runs: 1,
+          is_self: existing ? existing.is_self === true : false,
+        };
+        const result = editing
+          ? await ctx.core.put("/brain/projects/" + encodeURIComponent(editing), row)
+          : await ctx.core.post("/brain/projects", row);
+        if (!result.ok) { brainToastError(result, "Project could not be saved. Check its path and test commands."); return; }
+        U.toast(editing ? "Project updated." : "Project added.");
+        rerender();
+      }, { kind: "primary" }),
+    ]);
+    const list = h("div", { class: "brain-project-list" });
+    projects.forEach(function (project) {
+      const row = h("article", { class: "brain-role-card" }, [
+        h("h4", { text: project.name + (project.is_self ? " · APRIL self project" : "") }),
+        h("p", { class: "help", text: project.base_branch + " · " + (Array.isArray(project.test_commands) ? project.test_commands.length : 0) + " test commands" }),
+        h("div", { class: "row" }, [
+          U.button("Edit", function () {
+            editing = project.id; name.value = project.name; path.value = project.repo_path;
+            branch.value = project.base_branch; commands.value = JSON.stringify(project.test_commands || [], null, 2);
+            allowPush.checked = project.allow_push === true;
+          }, { kind: "small" }),
+          project.is_self ? null : U.button("Remove", async function () {
+            const result = await ctx.core.del("/brain/projects/" + encodeURIComponent(project.id));
+            if (!result.ok) { brainToastError(result, "Project could not be removed."); return; }
+            rerender();
+          }, { kind: "quiet" }),
+        ]),
+      ]);
+      list.append(row);
+    });
+    const fixCode = (brainData.config.workflows || []).find(function (item) { return item.id === "fix-code"; });
+    if (fixCode && projects.length) {
+      const select = h("select", { class: "select", "aria-label": "Fix code project" });
+      projects.forEach(function (project) {
+        const node = (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+        const selected = node && node.config && node.config.project_id === project.id;
+        select.append(h("option", { value: project.id, selected: selected, text: project.name }));
+      });
+      select.addEventListener("change", async function () {
+        const node = (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+        if (!node) return;
+        node.config.project_id = select.value;
+        const result = await ctx.core.put("/brain/workflows/fix-code", fixCode);
+        if (!result.ok) brainToastError(result, "Fix code project could not be selected.");
+        else U.toast("Fix code project selected.");
+      });
+      body.append(h("label", { class: "field" }, ["Project used by Fix code", select]));
+    }
+    body.append(form, list);
+  }
+
+  async function sectionBrainUsage(ctx, body) {
+    const response = await ctx.core.get("/brain/usage");
+    if (!response.ok || !response.data) {
+      body.append(notAvailable("APRIL Brain usage could not be loaded."));
+      return;
+    }
+    const data = response.data;
+    body.append(h("p", { class: "help", text: "ChatGPT and Claude plan limits are set by OpenAI/Anthropic; APRIL only counts its own calls." }));
+    const rows = h("div", { class: "brain-usage-list" });
+    const names = { openai_chatgpt_plan: "ChatGPT plan", codex_cli: "Codex CLI", claude_code_cli: "Claude Code CLI", claude_api: "Claude API", openai_api: "OpenAI API" };
+    const providers = data.providers || {};
+    Object.keys(names).forEach(function (provider) {
+      const item = providers[provider] || {};
+      rows.append(h("article", { class: "brain-role-card" }, [
+        h("h4", { text: names[provider] }),
+        h("p", { class: "help", text: "Calls " + (item.calls || 0) + " · failures " + (item.failures || 0) + " · rate limited " + (item.rate_limited || 0) + " · average " + (item.avg_ms || 0) + " ms" }),
+        provider === data.reviewer_provider ? h("p", { class: "help", text: "Reviewer calls " + (data.reviewer_calls || 0) + " / " + (data.reviewer_daily_limit || 0) + " daily" }) : null,
+        h("p", { class: "help", text: "Fallbacks " + (item.fallbacks || 0) + " · last call used fallback: " + (item.last_fallback ? "yes" : "no") }),
+      ]));
+    });
+    body.append(rows);
   }
 
   async function sectionConnections(ctx, body, rerender) {
@@ -1599,7 +1742,10 @@
   };
   root.AprilPanels = api;
   if (typeof module !== "undefined" && module.exports) {
-    api._test = { laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced };
+    api._test = {
+      laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced,
+      sectionBrainProjects: sectionBrainProjects, sectionBrainUsage: sectionBrainUsage,
+    };
     module.exports = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

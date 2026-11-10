@@ -549,6 +549,12 @@
   }
 
   function handleEvent(evt, messageId) {
+    if (evt && evt.event === "workflow_run" && evt.payload && evt.payload.run) {
+      const run = evt.payload.run;
+      if (typeof run.run_id === "string") {
+        store.dispatch({ type: "CARD_UPSERT", card: { id: "brain-run-" + run.run_id, kind: "brain_run", run: run } });
+      }
+    }
     const out = E.eventToActions(evt, { messageId: messageId });
     out.actions.forEach(function (a) {
       if (a.type === "CARD_UPSERT" && a.card.kind === "approval") cardedApprovals.add(a.card.approval.id);
@@ -683,6 +689,13 @@
     } else if (what === "brain") {
       const result = await core.get("/brain");
       if (result.ok && result.data) store.dispatch({ type: "BRAIN", data: result.data });
+    } else if (what === "brain_runs") {
+      const result = await core.get("/brain/runs");
+      if (result.ok && result.data && Array.isArray(result.data.runs)) {
+        result.data.runs.forEach(function (run) {
+          if (run && typeof run.run_id === "string") store.dispatch({ type: "CARD_UPSERT", card: { id: "brain-run-" + run.run_id, kind: "brain_run", run: run } });
+        });
+      }
     } else if (what === "conversations") {
       if (!core.has("conversations")) return;
       const r = await core.get("/conversations?limit=30");
@@ -709,6 +722,7 @@
     every(events ? 60000 : 10000, function () { refresh("approvals"); });
     every(events ? 60000 : 15000, function () { refresh("work"); });
     every(120000, function () { refresh("connections"); });
+    every(10000, function () { refresh("brain_runs"); });
     if (events) listenForEvents(1000);
   }
 
@@ -1242,7 +1256,7 @@
     idleHint();
     await Promise.all([
       refresh("approvals"), refresh("work"), refresh("projects"), refresh("connections"),
-      refresh("conversations"), refresh("diagnostics"), refresh("brain"),
+      refresh("conversations"), refresh("diagnostics"), refresh("brain"), refresh("brain_runs"),
     ]);
     startPolling();
     els.input.focus();

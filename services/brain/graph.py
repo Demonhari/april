@@ -96,6 +96,7 @@ NODE_PALETTE: tuple[dict[str, object], ...] = (
             "role": sorted(ROLE_NAMES),
             "instruction": "string<=2000",
             "output_format": ["text", "verdict_json"],
+            "skip_review_if_diff_lines_under": "integer 0..100000",
         },
     ),
     _node("logic.if", "If", "logic", {"condition": sorted(CONDITIONS), "value": "typed"}),
@@ -104,7 +105,7 @@ NODE_PALETTE: tuple[dict[str, object], ...] = (
     _node("out.show", "Show", "output", {"template": sorted(TEMPLATES)}),
     _node("out.speak", "Speak", "output", {"template": sorted(TEMPLATES)}),
     _node("out.notify", "Notify", "output", {"template": sorted(TEMPLATES)}),
-    _node("dev.worktree_create", "Create worktree", "dev"),
+    _node("dev.worktree_create", "Create worktree", "dev", {"project_id": "project-id"}),
     _node("dev.run_tests", "Run tests", "dev", {"command": sorted(TEST_COMMANDS)}),
     _node("dev.show_diff", "Show diff", "dev"),
     _node("dev.approval", "Owner approval", "dev", locked=True),
@@ -271,7 +272,7 @@ def _fix_code_workflow() -> dict[str, object]:
             0,
             180,
         ),
-        ("worktree", "dev.worktree_create", {}, 250, 180),
+        ("worktree", "dev.worktree_create", {"project_id": "april-self"}, 250, 180),
         (
             "coder",
             "ai.ask_role",
@@ -291,6 +292,7 @@ def _fix_code_workflow() -> dict[str, object]:
                 "role": "reviewer",
                 "instruction": "Return approve or changes for this diff: {{prev}}",
                 "output_format": "verdict_json",
+                "skip_review_if_diff_lines_under": 0,
             },
             1030,
             180,
@@ -482,6 +484,8 @@ def _validate_node(node: dict[str, Any]) -> list[GraphValidationError]:
             errors.append(GraphValidationError("invalid_config", (node_id,)))
     elif node_type == "ai.ask_role":
         expected = {"role", "instruction", "output_format"}
+        if "skip_review_if_diff_lines_under" in config:
+            expected.add("skip_review_if_diff_lines_under")
         instruction = config.get("instruction")
         if (
             config.get("role") not in ROLE_NAMES
@@ -494,6 +498,13 @@ def _validate_node(node: dict[str, Any]) -> list[GraphValidationError]:
                 for value in _TEMPLATE_PATTERN.findall(instruction)
             )
             or instruction.count("{{") != instruction.count("}}")
+        ):
+            errors.append(GraphValidationError("invalid_config", (node_id,)))
+        skip_review = config.get("skip_review_if_diff_lines_under")
+        if skip_review is not None and (
+            config.get("role") != "reviewer"
+            or type(skip_review) is not int
+            or not 0 <= skip_review <= 100_000
         ):
             errors.append(GraphValidationError("invalid_config", (node_id,)))
     elif node_type == "logic.if":
@@ -516,6 +527,13 @@ def _validate_node(node: dict[str, Any]) -> list[GraphValidationError]:
     elif node_type.startswith("out."):
         expected = {"template"}
         if config.get("template") not in TEMPLATES:
+            errors.append(GraphValidationError("invalid_config", (node_id,)))
+    elif node_type == "dev.worktree_create":
+        # An empty object is accepted only for pre-v3 Brain migration. Runtime
+        # project resolution rejects it before any process can be launched.
+        expected = set() if not config else {"project_id"}
+        project_id = config.get("project_id")
+        if not isinstance(project_id, str) or len(project_id) > 64:
             errors.append(GraphValidationError("invalid_config", (node_id,)))
     elif node_type == "dev.run_tests":
         expected = {"command"}

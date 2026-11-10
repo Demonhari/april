@@ -20,6 +20,9 @@ _FIXED_OUTPUTS = {
 }
 AskRole = Callable[[str, str, str], Awaitable[str]]
 Recall = Callable[[str], Awaitable[str]]
+DevAction = Callable[[str, Mapping[str, Any], str, str], Awaitable[str]]
+Approval = Callable[[], Awaitable[bool]]
+StepCompleted = Callable[[str, str, str, int, str, Mapping[str, int]], object]
 
 
 class WorkflowRunError(RuntimeError):
@@ -38,9 +41,15 @@ async def run_workflow(
     roles: Mapping[str, Mapping[str, object]],
     ask_role: AskRole,
     recall: Recall | None = None,
+    dev_action: DevAction | None = None,
+    approval: Approval | None = None,
     paid_authorized: bool = False,
     workflow_index: int = 0,
     emit: Callable[..., object] | None = None,
+    resume_node_id: str | None = None,
+    initial_previous: str | None = None,
+    initial_loop_counts: Mapping[str, int] | None = None,
+    on_step: StepCompleted | None = None,
 ) -> str:
     """Execute one graph; all model/action work is provided through DI."""
     errors = validate_workflow(workflow, roles=roles, paid_authorized=paid_authorized)
@@ -55,7 +64,7 @@ async def run_workflow(
         for node in workflow.get("nodes", [])
         if isinstance(node, dict) and node.get("type") in {"trigger.manual", "trigger.shortcut"}
     }
-    if not workflow_matches(workflow, text, origin) and not trigger_types:
+    if resume_node_id is None and not workflow_matches(workflow, text, origin) and not trigger_types:
         raise WorkflowRunError("trigger_mismatch")
     nodes = {node["id"]: node for node in workflow["nodes"]}
     outgoing: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -65,9 +74,11 @@ async def run_workflow(
         node_id for node_id, node in nodes.items() if node["type"].startswith("trigger.")
     )
     outputs: dict[str, str] = {}
-    loop_counts: dict[str, int] = defaultdict(int)
-    current = trigger_id
-    previous = text
+    loop_counts: dict[str, int] = defaultdict(int, initial_loop_counts or {})
+    current = resume_node_id or trigger_id
+    if current not in nodes:
+        raise WorkflowRunError("resume_node_invalid")
+    previous = initial_previous if initial_previous is not None else text
     started = time.monotonic()
     succeeded = False
     if emit:
@@ -106,6 +117,20 @@ async def run_workflow(
                 else:
                     result = await asyncio.wait_for(recall(config["scope"]), timeout=30)
                 previous, outputs[current], port = result, result, "out"
+            elif node_type == "dev.approval":
+                if approval is None:
+                    raise WorkflowRunError("approval_required")
+                approved = await asyncio.wait_for(approval(), timeout=24 * 60 * 60)
+                if not approved:
+                    raise WorkflowRunError("rejected")
+                result, outputs[current], port = "approved", "approved", "out"
+            elif node_type.startswith("dev."):
+                if dev_action is None:
+                    raise WorkflowRunError("not_runnable_until_b4")
+                result = await asyncio.wait_for(
+                    dev_action(node_type, config, text, previous), timeout=900
+                )
+                previous, outputs[current], port = result, result, "out"
             elif node_type.startswith("out."):
                 template = _FIXED_OUTPUTS[config["template"]]
                 result = _TEMPLATE.sub(
@@ -121,10 +146,10 @@ async def run_workflow(
                             node_type=node_type,
                             ms=_elapsed_ms(begin),
                         )
+                    if on_step:
+                        on_step(current, node_type, port, _elapsed_ms(begin), previous, dict(loop_counts))
                     succeeded = True
                     return result
-            elif node_type.startswith("dev."):
-                raise WorkflowRunError("not_runnable_until_b4")
             else:
                 # Merge forwards the latest upstream value.
                 result, port = previous, "out"
@@ -137,6 +162,8 @@ async def run_workflow(
                     node_type=node_type,
                     ms=_elapsed_ms(begin),
                 )
+            if on_step:
+                on_step(current, node_type, port, _elapsed_ms(begin), previous, dict(loop_counts))
             target = next(
                 (target for edge_port, target in outgoing[current] if edge_port == port), None
             )

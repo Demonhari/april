@@ -46,6 +46,8 @@ LOCKED_RULES = (
 MAX_HISTORY = 20
 _BRAIN_LOCK = threading.RLock()
 _HISTORY_PATTERN = re.compile(r"^brain-v([0-9]{8})\.json$")
+_PROJECT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_UNSAFE_ARG_PATTERN = re.compile(r"[\x00-\x1f;&|<>\x60$]")
 _ROLE_FIELDS = {
     "everyday": frozenset({"provider", "model", "fallback"}),
     "deep_thinker": frozenset({"provider", "model", "fallback"}),
@@ -81,6 +83,13 @@ BRAIN_ERROR_CODES = frozenset(
         "max_nodes",
         "approval_not_removable",
         "invalid_config",
+        "projects_invalid",
+        "project_invalid",
+        "project_id_invalid",
+        "project_name_invalid",
+        "project_path_invalid",
+        "project_commands_invalid",
+        "project_command_unsafe",
     }
 )
 
@@ -120,6 +129,7 @@ class BrainConfig:
     schema: int
     roles: dict[str, RoleConfig]
     workflows: list[dict[str, object]]
+    projects: list[dict[str, object]]
     version: int = 1
 
     def as_dict(self) -> dict[str, object]:
@@ -128,6 +138,7 @@ class BrainConfig:
             "version": self.version,
             "roles": {name: self.roles[name].as_dict(name) for name in ROLE_ORDER},
             "workflows": self.workflows,
+            "projects": self.projects,
         }
 
 
@@ -152,7 +163,7 @@ class BrainConfigStorageError(OSError):
 
 def default_config() -> BrainConfig:
     return BrainConfig(
-        schema=2,
+        schema=3,
         roles={
             "everyday": RoleConfig(CHATGPT_PROVIDER, "ask"),
             "deep_thinker": RoleConfig(CHATGPT_PROVIDER, "ask"),
@@ -160,6 +171,7 @@ def default_config() -> BrainConfig:
             "reviewer": RoleConfig("claude_code_cli", "ask", daily_limit=5),
         },
         workflows=default_workflows(),
+        projects=[],
     )
 
 
@@ -278,14 +290,18 @@ class BrainConfigStore:
             return [BrainValidationError("", "schema_invalid")]
         schema = raw.get("schema")
         allowed_keys = (
-            {"schema", "roles"} if schema == 1 else {"schema", "version", "roles", "workflows"}
+            {"schema", "roles"}
+            if schema == 1
+            else {"schema", "version", "roles", "workflows"}
+            if schema == 2
+            else {"schema", "version", "roles", "workflows", "projects"}
         )
         for key in raw:
             if key not in allowed_keys:
                 errors.append(BrainValidationError(str(key)[:80], "unknown_field"))
-        if type(schema) is not int or schema not in {1, 2}:
+        if type(schema) is not int or schema not in {1, 2, 3}:
             errors.append(BrainValidationError("schema", "schema_invalid"))
-        if schema == 2 and (type(raw.get("version")) is not int or raw.get("version", 0) < 1):
+        if schema in {2, 3} and (type(raw.get("version")) is not int or raw.get("version", 0) < 1):
             errors.append(BrainValidationError("version", "schema_invalid"))
         roles = raw.get("roles")
         if not isinstance(roles, dict):
@@ -350,7 +366,7 @@ class BrainConfigStore:
                     errors.append(
                         BrainValidationError(f"{field}.daily_limit", "daily_limit_invalid")
                     )
-        if schema == 2:
+        if schema in {2, 3}:
             workflows = raw.get("workflows")
             if not isinstance(workflows, list):
                 errors.append(BrainValidationError("workflows", "workflows_invalid"))
@@ -405,6 +421,83 @@ class BrainConfigStore:
                                 f"workflows.{index}", graph_error.code, graph_error.node_ids
                             )
                         )
+        if schema == 3:
+            projects = raw.get("projects")
+            project_ids: set[str] = set()
+            if not isinstance(projects, list) or len(projects) > 100:
+                errors.append(BrainValidationError("projects", "projects_invalid"))
+            else:
+                seen_project_ids: set[str] = set()
+                project_fields = {
+                    "id", "name", "repo_path", "base_branch", "test_commands",
+                    "allow_push", "max_parallel_runs", "is_self",
+                }
+                for index, project in enumerate(projects):
+                    field = f"projects.{index}"
+                    if not isinstance(project, dict) or set(project) != project_fields:
+                        errors.append(BrainValidationError(field, "project_invalid"))
+                        continue
+                    project_id = project.get("id")
+                    if not isinstance(project_id, str) or not _PROJECT_ID_PATTERN.fullmatch(project_id) or project_id in seen_project_ids:
+                        errors.append(BrainValidationError(f"{field}.id", "project_id_invalid"))
+                    else:
+                        seen_project_ids.add(project_id)
+                        project_ids.add(project_id)
+                    if not isinstance(project.get("name"), str) or not project["name"].strip() or len(project["name"]) > 100:
+                        errors.append(BrainValidationError(f"{field}.name", "project_name_invalid"))
+                    path = project.get("repo_path")
+                    if not isinstance(path, str) or not Path(path).is_absolute():
+                        errors.append(BrainValidationError(f"{field}.repo_path", "project_path_invalid"))
+                    branch = project.get("base_branch")
+                    if not isinstance(branch, str) or not branch or len(branch) > 128 or branch.startswith("-") or ".." in branch.split("/"):
+                        errors.append(BrainValidationError(f"{field}.base_branch", "project_invalid"))
+                    commands = project.get("test_commands")
+                    if not isinstance(commands, list) or len(commands) > 10:
+                        errors.append(BrainValidationError(f"{field}.test_commands", "project_commands_invalid"))
+                    else:
+                        for command_index, argv in enumerate(commands):
+                            invalid_argv = not isinstance(argv, list) or not 1 <= len(argv) <= 20
+                            if not invalid_argv:
+                                invalid_argv = not all(isinstance(arg, str) and arg and len(arg) <= 2048 for arg in argv)
+                            if not invalid_argv:
+                                invalid_argv = any(_UNSAFE_ARG_PATTERN.search(arg) for arg in argv) or Path(argv[0]).name in {"sh", "bash", "zsh", "fish", "osascript"} or "-c" in argv[1:]
+                            if invalid_argv:
+                                errors.append(BrainValidationError(f"{field}.test_commands.{command_index}", "project_command_unsafe"))
+                    if type(project.get("allow_push")) is not bool:
+                        errors.append(BrainValidationError(f"{field}.allow_push", "project_invalid"))
+                    if type(project.get("max_parallel_runs")) is not int or project.get("max_parallel_runs") != 1:
+                        errors.append(BrainValidationError(f"{field}.max_parallel_runs", "project_invalid"))
+                    if type(project.get("is_self")) is not bool:
+                        errors.append(BrainValidationError(f"{field}.is_self", "project_invalid"))
+                    if all(key in project for key in project_fields):
+                        from services.brain.projects import validate_project
+
+                        project_validation = validate_project(
+                            project, data_dir=self.path.parent, verify_git=True
+                        )
+                        errors.extend(
+                            BrainValidationError(
+                                f"{field}.{problem.field}" if problem.field else field,
+                                problem.code,
+                            )
+                            for problem in project_validation.errors
+                        )
+            workflows = raw.get("workflows")
+            for workflow_index, workflow in enumerate(workflows if isinstance(workflows, list) else []):
+                if not isinstance(workflow, dict) or workflow.get("enabled") is not True:
+                    continue
+                for node in workflow.get("nodes", []):
+                    if not isinstance(node, dict) or node.get("type") != "dev.worktree_create":
+                        continue
+                    node_config = node.get("config")
+                    selected_id = node_config.get("project_id") if isinstance(node_config, dict) else None
+                    if selected_id not in project_ids:
+                        errors.append(
+                            BrainValidationError(
+                                f"workflows.{workflow_index}.project_id", "project_required",
+                                (str(node.get("id", ""))[:64],),
+                            )
+                        )
         return errors
 
     def _parse(self, raw: object) -> BrainConfig:
@@ -423,13 +516,29 @@ class BrainConfigStore:
                 model=value.get("model"),
                 daily_limit=value.get("daily_limit"),
             )
-        workflows_raw = raw.get("workflows") if raw.get("schema") == 2 else default_workflows()
+        workflows_raw = raw.get("workflows") if raw.get("schema") in {2, 3} else default_workflows()
         assert isinstance(workflows_raw, list)
+        workflows = json.loads(json.dumps(workflows_raw))
+        if raw.get("schema") == 2:
+            for workflow in workflows:
+                if not isinstance(workflow, dict):
+                    continue
+                nodes = workflow.get("nodes")
+                if not isinstance(nodes, list):
+                    continue
+                for node in nodes:
+                    if (
+                        isinstance(node, dict)
+                        and node.get("type") == "dev.worktree_create"
+                        and node.get("config") == {}
+                    ):
+                        node["config"] = {"project_id": "april-self"}
         return BrainConfig(
-            schema=2,
-            version=raw.get("version", 1) if raw.get("schema") == 2 else 1,
+            schema=3,
+            version=raw.get("version", 1) if raw.get("schema") in {2, 3} else 1,
             roles=roles,
-            workflows=workflows_raw,
+            workflows=workflows,
+            projects=raw.get("projects", []) if raw.get("schema") == 3 else [],
         )
 
     def _migration_config(self) -> BrainConfig:
@@ -443,7 +552,7 @@ class BrainConfigStore:
         model = seed.model if provider == CHATGPT_PROVIDER else None
         roles = dict(config.roles)
         roles["everyday"] = RoleConfig(provider, "ask", model=model)
-        migrated = BrainConfig(schema=2, roles=roles, workflows=default_workflows())
+        migrated = BrainConfig(schema=3, roles=roles, workflows=default_workflows(), projects=[])
         if seed.voice_brain in {"codex_cli", "auto"}:
             self._atomic_writer(
                 self.notice_path,
@@ -476,10 +585,11 @@ class BrainConfigStore:
     def _save_validated(self, config: BrainConfig) -> int:
         version = self._next_version()
         config = BrainConfig(
-            schema=2,
+            schema=3,
             version=version,
             roles=config.roles,
             workflows=config.workflows,
+            projects=config.projects,
         )
         timestamp = datetime.now(UTC).isoformat(timespec="seconds")
         encoded_config = json.dumps(
@@ -505,7 +615,7 @@ class BrainConfigStore:
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
             config = self._parse(raw)
-            if isinstance(raw, dict) and raw.get("schema") == 1:
+            if isinstance(raw, dict) and raw.get("schema") in {1, 2}:
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
             return config
