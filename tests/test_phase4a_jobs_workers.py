@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -295,17 +296,28 @@ async def test_process_runner_bounds_output_and_times_out_process_group(tmp_path
     assert timeout.failure_code == "timeout"
     assert timeout.returncode is not None
 
+    async def launch_after_sigterm_handler(
+        *argv: str, **kwargs: Any
+    ) -> asyncio.subprocess.Process:
+        process = await asyncio.create_subprocess_exec(*argv, **kwargs)
+        assert process.stdout is not None
+        ready = await asyncio.wait_for(process.stdout.readline(), timeout=2)
+        assert ready == b"READY\n"
+        return process
+
     ignores_term = await run_restricted_process(
         [
             sys.executable,
             "-c",
-            "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('READY', flush=True); time.sleep(60)",
         ],
         cwd=tmp_path,
         category=ProcessCategory.TEST_RUNNER,
         timeout_seconds=0.1,
         resource_limit_profile=ResourceLimitProfile.NONE,
         termination_grace_seconds=0.05,
+        process_launcher=launch_after_sigterm_handler,
     )
     assert ignores_term.status is ProcessStatus.TIMED_OUT
     assert ignores_term.returncode == -9

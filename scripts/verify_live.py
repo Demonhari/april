@@ -406,7 +406,7 @@ def main() -> int:
             ("isolated pytest", [".venv/bin/python", "-m", "pytest", "-rA"]),
         ):
             started = time.monotonic()
-            completed = run(command)
+            completed = run(command, timeout=3600 if label == "isolated pytest" else 1800)
             elapsed = time.monotonic() - started
             check_state = "PASS" if completed.returncode == 0 else "FAIL"
             lines.append(f"- Preflight {label}: **{check_state}** ({elapsed:.1f}s).")
