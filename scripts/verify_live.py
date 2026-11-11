@@ -30,6 +30,9 @@ SCREENS = (
     "voice",
     "chat",
 )
+INSTALLER_OWNER_WRITE_ALLOWLIST = (
+    "Application Support/APRIL/backups/APRIL-<20 lowercase hex>.app/**",
+)
 SENTINELS = (
     "Reply with exactly: APRIL_OK",
     "APRIL_OK",
@@ -85,7 +88,7 @@ def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
                     except OSError:
                         continue
                     if entry.is_dir(follow_symlinks=False):
-                        if Path(directory).name == "backups" and entry.name.endswith(".app"):
+                        if _installer_owned_path(Path(entry.path), roots):
                             # update.sh intentionally retains old application bundles here;
                             # they are install artifacts, not the owner's APRIL profile.
                             continue
@@ -98,6 +101,53 @@ def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
                             stat_result.st_ino,
                         )
     return inventory
+
+
+def _installer_owned_path(path: Path, roots: tuple[Path, ...]) -> bool:
+    """Match only the exact random-named app bundle retained by update.sh."""
+    if len(roots) < 1:
+        return False
+    support_root = roots[0]
+    try:
+        relative = path.relative_to(support_root).as_posix()
+    except ValueError:
+        return False
+    return re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app(?:/.*)?", relative) is not None
+
+
+def _owner_instance_state() -> str | None:
+    """Fail closed if an owner-profile APRIL app or worker is still running."""
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "owner_process_scan_failed"
+    if result.returncode:
+        return "owner_process_scan_failed"
+    support = str(Path.home() / "Library" / "Application Support" / "APRIL") + "/"
+    app_path = str(Path.home() / "Applications" / "APRIL.app")
+    for line in result.stdout.splitlines():
+        command = line.strip().split(maxsplit=1)
+        if len(command) != 2:
+            continue
+        argv = command[1]
+        if "APRIL-verify" in argv or "--profile verify" in argv:
+            continue
+        if app_path in argv or "/Applications/APRIL.app/" in argv:
+            return "owner_april_running"
+        if support in argv and (
+            "services.tool_worker.server" in argv
+            or "services.jobs.worker" in argv
+            or "services.api" in argv
+            or "services.tri_triag" in argv
+        ):
+            return "owner_april_running"
+    return None
 
 
 def _pid_for_verify_profile() -> int | None:
@@ -141,14 +191,42 @@ def _window_id(pid: int, helper: Path) -> str | None:
     return value if value.isdigit() else None
 
 
-def _launch(screen: str | None = None) -> tuple[int | None, str]:
+def _screen_report_path(screen: str) -> Path:
+    safe = screen.replace(":", "-").replace(".", "-")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", safe):
+        raise ValueError("invalid_verify_screen")
+    return VERIFY_HOME / "data" / "verify-live" / "screens" / f"{safe}.json"
+
+
+def _verification_js_errors(offset: int) -> list[dict[str, Any]]:
+    try:
+        with VERIFY_LOG.open("rb") as log_file:
+            log_file.seek(offset)
+            rows = log_file.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    errors: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            item = json.loads(row)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("event") == "verify.javascript":
+            errors.append(item)
+    return errors
+
+
+def _launch(screen: str | None = None) -> tuple[int | None, str, list[dict[str, Any]]]:
     log_offset = VERIFY_LOG.stat().st_size if VERIFY_LOG.exists() else 0
+    screen_report = _screen_report_path(screen) if screen is not None else None
+    if screen_report is not None:
+        screen_report.unlink(missing_ok=True)
     command = ["/usr/bin/open", "-n", str(APP), "--args", "--profile", "verify"]
     if screen is not None:
         command.extend(["--open", screen])
     launched = subprocess.run(command, capture_output=True, text=True, check=False)
     if launched.returncode:
-        return None, "open_failed"
+        return None, "open_failed", []
     deadline = time.monotonic() + 90
     pid = None
     while time.monotonic() < deadline:
@@ -165,9 +243,26 @@ def _launch(screen: str | None = None) -> tuple[int | None, str]:
                 isinstance(item, dict) and item.get("event") == "webview.ui_ready"
                 for item in records
             ):
-                return pid, "ready"
+                if screen_report is None:
+                    return pid, "ready", _verification_js_errors(log_offset)
+                deadline_ready = time.monotonic() + 30
+                while time.monotonic() < deadline_ready:
+                    js_errors = _verification_js_errors(log_offset)
+                    if js_errors:
+                        return pid, "js_error", js_errors
+                    try:
+                        report = json.loads(screen_report.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        report = None
+                    if isinstance(report, dict):
+                        if report.get("ready") is True:
+                            return pid, "ready", []
+                        if report.get("ready") is False:
+                            return pid, "selector_missing", []
+                    time.sleep(0.25)
+                return pid, "selector_timeout", _verification_js_errors(log_offset)
         time.sleep(1)
-    return pid, "startup_timeout"
+    return pid, "startup_timeout", _verification_js_errors(log_offset)
 
 
 def _stop(pid: int | None) -> None:
@@ -269,6 +364,17 @@ def main() -> int:
         f"- Host: macOS {platform.mac_ver()[0]}, {platform.machine()}",
         f"- Installed app: `{APP}`",
     ]
+    owner_state = _owner_instance_state()
+    if owner_state is not None:
+        lines.append(f"- Owner-instance preflight: **FAIL** (`{owner_state}`).")
+        lines.append(
+            "- Verification stopped before tests, install, or app launch. Quit owner APRIL "
+            "and its Core workers, then rerun `make verify-live`."
+        )
+        _write_report(report_path, lines)
+        print("Owner APRIL is running; quit it before verify-live. Report:")
+        print(report_path)
+        return 1
     owner_before = _owner_inventory()
     status = 0
     try:
@@ -287,7 +393,7 @@ def main() -> int:
             ("make typecheck", ["make", "typecheck"]),
             ("make desktop-js", ["make", "desktop-js"]),
             ("make swift-check", ["make", "swift-check"]),
-            ("isolated pytest", [".venv/bin/python", "-m", "pytest", "-q"]),
+            ("isolated pytest", [".venv/bin/python", "-m", "pytest", "-rA"]),
         ):
             started = time.monotonic()
             completed = run(command)
@@ -319,9 +425,18 @@ def main() -> int:
                             f"{counts['passed']} passed, {counts['failed']} failed, "
                             f"{counts['skipped']} skipped."
                         )
-                    lines.append("  - Continuing with build and isolated-app checks.")
+                    raise _StopVerification
                 else:
                     raise _StopVerification
+
+        owner_state = _owner_instance_state()
+        if owner_state is not None:
+            lines.append(
+                f"- Owner-instance pre-install check: **FAIL** (`{owner_state}`); "
+                "quit owner APRIL before installation."
+            )
+            status = 1
+            raise _StopVerification
 
         update_started = time.monotonic()
         update = run(["./update.sh"], timeout=2400)
@@ -343,17 +458,23 @@ def main() -> int:
             raise _StopVerification
 
         launch_started = time.monotonic()
-        first_pid, ready = _launch()
+        first_pid, ready, startup_js_errors = _launch()
         launch_elapsed = time.monotonic() - launch_started
-        launch_state = "PASS" if ready == "ready" else "FAIL"
+        launch_state = "PASS" if ready == "ready" and not startup_js_errors else "FAIL"
         lines.append(
             f"- Verify-profile app launch and WebView: **{launch_state}** "
             f"(`{ready}`, {launch_elapsed:.1f}s)."
         )
-        if ready != "ready":
+        for error in startup_js_errors:
+            lines.append(
+                "  - Verify JavaScript error: "
+                f"`{error.get('source', 'unknown')!s}:{error.get('line', 0)}:"
+                f"{error.get('col', 0)}` {str(error.get('message', ''))[:500]}"
+            )
+        if ready != "ready" or startup_js_errors:
             status = 1
-        else:
-            deadline = time.monotonic() + 180
+        if ready == "ready":
+            deadline = time.monotonic() + 900
             core = _isolated_core_result()
             while core is None and time.monotonic() < deadline:
                 time.sleep(1)
@@ -394,13 +515,19 @@ def main() -> int:
             for screen in SCREENS:
                 screen_started = time.monotonic()
                 _stop(first_pid)
-                pid, screen_ready = _launch(screen)
+                pid, screen_ready, screen_js_errors = _launch(screen)
                 if screen_ready != "ready" or pid is None:
                     all_screens_captured = False
                     lines.append(
                         f"- Screenshot `{screen}`: **SKIPPED** "
                         f"(`{screen_ready}`, {time.monotonic() - screen_started:.1f}s)."
                     )
+                    for error in screen_js_errors:
+                        lines.append(
+                            "  - Verify JavaScript error: "
+                            f"`{error.get('source', 'unknown')!s}:{error.get('line', 0)}:"
+                            f"{error.get('col', 0)}` {str(error.get('message', ''))[:500]}"
+                        )
                     first_pid = pid
                     continue
                 window = _window_id(pid, helper)
@@ -489,9 +616,23 @@ def main() -> int:
                 count = sum(Path(path).is_relative_to(root) for path in changed_paths)
                 if count:
                     lines.append(f"- Owner isolation delta: `{label}` ({count} file changes).")
-            lines.append(
-                f"- Owner-profile isolation: **FAIL** ({changed} file changes; paths suppressed)."
-            )
+            lines.append(f"- Owner-profile isolation: **FAIL** ({changed} file changes).")
+            for path in sorted(changed_paths):
+                owner_root = next(
+                    (
+                        root
+                        for root in (
+                            Path.home() / "Library" / "Application Support" / "APRIL",
+                            Path.home() / "Library" / "Logs" / "APRIL",
+                        )
+                        if Path(path).is_relative_to(root)
+                    ),
+                    None,
+                )
+                if owner_root is not None:
+                    lines.append(
+                        f"  - `{owner_root.name}/{Path(path).relative_to(owner_root).as_posix()}`"
+                    )
             status = 1
         else:
             lines.append(

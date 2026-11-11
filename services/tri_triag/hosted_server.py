@@ -19,7 +19,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from apps.desktop.diagnostics import event, safe_error_type
+from april_common.diagnostics import event, safe_error_type
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.hosted_tasks import HostedTaskRunner, HostedTaskStore

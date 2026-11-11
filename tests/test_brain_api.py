@@ -63,6 +63,58 @@ def test_get_brain_shape_and_cached_models(tmp_path: Path, monkeypatch: Any) -> 
     assert payload["locked_rules"]
 
 
+def test_projectless_fix_code_is_valid_disabled_preview(tmp_path: Path, monkeypatch: Any) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    rows = client.get("/brain/workflows").json()["workflows"]
+    fix_code = next(row for row in rows if row["id"] == "fix-code")
+    assert fix_code["enabled"] is False
+    assert fix_code["status"] == "preview"
+    assert fix_code["preview_reason"] == "add_project"
+    assert fix_code["errors"] == []
+
+
+def test_owner_profile_cannot_use_verify_auto_approval_route(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    client, _events = _client(tmp_path, monkeypatch)
+    response = client.post("/brain/runs/example/verify-approve")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "run_not_found"
+
+
+def test_verify_auto_approval_requires_verify_profile_and_scratch_project(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+
+    class FakeManager:
+        approved: list[str] = []
+        project_id = "scratch"
+
+        def get(self, _run_id: str) -> dict[str, str]:
+            return {"project_id": self.project_id}
+
+        def approve(self, run_id: str, *, confirm: bool) -> bool:
+            assert confirm is True
+            self.approved.append(run_id)
+            return True
+
+    manager = FakeManager()
+    config = SimpleNamespace(projects=[{"id": "scratch", "is_scratch": True}])
+    monkeypatch.setattr(brain_routes, "_store", lambda *_args: SimpleNamespace(load=lambda: config))
+    monkeypatch.setattr(brain_routes, "get_brain_run_manager", lambda *_args: manager)
+    accepted = client.post("/brain/runs/example/verify-approve")
+    assert accepted.status_code == 200
+    assert manager.approved == ["example"]
+
+    manager.project_id = "ordinary"
+    rejected = client.post("/brain/runs/ordinary/verify-approve")
+    assert rejected.status_code == 403
+    assert manager.approved == ["example"]
+
+
 def test_put_returns_fixed_validation_errors_and_diagnostics(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

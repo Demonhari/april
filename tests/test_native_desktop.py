@@ -41,6 +41,120 @@ def test_verify_bridge_is_disabled_without_explicit_verify_profile() -> None:
         assert bridge.verification_run() == {"enabled": False}
 
 
+def test_verify_javascript_diagnostics_are_verify_only_and_redact_source_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    log_path = tmp_path / "Library" / "Logs" / "APRIL-verify" / "live.log"
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    monkeypatch.setenv("APRIL_LOG_PATH", str(log_path))
+    assert bridge.verification_js_error(
+        {
+            "message": "render failed",
+            "source": "/private/user/path/assistant.js",
+            "line": 31,
+            "column": 7,
+            "stack": [
+                "at render (file:///private/user/path/assistant.js:31:7)",
+                "at boot (file:///private/user/path/panels.js:50:3)",
+            ],
+        }
+    )
+    row = json.loads(log_path.read_text(encoding="utf-8"))
+    assert row["event"] == "verify.javascript"
+    assert row["source"] == "assistant.js"
+    assert row["stack"] == ["assistant.js:31:7", "panels.js:50:3"]
+    assert "/private/user/path" not in log_path.read_text(encoding="utf-8")
+
+    owner_log = tmp_path / "owner-live.log"
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    monkeypatch.setenv("APRIL_LOG_PATH", str(owner_log))
+    assert not bridge.verification_js_error({"message": "owner-only error"})
+    assert not owner_log.exists()
+
+
+def test_verify_screen_readiness_is_fixed_and_owner_profile_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    assert not bridge.verification_screen_ready("brain.workflows", 0)
+    assert bridge.verification_screen_ready("brain.workflows", 5)
+    result = json.loads(
+        (verify_home / "data" / "verify-live" / "screens" / "brain-workflows.json").read_text()
+    )
+    assert result == {"screen": "brain.workflows", "count": 5, "ready": True}
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    assert not bridge.verification_screen_ready("brain.workflows", 5)
+
+
+def test_verify_bootstrap_copies_only_owner_model_choices_and_calls_ui_verify_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    owner_brain = (
+        tmp_path
+        / "Library"
+        / "Application Support"
+        / "APRIL"
+        / "personal-preview"
+        / "data"
+        / "brain.json"
+    )
+    owner_brain.parent.mkdir(parents=True)
+    owner_brain.write_text(
+        json.dumps(
+            {
+                "roles": {
+                    "everyday": {"provider": "openai_chatgpt_plan", "model": "fast-model"},
+                    "deep_thinker": {"provider": "openai_chatgpt_plan", "model": "deep-model"},
+                    "secret": "must-not-copy",
+                },
+                "credential": "must-not-copy",
+            }
+        )
+    )
+    owner_brain.chmod(0o600)
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    calls: list[tuple[str, str, object]] = []
+    config = {
+        "roles": {
+            "everyday": {"provider": "openai_chatgpt_plan", "model": None},
+            "deep_thinker": {"provider": "openai_chatgpt_plan", "model": None},
+        }
+    }
+
+    def request(method: str, path: str, body: object = None, **_kwargs: object) -> dict[str, object]:
+        calls.append((method, path, body))
+        return {
+            "ok": True,
+            "data": {"config": config} if method == "GET" else {},
+        }
+
+    bridge.request = request  # type: ignore[method-assign]
+    assert bridge._verify_connections(config) == {
+        "openai_chatgpt_plan": "connected",
+        "codex_cli": "connected",
+        "claude_code_cli": "connected",
+    }
+    saved = next(body for method, path, body in calls if method == "PUT" and path == "/brain")
+    assert saved == config
+    assert config["roles"]["everyday"]["model"] == "fast-model"
+    assert config["roles"]["deep_thinker"]["model"] == "deep-model"
+    assert [path for method, path, _body in calls if method == "POST"] == [
+        "/connections/openai_chatgpt_plan/verify",
+        "/connections/codex_cli/verify",
+        "/connections/claude_code_cli/verify",
+    ]
+    assert all("credential" not in str(body) for _method, _path, body in calls)
+
+
 def test_long_oauth_callback_path_reaches_core_but_other_path_stays_limited() -> None:
     host = object.__new__(DesktopHost)
     seen: list[str] = []

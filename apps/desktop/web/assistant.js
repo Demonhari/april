@@ -125,6 +125,32 @@
     return { state: state, store: store, core: core, approvalsLoaded: approvalsLoaded, refresh: refresh, open: open, recover: recover };
   }
 
+  async function reportVerificationScreen(nativeApi, screen) {
+    if (!screen || !nativeApi || typeof nativeApi.verification_screen_ready !== "function") return;
+    const selectors = {
+      "brain.roles": ["#layers .sheet-body[data-screen='brain'] .brain-role-card", 4],
+      "brain.workflows": ["#layers .sheet-body[data-screen='brain'] .workflow-row", 1],
+      "brain.test": ["#layers .sheet-body[data-screen='brain'] .workflow-test", 1],
+      "brain.projects": ["#layers .sheet-body[data-screen='brain'] .brain-project-form", 1],
+      "brain.usage": ["#layers .sheet-body[data-screen='brain'] .brain-usage-list", 1],
+      connections: ["#layers .sheet-body[data-screen='connections'] .lane", 1],
+      voice: ["#layers .sheet-body[data-screen='voice'] > .help", 1],
+      chat: ["#composer #input", 1],
+    };
+    const editor = screen.startsWith("brain.editor:");
+    const spec = editor ? [".workflow-full-editor .workflow-node", 1] : selectors[screen];
+    if (!spec) return;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const count = root.document.querySelectorAll(spec[0]).length;
+      if (count >= spec[1]) {
+        try { await nativeApi.verification_screen_ready(screen, count); } catch (_error) { /* verify only */ }
+        return;
+      }
+      await new Promise(function (resolve) { root.setTimeout(resolve, 250); });
+    }
+    try { await nativeApi.verification_screen_ready(screen, 0); } catch (_error) { /* verify only */ }
+  }
+
   // --- rendering --------------------------------------------------------------
   function greetingText() {
     const hour = new Date().getHours();
@@ -1286,6 +1312,7 @@
           await P.openSettings(ctx, screen);
         }
       }
+      if (screen) await reportVerificationScreen(nativeApi, screen);
     }
     reportNativeUi("ui_ready");
     } catch (_error) {

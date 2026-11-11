@@ -242,7 +242,9 @@ def test_runtime_health_reports_simulated_ok(tmp_path: Path) -> None:
 def test_runtime_lifespan_preload_and_cleanup(tmp_path: Path) -> None:
     lifecycle = runtime_lifecycle(tmp_path, keep_loaded=True)
     with TestClient(create_app(lifecycle)):
-        assert lifecycle.list_models()[0].state == "loaded"
+        # Hosted desktop startup never preloads local inference models, even
+        # when a legacy model definition requests keep_loaded.
+        assert lifecycle.list_models()[0].state == "unloaded"
     assert lifecycle.list_models()[0].state == "unloaded"
 
 

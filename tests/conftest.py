@@ -31,6 +31,18 @@ _PROTECTED_TEST_ROOTS = (
     Path.home() / "Library" / "Logs" / "APRIL",
     Path.home() / ".april",
 )
+INSTALLER_OWNER_WRITE_ALLOWLIST = (
+    "Application Support/APRIL/backups/APRIL-<20 lowercase hex>.app/**",
+)
+
+
+def _is_installer_owned_bundle(path: Path, support_root: Path) -> bool:
+    """Exclude only the random-named previous app bundle retained by update.sh."""
+    try:
+        relative = path.relative_to(support_root).as_posix()
+    except ValueError:
+        return False
+    return re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app", relative) is not None
 
 
 def _protected_inventory() -> dict[str, tuple[int, int, int, int]]:
@@ -53,6 +65,10 @@ def _protected_inventory() -> dict[str, tuple[int, int, int, int]]:
                     except OSError:
                         continue
                     if entry.is_dir(follow_symlinks=False):
+                        if root.name == "APRIL" and _is_installer_owned_bundle(
+                            Path(entry.path), root
+                        ):
+                            continue
                         pending.append(entry.path)
                     else:
                         inventory[entry.path] = (

@@ -445,7 +445,15 @@ class BrainConfigStore:
                 }
                 for index, project in enumerate(projects):
                     field = f"projects.{index}"
-                    if not isinstance(project, dict) or set(project) != project_fields:
+                    verify_scratch = (
+                        os.environ.get("APRIL_PROFILE") == "verify"
+                        and isinstance(project, dict)
+                        and "is_scratch" in project
+                    )
+                    allowed_project_fields = project_fields | (
+                        {"is_scratch"} if verify_scratch else set()
+                    )
+                    if not isinstance(project, dict) or set(project) != allowed_project_fields:
                         errors.append(BrainValidationError(field, "project_invalid"))
                         continue
                     project_id = project.get("id")
@@ -484,7 +492,10 @@ class BrainConfigStore:
                         from services.brain.projects import validate_project
 
                         project_validation = validate_project(
-                            project, data_dir=self.path.parent, verify_git=True
+                            project,
+                            data_dir=self.path.parent,
+                            verify_git=True,
+                            allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
                         )
                         errors.extend(
                             BrainValidationError(
@@ -530,20 +541,6 @@ class BrainConfigStore:
         workflows_raw = raw.get("workflows") if raw.get("schema") in {2, 3} else default_workflows()
         assert isinstance(workflows_raw, list)
         workflows = json.loads(json.dumps(workflows_raw))
-        if raw.get("schema") == 2:
-            for workflow in workflows:
-                if not isinstance(workflow, dict):
-                    continue
-                nodes = workflow.get("nodes")
-                if not isinstance(nodes, list):
-                    continue
-                for node in nodes:
-                    if (
-                        isinstance(node, dict)
-                        and node.get("type") == "dev.worktree_create"
-                        and node.get("config") == {}
-                    ):
-                        node["config"] = {"project_id": "april-self"}
         return BrainConfig(
             schema=3,
             version=raw.get("version", 1) if raw.get("schema") in {2, 3} else 1,

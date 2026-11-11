@@ -589,7 +589,10 @@ def test_plan_marks_missing_files_skipped(tmp_path: Path) -> None:
     # The repo ships no GGUF files, so every configured model is skipped as
     # missing rather than silently treated as runnable.
     assert all(not entry.available for entry in plan)
-    assert all("Missing model file" in (entry.reason or "") for entry in plan)
+    local_entries = [entry for entry in plan if entry.model.backend == "llama_cpp"]
+    assert local_entries
+    assert all("Missing model file" in (entry.reason or "") for entry in local_entries)
+    assert all(not entry.available for entry in plan)
     # Skipped results never look like a pass.
     for entry in plan:
         result = skipped_result_for(entry)
@@ -603,4 +606,8 @@ def test_plan_without_llama_is_skipped(tmp_path: Path) -> None:
     home = _home_with_configs(tmp_path)
     plan = plan_multi_model_verification(home, llama_available=False)
     assert all(not entry.available for entry in plan)
-    assert all("llama-cpp-python is not installed" in (entry.reason or "") for entry in plan)
+    local_entries = [entry for entry in plan if entry.model.backend == "llama_cpp"]
+    assert local_entries
+    assert all(
+        "llama-cpp-python is not installed" in (entry.reason or "") for entry in local_entries
+    )

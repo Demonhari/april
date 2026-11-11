@@ -43,13 +43,14 @@
   async function load(ctx) {
     const draft = state.draft && state.draft.id === state.selected ? state.draft : null;
     const [wr, pr] = await Promise.all([ctx.core.get("/brain/workflows"), ctx.core.get("/brain/nodes")]);
-    if (wr.ok && wr.data) state.workflows = (wr.data.workflows || []).map(function (item) { return Object.assign(graphOnly(item), { status: item.status }); });
+    if (wr.ok && wr.data) state.workflows = (wr.data.workflows || []).map(function (item) { return Object.assign(graphOnly(item), { status: item.status, preview_reason: item.preview_reason }); });
     if (pr.ok && pr.data) state.palette = pr.data.nodes || [];
     if (!state.selected || !state.workflows.some(function (item) { return item.id === state.selected; })) state.selected = state.workflows[0] && state.workflows[0].id;
     state.draft = draft || graphOnly(state.workflows.find(function (item) { return item.id === state.selected; }) || workflow("new-workflow", "New workflow"));
   }
   function statusOf(item) {
     if (item.status === "invalid") return "Invalid";
+    if (item.preview_reason === "add_project") return "Preview: add a project";
     if (item.nodes.some(function (node) { return node.type.startsWith("dev."); })) return "Preview";
     return "Valid";
   }

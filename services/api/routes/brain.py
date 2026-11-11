@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
-from apps.desktop.diagnostics import event
+from april_common.diagnostics import event
 from services.api.dependencies import ApiContainer
 from services.api.routes.connections import _lane, _oauth
 from services.brain.config import (
@@ -87,6 +88,23 @@ def _workflow_status(workflow: dict[str, object], errors: list[Any]) -> str:
     ):
         return "preview"
     return "valid"
+
+
+def _workflow_preview_reason(
+    workflow: dict[str, object], projects: list[dict[str, object]]
+) -> str | None:
+    nodes = workflow.get("nodes")
+    if not isinstance(nodes, list):
+        return None
+    registered = {project.get("id") for project in projects if isinstance(project, dict)}
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "dev.worktree_create":
+            continue
+        config = node.get("config")
+        project_id = config.get("project_id") if isinstance(config, dict) else None
+        if project_id not in registered:
+            return "add_project"
+    return None
 
 
 def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
@@ -246,6 +264,7 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             raw,
             data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
+            allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
         )
         if validation.errors:
             return JSONResponse(
@@ -325,6 +344,7 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         validation = validate_project(
             raw, data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
+            allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
         )
         if validation.errors:
             return JSONResponse(
@@ -390,6 +410,34 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             del exc
             raise HTTPException(404, "run_not_found") from None
         if not approved:
+            raise HTTPException(409, "run_not_awaiting_approval")
+        return {"approved": True}
+
+    @app.post("/brain/runs/{run_id}/verify-approve")
+    async def verify_approve_brain_run(
+        run_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            raise HTTPException(404, "run_not_found")
+        config = _store(app, active).load()
+        manager = get_brain_run_manager(app, active)
+        try:
+            run = manager.get(run_id)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        project_id = run.get("project_id")
+        scratch = next(
+            (
+                project
+                for project in config.projects
+                if project.get("id") == project_id and project.get("is_scratch") is True
+            ),
+            None,
+        )
+        if scratch is None:
+            raise HTTPException(403, "verify_scratch_required")
+        if not manager.approve(run_id, confirm=True):
             raise HTTPException(409, "run_not_awaiting_approval")
         return {"approved": True}
 
@@ -480,6 +528,7 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
                 {
                     **workflow,
                     "status": _workflow_status(workflow, errors),
+                    "preview_reason": _workflow_preview_reason(workflow, config.projects),
                     "errors": [error.as_dict() for error in errors],
                 }
             )
@@ -517,6 +566,7 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {
             **workflow,
             "status": _workflow_status(workflow, errors),
+            "preview_reason": _workflow_preview_reason(workflow, config.projects),
             "errors": [error.as_dict() for error in errors],
         }
 

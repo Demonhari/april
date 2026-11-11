@@ -192,9 +192,7 @@ def test_first_load_migrates_chat_primary_and_chatgpt_model_from_scheduler_state
     assert migrated.roles["everyday"].model is None
 
 
-def test_invalid_schema_two_worktree_config_is_preserved_for_repair(
-    tmp_path: Path,
-) -> None:
+def test_schema_two_projectless_fix_code_migrates_as_disabled_preview(tmp_path: Path) -> None:
     store = BrainConfigStore(tmp_path)
     store.load()
     raw = store._read_json(store.path)
@@ -208,13 +206,15 @@ def test_invalid_schema_two_worktree_config_is_preserved_for_repair(
     store.path.write_text(json.dumps(raw), encoding="utf-8")
     store.path.chmod(0o600)
 
-    original = store.path.read_bytes()
     loaded = store.load()
-    assert loaded.status == "needs_repair"
-    assert loaded.errors[0].field == "workflows.4"
-    assert loaded.last_good_version == 1
-    assert loaded.workflows == default_config().workflows
-    assert store.path.read_bytes() == original
+    assert loaded.status == "ok"
+    fix_code = next(workflow for workflow in loaded.workflows if workflow["id"] == "fix-code")
+    assert fix_code["enabled"] is False
+    worktree = next(node for node in fix_code["nodes"] if node["type"] == "dev.worktree_create")
+    assert worktree["config"] == {}
+    migrated_raw = store._read_json(store.path)
+    assert isinstance(migrated_raw, dict)
+    assert migrated_raw["schema"] == 3
 
 
 def test_invalid_saved_brain_uses_last_good_without_overwriting_and_can_repair(

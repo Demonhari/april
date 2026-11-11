@@ -152,7 +152,7 @@ def test_mixed_runner_chat_entry_reuses_fake_lifecycle_and_stop_is_final(
     assert reused.api.pid == started.api.pid
     assert reused.backend == "fake"
     assert chat_entry.popen_factory.calls == []  # type: ignore[attr-defined]
-    with pytest.raises(RuntimeError, match="incompatible llama_cpp reuse"):
+    with pytest.raises(RuntimeError, match="incompatible hosted reuse"):
         chat_entry.start(fake_backend=False)
 
     stopped = chat_entry.stop()

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
-from apps.desktop.diagnostics import event
+from april_common.diagnostics import event
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
 from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat

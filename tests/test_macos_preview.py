@@ -15,6 +15,7 @@ import pytest
 
 from apps.macos_preview.launch import bootstrap, main, native_desktop_environment
 from apps.macos_preview.locking import owner_application_lock
+from conftest import INSTALLER_OWNER_WRITE_ALLOWLIST, _is_installer_owned_bundle
 from scripts import verify_live
 from scripts.macos_preview import (
     IDENTIFIER,
@@ -55,6 +56,62 @@ def test_verify_cleanup_stops_only_verify_home_workers(monkeypatch: pytest.Monke
     monkeypatch.setattr(verify_live.os, "kill", lambda pid, signal: sent.append(pid))
     verify_live._stop_verify_children()
     assert sent == [123]
+
+
+def test_verify_owner_write_allowlist_is_limited_to_installer_backup_bundle() -> None:
+    support = Path("/Users/test/Library/Application Support/APRIL")
+    assert verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST == (
+        "Application Support/APRIL/backups/APRIL-<20 lowercase hex>.app/**",
+    )
+    assert verify_live._installer_owned_path(
+        support / "backups" / ("APRIL-" + "a" * 20 + ".app"), (support, Path("/logs"))
+    )
+    assert not verify_live._installer_owned_path(
+        support / "backups" / "user-file.json", (support, Path("/logs"))
+    )
+    assert not verify_live._installer_owned_path(
+        support / "personal-preview" / "data" / "brain.json", (support, Path("/logs"))
+    )
+    assert INSTALLER_OWNER_WRITE_ALLOWLIST == verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST
+    assert _is_installer_owned_bundle(
+        support / "backups" / ("APRIL-" + "f" * 20 + ".app"), support
+    )
+    assert not _is_installer_owned_bundle(
+        support / "backups" / "APRIL-user.app", support
+    )
+
+
+def test_verify_live_stops_before_install_when_owner_profile_worker_is_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify_live.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "42 APRIL /Applications/APRIL.app/Contents/MacOS/APRIL --profile owner\n"
+                "43 python services.tool_worker.server --april-home "
+                "/Users/test/Library/Application Support/APRIL-verify\n"
+            ),
+        ),
+    )
+    assert verify_live._owner_instance_state() == "owner_april_running"
+
+
+def test_verify_live_ignores_verify_profile_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        verify_live.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "43 python services.tool_worker.server --april-home "
+                "/Users/test/Library/Application Support/APRIL-verify\n"
+            ),
+        ),
+    )
+    assert verify_live._owner_instance_state() is None
 
 
 def fake_app(path: Path, identifier: str = IDENTIFIER, marker: str = "version") -> Path:

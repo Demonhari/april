@@ -14,7 +14,7 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from apps.desktop.diagnostics import event, safe_error_type
+from april_common.diagnostics import event, safe_error_type
 from april_common.credentials import (
     CredentialKey,
     CredentialStore,

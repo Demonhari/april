@@ -399,6 +399,7 @@
       });
     }
     async function renderSection() {
+      body.dataset.screen = current;
       body.replaceChildren(h("h3", { text: SECTIONS.find(function (s) { return s[0] === current; })[1] }));
       const api = root.pywebview && root.pywebview.api;
       function trace(kind) {
@@ -898,9 +899,8 @@
 
   async function sectionVoice(ctx, body, rerender) {
     const speech = (ctx.core.features() || {}).speech || {};
-    body.append(h("p", { class: "help", text: speech.transcribe
-      ? "Hold the orb, the mic button or Option-Space to talk. Audio is sent once to your speech provider and never stored."
-      : "Voice needs a hosted speech provider in April Core. Typing works everywhere in the meantime." }));
+    body.append(h("p", { class: "help", text:
+      "Voice uses Apple on-device dictation and macOS speech. Nothing is uploaded for transcription." }));
     const prefs = ctx.prefs();
     const auto = h("select", { class: "select", id: "auto-send", "aria-label": "After transcribing" }, [
       h("option", { value: "0", text: "Wait for me to send", selected: prefs.autoSendMs === 0 }),

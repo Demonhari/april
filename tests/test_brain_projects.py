@@ -120,3 +120,18 @@ def test_self_flag_is_only_valid_for_fixed_april_checkout(
         data_dir=tmp_path / "data",
     )
     assert "self_install_forbidden" in {problem.code for problem in unsafe.errors}
+
+
+def test_scratch_projects_are_accepted_only_by_explicit_verify_validator(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    project = _project(repo, is_scratch=True)
+    normal = validate_project(project, data_dir=tmp_path / "data")
+    assert "unknown_field" in {problem.code for problem in normal.errors}
+    verify = validate_project(
+        project, data_dir=tmp_path / "data", allow_scratch=True
+    )
+    assert verify.errors == ()
+    assert verify.project is not None
+    assert verify.project["is_scratch"] is True

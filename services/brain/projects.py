@@ -69,6 +69,7 @@ def validate_project(
     data_dir: Path,
     installed_bundle: Path | None = None,
     verify_git: bool = True,
+    allow_scratch: bool = False,
 ) -> ProjectValidation:
     """Validate a strict owner project row and its path/test argv policy."""
     if not isinstance(raw, dict):
@@ -83,8 +84,11 @@ def validate_project(
         "max_parallel_runs",
         "is_self",
     }
+    optional = {"is_scratch"} if allow_scratch else set()
     errors: list[ProjectProblem] = [
-        ProjectProblem("unknown_field", str(key)[:64]) for key in raw if key not in expected
+        ProjectProblem("unknown_field", str(key)[:64])
+        for key in raw
+        if key not in expected | optional
     ]
     for key in expected:
         if key not in raw:
@@ -168,6 +172,10 @@ def validate_project(
         errors.append(ProjectProblem("parallel_runs_invalid", "max_parallel_runs"))
     if type(raw.get("is_self")) is not bool:
         errors.append(ProjectProblem("is_self_invalid", "is_self"))
+    if "is_scratch" in raw and (
+        not allow_scratch or type(raw.get("is_scratch")) is not bool
+    ):
+        errors.append(ProjectProblem("scratch_project_invalid", "is_scratch"))
     is_self = raw.get("is_self") is True
     if is_self and resolved is not None:
         expected_self = april_repo_path().resolve(strict=False)
@@ -180,8 +188,7 @@ def validate_project(
     assert isinstance(base_branch, str)
     assert isinstance(commands, list)
     assert resolved is not None
-    return ProjectValidation(
-        {
+    project: dict[str, object] = {
             "id": project_id,
             "name": name.strip(),
             "repo_path": str(resolved),
@@ -190,7 +197,11 @@ def validate_project(
             "allow_push": raw["allow_push"],
             "max_parallel_runs": 1,
             "is_self": is_self,
-        },
+        }
+    if allow_scratch and raw.get("is_scratch") is True:
+        project["is_scratch"] = True
+    return ProjectValidation(
+        project,
         (),
     )
 

@@ -223,7 +223,7 @@ def build_preflight_report(
 
     # --- runtime backend -----------------------------------------------------
     backend = settings.runtime.backend
-    if backend in {"llama_cpp", "colibri"}:
+    if backend in {"llama_cpp", "colibri", "hosted"}:
         checks.append(PreflightCheck(name="runtime backend", status="pass", detail=backend))
     elif fake:
         checks.append(
@@ -286,11 +286,15 @@ def _config_errors(home: Path) -> list[str]:
 
 
 def _model_files_check(settings: AprilSettings, home: Path, *, fake: bool) -> PreflightCheck:
-    if fake or settings.runtime.backend == "fake":
+    if fake or settings.runtime.backend in {"fake", "hosted"}:
         return PreflightCheck(
             name="model files present",
             status="pass",
-            detail="real model files not required in fake/development mode",
+            detail=(
+                "local model files are not required by the hosted backend"
+                if settings.runtime.backend == "hosted" and not fake
+                else "real model files not required in fake/development mode"
+            ),
         )
     try:
         registry = ModelRegistry.from_file(home / "configs" / "models.yaml", root=home)

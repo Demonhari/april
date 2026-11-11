@@ -15,6 +15,8 @@ import copy
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,83 @@ _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _MAX_PATH_LENGTH = 2048
 _MAX_OAUTH_CALLBACK_PATH_LENGTH = 4096
 _MAX_BINARY_BYTES = 1_000_000
+_VERIFY_JS_SCREENS = frozenset(
+    {
+        "brain.roles",
+        "brain.workflows",
+        "brain.test",
+        "brain.projects",
+        "brain.usage",
+        "connections",
+        "voice",
+        "chat",
+    }
+)
+
+
+def _verification_home(configured_home: Path) -> Path | None:
+    if os.environ.get("APRIL_PROFILE") != "verify" or configured_home.is_symlink():
+        return None
+    try:
+        home = configured_home.resolve(strict=False)
+        expected = (
+            Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        ).resolve(strict=False)
+    except OSError:
+        return None
+    return home if home == expected else None
+
+
+def _safe_js_source(value: object) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:100] if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name) else "unknown"
+
+
+def _safe_js_stack(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    frames: list[str] = []
+    for line in value[:5]:
+        if not isinstance(line, str):
+            continue
+        match = re.search(r"([^/:\\]+\.(?:js|html)):(\d+):(\d+)", line)
+        if match:
+            frames.append(
+                f"{_safe_js_source(match.group(1))}:{int(match.group(2))}:{int(match.group(3))}"
+            )
+    return frames
+
+
+_VERIFY_JS_CAPTURE = """<script>
+(() => {
+  const pending = [];
+  function send(payload) {
+    const api = window.pywebview && window.pywebview.api;
+    if (api && typeof api.verification_js_error === "function") {
+      Promise.resolve(api.verification_js_error(payload)).catch(() => {});
+    } else if (pending.length < 20) pending.push(payload);
+  }
+  function report(message, source, line, column, error) {
+    const stack = error && typeof error.stack === "string"
+      ? error.stack.split("\\n").slice(0, 5) : [];
+    send({message: String(message || "JavaScript error").slice(0, 1000),
+      source: String(source || ""), line: Number(line) || 0,
+      column: Number(column) || 0, stack});
+  }
+  window.addEventListener("error", event =>
+    report(event.message, event.filename, event.lineno, event.colno, event.error));
+  window.addEventListener("unhandledrejection", event => {
+    const reason = event.reason;
+    report(reason && reason.message ? reason.message : String(reason),
+      "", 0, 0, reason);
+  });
+  window.addEventListener("pywebviewready", () => {
+    while (pending.length) send(pending.shift());
+  });
+})();
+</script>"""
 
 
 def _safe_path(value: str) -> str:
@@ -631,6 +710,333 @@ class NativeBridge:
     def __init__(self, host: DesktopHost) -> None:
         self._host = host
 
+    def verification_js_error(self, payload: object) -> bool:
+        """Append bounded WebView errors only to the explicit verify log."""
+        home = _verification_home(Path(self._host.settings.home))
+        expected_log = Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
+        configured_log = os.environ.get("APRIL_LOG_PATH")
+        if (
+            home is None
+            or not isinstance(payload, dict)
+            or configured_log is None
+            or Path(configured_log).expanduser() != expected_log
+            or expected_log.is_symlink()
+        ):
+            return False
+        message = payload.get("message")
+        message_text = "".join(
+            char for char in message if ord(char) >= 32
+        )[:1000] if isinstance(message, str) else "JavaScript error"
+        line = payload.get("line")
+        column = payload.get("column")
+        if type(line) is not int or not 0 <= line <= 1_000_000:
+            line = 0
+        if type(column) is not int or not 0 <= column <= 1_000_000:
+            column = 0
+        record = {
+            "ts": time.time(),
+            "event": "verify.javascript",
+            "message": message_text,
+            "source": _safe_js_source(payload.get("source")),
+            "line": line,
+            "col": column,
+            "stack": _safe_js_stack(payload.get("stack")),
+        }
+        expected_log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        expected_log.parent.chmod(0o700)
+        descriptor = os.open(
+            expected_log,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            metadata = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1
+            ):
+                return False
+            os.fchmod(descriptor, 0o600)
+            os.write(descriptor, (json.dumps(record, separators=(",", ":")) + "\n").encode())
+        finally:
+            os.close(descriptor)
+        return True
+
+    def verification_screen_ready(self, screen: object, count: object) -> bool:
+        """Record only fixed screen names and element counts under verify data."""
+        home = _verification_home(Path(self._host.settings.home))
+        valid_screen = isinstance(screen, str) and (
+            screen in _VERIFY_JS_SCREENS
+            or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen) is not None
+        )
+        if home is None or not valid_screen or type(count) is not int or not 0 <= count <= 100_000:
+            return False
+        assert isinstance(screen, str)
+        minimums = {
+            "brain.roles": 4,
+            "brain.workflows": 1,
+            "brain.test": 1,
+            "brain.projects": 1,
+            "brain.usage": 1,
+            "connections": 1,
+            "voice": 1,
+            "chat": 1,
+        }
+        minimum = 1 if screen.startswith("brain.editor:") else minimums[screen]
+        directory = home / "data" / "verify-live" / "screens"
+        if any(path.is_symlink() for path in (home / "data", home / "data" / "verify-live", directory)):
+            return False
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = directory / (screen.replace(":", "-").replace(".", "-") + ".json")
+        if target.is_symlink():
+            return False
+        temporary = target.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(fd, json.dumps({"screen": screen, "count": count, "ready": count >= minimum}).encode())
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+        return count >= minimum
+
+    @staticmethod
+    def _owner_model_choices() -> dict[str, str]:
+        """Read only selected ChatGPT model slugs from the owner Brain file."""
+        owner_file = (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "APRIL"
+            / "personal-preview"
+            / "data"
+            / "brain.json"
+        )
+        try:
+            if owner_file.is_symlink():
+                return {}
+            metadata = owner_file.stat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077:
+                return {}
+            raw = json.loads(owner_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        roles = raw.get("roles") if isinstance(raw, dict) else None
+        if not isinstance(roles, dict):
+            return {}
+        choices: dict[str, str] = {}
+        for name in ("everyday", "deep_thinker"):
+            role = roles.get(name)
+            model = role.get("model") if isinstance(role, dict) else None
+            if (
+                isinstance(role, dict)
+                and role.get("provider") == "openai_chatgpt_plan"
+                and isinstance(model, str)
+                and 0 < len(model) <= 128
+            ):
+                choices[name] = model
+        return choices
+
+    def _verify_connections(self, config: dict[str, object]) -> dict[str, str]:
+        roles = config.get("roles")
+        copied = self._owner_model_choices()
+        if isinstance(roles, dict):
+            for name, model in copied.items():
+                role = roles.get(name)
+                if isinstance(role, dict) and role.get("provider") == "openai_chatgpt_plan":
+                    role["model"] = model
+            if copied:
+                self.request("PUT", "/brain", config)
+        outcomes: dict[str, str] = {}
+        for lane in ("openai_chatgpt_plan", "codex_cli", "claude_code_cli"):
+            result = self.request("POST", f"/connections/{lane}/verify", {})
+            if result.get("ok") is True:
+                outcomes[lane] = "connected"
+                continue
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            outcomes[lane] = (
+                code
+                if isinstance(code, str)
+                and code
+                in {
+                    "connection_required",
+                    "model_required",
+                    "model_not_permitted",
+                    "model_discovery_failed",
+                    "paid_consent_required",
+                    "spend_cap_reached",
+                    "rate_limited",
+                    "provider_unavailable",
+                }
+                else "verify_failed"
+            )
+        return outcomes
+
+    def _verify_scratch_fix_code(self, home: Path) -> dict[str, object]:
+        """Run Fix Code through Core against an isolated throwaway Git repo."""
+        if _verification_home(Path(self._host.settings.home)) != home:
+            return {"state": "failed", "reason": "verify_profile_required"}
+        scratch_root = home / "verify-scratch"
+        if scratch_root.is_symlink():
+            return {"state": "failed", "reason": "scratch_path_invalid"}
+        scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scratch = scratch_root / uuid.uuid4().hex
+        repo = scratch / "repo"
+        repo.mkdir(mode=0o700, parents=True)
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_AUTHOR_NAME": "APRIL Verify",
+                "GIT_AUTHOR_EMAIL": "verify@localhost",
+                "GIT_COMMITTER_NAME": "APRIL Verify",
+                "GIT_COMMITTER_EMAIL": "verify@localhost",
+            }
+        )
+
+        def git(args: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/usr/bin/git", *args],
+                cwd=repo,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                shell=False,
+                timeout=30,
+                check=False,
+            )
+
+        run_id: str | None = None
+        try:
+            (repo / "adder.py").write_text(
+                "def add(a, b):\n    return a - b\n", encoding="utf-8"
+            )
+            (repo / "test_adder.py").write_text(
+                "import unittest\nfrom adder import add\n\n"
+                "class AddTests(unittest.TestCase):\n"
+                "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n"
+                "if __name__ == '__main__':\n    unittest.main()\n",
+                encoding="utf-8",
+            )
+            for args in (
+                ["init", "-b", "main"],
+                ["add", "adder.py", "test_adder.py"],
+                ["commit", "-m", "initial scratch fixture"],
+            ):
+                completed = git(args)
+                if completed.returncode:
+                    return {"state": "failed", "reason": "scratch_git_failed"}
+            base_commit = git(["rev-parse", "main"]).stdout.strip()
+            project = {
+                "id": "verify-scratch",
+                "name": "APRIL verify scratch",
+                "repo_path": str(repo.resolve()),
+                "base_branch": "main",
+                "test_commands": [[sys.executable, "test_adder.py"]],
+                "allow_push": False,
+                "max_parallel_runs": 1,
+                "is_self": False,
+                "is_scratch": True,
+            }
+            registered = self.request("POST", "/brain/projects", project)
+            if registered.get("ok") is not True:
+                return {"state": "failed", "reason": "scratch_project_rejected"}
+            brain_response = self.request("GET", "/brain")
+            brain = brain_response.get("data")
+            config = brain.get("config") if isinstance(brain, dict) else None
+            workflows = config.get("workflows") if isinstance(config, dict) else None
+            if not isinstance(workflows, list):
+                return {"state": "failed", "reason": "brain_unavailable"}
+            fix = next(
+                (row for row in workflows if isinstance(row, dict) and row.get("id") == "fix-code"),
+                None,
+            )
+            if not isinstance(fix, dict):
+                return {"state": "failed", "reason": "fix_workflow_missing"}
+            fix["enabled"] = True
+            for node in fix.get("nodes", []):
+                if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                    node["config"] = {"project_id": "verify-scratch"}
+            saved = self.request("PUT", "/brain", config)
+            if saved.get("ok") is not True:
+                return {"state": "failed", "reason": "fix_workflow_invalid"}
+
+            stream = self._host.stream_start(
+                "/chat/stream",
+                {
+                    "message": "fix: make add() return a+b",
+                    "conversation_id": "verify-" + uuid.uuid4().hex,
+                    "origin": "text",
+                },
+            )
+            if stream.get("ok") is not True or not isinstance(stream.get("id"), str):
+                return {"state": "failed", "reason": "fix_stream_unavailable"}
+            stream_id = stream["id"]
+            approval_sent = False
+            stream_done = False
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline:
+                batch = self._host.stream_next(stream_id)
+                events = batch.get("events", []) if isinstance(batch, dict) else []
+                for item in events if isinstance(events, list) else []:
+                    if not isinstance(item, dict) or item.get("event") != "workflow_run":
+                        continue
+                    payload = item.get("payload")
+                    run = payload.get("run") if isinstance(payload, dict) else None
+                    if not isinstance(run, dict):
+                        continue
+                    candidate_id = run.get("run_id")
+                    if isinstance(candidate_id, str):
+                        run_id = candidate_id
+                    if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
+                        approved = self.request(
+                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
+                        )
+                        if approved.get("ok") is not True:
+                            return {"state": "failed", "reason": "verify_approval_failed"}
+                        approval_sent = True
+                stream_done = batch.get("done") is True if isinstance(batch, dict) else False
+                if stream_done:
+                    break
+                time.sleep(0.2)
+            if not stream_done or not run_id or not approval_sent:
+                return {"state": "failed", "reason": "fix_run_timeout"}
+            detail = self.request("GET", f"/brain/runs/{run_id}").get("data")
+            if not isinstance(detail, dict):
+                return {"state": "failed", "reason": "run_result_missing"}
+            branch = detail.get("branch")
+            summary = detail.get("test_summary")
+            base_after = git(["rev-parse", "main"]).stdout.strip()
+            state = detail.get("state")
+            tests_passed = isinstance(summary, dict) and summary.get("passed") is True
+            success = (
+                state == "committed"
+                and isinstance(branch, str)
+                and branch.startswith("april/")
+                and tests_passed
+                and bool(base_commit)
+                and base_commit == base_after
+            )
+            return {
+                "state": "passed" if success else "failed",
+                "reason": None if success else "fix_assertion_failed",
+                "branch": branch if isinstance(branch, str) else "",
+                "tests_passed": tests_passed,
+                "base_untouched": base_commit == base_after,
+            }
+        finally:
+            # The scratch fixture itself is disposable; run history remains in
+            # the verify profile's private data directory.
+            if run_id:
+                self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
+            self.request("DELETE", "/brain/projects/verify-scratch")
+            shutil.rmtree(scratch, ignore_errors=True)
+
     def verification_open_screen(self) -> str | None:
         """Expose fixed screenshot navigation only inside the isolated profile."""
         if os.environ.get("APRIL_PROFILE") != "verify":
@@ -679,6 +1085,15 @@ class NativeBridge:
         self.request("POST", "/brain/reset", {})
         brain_response = self.request("GET", "/brain")
         brain = brain_response.get("data")
+        verify_outcomes: dict[str, str] = {}
+        if brain_response.get("ok") and isinstance(brain, dict):
+            initial_config = brain.get("config")
+            if isinstance(initial_config, dict):
+                verify_outcomes = self._verify_connections(initial_config)
+                refreshed = self.request("GET", "/brain")
+                if refreshed.get("ok") and isinstance(refreshed.get("data"), dict):
+                    brain = refreshed["data"]
+        report["connection_verify"] = verify_outcomes
         if brain_response.get("ok") and isinstance(brain, dict):
             config = brain.get("config")
             roles = config.get("roles") if isinstance(config, dict) else None
@@ -698,16 +1113,9 @@ class NativeBridge:
                 if isinstance(roles, dict) and isinstance(roles.get("everyday"), dict)
                 else "unknown"
             )
-            statuses = brain.get("connection_status")
-            everyday_status = (
-                statuses.get("openai_chatgpt_plan", {})
-                if isinstance(statuses, dict)
-                else {}
-            )
-            report["chatgpt_connected"] = (
-                isinstance(everyday_status, dict)
-                and everyday_status.get("state") == "connected"
-            )
+            report["chatgpt_connected"] = verify_outcomes.get(
+                "openai_chatgpt_plan"
+            ) == "connected"
             workflow_response = self.request("GET", "/brain/workflows").get("data", {})
             workflow_rows = (
                 workflow_response.get("workflows", [])
@@ -830,20 +1238,28 @@ class NativeBridge:
                 del response_text
             else:
                 report["text_turn"] = "skipped"
-                report["text_turn_reason"] = "chatgpt_disconnected"
+                report["text_turn_reason"] = verify_outcomes.get(
+                    "openai_chatgpt_plan", "verify_failed"
+                )
 
-            statuses = brain.get("connection_status")
-            coder = statuses.get("codex_cli", {}) if isinstance(statuses, dict) else {}
-            reviewer = statuses.get("claude_code_cli", {}) if isinstance(statuses, dict) else {}
-            if not (isinstance(coder, dict) and coder.get("state") == "connected"):
+            if verify_outcomes.get("codex_cli") != "connected":
                 report["fix_code"] = "skipped"
-                report["fix_code_reason"] = "codex_disconnected"
-            elif not (isinstance(reviewer, dict) and reviewer.get("state") == "connected"):
+                report["fix_code_reason"] = verify_outcomes.get("codex_cli", "verify_failed")
+            elif verify_outcomes.get("claude_code_cli") != "connected":
                 report["fix_code"] = "skipped"
-                report["fix_code_reason"] = "claude_code_disconnected"
+                report["fix_code_reason"] = verify_outcomes.get(
+                    "claude_code_cli", "verify_failed"
+                )
             else:
-                report["fix_code"] = "failed"
-                report["fix_code_reason"] = "verify_scratch_runner_unavailable"
+                fix_result = self._verify_scratch_fix_code(home)
+                report["fix_code"] = fix_result.get("state", "failed")
+                report["fix_code_reason"] = fix_result.get("reason")
+                if isinstance(fix_result.get("branch"), str):
+                    report["fix_code_branch"] = fix_result["branch"]
+                report["fix_code_tests_passed"] = fix_result.get("tests_passed") is True
+                report["fix_code_base_untouched"] = (
+                    fix_result.get("base_untouched") is True
+                )
             usage_after = self.request("GET", "/brain/usage").get("data", {})
             report["usage_observed"] = usage_after != usage_before
         else:
@@ -1245,11 +1661,13 @@ def launch_native(*, start_hidden: bool = False) -> None:
     # macOS. Assemble the fixed audited asset manifest directly into the HTML
     # passed to pywebview, with no local HTTP server or filesystem origin.
     document = bundled_desktop_html(_WEB_ROOT)
-    event("webview.assets_ready")
     host = DesktopHost()
+    verify_profile = os.environ.get("APRIL_PROFILE") == "verify"
+    if verify_profile and _verification_home(Path(host.settings.home)) is not None:
+        document = document.replace("<head>", "<head>" + _VERIFY_JS_CAPTURE, 1)
+    event("webview.assets_ready")
     host.start()
     try:
-        verify_profile = os.environ.get("APRIL_PROFILE") == "verify"
         window_size = {"width": 1440, "height": 900} if verify_profile else {}
         window = webview.create_window(
             "APRIL",

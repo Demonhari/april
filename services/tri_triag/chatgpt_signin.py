@@ -8,11 +8,14 @@ separately granted chatgpt.tokens.use.direct scope.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import secrets
+import stat
 import tempfile
 import time
 import uuid
@@ -105,6 +108,27 @@ def _write_private_json(path: Path, document: dict[str, object]) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _acquire_shared_refresh_lock() -> int:
+    """Acquire the profile-shared OS lock without exposing credential data."""
+    lock_path = Path(tempfile.gettempdir()) / f"april-chatgpt-refresh-{os.getuid()}.lock"
+    flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ChatGPTConnectionError(
+                "ChatGPT connection could not be safely refreshed.", "credential_store_failed"
+            )
+        os.fchmod(descriptor, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 class ChatGPTAccount:
@@ -481,82 +505,101 @@ class ChatGPTAccount:
             )
         if self._expires_at(record) > time.time() + 60:
             return str(record["access_token"])
-        if not record.get("refresh_token"):
-            raise ChatGPTConnectionError(
-                "ChatGPT connection expired; sign in again.", "reconnect_unavailable"
-            )
-        transport = self.http or httpx.AsyncClient(
-            timeout=20, follow_redirects=False, trust_env=False
-        )
+        lock_descriptor = await asyncio.to_thread(_acquire_shared_refresh_lock)
         try:
+            # A second APRIL profile may have completed rotation while we waited.
             try:
-                response = await transport.post(
-                    AUTH_ORIGIN + "/api/accounts/oauth/token",
-                    data={
-                        "grant_type": "refresh_token",
-                        "refresh_token": record["refresh_token"],
-                        "client_id": record["client_id"],
-                        "resource": RESOURCE,
-                    },
+                record = self.read()
+            except ChatGPTConnectionError as exc:
+                raise ChatGPTConnectionError(str(exc), "credential_file_invalid") from exc
+            if not record:
+                raise ChatGPTConnectionError(
+                    "Sign in with ChatGPT and enable plan usage first.", "reconnect_unavailable"
                 )
-            except httpx.HTTPError as exc:
+            if not self._stored_scopes(record) >= SCOPE_REQUIRED:
+                raise ChatGPTConnectionError(
+                    "Sign in with ChatGPT and enable plan usage first.", "scope_missing"
+                )
+            if self._expires_at(record) > time.time() + 60:
+                return str(record["access_token"])
+            if not record.get("refresh_token"):
                 raise ChatGPTConnectionError(
                     "ChatGPT connection expired; sign in again.", "reconnect_unavailable"
-                ) from exc
-            if response.status_code != 200 or len(response.content) > MAX_TOKEN_REPLY:
-                raise ChatGPTConnectionError(
-                    "ChatGPT session expired; sign in again.", "reconnect_unavailable"
                 )
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise ChatGPTConnectionError(
-                    "ChatGPT token refresh returned invalid data.", "token_response_invalid"
-                )
-            scopes = set(str(payload.get("scope", "")).split())
-            if not scopes >= SCOPE_REQUIRED:
-                raise ChatGPTConnectionError(
-                    "ChatGPT plan usage permission was revoked.", "scope_missing"
-                )
-            access_token = payload.get("access_token")
-            refresh_token = payload.get("refresh_token")
-            if (
-                not isinstance(access_token, str)
-                or not access_token
-                or not isinstance(refresh_token, str)
-                or not refresh_token
-            ):
-                raise ChatGPTConnectionError(
-                    "ChatGPT refresh tokens are incomplete.", "token_response_invalid"
-                )
-            expires_in = payload.get("expires_in", 0)
-            if not isinstance(expires_in, (int, float)) or not isfinite(expires_in):
-                raise ChatGPTConnectionError(
-                    "ChatGPT token refresh returned invalid data.", "token_response_invalid"
-                )
-            # Refresh is bound to the existing verified identity; do not switch accounts.
-            if payload.get("id_token"):
-                claims = await self._validate_id_token(
-                    str(payload["id_token"]), str(record["client_id"]), None
-                )
-                if claims["sub"] != record["subject"]:
-                    raise ChatGPTConnectionError(
-                        "ChatGPT account changed during refresh.", "identity_changed"
-                    )
-                record["id_token"] = payload["id_token"]
-            record.update(
-                {
-                    "access_token": access_token,
-                    "refresh_token": refresh_token,
-                    "scopes": sorted(scopes),
-                    "expires_at": time.time() + max(0, int(expires_in)),
-                }
+            transport = self.http or httpx.AsyncClient(
+                timeout=20, follow_redirects=False, trust_env=False
             )
-            self._save_record(record)
-            return str(record["access_token"])
-        except (ValueError, TypeError) as exc:
-            raise ChatGPTConnectionError(
-                "ChatGPT token refresh returned invalid data.", "token_response_invalid"
-            ) from exc
+            try:
+                try:
+                    response = await transport.post(
+                        AUTH_ORIGIN + "/api/accounts/oauth/token",
+                        data={
+                            "grant_type": "refresh_token",
+                            "refresh_token": record["refresh_token"],
+                            "client_id": record["client_id"],
+                            "resource": RESOURCE,
+                        },
+                    )
+                except httpx.HTTPError as exc:
+                    raise ChatGPTConnectionError(
+                        "ChatGPT connection expired; sign in again.", "reconnect_unavailable"
+                    ) from exc
+                if response.status_code != 200 or len(response.content) > MAX_TOKEN_REPLY:
+                    raise ChatGPTConnectionError(
+                        "ChatGPT session expired; sign in again.", "reconnect_unavailable"
+                    )
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ChatGPTConnectionError(
+                        "ChatGPT token refresh returned invalid data.", "token_response_invalid"
+                    )
+                scopes = set(str(payload.get("scope", "")).split())
+                if not scopes >= SCOPE_REQUIRED:
+                    raise ChatGPTConnectionError(
+                        "ChatGPT plan usage permission was revoked.", "scope_missing"
+                    )
+                access_token = payload.get("access_token")
+                refresh_token = payload.get("refresh_token")
+                if (
+                    not isinstance(access_token, str)
+                    or not access_token
+                    or not isinstance(refresh_token, str)
+                    or not refresh_token
+                ):
+                    raise ChatGPTConnectionError(
+                        "ChatGPT refresh tokens are incomplete.", "token_response_invalid"
+                    )
+                expires_in = payload.get("expires_in", 0)
+                if not isinstance(expires_in, (int, float)) or not isfinite(expires_in):
+                    raise ChatGPTConnectionError(
+                        "ChatGPT token refresh returned invalid data.", "token_response_invalid"
+                    )
+                if payload.get("id_token"):
+                    claims = await self._validate_id_token(
+                        str(payload["id_token"]), str(record["client_id"]), None
+                    )
+                    if claims["sub"] != record["subject"]:
+                        raise ChatGPTConnectionError(
+                            "ChatGPT account changed during refresh.", "identity_changed"
+                        )
+                    record["id_token"] = payload["id_token"]
+                record.update(
+                    {
+                        "access_token": access_token,
+                        "refresh_token": refresh_token,
+                        "scopes": sorted(scopes),
+                        "expires_at": time.time() + max(0, int(expires_in)),
+                    }
+                )
+                self._save_record(record)
+                return str(record["access_token"])
+            except (ValueError, TypeError) as exc:
+                raise ChatGPTConnectionError(
+                    "ChatGPT token refresh returned invalid data.", "token_response_invalid"
+                ) from exc
+            finally:
+                if self.http is None:
+                    await transport.aclose()
         finally:
-            if self.http is None:
-                await transport.aclose()
+            fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
+            os.close(lock_descriptor)

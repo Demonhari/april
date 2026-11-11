@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from apps.desktop.diagnostics import event
+from april_common.diagnostics import event
 from services.tri_triag.chatgpt_signin import (
     CHATGPT_MODEL_CACHE_SECONDS,
     ChatGPTAccount,

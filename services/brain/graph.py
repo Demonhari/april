@@ -272,7 +272,7 @@ def _fix_code_workflow() -> dict[str, object]:
             0,
             180,
         ),
-        ("worktree", "dev.worktree_create", {"project_id": "april-self"}, 250, 180),
+        ("worktree", "dev.worktree_create", {}, 250, 180),
         (
             "coder",
             "ai.ask_role",
@@ -529,11 +529,11 @@ def _validate_node(node: dict[str, Any]) -> list[GraphValidationError]:
         if config.get("template") not in TEMPLATES:
             errors.append(GraphValidationError("invalid_config", (node_id,)))
     elif node_type == "dev.worktree_create":
-        # An empty object is accepted only for pre-v3 Brain migration. Runtime
-        # project resolution rejects it before any process can be launched.
+        # A project-less workflow is a valid disabled preview. Enabling it is
+        # still rejected by BrainConfigStore until a registered project exists.
         expected = set() if not config else {"project_id"}
         project_id = config.get("project_id")
-        if not isinstance(project_id, str) or len(project_id) > 64:
+        if config and (not isinstance(project_id, str) or not project_id or len(project_id) > 64):
             errors.append(GraphValidationError("invalid_config", (node_id,)))
     elif node_type == "dev.run_tests":
         expected = {"command"}

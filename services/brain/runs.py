@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from apps.desktop.diagnostics import event
+from april_common.diagnostics import event
 from services.brain.dev_runner import DevRunner, DevRunnerError
 from services.brain.engine import WorkflowRunError, run_workflow
 from services.brain.graph import validate_workflow

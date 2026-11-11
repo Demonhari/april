@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import time
+from typing import cast
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from apps.desktop.diagnostics import LiveDiagnostics
 from apps.desktop.native_app import _oauth_callback_body
-from april_common.credentials import CredentialStoreError
+from april_common.credentials import CredentialKey, CredentialStore, CredentialStoreError
 from services.api.routes.connections import register_connection_routes
 from services.tri_triag.chatgpt_signin import (
     CHATGPT_ERROR_REASONS,
@@ -288,6 +290,101 @@ async def test_access_token_failures_have_reason_codes(tmp_path: Path) -> None:
     with pytest.raises(ChatGPTConnectionError) as expired:
         await account.access_token()
     assert expired.value.reason == "reconnect_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_refresh_rotation_is_shared_across_profiles_and_serialized(tmp_path: Path) -> None:
+    class SharedStore:
+        value: str | None = None
+
+        @property
+        def backend_name(self) -> str:
+            return "fake"
+
+        def get(self, key: CredentialKey) -> str | None:
+            assert key is CredentialKey.CHATGPT_OAUTH
+            return self.value
+
+        def set(self, key: CredentialKey, value: str) -> None:
+            assert key is CredentialKey.CHATGPT_OAUTH
+            self.value = value
+
+        def delete(self, key: CredentialKey) -> None:
+            assert key is CredentialKey.CHATGPT_OAUTH
+            self.value = None
+
+        def exists(self, key: CredentialKey) -> bool:
+            return self.get(key) is not None
+
+        def rotate(self, key: CredentialKey, value: str) -> str | None:
+            previous = self.get(key)
+            self.set(key, value)
+            return previous
+
+    shared = SharedStore()
+    shared.set(
+        CredentialKey.CHATGPT_OAUTH,
+        json.dumps(
+            {
+                "subject": "shared-subject",
+                "client_id": "oaiapp_test",
+                "access_token": "old-access",
+                "refresh_token": "old-refresh",
+                "scopes": sorted(SCOPE_REQUIRED),
+                "expires_at": time.time() - 10,
+            }
+        ),
+    )
+    requests: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "scope": " ".join(sorted(SCOPE_REQUIRED)),
+                "access_token": "rotated-access",
+                "refresh_token": "rotated-refresh",
+                "expires_in": 3600,
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        account_a = ChatGPTAccount(
+            tmp_path / "verify", http=client, credential_store=cast(CredentialStore, shared)
+        )
+        account_b = ChatGPTAccount(
+            tmp_path / "owner", http=client, credential_store=cast(CredentialStore, shared)
+        )
+        token_a = await account_a.access_token()
+        token_b = await account_b.access_token()
+        assert token_a == token_b == "rotated-access"
+        assert len(requests) == 1
+
+        shared.set(
+            CredentialKey.CHATGPT_OAUTH,
+            json.dumps(
+                {
+                    "subject": "shared-subject",
+                    "client_id": "oaiapp_test",
+                    "access_token": "old-access",
+                    "refresh_token": "old-refresh",
+                    "scopes": sorted(SCOPE_REQUIRED),
+                    "expires_at": time.time() - 10,
+                }
+            ),
+        )
+        requests.clear()
+        token_a, token_b = await asyncio.gather(
+            account_a.access_token(), account_b.access_token()
+        )
+        latest = account_b.read()
+
+    assert token_a == token_b == "rotated-access"
+    assert len(requests) == 1
+    assert "old-refresh" in requests[0]
+    assert latest is not None
+    assert latest["refresh_token"] == "rotated-refresh"
 
 
 def test_callback_route_logs_only_fixed_reason_metadata(tmp_path: Path) -> None:

@@ -312,6 +312,7 @@ def test_mac_wake_uses_same_profile_but_keeps_approved_speaker_route(
         speak=commands.append, now=lambda: now[0],
     )
     wake._enabled = True
+    assert wake.configure_phrases(["April wake up", "Hey April"])["ok"] is True
     style.prepare()
     from importlib.machinery import ModuleSpec
     from types import ModuleType
