@@ -364,6 +364,10 @@ class Providers:
                 # A tool-free, non-persistent read-only planning session.
                 mcp_file = cwd / "mcp.json"
                 mcp_file.write_text('{"mcpServers":{}}', encoding="utf-8")
+                # A reviewer may need one or more Read/Glob/Grep calls before
+                # producing its required structured verdict. Keep the budget
+                # small but allow those reads and the final answer.
+                max_turns = "4" if workdir is not None and mode == "read_only" else "1"
                 args = [
                     binary,
                     "-p",
@@ -374,7 +378,7 @@ class Providers:
                     "--mcp-config",
                     str(mcp_file),
                     "--max-turns",
-                    "1",
+                    max_turns,
                     "--no-session-persistence",
                     "--output-format",
                     "json",
