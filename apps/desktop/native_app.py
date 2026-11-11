@@ -1249,12 +1249,15 @@ def launch_native(*, start_hidden: bool = False) -> None:
     host = DesktopHost()
     host.start()
     try:
+        verify_profile = os.environ.get("APRIL_PROFILE") == "verify"
+        window_size = {"width": 1440, "height": 900} if verify_profile else {}
         window = webview.create_window(
             "APRIL",
             html=document,
             js_api=NativeBridge(host),
             min_size=(860, 560),
             hidden=start_hidden,
+            **window_size,
         )
         host._window = window
         event("webview.window_created", state="started")

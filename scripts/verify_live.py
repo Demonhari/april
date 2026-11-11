@@ -172,18 +172,46 @@ def _launch(screen: str | None = None) -> tuple[int | None, str]:
 
 def _stop(pid: int | None) -> None:
     if pid is None:
+        _stop_verify_children()
         return
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
+        pass
+    else:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.25)
+    _stop_verify_children()
+
+
+def _stop_verify_children() -> None:
+    """Stop only APRIL workers whose argv names the verify home."""
+    listing = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    verify_home = str(VERIFY_HOME)
+    pids: list[int] = []
+    for line in listing.stdout.splitlines():
+        fields = line.strip().split(maxsplit=1)
+        if len(fields) != 2 or verify_home not in fields[1] or "services." not in fields[1]:
+            continue
         try:
-            os.kill(pid, 0)
+            pids.append(int(fields[0]))
+        except ValueError:
+            continue
+    for worker_pid in pids:
+        try:
+            os.kill(worker_pid, signal.SIGTERM)
         except ProcessLookupError:
-            return
-        time.sleep(0.25)
+            continue
 
 
 def _snapshot_helper(directory: Path) -> Path:
@@ -272,18 +300,25 @@ def main() -> int:
                 if label == "isolated pytest":
                     summary = next(
                         (
-                            row.strip("= ")
+                            row
                             for row in reversed(completed.stdout.splitlines())
                             if re.search(r"\b\d+ failed\b", row)
                             and re.search(r"\b\d+ passed\b", row)
                         ),
                         None,
                     )
-                    if summary is not None and re.fullmatch(
-                        r"[0-9, ]*(?:failed|passed|skipped|error|errors|warning|warnings|in|s|\.)*",
-                        summary,
-                    ):
-                        lines.append(f"  - Pytest summary: `{summary}`.")
+                    if summary is not None:
+                        counts = {
+                            label: int(match.group(1))
+                            if (match := re.search(rf"\b(\d+) {label}\b", summary))
+                            else 0
+                            for label in ("passed", "failed", "skipped")
+                        }
+                        lines.append(
+                            "  - Pytest summary: "
+                            f"{counts['passed']} passed, {counts['failed']} failed, "
+                            f"{counts['skipped']} skipped."
+                        )
                     lines.append("  - Continuing with build and isolated-app checks.")
                 else:
                     raise _StopVerification
@@ -438,9 +473,22 @@ def main() -> int:
         owner_after = _owner_inventory()
         if owner_after != owner_before:
             old, new = set(owner_before), set(owner_after)
-            changed = len(old ^ new) + sum(
-                owner_before[path] != owner_after[path] for path in old & new
+            added = new - old
+            removed = old - new
+            modified = {path for path in old & new if owner_before[path] != owner_after[path]}
+            changed_paths = added | removed | modified
+            changed = len(changed_paths)
+            roots = (
+                (
+                    "APRIL support",
+                    Path.home() / "Library" / "Application Support" / "APRIL",
+                ),
+                ("APRIL logs", Path.home() / "Library" / "Logs" / "APRIL"),
             )
+            for label, root in roots:
+                count = sum(Path(path).is_relative_to(root) for path in changed_paths)
+                if count:
+                    lines.append(f"- Owner isolation delta: `{label}` ({count} file changes).")
             lines.append(
                 f"- Owner-profile isolation: **FAIL** ({changed} file changes; paths suppressed)."
             )
