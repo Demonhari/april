@@ -21,6 +21,7 @@ from apps.desktop.native_app import (
     _oauth_callback_body,
     _oauth_callback_failure,
     _safe_path,
+    _verification_approval_run_id,
     _verification_run_failure_reason,
 )
 from services.april_runtime.client import RuntimeClient
@@ -54,6 +55,45 @@ def test_verify_run_failure_uses_fixed_reason_codes(
     state: object, reason: object, expected: str
 ) -> None:
     assert _verification_run_failure_reason(state, reason) == expected
+
+
+def test_verify_auto_approval_selects_only_scratch_fix_code_run() -> None:
+    assert _verification_approval_run_id(
+        [
+            {
+                "run_id": "other",
+                "project_id": "owner",
+                "workflow_id": "fix-code",
+                "state": "awaiting_approval",
+            },
+            {
+                "run_id": "scratch",
+                "project_id": "verify-scratch",
+                "workflow_id": "fix-code",
+                "state": "awaiting_approval",
+            },
+        ]
+    ) == "scratch"
+    assert _verification_approval_run_id(
+        [
+            {
+                "run_id": "wrong",
+                "project_id": "verify-scratch",
+                "workflow_id": "other",
+                "state": "awaiting_approval",
+            }
+        ]
+    ) is None
+    assert _verification_approval_run_id(
+        [
+            {
+                "run_id": "wrong",
+                "project_id": "verify-scratch",
+                "workflow_id": "fix-code",
+                "state": "running",
+            }
+        ]
+    ) is None
 
 
 def test_verify_javascript_diagnostics_are_verify_only_and_redact_source_paths(

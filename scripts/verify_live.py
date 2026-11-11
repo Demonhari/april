@@ -550,6 +550,9 @@ def main() -> int:
                     )
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    # DOM readiness can precede the first WindowServer/WebView
+                    # composite, especially on a cold verify-profile launch.
+                    time.sleep(1.5)
                     capture = subprocess.run(
                         ["/usr/sbin/screencapture", "-l", window, str(target)],
                         capture_output=True,

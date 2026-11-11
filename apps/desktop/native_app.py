@@ -89,6 +89,22 @@ def _verification_run_failure_reason(state: object, reason: object) -> str:
     return "provider_unavailable"
 
 
+def _verification_approval_run_id(runs: object) -> str | None:
+    """Select only the currently configured verify scratch Fix Code approval."""
+    if not isinstance(runs, list):
+        return None
+    for run in runs:
+        if (
+            isinstance(run, dict)
+            and run.get("project_id") == "verify-scratch"
+            and run.get("workflow_id") == "fix-code"
+            and run.get("state") == "awaiting_approval"
+            and isinstance(run.get("run_id"), str)
+        ):
+            return str(run["run_id"])
+    return None
+
+
 def _verification_home(configured_home: Path) -> Path | None:
     if os.environ.get("APRIL_PROFILE") != "verify" or configured_home.is_symlink():
         return None
@@ -1000,6 +1016,7 @@ class NativeBridge:
             stream_done = False
             terminal_state: str | None = None
             terminal_reason: str | None = None
+            next_run_poll = 0.0
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 batch = self._host.stream_next(stream_id)
@@ -1021,6 +1038,23 @@ class NativeBridge:
                         if isinstance(candidate_reason, str):
                             terminal_reason = candidate_reason
                     if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
+                        approved = self.request(
+                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
+                        )
+                        if approved.get("ok") is not True:
+                            return {"state": "failed", "reason": "verify_approval_failed"}
+                        approval_sent = True
+                # The streamed chat response may batch or delay workflow events
+                # while the run itself has already reached its approval pause.
+                # Poll the authoritative run list as a bounded fallback so the
+                # verify-only scratch approval cannot be lost with an SSE event.
+                if not approval_sent and time.monotonic() >= next_run_poll:
+                    next_run_poll = time.monotonic() + 1.0
+                    listed = self.request("GET", "/brain/runs").get("data")
+                    runs = listed.get("runs") if isinstance(listed, dict) else None
+                    approval_run_id = _verification_approval_run_id(runs)
+                    if approval_run_id is not None:
+                        run_id = approval_run_id
                         approved = self.request(
                             "POST", f"/brain/runs/{run_id}/verify-approve", {}
                         )
