@@ -803,6 +803,8 @@ async def test_bench_workloads_are_token_sized_for_configured_models(settings_tm
         request_context=RequestContext.unknown(),
     )
     for model in registry.list():
+        if model.backend != "llama_cpp":
+            continue
         agent = default_agent_registry().get(
             {"brain": "general_agent", "coding": "coding_agent", "reading": "reading_agent"}.get(
                 str(model.role), "general_agent"

@@ -22,6 +22,8 @@ Usage, Diagnostics, Advanced).
 | `core_client.js` | Authenticated Core client; feature discovery and fallbacks |
 | `ui.js` | DOM primitives, safe Markdown subset, approval descriptions |
 | `voice.js` | Push-to-talk capture (16 kHz WAV, 30 s / 1 MB cap) and playback |
+| `voice_commands.js` | Pure whole-utterance local Conversation Mode command matcher |
+| `conversation_controller.js` | Half-duplex voice conversation state machine |
 | `cards.js` | Approval, work, result, needs-input and error cards |
 | `panels.js` | Drawer, Settings, new code proposal, review view |
 | `assistant.js` | Boot, composer, timeline, voice flow, polling |
@@ -261,3 +263,31 @@ shows only structural stream chips (agent, route method, tool name, status, risk
   the SSE chat reader, the cockpit dashboard, and all detail screens.
 
 [pywebview]: https://pywebview.flowrl.com/
+
+## Conversation Mode
+
+In Settings → Voice, enable Conversation Mode and separately consent to
+microphone capture. macOS may show its microphone permission prompt on first
+capture. Choose a 30, 60, or 120 second silence timeout and a voice connection.
+The default ChatGPT plan lane uses Hari's ChatGPT plan limits, not API billing;
+an unavailable selected lane fails closed. Say “Hey April” or hold the orb to
+start, ask follow-up questions, and say “goodbye April” to finish. “Bring up
+chat section” and “hide chat” switch between transcript and orb-only view. Esc,
+orb click, or Option-Space interrupts speech. Microphone audio is sent only to
+the existing hosted transcription service; APRIL does not log transcripts.
+
+
+### On-device dictation and custom wake phrases
+
+The installed Mac app uses the signed Apple Speech helper, not WebView
+`getUserMedia`, for Conversation Mode and consented AirPods hands-free turns.
+On-device recognition is compulsory (`requiresOnDeviceRecognition = true`);
+missing Apple assets, unsupported locales and denied permissions **fail closed**.
+The browser companion's `/voice/transcribe` and WAV recorder are unchanged.
+
+In **Settings → Voice → Wake phrases**, add or remove phrases then Save. Every
+phrase must contain **April**, use 2–5 words and be at most 40 characters;
+1–8 unique phrases can be stored. Example: “April, you up?” and “Wake up April”.
+The default is **hey april**. The owner-only preference is saved atomically;
+Speech automatically restarts with the new list. Diagnostics write only a
+numeric `phrase_index` and fixed states, never user words or transcripts.

@@ -19,6 +19,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from april_common.diagnostics import event, safe_error_type
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.hosted_tasks import HostedTaskRunner, HostedTaskStore
@@ -267,11 +268,34 @@ def create_hosted_application(
         error: str | None = None,
     ) -> dict[str, object]:
         try:
-            return await chatgpt.finish(
+            result = await chatgpt.finish(
                 state=state, code=code, returned_client_id=client_id, error=error
             )
         except ChatGPTConnectionError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            event("chatgpt.signin", state="failed", reason=exc.reason)
+            raise HTTPException(
+                400,
+                "connection_required",
+                headers={"X-APRIL-Auth-Reason": exc.reason},
+            ) from exc
+        except Exception as exc:
+            error_type = safe_error_type(type(exc).__name__)
+            event(
+                "chatgpt.signin",
+                state="failed",
+                reason="internal_error",
+                error_type=error_type,
+            )
+            raise HTTPException(
+                400,
+                "connection_required",
+                headers={
+                    "X-APRIL-Auth-Reason": "internal_error",
+                    "X-APRIL-Auth-Error-Type": error_type,
+                },
+            ) from exc
+        event("chatgpt.signin", state="success")
+        return result
 
     @app.get("/hosted/chatgpt/models", dependencies=[Depends(owner)])
     async def chatgpt_models() -> dict[str, Any]:

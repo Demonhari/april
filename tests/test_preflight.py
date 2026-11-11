@@ -48,7 +48,11 @@ def test_preflight_passes_in_fake_mode(tmp_path: Path) -> None:
     report = build_preflight_report(
         tmp_path, fake=True, port_in_use=_free_port, pid_alive=_dead_pid
     )
-    assert report.ok is True
+    assert report.ok is True, [
+        (check.name, check.status, check.detail)
+        for check in report.checks
+        if check.status == "fail"
+    ]
     assert report.fake is True
     # Fake mode relaxes backend + model-file requirements but nothing else.
     backend = next(c for c in report.checks if c.name == "runtime backend")
@@ -67,13 +71,32 @@ def test_preflight_passes_in_real_mode_when_models_present(tmp_path: Path) -> No
         pid_alive=_dead_pid,
         credential_store=InMemoryCredentialStore(),
     )
-    assert report.ok is True
+    assert report.ok is True, [
+        (check.name, check.status, check.detail)
+        for check in report.checks
+        if check.status == "fail"
+    ]
     models = next(c for c in report.checks if c.name == "model files present")
     assert models.status == "pass"
 
 
+def test_hosted_preflight_does_not_require_local_model_artifacts(tmp_path: Path) -> None:
+    _copy_configs(tmp_path)
+    report = build_preflight_report(
+        tmp_path, fake=False, port_in_use=_free_port, pid_alive=_dead_pid
+    )
+    check = next(item for item in report.checks if item.name == "model files present")
+    assert report.ok is True
+    assert check.status == "pass"
+    assert "not required by the hosted backend" in check.detail
+
+
 def test_preflight_fails_real_mode_without_models(tmp_path: Path) -> None:
     _copy_configs(tmp_path)  # no GGUF files created
+    config = tmp_path / "configs" / "april.yaml"
+    data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    data.setdefault("runtime", {})["backend"] = "llama_cpp"
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
     report = build_preflight_report(
         tmp_path, fake=False, port_in_use=_free_port, pid_alive=_dead_pid
     )
@@ -187,8 +210,11 @@ def test_preflight_fails_when_foreign_process_holds_port(tmp_path: Path) -> None
 
 
 def test_preflight_production_blocks_default_tokens(
-    tmp_path: Path, no_real_credential_selection
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_real_credential_selection,
 ) -> None:
+    monkeypatch.delenv("APRIL_ENV", raising=False)
     _copy_configs(tmp_path)
     _create_gguf_files(tmp_path)
     config = tmp_path / "configs" / "april.yaml"

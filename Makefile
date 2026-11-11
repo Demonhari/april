@@ -3,7 +3,7 @@ VENV ?= .venv
 PIP := $(VENV)/bin/pip
 PY := $(VENV)/bin/python
 
-.PHONY: install install-dev test coverage lint format format-check typecheck dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global
+.PHONY: install install-dev test coverage lint format format-check typecheck swift-check dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global verify-live
 
 install:
 	$(PYTHON) -m venv $(VENV)
@@ -31,6 +31,21 @@ format-check:
 typecheck:
 	$(PY) -m mypy april_common apps services agents skills
 
+swift-check:
+	@if [ "$$(uname -s)" != "Darwin" ]; then \
+		echo "Skipping Swift typecheck: macOS with xcrun is required."; \
+	else \
+		cache="$$(mktemp -d)"; \
+		trap 'rm -rf "$$cache"' EXIT; \
+		xcrun swiftc -typecheck -module-cache-path "$$cache" -O \
+			-target "$$(uname -m)-apple-macosx13.0" \
+			-framework AVFoundation -framework Speech \
+			apps/desktop/APRILWakeHelper.swift; \
+	fi
+
+verify-live:
+	$(PY) scripts/verify_live.py
+
 dependency-drift:
 	$(PYTHON) scripts/check_dependency_drift.py
 
@@ -46,6 +61,13 @@ desktop-js:
 		node tests/js/assistant_shell.test.cjs; \
 		node tests/js/native_desktop.test.cjs; \
 		node tests/js/airpods_handsfree.test.cjs; \
+		node tests/js/voice_commands.test.cjs; \
+		node tests/js/conversation_controller.test.cjs; \
+		node tests/js/chatgpt_model_settings.test.cjs; \
+		node tests/js/brain_settings.test.cjs; \
+		node tests/js/brain_projects_usage.test.cjs; \
+		node tests/js/brain_run_card.test.cjs; \
+		node tests/js/workflow_ui.test.cjs; \
 		node --check apps/desktop/web/classic/app.js; \
 		node --check apps/desktop/web/classic/developer.js; \
 		for f in apps/desktop/web/*.js apps/cloud_web/*.js; do node --check "$$f"; done; \

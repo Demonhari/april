@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from services.developer.common import DeveloperError, private_dir, redact
 from services.developer.process import run_process
@@ -313,12 +313,28 @@ class Providers:
         cancelled: threading.Event,
         *,
         allow_bridge: bool = True,
+        cwd: Path | None = None,
+        mode: Literal["write_worktree", "read_only"] = "read_only",
     ) -> dict[str, Any]:
         if name not in AUTH_NAMES:
             raise DeveloperError("Unknown coding provider.")
         if cancelled.is_set():
             raise DeveloperError("Task cancelled.")
-        if name == "claude" and allow_bridge:
+        if mode not in {"write_worktree", "read_only"}:
+            raise DeveloperError("Invalid CLI permission mode.")
+        workdir: Path | None = None
+        if cwd is not None:
+            try:
+                workdir = cwd.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise DeveloperError("CLI worktree is unavailable.") from exc
+            if not workdir.is_dir():
+                raise DeveloperError("CLI worktree is unavailable.")
+            if mode == "write_worktree" and name != "codex":
+                raise DeveloperError("cli_cannot_sandbox")
+        elif mode == "write_worktree":
+            raise DeveloperError("cli_cannot_sandbox")
+        if name == "claude" and allow_bridge and cwd is None:
             response = request_terminal_worker(
                 "generate", prompt=prompt, schema=schema, cancelled=cancelled
             )
@@ -348,16 +364,21 @@ class Providers:
                 # A tool-free, non-persistent read-only planning session.
                 mcp_file = cwd / "mcp.json"
                 mcp_file.write_text('{"mcpServers":{}}', encoding="utf-8")
+                # A reviewer may need one or more Read/Glob/Grep calls before
+                # producing its required structured verdict. Keep the budget
+                # small but allow those reads and the final answer.
+                max_turns = "4" if workdir is not None and mode == "read_only" else "1"
                 args = [
                     binary,
                     "-p",
                     "--tools",
-                    "",
+                    "Read,Glob,Grep" if workdir is not None and mode == "read_only" else "",
+                    *(["--permission-mode", "plan"] if workdir is not None else []),
                     "--strict-mcp-config",
                     "--mcp-config",
                     str(mcp_file),
                     "--max-turns",
-                    "1",
+                    max_turns,
                     "--no-session-persistence",
                     "--output-format",
                     "json",
@@ -370,7 +391,7 @@ class Providers:
                     binary,
                     "exec",
                     "--sandbox",
-                    "read-only",
+                    "workspace-write" if mode == "write_worktree" else "read-only",
                     "--ephemeral",
                     "--skip-git-repo-check",
                     "--ignore-user-config",
@@ -382,7 +403,7 @@ class Providers:
                 ]
             result = run_process(
                 args,
-                cwd=cwd,
+                cwd=workdir or cwd,
                 env=env,
                 input_text=prompt,
                 timeout=900,
@@ -391,6 +412,14 @@ class Providers:
             )
             if result.returncode:
                 # Provider logs may contain proprietary source or credentials.
+                failure_text = (result.stderr or "").casefold()
+                if any(
+                    marker in failure_text
+                    for marker in ("rate limit", "rate-limit", "too many requests", "429")
+                ):
+                    raise DeveloperError(
+                        f"{name} CLI request was rate limited.", reason="rate_limited"
+                    )
                 raise DeveloperError(
                     f"{name} failed (exit {result.returncode}): "
                     + redact((result.stderr or "")[-300:])

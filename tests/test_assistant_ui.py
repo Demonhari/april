@@ -51,19 +51,18 @@ def test_mac_native_read_aloud_uses_local_bridge_not_hosted_tts() -> None:
     assert "watchNativeSpeech(api, generation)" in shell
     assert "api.mac_stop_reply()" in shell
     assert '!speech.speak && !macSpeech' in panels
-    assert 'data.chat_primary || "claude_api"' in panels
-    assert '/connections/chat-primary' in panels
+    assert 'config.roles && config.roles.everyday' in panels
+    assert '"Voice uses your Everyday brain (APRIL Brain)."' in panels
 
 
 def test_airpods_greeting_does_not_claim_handsfree_without_stt() -> None:
     shell = _read("assistant.js")
-    assert 'if (!speechReady()) {' in shell
-    assert "Say Hey April for the on-device greeting" in shell
-    assert 'reportNativeAction("handsfree", "handsfree_error")' in shell
-    check = shell.index("if (status.ready_seq > handsFreeLastSeq)")
-    unavailable = shell.index("if (!speechReady())", check)
-    active = shell.index('reportNativeAction("handsfree", "handsfree_on")', check)
-    assert check < unavailable < active
+    assert "Voice uses Apple on-device dictation and macOS speech" in _read("panels.js")
+    refresh = shell[shell.index("async function refreshHeadphones()") :]
+    consent = refresh.index("!conversationSettings.microphone_consent")
+    started = refresh.index("api.conversation_start()")
+    assert consent < started
+    assert 'reportNativeAction("handsfree", "handsfree_error")' in refresh
 
 
 def test_index_loads_bridge_first_and_shell_last_without_token() -> None:
@@ -219,4 +218,4 @@ def test_reduced_motion_and_hidden_orb_supported() -> None:
     css = _read("assistant.css")
     assert "@media (prefers-reduced-motion: reduce)" in css
     assert ".app.orb-hidden .hero .orb { display: none; }" in css
-    assert "color-mix(" not in css  # keep WebKit on older macOS rendering the orb
+    assert "color-mix(" not in css  # keep WebKit on older macOS rendering the workflow editor

@@ -541,9 +541,15 @@ private let wakePhraseCounts: [(String, Int)] = [
 ]
 
 @available(macOS 14.0, *)
-private func wakeLanguageModelData(locale: Locale) -> (data: SFCustomLanguageModelData, pronunciations: Int) {
+private func wakeLanguageModelData(
+    locale: Locale, phrases: [String] = ["hey april", "april wake up"]
+) -> (data: SFCustomLanguageModelData, pronunciations: Int) {
+    let modelTag = phrases.joined(separator: "_").utf8.reduce(UInt64(14695981039346656037)) {
+        ($0 ^ UInt64($1)) &* 1099511628211
+    }
     let data = SFCustomLanguageModelData(
-        locale: locale, identifier: "local.april.assistant.wake", version: wakeLanguageModelVersion
+        locale: locale, identifier: "local.april.assistant.wake",
+        version: "\(wakeLanguageModelVersion)-\(String(modelTag, radix: 16))"
     )
     let supported = Set(SFCustomLanguageModelData.supportedPhonemes(locale: locale))
     let usable = wakePronunciations.filter { pronunciation in
@@ -554,9 +560,10 @@ private func wakeLanguageModelData(locale: Locale) -> (data: SFCustomLanguageMod
             grapheme: wakeCustomTerm, phonemes: usable
         ))
     }
-    for (phrase, count) in wakePhraseCounts {
-        data.insert(phraseCount: SFCustomLanguageModelData.PhraseCount(phrase: phrase, count: count))
+    for phrase in phrases {
+        data.insert(phraseCount: SFCustomLanguageModelData.PhraseCount(phrase: phrase, count: 1000))
     }
+    data.insert(phraseCount: SFCustomLanguageModelData.PhraseCount(phrase: "APRIL", count: 200))
     return (data, usable.count)
 }
 
@@ -565,10 +572,10 @@ private func wakeLanguageModelData(locale: Locale) -> (data: SFCustomLanguageMod
 /// fixed state code "ready" | "failed").
 @available(macOS 14.0, *)
 private func prepareWakeLanguageModel(
-    locale: Locale,
-    completion: @escaping (SFSpeechLanguageModel.Configuration?, Int, String) -> Void
+    locale: Locale, phrases: [String],
+    completion: @escaping (SFSpeechLanguageModel.Configuration?, Int, String, String?) -> Void
 ) {
-    let built = wakeLanguageModelData(locale: locale)
+    let built = wakeLanguageModelData(locale: locale, phrases: phrases)
     let directory: URL
     do {
         directory = try FileManager.default.url(
@@ -579,10 +586,13 @@ private func prepareWakeLanguageModel(
             attributes: [FileAttributeKey.posixPermissions: 0o700]
         )
     } catch {
-        completion(nil, built.pronunciations, "failed")
+        completion(nil, built.pronunciations, "failed", "assets_unavailable")
         return
     }
-    let tag = "\(locale.identifier)-v\(wakeLanguageModelVersion)"
+    let modelTag = phrases.joined(separator: "_").utf8.reduce(UInt64(14695981039346656037)) {
+        ($0 ^ UInt64($1)) &* 1099511628211
+    }
+    let tag = "\(locale.identifier)-v\(wakeLanguageModelVersion)-\(String(modelTag, radix: 16))"
     let asset = directory.appendingPathComponent("wake-\(tag).bin")
     let configuration = SFSpeechLanguageModel.Configuration(
         languageModel: directory.appendingPathComponent("wake-\(tag).lm"),
@@ -593,12 +603,20 @@ private func prepareWakeLanguageModel(
     Task {
         do {
             try await data.export(to: asset)
+        } catch {
+            completion(nil, pronunciations, "failed", "prepare_failed")
+            return
+        }
+        do {
             try await SFSpeechLanguageModel.prepareCustomLanguageModel(
                 for: asset, configuration: configuration
             )
-            completion(configuration, pronunciations, "ready")
+            completion(configuration, pronunciations, "ready", nil)
         } catch {
-            completion(nil, pronunciations, "failed")
+            let errorCategory = recognitionErrorCategory(error)
+            let reason = ["assets_missing", "dictation_disabled"].contains(errorCategory)
+                ? "assets_unavailable" : "compile_failed"
+            completion(nil, pronunciations, "failed", reason)
         }
     }
 }
@@ -753,6 +771,239 @@ private final class WakeListener {
     private var shortRoutineEndings = 0
     private var watchdog: DispatchSourceTimer?
 
+    // Dictation shares this listener's *one* AVAudioEngine, tap and stdout pipe.
+    // The wake request is paused for the entire conversation; never print text.
+    private struct DictationSession {
+        let requestID: String
+        let generation: Int
+        let maxMilliseconds: Int
+        let endpointSilenceMilliseconds: Int
+        var partial: String
+        var lastPartialAt: TimeInterval
+    }
+    private var wakePaused = false
+    private var wakePhrases: [String] = defaultWakePhrases
+    private var dictation: DictationSession?
+    private var dictationRecognizer: SFSpeechRecognizer?
+    private var languageModelPreparing = false
+    private var languageModelNeedsRefresh = false
+
+    /// The parent sends one JSON object per existing stdin line; never a new socket.
+    func acceptCommand(_ line: String) {
+        guard line.utf8.count <= 1024,
+              let bytes = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let command = object["command"] as? String else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            switch command {
+            case "wake_pause":
+                self.wakePaused = true
+                self.endCurrentTask()
+                self.transition(.interrupted)
+            case "wake_resume":
+                if let active = self.dictation { self.finishDictation(active.requestID, reason: "cancelled") }
+                self.wakePaused = false
+                self.scheduleTaskStart(after: 0.1)
+            case "wake_phrases":
+                guard let phrases = object["phrases"] as? [String],
+                      (1...8).contains(phrases.count),
+                      Set(phrases).count == phrases.count,
+                      phrases.allSatisfy({ phrase in
+                          let words = normalized(phrase).split(separator: " ")
+                          return phrase == normalized(phrase) && phrase.count <= 40
+                              && (2...5).contains(words.count) && words.contains("april")
+                      }) else { return }
+                self.wakePhrases = phrases
+                self.languageModelConfiguration = nil
+                self.languageModelEnabled = true
+                if self.running { self.prepareConfiguredLanguageModel() }
+                if !self.wakePaused, self.task != nil {
+                    self.restartTask(expected: self.generation, after: 0.1)
+                }
+            case "dictate_start":
+                guard let requestID = object["request_id"] as? String,
+                      !requestID.isEmpty, requestID.count <= 12,
+                      requestID.allSatisfy(\.isNumber) else { return }
+                let locale = object["locale"] as? String ?? "en_GB"
+                let maxMilliseconds = object["max_ms"] as? Int ?? 15_000
+                let endpointMilliseconds = object["endpoint_silence_ms"] as? Int ?? 1_200
+                self.startDictation(
+                    requestID, locale: locale, maxMilliseconds: maxMilliseconds,
+                    endpointMilliseconds: endpointMilliseconds
+                )
+            case "dictate_cancel":
+                guard let requestID = object["request_id"] as? String,
+                      self.dictation?.requestID == requestID else { return }
+                self.finishDictation(requestID, reason: "cancelled")
+            default:
+                break
+            }
+        }
+    }
+
+    private func matchConfiguredWakePhrase(_ text: String, segments: [WakePhraseSegment]) -> Int? {
+        let recognizedWords = normalized(text).split(separator: " ").map(String.init)
+        for (index, phrase) in wakePhrases.enumerated() {
+            if phrase == "hey april", matchedWakePhrase(text, segments: segments) == "hey_april" {
+                return index
+            }
+            if phrase == "april wake up", matchedWakePhrase(text, segments: segments) == "april_wake_up" {
+                return index
+            }
+            let words = phrase.split(separator: " ").map(String.init)
+            if recognizedWords.count >= words.count,
+               (0...(recognizedWords.count - words.count)).contains(where: { offset in
+                   Array(recognizedWords[offset..<(offset + words.count)]) == words
+               }) {
+                // For the two original phrases, preserve the vetted utterance-boundary
+                // matcher above; never broaden it into an arbitrary mid-sentence hit.
+                if phrase != "hey april" && phrase != "april wake up" { return index }
+                if recognizedWords == words { return index }
+            }
+        }
+        return nil
+    }
+
+    private func startDictation(
+        _ requestID: String, locale: String, maxMilliseconds: Int, endpointMilliseconds: Int
+    ) {
+        wakePaused = true
+        if dictation != nil {
+            emit("DICTATION_ERROR|\(requestID)|interrupted")
+            return
+        }
+        guard supportedWakeLocales.contains(locale),
+              (2_000...30_000).contains(maxMilliseconds),
+              (300...5_000).contains(endpointMilliseconds) else {
+            emit("DICTATION_ERROR|\(requestID)|on_device_unavailable")
+            return
+        }
+        guard let selected = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+              selected.supportsOnDeviceRecognition, selected.isAvailable else {
+            emit("DICTATION_ERROR|\(requestID)|on_device_unavailable")
+            return
+        }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            emit("DICTATION_ERROR|\(requestID)|permission_denied")
+            return
+        }
+        endCurrentTask()
+        guard engine?.isRunning == true else {
+            emit("DICTATION_ERROR|\(requestID)|audio_engine_failed")
+            return
+        }
+        let next = SFSpeechAudioBufferRecognitionRequest()
+        next.requiresOnDeviceRecognition = true   // NEVER use Apple cloud recognition.
+        next.shouldReportPartialResults = true
+        next.taskHint = .dictation
+        next.contextualStrings = wakePhrases + ["APRIL"]
+        generation += 1
+        let current = generation
+        dictation = DictationSession(
+            requestID: requestID, generation: current,
+            maxMilliseconds: maxMilliseconds, endpointSilenceMilliseconds: endpointMilliseconds,
+            partial: "", lastPartialAt: 0
+        )
+        dictationRecognizer = selected
+        request = next
+        tapLock.lock()
+        tapRequest = next
+        tapGeneration = current
+        tapFedRequest = false
+        tapLock.unlock()
+        task = selected.recognitionTask(with: next) { [weak self] result, error in
+            guard let self else { return }
+            self.queue.async {
+                self.handleDictationCallback(
+                    requestID: requestID, generation: current, result: result, error: error
+                )
+            }
+        }
+        emit("DICTATION_STATE|listening")
+        queue.asyncAfter(deadline: .now() + .milliseconds(maxMilliseconds)) { [weak self] in
+            guard let self, let session = self.dictation,
+                  session.requestID == requestID, session.generation == current,
+                  self.generation == current else { return }
+            if session.partial.isEmpty {
+                self.finishDictation(requestID, reason: "no_speech")
+            } else {
+                self.finishDictation(requestID, text: session.partial)
+            }
+        }
+    }
+
+    private func handleDictationCallback(
+        requestID: String, generation current: Int,
+        result: SFSpeechRecognitionResult?, error: Error?
+    ) {
+        guard var session = dictation, session.requestID == requestID,
+              session.generation == current, generation == current else { return }
+        if let result {
+            let words = result.bestTranscription.formattedString
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty {
+                session.partial = String(words.prefix(2000))
+                session.lastPartialAt = uptime()
+                dictation = session
+                let duration = session.endpointSilenceMilliseconds
+                queue.asyncAfter(deadline: .now() + .milliseconds(duration)) { [weak self] in
+                    guard let self, let latest = self.dictation,
+                          latest.requestID == requestID, latest.generation == current,
+                          self.generation == current, !latest.partial.isEmpty,
+                          uptime() - latest.lastPartialAt >= Double(duration) / 1000 else { return }
+                    self.finishDictation(latest.requestID, text: latest.partial)
+                }
+            }
+            if result.isFinal {
+                if session.partial.isEmpty {
+                    finishDictation(session.requestID, reason: "no_speech")
+                } else {
+                    finishDictation(session.requestID, text: session.partial)
+                }
+                return
+            }
+        }
+        if let error {
+            let category = recognitionErrorCategory(error)
+            let reason: String
+            switch category {
+            case "speech_not_authorized": reason = "permission_denied"
+            case "assets_missing", "dictation_disabled": reason = "on_device_unavailable"
+            case "speech_service_interrupted", "request_cancelled": reason = "interrupted"
+            case "no_speech": reason = "no_speech"
+            default: reason = "audio_engine_failed"
+            }
+            finishDictation(session.requestID, reason: reason)
+        }
+    }
+
+    private func finishDictation(_ requestID: String, text: String? = nil, reason: String? = nil) {
+        guard let session = dictation, session.requestID == requestID else { return }
+        dictation = nil
+        dictationRecognizer = nil
+        endCurrentTask()
+        emit("DICTATION_STATE|finished")
+        // No text reaches diagnostics, stderr, files or an unrelated parent.
+        if let text, !text.isEmpty {
+            let bounded = String(text.prefix(2000))
+                .replacingOccurrences(of: "|", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            emit("DICTATION_RESULT|\(requestID)|\(bounded)")
+        } else {
+            let allowed: Set<String> = [
+                "no_speech", "on_device_unavailable", "permission_denied",
+                "audio_engine_failed", "cancelled", "timeout", "interrupted",
+            ]
+            emit("DICTATION_ERROR|\(requestID)|\(allowed.contains(reason ?? "") ? reason! : "no_speech")")
+        }
+        // IMPORTANT: do not call scheduleTaskStart() here. Only wake_resume may
+        // unpause wake recognition after the parent ends Conversation Mode.
+    }
+
+
     init(diagnosticMode: Bool = false) {
         self.diagnosticMode = diagnosticMode
         self.diagnosticDeadline = Date().addingTimeInterval(300)
@@ -854,14 +1105,7 @@ private final class WakeListener {
         running = true
         emit("PROFILE|\(requestProfile.name)")
         emit("LOCALE|\(selected.locale.identifier)")
-        if #available(macOS 14.0, *) {
-            emit("LANGMODEL|preparing|0")
-            prepareWakeLanguageModel(locale: selected.locale) { configuration, pronunciations, state in
-                self.queue.async {
-                    self.languageModelPrepared(configuration, pronunciations: pronunciations, state: state)
-                }
-            }
-        }
+        prepareConfiguredLanguageModel()
         guard startEngine() else {
             running = false
             fatal("microphone_unavailable")
@@ -872,6 +1116,33 @@ private final class WakeListener {
     }
 
     // MARK: Audio engine
+
+    /// Serialize Apple custom-LM compilation; a config change becomes the
+    /// next build after the active one finishes, never a second compile.
+    private func prepareConfiguredLanguageModel() {
+        guard let recognizer else { return }
+        guard #available(macOS 14.0, *) else {
+            emit("LANGMODEL|failed|0|unsupported_os")
+            return
+        }
+        guard !languageModelPreparing else {
+            languageModelNeedsRefresh = true
+            return
+        }
+        languageModelPreparing = true
+        emit("LANGMODEL|preparing|0")
+        prepareWakeLanguageModel(locale: recognizer.locale, phrases: wakePhrases) {
+            [weak self] configuration, pronunciations, state, reason in
+            guard let self else { return }
+            self.queue.async {
+                self.languageModelPrepared(
+                    configuration, pronunciations: pronunciations,
+                    state: state, failureReason: reason
+                )
+            }
+        }
+    }
+
 
     private func startEngine() -> Bool {
         tearDownEngine()
@@ -944,10 +1215,16 @@ private final class WakeListener {
         let now = uptime()
         recentConfigurationChanges = recentConfigurationChanges.filter { now - $0 < 30 } + [now]
         transition(.interrupted)
+        if let session = dictation {
+            finishDictation(session.requestID, reason: "interrupted")
+        }
         endCurrentTask()
         tearDownEngine()
         engineRecoveryPending = true
-        let delay: TimeInterval = recentConfigurationChanges.count > 5 ? 5 : 0.75
+        // 1.5 s route-settle debounce; repeated interruptions back off 2,4,8...30s.
+        let attempt = max(0, recentConfigurationChanges.count - 1)
+        let delay: TimeInterval = attempt == 0 ? 1.5 : min(30.0, pow(2.0, Double(min(5, attempt))))
+        if attempt > 0 { emit("BACKOFF|\(min(attempt, 1000))") }
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recoverEngine() }
     }
 
@@ -958,13 +1235,14 @@ private final class WakeListener {
             // engineFailures resets only once audio reaches a task: an engine
             // that starts but never delivers buffers must still hit the limit.
             transition(.recovering)
-            scheduleTaskStart(after: 0.1)
+            if !wakePaused { scheduleTaskStart(after: 0.1) }
             return
         }
         engineFailures += 1
         if engineFailures >= engineRecoveryLimit { fail("microphone_unavailable") }
         engineRecoveryPending = true
-        let delay = min(10.0, pow(2.0, Double(engineFailures - 1)))
+        let delay = min(30.0, pow(2.0, Double(engineFailures)))
+        emit("BACKOFF|\(min(engineFailures, 1000))")
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recoverEngine() }
     }
 
@@ -985,8 +1263,8 @@ private final class WakeListener {
     }
 
     private func startRecognitionTask() {
-        guard running, task == nil, !taskStartPending, !engineRecoveryPending,
-              engine?.isRunning == true, let recognizer else { return }
+        guard running, task == nil, !taskStartPending, !engineRecoveryPending else { return }
+        guard !wakePaused, engine?.isRunning == true, let recognizer else { return }
         guard recognizer.isAvailable else {
             recoverRecognition()
             return
@@ -997,9 +1275,9 @@ private final class WakeListener {
         switch requestProfile {
         case .contextualSearch:
             next.taskHint = .search
-            next.contextualStrings = wakeContextualStrings
+            next.contextualStrings = wakePhrases + ["APRIL"]
         case .contextual:
-            next.contextualStrings = wakeContextualStrings
+            next.contextualStrings = wakePhrases + ["APRIL"]
         case .plain:
             break  // exactly the 781dc8d request
         }
@@ -1067,9 +1345,19 @@ private final class WakeListener {
         )
     }
 
-    private func languageModelPrepared(_ configuration: NSObject?, pronunciations: Int, state: String) {
+    private func languageModelPrepared(
+        _ configuration: NSObject?, pronunciations: Int,
+        state: String, failureReason: String?
+    ) {
+        languageModelPreparing = false
         guard running else { return }
-        emit("LANGMODEL|\(state)|\(min(99, max(0, pronunciations)))")
+        if languageModelNeedsRefresh {
+            languageModelNeedsRefresh = false
+            prepareConfiguredLanguageModel()
+            return
+        }
+        let suffix = failureReason.map { "|\($0)" } ?? ""
+        emit("LANGMODEL|\(state)|\(min(99, max(0, pronunciations)))\(suffix)")
         guard let configuration, languageModelEnabled else { return }
         languageModelConfiguration = configuration
         // Apply now unless words are arriving; otherwise at the next renewal.
@@ -1082,7 +1370,7 @@ private final class WakeListener {
     private func taskReceivedAudio(generation current: Int) {
         guard running, generation == current, task != nil else { return }
         engineFailures = 0
-        transition(.listening)
+        if !wakePaused { transition(.listening) }
     }
 
     private func scheduleRenewal(generation expected: Int, after delay: TimeInterval, deferrals: Int) {
@@ -1103,6 +1391,7 @@ private final class WakeListener {
     ) {
         // Stale callback from a task we already ended.
         guard running, generation == current else { return }
+        guard !wakePaused else { return }
         callbackCount += 1
         let callback = callbackCount
         let now = uptime()
@@ -1123,9 +1412,10 @@ private final class WakeListener {
                     confidence: $0.confidence
                 )
             }
-            let wakePhrase = matchedWakePhrase(text, segments: segmentData)
+            let phraseIndex = matchConfiguredWakePhrase(text, segments: segmentData)
+            let wakePhrase = phraseIndex.map(String.init)
             let wakeDistance = diagnosticMode ? nearestWakeWindow(segmentData).distance : 20
-            let isWake = wakePhrase != nil
+            let isWake = phraseIndex != nil
             let category = recognitionCategory(text)
             let alternatives = result.bestTranscription.segments.flatMap(\.alternativeSubstrings)
             let alternativeWakeToken = alternatives.contains {
@@ -1134,8 +1424,9 @@ private final class WakeListener {
                     || candidate.contains("april")
                     || candidate.contains("wake")
             }
-            let hasWakeWords = (" " + spoken + " ").contains(" hey april ")
-                || (" " + spoken + " ").contains(" april wake up ")
+            let hasWakeWords = wakePhrases.contains { phrase in
+                (" " + spoken + " ").contains(" " + phrase + " ")
+            }
             if !spoken.isEmpty {
                 lastResultUptime = now
                 transientFailures = 0
@@ -1268,6 +1559,7 @@ private final class WakeListener {
             exit(EXIT_SUCCESS)
         }
         guard engine != nil, !engineRecoveryPending else { return }
+        if wakePaused && dictation == nil { return }
         let now = uptime()
         tapLock.lock()
         let lastBuffer = lastBufferUptime
@@ -1309,6 +1601,10 @@ private final class WakeListener {
 }
 
 private let supportedWakeLocales = ["en_GB", "en_US", "en_IE", "en_IN", "en_AU"]
+private let defaultWakePhrases = ["hey april"]
+private let wakeLanguageModelFailureReasons: Set<String> = [
+    "assets_unavailable", "prepare_failed", "compile_failed",
+]
 
 /// Word hints for Apple's on-device recognizer. Live log 13:13: said with a
 /// small pause, "Hey ... April" was recognized; said quickly, "April" came
@@ -1367,9 +1663,17 @@ private final class TranscriptProbe {
             return
         }
         print("PROBE preparing custom vocabulary for \(recognizer.locale.identifier)...")
-        prepareWakeLanguageModel(locale: recognizer.locale) { configuration, pronunciations, state in
+        prepareWakeLanguageModel(
+            locale: recognizer.locale, phrases: defaultWakePhrases
+        ) { configuration, pronunciations, state, reason in
             DispatchQueue.main.async {
-                print("PROBE custom vocabulary: \(state), \(pronunciations) pronunciations usable")
+                let reasonCode = reason.flatMap { reason in
+                    wakeLanguageModelFailureReasons.contains(reason) ? reason : nil
+                } ?? "none"
+                print(
+                    "PROBE custom vocabulary: \(state), \(pronunciations) pronunciations usable, "
+                        + "reason=\(reasonCode)"
+                )
                 if pronunciations == 0 {
                     let symbols = SFCustomLanguageModelData.supportedPhonemes(locale: recognizer.locale)
                     print("PROBE supported X-SAMPA symbols: \(symbols.joined(separator: " "))")
@@ -1505,6 +1809,15 @@ if arguments == ["--status"] {
         signalSources.append(source)
     }
     listener.begin()
+    // Same framing and pipe; JSON commands arrive on stdin while the main
+    // run loop handles AVAudioEngine notifications and Apple Speech callbacks.
+    DispatchQueue.global(qos: .userInitiated).async {
+        while let line = readLine() {
+            listener.acceptCommand(line)
+        }
+        listener.stopForExit()
+        exit(EXIT_SUCCESS)
+    }
     // All AVAudioEngine/recognizer callbacks capture the listener weakly.
     // Explicitly retain it throughout the run loop: ARC may otherwise
     // release an object after its final direct method call.

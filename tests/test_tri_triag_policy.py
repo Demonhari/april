@@ -104,6 +104,47 @@ class TriTriagPolicyTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             choose_connection("backend", [])  # type: ignore[arg-type]
 
+    def test_owner_pinned_subscription_lane_serves_every_role(self) -> None:
+        for role in (Role.BRAIN, Role.FRONTEND, Role.BACKEND):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    choose_connection(
+                        role,
+                        {ConnectionLane.OPENAI_CHATGPT_PLAN},
+                        owner_subscription_lane=ConnectionLane.OPENAI_CHATGPT_PLAN,
+                    ),
+                    ConnectionLane.OPENAI_CHATGPT_PLAN,
+                )
+
+    def test_owner_pinned_unavailable_lane_fails_closed_even_with_paid_consent(self) -> None:
+        with self.assertRaises(ConnectionUnavailable):
+            choose_connection(
+                Role.BRAIN,
+                {ConnectionLane.CLAUDE_API},
+                paid_api_authorized=True,
+                owner_subscription_lane=ConnectionLane.OPENAI_CHATGPT_PLAN,
+            )
+
+    def test_owner_pinned_lane_rejects_paid_or_other_lanes(self) -> None:
+        for lane in (ConnectionLane.CLAUDE_API, ConnectionLane.OPENAI_API):
+            with self.subTest(lane=lane), self.assertRaises(ValueError):
+                choose_connection(
+                    Role.BRAIN,
+                    {lane},
+                    owner_subscription_lane=lane,
+                )
+
+    def test_none_owner_pinned_lane_preserves_existing_role_policy(self) -> None:
+        self.assertEqual(
+            choose_connection(
+                Role.BRAIN,
+                {ConnectionLane.CLAUDE_API, ConnectionLane.OPENAI_CHATGPT_PLAN},
+                paid_api_authorized=True,
+                owner_subscription_lane=None,
+            ),
+            ConnectionLane.CLAUDE_API,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

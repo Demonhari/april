@@ -15,6 +15,7 @@ class ChatRequest(BaseModel):
     repo_path: str | None = None
     mode: Literal["standard", "deep", "council"] = "standard"
     origin: Literal["text", "voice"] = "text"
+    voice_brain: Literal["auto", "openai_chatgpt_plan", "codex_cli"] = "openai_chatgpt_plan"
 
 
 class ChatResponse(BaseModel):

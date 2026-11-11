@@ -13,6 +13,10 @@ Jinja2==3.1.6
 numpy==2.4.6
 pydantic==2.13.4
 pydantic-settings==2.14.2
+PyJWT==2.15.1
+cryptography==46.0.4
+cffi==2.1.0
+pycparser==3.0
 PyYAML==6.0.3
 rich==15.0.0
 typer==0.27.0

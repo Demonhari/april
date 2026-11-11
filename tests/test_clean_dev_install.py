@@ -52,10 +52,11 @@ def test_readiness_reports_runtime_extra_missing(tmp_path: Path, llama_cpp_missi
     readiness = build_readiness_report(home)
     assert readiness.llama_cpp_python_available is False
     check = next(c for c in readiness.checks if c.name == "llama-cpp-python")
-    assert check.status == "blocker"
-    assert check.action == "pip install -e '.[runtime]'"
-    assert "llama-cpp-python" in readiness.blockers
-    # Prerequisites are not met, so the offline preflight may not claim readiness.
+    assert check.status == "skipped"
+    assert "Not required by the configured production backend" in check.detail
+    assert "llama-cpp-python" not in readiness.blockers
+    # The hosted profile never starts a local model runtime; the optional legacy
+    # extra is therefore reported as skipped rather than as a startup blocker.
     assert readiness.real_model_preflight_ready is False
     assert readiness.real_model_ready is False
 

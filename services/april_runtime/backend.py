@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from april_common.errors import RuntimeUnavailableError
 from services.april_runtime.model_registry import ModelDefinition
@@ -21,6 +21,7 @@ class GenerationResult:
     input_tokens: int
     output_tokens: int
     finish_reason: FinishReason = "stop"
+    metadata: dict[str, object] = field(default_factory=dict)
 
 
 class RuntimeBackend(ABC):

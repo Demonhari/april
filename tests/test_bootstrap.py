@@ -130,6 +130,12 @@ def test_bootstrap_auto_applies_intel_profile_once(
             "arm64_python": False,
         },
     )
+    # This fixture rewrites model paths for isolation; the scenario under test
+    # otherwise represents a stock first run with no manual runtime overrides.
+    monkeypatch.setattr(
+        "apps.runner.bootstrap.manual_model_runtime_overrides_present",
+        lambda _home: False,
+    )
     report = bootstrap(home_with_configs)
     assert report["profile_auto_applied"] is True
     rerun = bootstrap(home_with_configs)

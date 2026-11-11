@@ -6,6 +6,7 @@ from typing import Literal
 from april_common.settings import AprilSettings
 
 RequestOrigin = Literal["text", "voice", "wake", "agent", "unknown"]
+VoiceBrain = Literal["auto", "openai_chatgpt_plan", "codex_cli"]
 VoicePrerequisites = Literal["not_checked", "unknown"]
 
 
@@ -24,9 +25,15 @@ class RequestContext:
     voice_enabled: bool | None = None
     voice_prerequisites: VoicePrerequisites = "unknown"
     voice_last_verified: str = "unknown"
+    voice_brain: VoiceBrain = "openai_chatgpt_plan"
 
     @classmethod
-    def from_origin(cls, origin: RequestOrigin, settings: AprilSettings) -> RequestContext:
+    def from_origin(
+        cls,
+        origin: RequestOrigin,
+        settings: AprilSettings,
+        voice_brain: VoiceBrain = "openai_chatgpt_plan",
+    ) -> RequestContext:
         voice = settings.voice
         configured = all(
             path is not None
@@ -42,6 +49,7 @@ class RequestContext:
             voice_configured=configured,
             voice_enabled=voice.enabled,
             voice_prerequisites="not_checked",
+            voice_brain=voice_brain,
         )
 
     @classmethod

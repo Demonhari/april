@@ -16,6 +16,8 @@
   const C = root.AprilCards;
   const P = root.AprilPanels;
   const V = root.AprilVoice;
+  const VoiceCommands = root.AprilVoiceCommands;
+  const ConversationController = root.AprilConversationController;
   const h = U.h;
 
   let TOKEN = "";
@@ -28,6 +30,9 @@
   let approvalsLoaded = false;
   const cardedApprovals = new Set();
   let streamAbort = null;
+  let conversation = null;
+  let conversationStarting = false;
+  let conversationSettings = { enabled: false, microphone_consent: false, silence_timeout: 60, voice_brain: "openai_chatgpt_plan", show_what_i_said: false };
   let recorder = null;
   let recordStartedAt = 0;
   let toggleRecording = false;
@@ -59,6 +64,7 @@
     greeting: $("greeting"), suggestions: $("suggestions"), projectName: $("project-name"), projectChip: $("project-chip"),
     attention: $("attention"), connection: $("connection"), connectionText: $("connection-text"),
     drawerToggle: $("drawer-toggle"), settingsOpen: $("settings-open"),
+    conversationCaption: $("conversation-caption"),
   };
 
   // --- preferences (non-secret, per window) ---------------------------------
@@ -102,11 +108,47 @@
     prefs: function () { return prefs; },
     setPref: setPref,
     refreshHeadphones: refreshHeadphones,
+    setConversationSettings: function (settings) {
+      conversationSettings = Object.assign({}, conversationSettings, settings || {});
+      if (conversation && conversation.state !== "off") {
+        if (!conversationSettings.enabled || !conversationSettings.microphone_consent) {
+          void conversation.end("user_disabled");
+        } else {
+          conversation.timeoutMs = ({ 30: 30000, 60: 60000, 120: 120000 })[conversationSettings.silence_timeout] || 60000;
+        }
+      }
+    },
     openClassic: openClassic,
   };
 
   function cardCtx(state) {
     return { state: state, store: store, core: core, approvalsLoaded: approvalsLoaded, refresh: refresh, open: open, recover: recover };
+  }
+
+  async function reportVerificationScreen(nativeApi, screen) {
+    if (!screen || !nativeApi || typeof nativeApi.verification_screen_ready !== "function") return;
+    const selectors = {
+      "brain.roles": ["#layers .sheet-body[data-screen='brain'] .brain-role-card", 4],
+      "brain.workflows": ["#layers .sheet-body[data-screen='brain'] .workflow-row", 1],
+      "brain.test": ["#layers .sheet-body[data-screen='brain'] .workflow-test", 1],
+      "brain.projects": ["#layers .sheet-body[data-screen='brain'] .brain-project-form", 1],
+      "brain.usage": ["#layers .sheet-body[data-screen='brain'] .brain-usage-list", 1],
+      connections: ["#layers .sheet-body[data-screen='connections'] .lane", 1],
+      voice: ["#layers .sheet-body[data-screen='voice'] > .help", 1],
+      chat: ["#composer #input", 1],
+    };
+    const editor = screen.startsWith("brain.editor:");
+    const spec = editor ? [".workflow-full-editor .workflow-node", 1] : selectors[screen];
+    if (!spec) return;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const count = root.document.querySelectorAll(spec[0]).length;
+      if (count >= spec[1]) {
+        try { await nativeApi.verification_screen_ready(screen, count); } catch (_error) { /* verify only */ }
+        return;
+      }
+      await new Promise(function (resolve) { root.setTimeout(resolve, 250); });
+    }
+    try { await nativeApi.verification_screen_ready(screen, 0); } catch (_error) { /* verify only */ }
   }
 
   // --- rendering --------------------------------------------------------------
@@ -121,6 +163,11 @@
     els.app.dataset.mode = mode;
     const orb = S.deriveOrb(state);
     els.app.dataset.orb = orb.key;
+    const conversationOn = state.conversationMode.state !== "off";
+    els.app.classList.toggle("conversation-orb-only", conversationOn && !state.conversationMode.chatVisible);
+    els.conversationCaption.hidden = !conversationOn || state.conversationMode.chatVisible;
+    const caption = { listening: "Listening", transcribing: "Listening", thinking: "Thinking", speaking: "Speaking", greeting: "Speaking", ending: "" }[state.conversationMode.state] || "";
+    els.conversationCaption.textContent = caption;
     if (els.stateLabel.textContent !== orb.label) els.stateLabel.textContent = orb.label;
     if (els.heroState.textContent !== orb.label) els.heroState.textContent = orb.label;
     els.orb.setAttribute("aria-label", state.voice.mic === "listening" ? "Release to send" : state.voice.speaking ? "Stop speaking" : "Hold to talk to April");
@@ -144,13 +191,16 @@
     let word = "Checking";
     if (!state.online) { tone = "bad"; word = "Offline"; }
     else if (simulated) { tone = "warn"; word = "Simulated replies"; }
-    else if (state.connections && !state.connections.fallback) {
-      const selected = state.connections.chat_primary || "claude_api";
-      const chat = (state.connections.lanes || []).filter(function (l) {
-        return l.id === selected && l.state === "connected";
-      });
-      tone = chat.length ? "ok" : "warn";
-      word = chat.length ? chat.map(function (l) { return l.label; }).join(" + ") : "No AI connected";
+    else if (state.brain && state.brain.config && state.brain.connection_status) {
+      const everyday = state.brain && state.brain.config && state.brain.config.roles && state.brain.config.roles.everyday;
+      const selected = everyday && everyday.provider || "openai_chatgpt_plan";
+      const lane = (state.connections && state.connections.lanes || []).find(function (l) { return l.id === selected; });
+      const status = state.brain.connection_status[selected] || lane || {};
+      const connected = status.state === "connected";
+      tone = connected ? "ok" : "warn";
+      const label = status.label || lane && lane.label || ({ openai_chatgpt_plan: "ChatGPT plan", claude_api: "Claude", openai_api: "OpenAI" }[selected] || selected);
+      const model = everyday && everyday.model;
+      word = connected ? (label + (model ? " · " + model : "")) : label + " · Not connected";
     } else if (state.connections) { word = "Connections"; }
     els.connection.dataset.state = tone;
     els.connectionText.textContent = word;
@@ -347,9 +397,10 @@
 
   async function send(text, origin) {
     const message = String(text || "").trim();
-    if (!message || !core) return;
+    if (!message || !core) return { ok: false };
     const state = store.getState();
-    if (state.conversation.streaming) return;
+    if (state.conversation.streaming) return { ok: false };
+    const approvalsBefore = state.approvals.length;
     cancelCountdown();
     player.stop();
     store.dispatch({ type: "VOICE", patch: { speaking: false } });
@@ -403,10 +454,104 @@
       // Write the final assistant answer exactly once, never individual
       // streaming tokens, user text, an aborted turn, or failed replies.
       if (replyFinished && !replyFailed) recordFinishedReply(assistantId);
-      refresh("approvals");
-      await maybeSpeak(assistantId);
+      await refresh("approvals");
+      if (!conversation || conversation.state === "off") await maybeSpeak(assistantId);
     }
+    const finalItem = store.getState().conversation.timeline.find(function (i) { return i.id === assistantId; });
+    const approvalsAfter = store.getState().approvals.length;
+    return {
+      ok: replyFinished && !replyFailed && Boolean(finalItem && finalItem.text),
+      reply: finalItem && finalItem.text || "",
+      needsApproval: approvalsAfter > approvalsBefore,
+    };
   }
+
+  function setConversationState(state) {
+    store.dispatch({ type: "CONVERSATION_MODE", patch: { state: state } });
+    store.dispatch({ type: "VOICE", patch: { mic: state === "listening" ? "listening" : "idle", speaking: state === "speaking" } });
+  }
+
+  function setConversationChatVisible(visible) {
+    store.dispatch({ type: "CONVERSATION_MODE", patch: { chatVisible: Boolean(visible) } });
+  }
+
+  function makeConversationController() {
+    if (conversation || !root.pywebview || !root.pywebview.api) return conversation;
+    const api = root.pywebview.api;
+    conversation = new ConversationController({
+      native: api,
+      onState: setConversationState,
+      onChatVisible: setConversationChatVisible,
+      matchCommand: VoiceCommands.matchVoiceCommand,
+      command: async function (command) {
+        if (command === "show_chat") conversation.setChatVisible(true);
+        else if (command === "hide_chat") conversation.setChatVisible(false);
+        else if (command === "stop_speaking") await conversation.interrupt();
+      },
+      listen: async function () { return api.conversation_listen(); },
+      cancelListen: async function () { return api.conversation_cancel_listen(); },
+      send: async function (text, origin) {
+        const result = await send(text, origin);
+        return result;
+      },
+      speak: async function (text) { return speakConversationText(text); },
+      speakFixed: async function (text) { return speakConversationText(text); },
+      stopSpeech: async function () { stopSpeaking(); },
+      interruptTurn: function () { stopStreaming(); },
+      speechSequence: async function () {
+        try { const status = await api.mac_speech_status(); return Number(status.speech_done_seq || 0); }
+        catch (_error) { return 0; }
+      },
+      waitSpeechDone: async function (seq) {
+        for (let i = 0; i < 360; i += 1) {
+          const current = await api.mac_speech_status();
+          if (!current.speaking && Number(current.speech_done_seq || 0) >= seq) return true;
+          await new Promise(function (resolve) { root.setTimeout(resolve, 100); });
+        }
+        return false;
+      },
+      checkRoute: async function () {
+        try { const route = await api.conversation_status(); return Boolean(route.input_ready && route.output_ready); }
+        catch (_error) { return false; }
+      },
+      delay: function (ms) { return new Promise(function (resolve) { root.setTimeout(resolve, ms); }); },
+      now: function () { return root.performance && root.performance.now ? root.performance.now() : Date.now(); },
+      setTimer: root.setTimeout.bind(root), clearTimer: root.clearTimeout.bind(root),
+    });
+    return conversation;
+  }
+
+  async function speakConversationText(text) {
+    const api = root.pywebview && root.pywebview.api;
+    if (!api || typeof api.mac_speak_reply !== "function") return 0;
+    const beforeStatus = await api.mac_speech_status();
+    const before = Number(beforeStatus.speech_done_seq || 0);
+    const result = await api.mac_speak_reply(String(text));
+    if (!result || !result.ok) throw new Error("speech_unavailable");
+    store.dispatch({ type: "VOICE", patch: { speaking: true } });
+    for (let i = 0; i < 360; i += 1) {
+      await new Promise(function (resolve) { root.setTimeout(resolve, 100); });
+      const status = await api.mac_speech_status();
+      if (!status.speaking && Number(status.speech_done_seq || 0) > before) {
+        store.dispatch({ type: "VOICE", patch: { speaking: false } });
+        return Number(status.speech_done_seq);
+      }
+    }
+    throw new Error("speech_timeout");
+  }
+
+  async function startConversation(greetingAlreadyPlayed) {
+    if (!conversationSettings.enabled || !conversationSettings.microphone_consent) return false;
+    const controller = makeConversationController();
+    if (!controller) return false;
+    conversationStarting = true;
+    if (handsFreeEnabled || handsFreeRecorder) await stopHandsFree();
+    handsFreeEnabled = false;
+    try {
+      return await controller.start({ enabled: true, consent: true, timeout: conversationSettings.silence_timeout, greetingAlreadyPlayed: greetingAlreadyPlayed === true });
+    } finally { conversationStarting = false; }
+  }
+  root.AprilConversationWake = function () { void startConversation(true); };
 
   function recordFinishedReply(messageId) {
     const api = tokenSource === "native" && root.pywebview && root.pywebview.api;
@@ -430,6 +575,12 @@
   }
 
   function handleEvent(evt, messageId) {
+    if (evt && evt.event === "workflow_run" && evt.payload && evt.payload.run) {
+      const run = evt.payload.run;
+      if (typeof run.run_id === "string") {
+        store.dispatch({ type: "CARD_UPSERT", card: { id: "brain-run-" + run.run_id, kind: "brain_run", run: run } });
+      }
+    }
     const out = E.eventToActions(evt, { messageId: messageId });
     out.actions.forEach(function (a) {
       if (a.type === "CARD_UPSERT" && a.card.kind === "approval") cardedApprovals.add(a.card.approval.id);
@@ -561,6 +712,16 @@
     } else if (what === "connections") {
       const data = await core.connections();
       if (data) store.dispatch({ type: "CONNECTIONS", data: data });
+    } else if (what === "brain") {
+      const result = await core.get("/brain");
+      if (result.ok && result.data) store.dispatch({ type: "BRAIN", data: result.data });
+    } else if (what === "brain_runs") {
+      const result = await core.get("/brain/runs");
+      if (result.ok && result.data && Array.isArray(result.data.runs)) {
+        result.data.runs.forEach(function (run) {
+          if (run && typeof run.run_id === "string") store.dispatch({ type: "CARD_UPSERT", card: { id: "brain-run-" + run.run_id, kind: "brain_run", run: run } });
+        });
+      }
     } else if (what === "conversations") {
       if (!core.has("conversations")) return;
       const r = await core.get("/conversations?limit=30");
@@ -587,6 +748,7 @@
     every(events ? 60000 : 10000, function () { refresh("approvals"); });
     every(events ? 60000 : 15000, function () { refresh("work"); });
     every(120000, function () { refresh("connections"); });
+    every(10000, function () { refresh("brain_runs"); });
     if (events) listenForEvents(1000);
   }
 
@@ -690,80 +852,58 @@
   // Exact-UID activation and greeting are native CoreAudio responsibilities.
   // This UI never chooses devices by name, and never transcribes silence.
   async function stopHandsFree() {
+    const wasHandsFreeActive = handsFreeEnabled || handsFreeProcessing || handsFreeStarting;
     if (handsFreeEnabled) reportNativeAction("handsfree", "handsfree_off");
     handsFreeEnabled = false;
     handsFreeWaitingSpeech = false;
-    const old = handsFreeRecorder;
     handsFreeRecorder = null;
-    if (old) await old.cancel();
+    const api = root.pywebview && root.pywebview.api;
+    if (wasHandsFreeActive && api && typeof api.conversation_cancel_listen === "function") {
+      await api.conversation_cancel_listen();
+      if (typeof api.conversation_end === "function") await api.conversation_end("user_disabled");
+    }
     if (!recorder) store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
     els.orb.style.setProperty("--level", "0");
   }
 
   async function captureHandsFree() {
     if (!handsFreeEnabled || handsFreeFailed || handsFreeStarting ||
-        handsFreeRecorder || handsFreeProcessing || recorder ||
-        store.getState().conversation.streaming || handsFreeWaitingSpeech) return;
-    if (!speechReady()) {
-      handsFreeFailed = true;
-      reportNativeAction("handsfree", "handsfree_error");
-      setHint("AirPods connected. Connect hosted speech-to-text to use hands-free chat.");
-      return;
-    }
+        handsFreeProcessing || recorder || store.getState().conversation.streaming ||
+        handsFreeWaitingSpeech) return;
+    const api = root.pywebview && root.pywebview.api;
+    if (!api || typeof api.conversation_listen !== "function") return;
     handsFreeStarting = true;
+    handsFreeProcessing = true;
     try {
-      const current = await V.startHandsFree({
-        onLevel: function (level) { els.orb.style.setProperty("--level", level.toFixed(2)); },
-        onUtterance: function (wav) {
-          handsFreeRecorder = null;
-          onHandsFreeUtterance(wav);
-        },
-        onError: function () {
-          handsFreeFailed = true;
-          reportNativeAction("handsfree", "handsfree_error");
-          stopHandsFree();
-        },
-      });
-      if (!handsFreeEnabled) await current.cancel();
-      else {
-        handsFreeRecorder = current;
-        store.dispatch({ type: "VOICE", patch: { mic: "listening" } });
-        idleHint();
+      store.dispatch({ type: "VOICE", patch: { mic: "listening" } });
+      const result = await api.conversation_listen();
+      if (!handsFreeEnabled) return;
+      if (result && result.ok && result.text) {
+        const text = String(result.text).trim();
+        if (text) {
+          store.dispatch({ type: "VOICE", patch: { mic: "transcribing" } });
+          const command = VoiceCommands.matchVoiceCommand(text);
+          if (command === "end_conversation") { await stopHandsFree(); return; }
+          if (command === "show_chat") { if (conversation) conversation.setChatVisible(true); return; }
+          if (command === "hide_chat") { if (conversation) conversation.setChatVisible(false); return; }
+          if (!command) await send(text, "voice");
+        }
+      } else if (result && ["no_speech", "cancelled", "timeout"].includes(result.reason)) {
+        // Silence is normal; the poll loop will start the next 15-second window.
+      } else {
+        handsFreeFailed = true;
+        reportNativeAction("handsfree", "handsfree_error");
+        setHint("I can't use on-device dictation right now. Check Settings, Voice.");
       }
-    } catch (err) {
+    } catch (_error) {
       handsFreeFailed = true;
       reportNativeAction("handsfree", "handsfree_error");
-      setHint(err && err.name === "NotAllowedError"
-        ? "Microphone permission is required for AirPods hands-free mode."
-        : "The AirPods microphone could not start. Check Mac microphone permissions.");
+      setHint("I can't use on-device dictation right now. Check Settings, Voice.");
     } finally {
       handsFreeStarting = false;
-    }
-  }
-
-  async function onHandsFreeUtterance(wav) {
-    if (!handsFreeEnabled || !core || handsFreeProcessing) return;
-    handsFreeProcessing = true;
-    store.dispatch({ type: "VOICE", patch: { mic: "transcribing" } });
-    try {
-      const api = root.pywebview && root.pywebview.api;
-      const status = api && await api.airpods_status();
-      if (!status || !status.active || !status.mic_ready) return;
-      const result = await core.transcribe(wav);
-      if (!result.ok) {
-        handsFreeFailed = true;
-        setHint(C.FRIENDLY[result.error.code] || "Hosted transcription is unavailable.");
-        return;
-      }
-      const text = String((result.data && result.data.text) || "").trim();
-      if (text && handsFreeEnabled) await send(text, "voice");
-    } catch (_err) {
-      handsFreeFailed = true;
-      setHint("AirPods hands-free transcription could not complete.");
-    } finally {
       handsFreeProcessing = false;
       store.dispatch({ type: "VOICE", patch: { mic: "idle" } });
-      refreshHeadphones();
+      if (handsFreeEnabled) refreshHeadphones();
     }
   }
 
@@ -773,6 +913,7 @@
     if (!api || typeof api.airpods_status !== "function" || headphonesPolling) return;
     headphonesPolling = true;
     try {
+      if (conversationStarting || (conversation && conversation.state !== "off")) return;
       const status = await api.airpods_status();
       handsFreeStatus = status;
       if (!status.enabled || !status.active || !status.mic_ready) {
@@ -781,30 +922,17 @@
         handsFreeFailed = false;
         return;
       }
-      if (!speechReady()) {
-        if (handsFreeEnabled) await stopHandsFree();
-        // APRIL's separately enabled on-device wake listener may reclaim only
-        // the owner-enrolled AirPods after transcription proves unavailable.
-        // Report this once even when AirPods were already active at app launch.
-        if (!handsFreeFailed && !status.greeting) {
-          handsFreeFailed = true;
-          reportNativeAction("handsfree", "handsfree_error");
-          setHint("AirPods connected. Say Hey April for the on-device greeting; " +
-            "full voice chat still needs speech-to-text.");
-        }
-        handsFreeLastSeq = Math.max(handsFreeLastSeq, Number(status.ready_seq || 0));
-        return;
-      }
       if (status.ready_seq > handsFreeLastSeq) {
         handsFreeLastSeq = status.ready_seq;
-        // A successful AirPods greeting is NOT proof that speech-to-text is
-        // configured. Do not advertise hands-free activation before we can
-        // actually capture and transcribe a conversation.
-        if (!speechReady()) {
-          handsFreeEnabled = false;
+        // Enrolled AirPods plus explicit Conversation Mode microphone consent.
+        if (!conversationSettings.enabled || !conversationSettings.microphone_consent) {
+          setHint("Enable Conversation Mode microphone consent in Settings → Voice.");
+          return;
+        }
+        const session = await api.conversation_start();
+        if (!session || !session.ok) {
           handsFreeFailed = true;
           reportNativeAction("handsfree", "handsfree_error");
-          setHint("AirPods greeting works, but speech-to-text is unavailable.");
           return;
         }
         handsFreeEnabled = true;
@@ -951,11 +1079,18 @@
       target.addEventListener("pointerdown", function (e) {
         if (e.button !== 0) return;
         e.preventDefault();
+        if (conversation && conversation.state !== "off") { void conversation.interrupt(); return; }
+        if (conversationSettings.enabled && target === els.orb) {
+          target._conversationHold = root.setTimeout(function () { void startConversation(false); }, 600);
+          return;
+        }
         if (store.getState().voice.speaking) { stopSpeaking(); return; }
         if (recorder && toggleRecording) { finishListening(); return; }
         startListening("hold");
       });
       target.addEventListener("pointerup", function () {
+        if (target._conversationHold) { root.clearTimeout(target._conversationHold); target._conversationHold = null; return; }
+        if (conversationSettings.enabled && target === els.orb) return;
         if (!recorder || toggleRecording) return;
         if (Date.now() - recordStartedAt < 350) {
           toggleRecording = true;
@@ -973,9 +1108,19 @@
 
     // Option-Space: hold to talk from anywhere in the window.
     document.addEventListener("keydown", function (e) {
-      if (e.code === "Space" && e.altKey && !e.repeat) { e.preventDefault(); startListening("hold"); }
+      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        if (conversation && conversation.state !== "off") conversation.setChatVisible(!conversation.chatVisible);
+      }
+      else if (e.code === "Space" && e.altKey && !e.repeat) {
+        e.preventDefault();
+        if (conversation && conversation.state !== "off") void conversation.interrupt();
+        else if (conversationSettings.enabled) void startConversation(false);
+        else startListening("hold");
+      }
       else if (e.key === "Escape") {
-        if (handsFreeEnabled) { stopHandsFree(); idleHint(); }
+        if (conversation && conversation.state !== "off") { void conversation.interrupt(); }
+        else if (handsFreeEnabled) { stopHandsFree(); idleHint(); }
         else if (recorder) cancelListening();
         else if (store.getState().voice.speaking) stopSpeaking();
         else if (countdownTimer) cancelCountdown("Not sent. Edit, then press Enter.");
@@ -988,10 +1133,12 @@
     document.addEventListener("visibilitychange", function () {
       els.app.classList.toggle("is-hidden", document.hidden);
       if (document.hidden && recorder) cancelListening();
+      if (document.hidden && conversation && conversation.state !== "off") void conversation.end("app_hidden");
     });
     root.addEventListener("pagehide", function () {
       if (recorder) cancelListening();
       stopHandsFree();
+      if (conversation && conversation.state !== "off") void conversation.end("app_hidden");
       player.stop();
     });
 
@@ -1121,6 +1268,12 @@
       token: TOKEN,
       onOnline: function (online) { store.dispatch({ type: "ONLINE", online: online }); },
     });
+    const nativeApi = root.pywebview && root.pywebview.api;
+    if (nativeApi && typeof nativeApi.conversation_settings === "function") {
+      try { conversationSettings = Object.assign(conversationSettings, await nativeApi.conversation_settings()); }
+      catch (_error) { /* Owner settings remain fail-closed. */ }
+      makeConversationController();
+    }
     store.dispatch({ type: "SESSION_READY", surface: "desktop", tokenSource: tokenSource });
     const discovered = await core.loadFeatures();
     store.dispatch({ type: "FEATURES", features: discovered.features });
@@ -1129,10 +1282,38 @@
     idleHint();
     await Promise.all([
       refresh("approvals"), refresh("work"), refresh("projects"), refresh("connections"),
-      refresh("conversations"), refresh("diagnostics"),
+      refresh("conversations"), refresh("diagnostics"), refresh("brain"), refresh("brain_runs"),
     ]);
     startPolling();
     els.input.focus();
+    if (nativeApi && typeof nativeApi.verification_run === "function") {
+      try { Promise.resolve(nativeApi.verification_run()).catch(function () {}); }
+      catch (_error) { /* Verification is opt-in and must not block the UI. */ }
+    }
+    if (nativeApi && typeof nativeApi.verification_open_screen === "function") {
+      const screen = await nativeApi.verification_open_screen();
+      if (screen && screen !== "chat") {
+        if (screen.startsWith("brain.editor:")) {
+          const workflowUi = root.AprilWorkflowUI;
+          const workflowId = screen.slice("brain.editor:".length);
+          if (workflowUi && workflowUi.selectWorkflow) workflowUi.selectWorkflow(workflowId);
+          if (workflowUi && workflowUi.mountFullEditor) {
+            await workflowUi.mountFullEditor(ctx, function () {}, store.getState().brain);
+          }
+        } else if (screen.startsWith("brain.")) {
+          const workflowUi = root.AprilWorkflowUI;
+          const tab = screen === "brain.workflows" || screen.startsWith("brain.editor:")
+            ? "workflows" : screen === "brain.test" ? "test"
+              : screen === "brain.projects" ? "projects"
+                : screen === "brain.usage" ? "usage" : "roles";
+          if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
+          await P.openSettings(ctx, "brain");
+        } else {
+          await P.openSettings(ctx, screen);
+        }
+      }
+      if (screen) await reportVerificationScreen(nativeApi, screen);
+    }
     reportNativeUi("ui_ready");
     } catch (_error) {
       // A JavaScript bootstrap failure must show a visible error, not a blank

@@ -274,6 +274,7 @@ def test_only_exact_phrase_triggers_and_only_on_mac_speaker(tmp_path: Path) -> N
     wake._enabled = True
     window = FakeWindow()
     wake._window = window
+    wake._wake_phrases = ["hey april", "april wake up"]
     with (
         patch.object(wake.voice_style, "cached_speech", return_value=("Serena", 154)),
         patch("sys.platform", "linux"),

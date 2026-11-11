@@ -27,6 +27,15 @@ from services.april_runtime.schemas import (
 )
 
 
+def _runtime_payload(request: ChatRequest) -> dict[str, Any]:
+    """Keep the established text request payload unchanged; voice adds typed facts."""
+    payload = request.model_dump()
+    if request.turn_origin is None:
+        payload.pop("turn_origin", None)
+        payload.pop("voice_brain", None)
+    return payload
+
+
 class RuntimeClient:
     def __init__(
         self,
@@ -61,6 +70,14 @@ class RuntimeClient:
             return None
         return {"Authorization": f"Bearer {self.token}"}
 
+    def _http_client_options(self, *, timeout: float | None = None) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "timeout": self.timeout if timeout is None else timeout,
+        }
+        if self.transport is not None:
+            options["transport"] = self.transport
+        return options
+
     async def chat(
         self,
         *,
@@ -69,6 +86,8 @@ class RuntimeClient:
         options: GenerationOptions | None = None,
         response_format: ResponseFormat | None = None,
         request_id: str | None = None,
+        turn_origin: str | None = None,
+        voice_brain: str | None = None,
     ) -> ChatResponse:
         request = ChatRequest(
             model_id=model_id,
@@ -77,12 +96,14 @@ class RuntimeClient:
             response_format=response_format,
             generation_threads=await self._generation_threads(),
             request_id=request_id,
+            turn_origin=turn_origin,
+            voice_brain=voice_brain,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/chat",
-                    json=request.model_dump(),
+                    json=_runtime_payload(request),
                     headers=self.headers,
                 )
         except httpx.HTTPError as exc:
@@ -98,7 +119,7 @@ class RuntimeClient:
     async def embed(self, text: str, *, model_id: str | None = None) -> list[float]:
         request = EmbedRequest(text=text, model_id=model_id)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/embed",
                     json=request.model_dump(),
@@ -117,7 +138,7 @@ class RuntimeClient:
     async def count_message_tokens(self, *, model_id: str, messages: list[ChatMessage]) -> int:
         request = TokenCountRequest(model_id=model_id, messages=messages)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/tokenize",
                     json=request.model_dump(),
@@ -147,7 +168,7 @@ class RuntimeClient:
             request_id=request_id,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/embed/batch",
                     json=request.model_dump(),
@@ -182,7 +203,7 @@ class RuntimeClient:
 
     async def models(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.get(f"{self.base_url}/runtime/models", headers=self.headers)
         except httpx.HTTPError as exc:
             raise RuntimeUnavailableError(
@@ -196,9 +217,7 @@ class RuntimeClient:
 
     async def health(self, *, timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(
-                timeout=timeout or self.timeout, transport=self.transport
-            ) as client:
+            async with httpx.AsyncClient(**self._http_client_options(timeout=timeout)) as client:
                 response = await client.get(f"{self.base_url}/runtime/health", headers=self.headers)
         except httpx.HTTPError as exc:
             raise RuntimeUnavailableError(
@@ -285,7 +304,7 @@ class RuntimeClient:
         self, operation: str, request: CandidateRuntimeRequest
     ) -> CandidateRuntimeResponse:
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/candidates/{operation}",
                     json=request.model_dump(),
@@ -320,7 +339,7 @@ class RuntimeClient:
             request_id=request_id,
         )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(**self._http_client_options()) as client:
                 response = await client.post(
                     f"{self.base_url}/runtime/models/{operation}",
                     json=request.model_dump(),
@@ -344,6 +363,8 @@ class RuntimeClient:
         options: GenerationOptions | None = None,
         response_format: ResponseFormat | None = None,
         request_id: str | None = None,
+        turn_origin: str | None = None,
+        voice_brain: str | None = None,
     ) -> AsyncIterator[str]:
         request = ChatRequest(
             model_id=model_id,
@@ -352,14 +373,16 @@ class RuntimeClient:
             response_format=response_format,
             generation_threads=await self._generation_threads(),
             request_id=request_id,
+            turn_origin=turn_origin,
+            voice_brain=voice_brain,
         )
         try:
             async with (
-                httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client,
+                httpx.AsyncClient(**self._http_client_options()) as client,
                 client.stream(
                     "POST",
                     f"{self.base_url}/runtime/stream",
-                    json=request.model_dump(),
+                    json=_runtime_payload(request),
                     headers=self.headers,
                 ) as response,
             ):

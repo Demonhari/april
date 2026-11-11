@@ -67,6 +67,21 @@ def test_default_applies_without_env_or_yaml(
     assert settings.api.token == "local-dev-token"
 
 
+def test_explicit_root_is_not_replaced_by_process_april_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected = tmp_path / "selected"
+    process_home = tmp_path / "process"
+    _write(selected / "configs" / "april.yaml", "api:\n  token: selected-home\n")
+    _write(process_home / "configs" / "april.yaml", "api:\n  token: process-home\n")
+    _isolate(monkeypatch, process_home)
+
+    settings = load_settings(root=selected)
+
+    assert settings.home == selected.resolve()
+    assert settings.api.token == "selected-home"
+
+
 def test_voice_onset_env_alias_and_explicit_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

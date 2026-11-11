@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, AudioDevice, AudioSnapshot
-from apps.desktop.diagnostics import LiveDiagnostics
+from apps.desktop.diagnostics import DEFAULT_LOG, LiveDiagnostics
 from apps.desktop.native_app import NativeBridge
 
 
 def _read(path: Path) -> list[dict[str, object]]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_test_profile_uses_an_isolated_default_live_log() -> None:
+    assert os.environ.get("APRIL_ENV") == "test"
+    assert Path(os.environ["APRIL_LOG_PATH"]) == DEFAULT_LOG
 
 
 def test_live_log_flushes_immediately_in_fixed_private_location(tmp_path: Path) -> None:
@@ -112,6 +118,30 @@ def test_unknown_event_and_sensitive_values_are_never_logged(tmp_path: Path) -> 
     }
 
 
+def test_chatgpt_signin_reason_is_allowlisted_and_unknown_reason_is_dropped(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "logs" / "live.log"
+    log = LiveDiagnostics(path, echo=False)
+    assert log.emit("chatgpt.signin", state="failed", reason="id_token_library_missing")
+    assert log.emit("chatgpt.signin", state="failed", reason="private_exception")
+    assert log.emit(
+        "chatgpt.signin",
+        state="failed",
+        reason="internal_error",
+        error_type="KeyError",
+    )
+    assert log.emit("wake.error", state="failed", error_type="KeyError")
+    assert log.emit("chatgpt.signin", state="failed", error_type="Bad-Class!")
+    records = _read(path)
+    assert records[0]["reason"] == "id_token_library_missing"
+    assert "reason" not in records[1]
+    assert records[2]["error_type"] == "KeyError"
+    assert "error_type" not in records[3]
+    assert "error_type" not in records[4]
+    assert "private_exception" not in path.read_text(encoding="utf-8")
+
+
 def test_diagnostics_rejects_symlink_and_does_not_write_through_it(tmp_path: Path) -> None:
     destination = tmp_path / "secret.txt"
     destination.write_text("kept", encoding="utf-8")
@@ -150,6 +180,29 @@ def test_native_ui_bridge_accepts_only_fixed_event_codes() -> None:
         assert calls[0].args == ("ui.click",)
         assert calls[0].kwargs == {"action": "airpods_test"}
         assert calls[1].kwargs == {"action": "airpods_select"}
+
+
+def test_workflow_run_diagnostics_are_fixed_metadata_only(tmp_path: Path) -> None:
+    diagnostics = LiveDiagnostics(tmp_path / "workflow.log", echo=False)
+    assert diagnostics.emit(
+        "workflow.run",
+        state="step",
+        workflow_index=2,
+        node_type="ai.ask_role",
+        ms=14,
+        input="private prompt",
+        output="private answer",
+        reason="provider_unavailable",
+    )
+    assert diagnostics.emit(
+        "workflow.run", state="failed", reason="not-a-fixed-reason", node_type="secret.node"
+    )
+    lines = [json.loads(line) for line in diagnostics.path.read_text().splitlines()]
+    assert lines[0]["node_type"] == "ai.ask_role"
+    assert lines[0]["workflow_index"] == 2
+    assert "input" not in lines[0] and "output" not in lines[0]
+    assert "reason" not in lines[1] and "node_type" not in lines[1]
+    assert "private prompt" not in diagnostics.path.read_text()
 
 
 def test_airpods_route_and_enrollment_logs_never_expose_device_uid(

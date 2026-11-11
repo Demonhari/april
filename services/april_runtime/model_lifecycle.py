@@ -13,7 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from april_common.errors import AprilError, ModelUnavailableError, NotFoundError
+from april_common.errors import (
+    AprilError,
+    ModelUnavailableError,
+    NotFoundError,
+    RuntimeUnavailableError,
+)
 from april_common.time import utc_now_iso
 from services.april_runtime.backend import RuntimeBackend
 from services.april_runtime.colibri_backend import colibri_manifest_digest
@@ -143,7 +148,10 @@ class ModelLifecycle:
         self._backend_factory = backend_factory or self._default_backend_factory
 
     def _initial_state(self, model: ModelDefinition) -> ModelState:
-        if self.root_backend in {"fake", "cloudflare", "hosted"} or model.backend in {"cloudflare", "hosted"}:
+        if self.root_backend in {"fake", "cloudflare", "hosted"} or model.backend in {
+            "cloudflare",
+            "hosted",
+        }:
             return "unloaded"
         return "unloaded" if model.resolved_path(self.registry.root).exists() else "unavailable"
 
@@ -557,7 +565,8 @@ class ModelLifecycle:
             update["threads_batch"] = effective_threads_batch
             try:
                 resolved_adapter = (
-                    None if self.root_backend == "hosted"
+                    None
+                    if self.root_backend == "hosted"
                     else state.model.resolved_adapter_path(self.registry.root)
                 )
             except (OSError, ValueError) as exc:
@@ -754,6 +763,8 @@ class ModelLifecycle:
                         response_format=request.response_format,
                         disable_thinking=disable_thinking,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 else:
                     result = await _generate_messages_compat(
@@ -767,6 +778,8 @@ class ModelLifecycle:
                         seed=options.seed,
                         response_format=request.response_format,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
             except Exception as exc:
                 state.state = "error"
@@ -776,8 +789,18 @@ class ModelLifecycle:
                 # native state. Close it before exposing the error so a later
                 # load cannot retain a live, poisoned instance.
                 await self._close_failed_state(state)
+                details: dict[str, object] = {"cause": str(exc)}
+                if isinstance(exc, RuntimeUnavailableError):
+                    reason = exc.details.get("reason")
+                    if reason in {
+                        "provider_unavailable",
+                        "rate_limited",
+                        "paid_consent_required",
+                        "spend_cap_reached",
+                    }:
+                        details["reason"] = reason
                 raise ModelUnavailableError(
-                    request.model_id, "Generation failed.", {"cause": str(exc)}
+                    request.model_id, "Generation failed.", details
                 ) from exc
             finally:
                 state.active_requests = max(0, state.active_requests - 1)
@@ -827,6 +850,7 @@ class ModelLifecycle:
                 "was not verified for this request."
             )
         diagnostics = {
+            "generation_metadata": result.metadata,
             "prompt_path": getattr(state.backend, "last_prompt_path", None),
             "structured_output_fallback": structured_fallback,
             "structured_output_fallback_reason": getattr(
@@ -995,6 +1019,8 @@ class ModelLifecycle:
                         response_format=request.response_format,
                         disable_thinking=disable_thinking,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 else:
                     token_stream = _stream_messages_compat(
@@ -1008,6 +1034,8 @@ class ModelLifecycle:
                         seed=options.seed,
                         response_format=request.response_format,
                         prompt_tokens=context.input_tokens,
+                        turn_origin=request.turn_origin or "text",
+                        voice_brain=request.voice_brain or "openai_chatgpt_plan",
                     )
                 async for token in token_stream:
                     if output_tokens == 0:
@@ -1262,8 +1290,8 @@ async def _generate_messages_compat(backend: RuntimeBackend, prompt: str, **kwar
         parameters = inspect.signature(method).parameters
     except (TypeError, ValueError):
         parameters = {}
-    if "prompt_tokens" not in parameters:
-        kwargs.pop("prompt_tokens", None)
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        kwargs = {key: value for key, value in kwargs.items() if key in parameters}
     return await method(prompt, **kwargs)
 
 
@@ -1276,6 +1304,6 @@ def _stream_messages_compat(
         parameters = inspect.signature(method).parameters
     except (TypeError, ValueError):
         parameters = {}
-    if "prompt_tokens" not in parameters:
-        kwargs.pop("prompt_tokens", None)
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        kwargs = {key: value for key, value in kwargs.items() if key in parameters}
     return method(prompt, **kwargs)

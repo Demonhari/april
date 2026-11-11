@@ -13,8 +13,9 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+
 
 def native_speech_available(
     import_module: Callable[[str], object] = importlib.import_module,
@@ -51,7 +52,10 @@ def native_speech_subprocess_status() -> str:
                 "except Exception as exc:\n"
                 " text=str(exc)\n"
                 " missing=re.search(r'Library not loaded: ([^\\n]+)',text)\n"
-                " print('missing_swift_runtime' if missing and 'swift' in missing.group(1).casefold() else ('missing_native_library' if missing else type(exc).__name__))\n"
+                " swift=bool(missing and 'swift' in missing.group(1).casefold())\n"
+                " category=('missing_swift_runtime' if swift else "
+                "'missing_native_library' if missing else type(exc).__name__)\n"
+                " print(category)\n"
                 " raise SystemExit(1)\n"
                 "print('available')",
             ],
@@ -122,18 +126,28 @@ def native_wake_helper_probe() -> bool:
 def run_smoke(
     *, output: Callable[[str], None] = print,
     native_probe: Callable[[], bool] = native_wake_helper_probe,
+    import_module: Callable[[str], object] = importlib.import_module,
 ) -> int:
     """Print only fixed stage codes; return 1 on a mandatory failure."""
+    try:
+        jwt = import_module("jwt")
+        if not callable(getattr(jwt, "PyJWKClient", None)):
+            raise ImportError("required JWT client is unavailable")
+        import_module("cryptography.hazmat.primitives.asymmetric.rsa")
+    except Exception:
+        output("APRIL_BUNDLE_MISSING chatgpt_signin")
+        return 1
+
     current = "desktop_imports"
     try:
         # Deferred imports allow errors to report this known stage reliably.
-        import apps.desktop.airpods_auto_voice  # noqa: F401
-        import apps.desktop.native_app  # noqa: F401
-        import apps.desktop.reply_logging  # noqa: F401
-        import apps.desktop.silent_wake  # noqa: F401
-        import apps.desktop.voice_style  # noqa: F401
-        import apps.desktop.voice_wake  # noqa: F401
-        import apps.macos_preview.launch  # noqa: F401
+        import apps.desktop.airpods_auto_voice
+        import apps.desktop.native_app
+        import apps.desktop.reply_logging
+        import apps.desktop.silent_wake
+        import apps.desktop.voice_style
+        import apps.desktop.voice_wake
+        import apps.macos_preview.launch
         import apps.runner.main  # noqa: F401
 
         current = "webview_assets"
@@ -156,7 +170,7 @@ def run_smoke(
         output(f"APRIL_BUNDLE_CHECK_FAILED stage={current} type={type(exc).__name__}")
         return 1
 
-    output("APRIL_BUNDLE_CHECK_OK mandatory=4")
+    output("APRIL_BUNDLE_CHECK_OK mandatory=5")
     helper_available = native_probe()
     output("APRIL_QUIET_WAKE_HELPER " + ("available" if helper_available else "unavailable"))
     # PyObjC's CoreMedia-linked AVFoundation module is bypassed by this helper.

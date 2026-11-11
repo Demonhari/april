@@ -62,9 +62,9 @@ installed Speech/AVFoundation bindings without opening a microphone.
 Run `./install.sh --preflight` with Python 3.11–3.13 to check
 native imports, WebView assets and embedded Core route registration using
 a disposable environment with bundled dependencies; no development packages
-are required in your base environment and personal settings are not accessed. Run `./install.sh` on macOS to build a `.dmg`,
-or `./update.sh` to update
-an installed copy. The packager builds committed Git HEAD without stashing
+are required in your base environment and personal settings are not accessed. Before updating the Mac app, run `make swift-check` to typecheck the native wake helper, then run `./update.sh`.
+On non-macOS hosts, `make swift-check` reports that the native check was skipped.
+Run `./install.sh` on macOS to build a `.dmg`. The packager builds committed Git HEAD without stashing
 or including uncommitted local edits. GitHub Actions is not required for the
 personal Mac release. Older sections of this README document retained legacy
 CLI/local-model development workflows; they are **not** the active desktop profile.

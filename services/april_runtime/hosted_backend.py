@@ -11,42 +11,75 @@ Token counts are conservative, deterministic *estimates*, not provider tokens.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from april_common.errors import RuntimeUnavailableError
+from april_common.diagnostics import event
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
 from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat
+from services.brain.config import (
+    BrainConfigError,
+    BrainConfigStore,
+    default_config,
+    permitted_model_slugs,
+)
+from services.brain.engine import WorkflowRunError, run_workflow
+from services.brain.router import route_turn
+from services.brain.usage import UsageStore
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
 from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
 from services.tri_triag.policy import ConnectionLane, Role
 
+EVERYDAY_UNAVAILABLE_MESSAGE = "Your Everyday brain (ChatGPT) isn't available right now."
+_ROLE_UNAVAILABLE_MESSAGES = {
+    "everyday": EVERYDAY_UNAVAILABLE_MESSAGE,
+    "deep_thinker": "Your Deep thinker brain isn't available right now.",
+    "coder": "Your Coding worker isn't available right now.",
+    "reviewer": "Your Reviewer isn't available right now.",
+}
+_FALLBACK_NOTICES = {
+    "openai_chatgpt_plan": "Using ChatGPT as your fallback.",
+    "claude_api": "Using Claude as your fallback.",
+    "openai_api": "Using OpenAI as your fallback.",
+    "codex_cli": "Using Codex as your fallback.",
+    "claude_code_cli": "Using Claude Code as your fallback.",
+}
 
-def _personal_mac_cli_selected(env: dict[str, str]) -> bool:
-    """Read the owner choice on each request so switching needs no app restart."""
-    if env.get("APRIL_PERSONAL_MAC_DESKTOP") != "1" or not env.get("APRIL_HOME"):
-        return False
-    from services.memory.database import connect_sqlite
 
-    from april_common.settings import get_settings
-
-    database = get_settings().database_path
-    # A broken selection store must not cause silent paid-API fallback after
-    # Core already accepted the user's explicit subscription choice.
-    if not database.is_file():
-        raise RuntimeUnavailableError("Personal Mac chat selection is unavailable.")
+def _brain_config(providers: HostedProviders) -> Any:
+    home_value = providers.env.get("APRIL_HOME")
+    if not home_value:
+        return default_config()
+    home = Path(home_value)
+    models: list[dict[str, str]] | None = None
     try:
-        with connect_sqlite(database) as connection:
-            row = connection.execute(
-                "SELECT value FROM scheduler_state WHERE key=?",
-                ("assistant.connection.chat_primary",),
-            ).fetchone()
-        return bool(row and row[0] == "claude_code_cli")
-    except Exception as exc:
-        raise RuntimeUnavailableError(
-            "Personal Mac chat selection could not be verified."
-        ) from exc
+        record = providers.account.read()
+        subject = record.get("subject") if record is not None else None
+        if isinstance(subject, str) and subject:
+            import time
+
+            models = providers.account.cached_models(subject, now=time.monotonic())
+    except Exception:
+        models = None
+    store = BrainConfigStore(
+        home,
+        database_path=home / "data" / "april.db",
+        paid_authorized=providers.paid_allowed,
+        available_chatgpt_models=permitted_model_slugs(models),
+    )
+    try:
+        return store.load()
+    except BrainConfigError as exc:
+        reason = (
+            exc.errors[0].code
+            if exc.errors and exc.errors[0].code in {"paid_consent_required"}
+            else "provider_unavailable"
+        )
+        raise RuntimeUnavailableError(EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}) from exc
 
 
 def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
@@ -66,8 +99,9 @@ def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
 
     settings = get_settings()
     for variable in (
-        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "APRIL_FREE_LLM_KEY",
-        "APRIL_CLAUDE_MODEL", "APRIL_OPENAI_MODEL", "APRIL_CHATGPT_MODEL",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "APRIL_FREE_LLM_KEY",
         "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
     ):
         providers.env.pop(variable, None)
@@ -92,15 +126,14 @@ def _refresh_personal_mac_provider_config(providers: HostedProviders) -> None:
         return
     try:
         with connect_sqlite(settings.database_path) as connection:
-            for key, variable in (
-                ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
-                ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
-                ("assistant.connection.model.openai_chatgpt_plan", "APRIL_CHATGPT_MODEL"),
-                ("assistant.usage.max_single_paid_request_usd",
-                 "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+            for setting_key, variable in (
+                (
+                    "assistant.usage.max_single_paid_request_usd",
+                    "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
+                ),
             ):
                 row = connection.execute(
-                    "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                    "SELECT value FROM scheduler_state WHERE key=?", (setting_key,)
                 ).fetchone()
                 if row and row[0]:
                     providers.env[variable] = str(row[0])
@@ -120,11 +153,14 @@ class HostedBackend(RuntimeBackend):
         self.providers = providers
         self.model: ModelDefinition | None = None
         self.last_usage: dict[str, object] = {}
+        self.last_metadata: dict[str, object] = {}
 
     async def load(self, model: ModelDefinition) -> None:
         # This is a no-I/O contract handshake, not a model load.
         if model.adapter_path is not None or model.role == "embedding":
-            raise RuntimeUnavailableError("Local adapters/embeddings are unavailable in hosted mode.")
+            raise RuntimeUnavailableError(
+                "Local adapters/embeddings are unavailable in hosted mode."
+            )
         if model.backend != "hosted" and not self.allow_root_override:
             raise RuntimeUnavailableError("Hosted Runtime requires hosted role declarations.")
         self.model = model
@@ -165,16 +201,14 @@ class HostedBackend(RuntimeBackend):
 
                 try:
                     with connect_sqlite(settings.database_path) as conn:
-                        for key, target in (
-                            ("assistant.connection.model.claude_api", "APRIL_CLAUDE_MODEL"),
-                            ("assistant.connection.model.openai_api", "APRIL_OPENAI_MODEL"),
-                            ("assistant.connection.model.openai_chatgpt_plan",
-                             "APRIL_CHATGPT_MODEL"),
-                            ("assistant.usage.max_single_paid_request_usd",
-                             "APRIL_MAX_SINGLE_PAID_REQUEST_USD"),
+                        for setting_key, target in (
+                            (
+                                "assistant.usage.max_single_paid_request_usd",
+                                "APRIL_MAX_SINGLE_PAID_REQUEST_USD",
+                            ),
                         ):
                             row = conn.execute(
-                                "SELECT value FROM scheduler_state WHERE key=?", (key,)
+                                "SELECT value FROM scheduler_state WHERE key=?", (setting_key,)
                             ).fetchone()
                             if row and row[0]:
                                 env[target] = str(row[0])
@@ -190,6 +224,7 @@ class HostedBackend(RuntimeBackend):
     async def unload(self) -> None:
         self.model = None
         self.last_usage = {}
+        self.last_metadata = {}
 
     def _role(self) -> Role:
         if self.model is None or self.providers is None:
@@ -197,14 +232,23 @@ class HostedBackend(RuntimeBackend):
         return Role.BACKEND if self.model.role == "coding" else Role.BRAIN
 
     async def generate(
-        self, prompt: str, *, temperature: float,
-        max_output_tokens: int, top_p: float | None = None,
-        stop: list[str] | None = None, seed: int | None = None,
+        self,
+        prompt: str,
+        *,
+        temperature: float,
+        max_output_tokens: int,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> GenerationResult:
         return await self.generate_messages(
-            prompt, messages=[ChatMessage(role="user", content=prompt)],
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=[ChatMessage(role="user", content=prompt)],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
         )
 
     async def generate_messages(
@@ -220,17 +264,17 @@ class HostedBackend(RuntimeBackend):
         response_format: ResponseFormat | None = None,
         disable_thinking: bool = False,
         prompt_tokens: int | None = None,
+        turn_origin: str = "text",
+        voice_brain: str = "openai_chatgpt_plan",
     ) -> GenerationResult:
         del prompt, temperature, top_p, stop, seed, disable_thinking, prompt_tokens
         if self.providers is None:
             raise RuntimeUnavailableError("Hosted provider gateway is not configured.")
-        role = self._role()
+        providers = self.providers
+        del voice_brain  # Retained in the wire schema for migration compatibility; never routes.
         system = (
-            "You are APRIL's Claude brain. Respond accurately and respect "
+            "You are APRIL, Hari's personal assistant. Respond accurately and respect "
             "the application's declared tool and data permissions."
-        ) if role is Role.BRAIN else (
-            "You are APRIL's OpenAI backend specialist. "
-            "Propose safe, accurate code and never invent executed actions."
         )
         if response_format is not None and response_format.type == "json_object":
             system += " Reply with exactly one JSON object; no Markdown code fences."
@@ -240,52 +284,205 @@ class HostedBackend(RuntimeBackend):
                 )
         # Avoid passing a rendered local-model chat template to the hosted API.
         # Preserve explicit message roles and keep untrusted tool output as data.
-        history = "\n\n".join(
-            f"[{entry.role.upper()}] {entry.content}" for entry in messages
-        )
+        history = "\n\n".join(f"[{entry.role.upper()}] {entry.content}" for entry in messages)
         if len(history) > 24000:
             history = history[-24000:]
-        try:
-            if (
-                self._managed_providers
-                and self.providers.env.get("APRIL_PERSONAL_MAC_DESKTOP") == "1"
-            ):
-                _refresh_personal_mac_provider_config(self.providers)
-            personal_cli = _personal_mac_cli_selected(self.providers.env)
-            if personal_cli:
-                self.providers.env["APRIL_PERSONAL_CLI_ENABLED"] = "1"
-            elif self._managed_providers:
-                self.providers.env.pop("APRIL_PERSONAL_CLI_ENABLED", None)
-            answer = await self.providers.generate(
-                role=role, system=system, prompt=history,
-                developer=personal_cli,
-                required_lane=(
-                    ConnectionLane.CODEX_CLI if role is Role.BACKEND
-                    else ConnectionLane.CLAUDE_CODE_CLI
-                ) if personal_cli else None,
-            )
-        except HostedInferenceError as exc:
+        if self._managed_providers and providers.env.get("APRIL_PERSONAL_MAC_DESKTOP") == "1":
+            _refresh_personal_mac_provider_config(providers)
+        brain = _brain_config(providers)
+        role_rows: dict[str, dict[str, object]] = {}
+        for name, role in brain.roles.items():
+            if callable(getattr(role, "as_dict", None)):
+                role_rows[name] = role.as_dict(name)
+            else:
+                role_rows[name] = {
+                    key: getattr(role, key)
+                    for key in ("provider", "model", "fallback", "daily_limit")
+                    if hasattr(role, key)
+                }
+        workflows = getattr(brain, "workflows", None)
+        if not isinstance(workflows, list):
+            workflows = default_config().workflows
+        origin = turn_origin if turn_origin in {"text", "voice"} else "text"
+        current_text = next(
+            (entry.content for entry in reversed(messages) if entry.role == "user"), ""
+        )
+        workflow = route_turn(
+            workflows,
+            current_text,
+            origin,
+            roles=role_rows,
+            paid_authorized=bool(getattr(providers, "paid_allowed", False)),
+        )
+        if workflow is None:
+            default_id = "voice-chat" if origin == "voice" else "text-chat"
+            workflow = next((item for item in workflows if item.get("id") == default_id), None)
+        if workflow is None:
             raise RuntimeUnavailableError(
-                "Hosted provider unavailable or unauthorized; connection_required."
-            ) from exc
-        self.last_usage = dict(answer.usage)
+                EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": "provider_unavailable"}
+            )
+        if origin == "voice":
+            system += (
+                "\nThis reply will be spoken aloud. Answer in 1–3 short conversational "  # noqa: RUF001
+                "sentences, no markdown, lists or code unless asked; if detail is needed, "
+                "say you've put it in chat."
+            )
+
+        notices: list[str] = []
+        selected_lanes: dict[str, str] = {}
+        usage_store = (
+            UsageStore(Path(providers.env["APRIL_HOME"]) / "data" / "brain" / "usage.json")
+            if providers.env.get("APRIL_HOME")
+            else None
+        )
+
+        async def ask_role(role_name: str, role_instruction: str, output_format: str) -> str:
+            role_config = brain.roles[role_name]
+
+            async def invoke(provider_name: str, *, is_fallback: bool = False) -> Any:
+                if origin == "voice" and provider_name in {"codex_cli", "claude_code_cli"}:
+                    raise HostedInferenceError(
+                        "Voice cannot use a CLI provider.", reason="provider_unavailable"
+                    )
+                try:
+                    lane = ConnectionLane(provider_name)
+                except ValueError as exc:
+                    raise HostedInferenceError(
+                        "Configured provider is invalid.", reason="provider_unavailable"
+                    ) from exc
+                options: dict[str, Any] = {
+                    "role": Role.BACKEND if lane is ConnectionLane.OPENAI_API else Role.BRAIN,
+                    "system": system
+                    + (
+                        " Return exactly one JSON object with a string field named verdict."
+                        if output_format == "verdict_json"
+                        else ""
+                    ),
+                    "prompt": role_instruction,
+                    "developer": lane in {ConnectionLane.CODEX_CLI, ConnectionLane.CLAUDE_CODE_CLI},
+                    "model_override": (
+                        role_config.model or ""
+                        if lane is ConnectionLane.OPENAI_CHATGPT_PLAN
+                        else None
+                    ),
+                }
+                if lane in {ConnectionLane.OPENAI_CHATGPT_PLAN, ConnectionLane.CODEX_CLI}:
+                    options["owner_subscription_lane"] = lane
+                else:
+                    options["required_lane"] = lane
+                started = time.monotonic()
+                try:
+                    result = await providers.generate(**options)
+                except HostedInferenceError as exc:
+                    if usage_store is not None:
+                        usage_store.record(
+                            provider_name,
+                            role_name,
+                            success=False,
+                            rate_limited=exc.reason == "rate_limited",
+                            ms=round((time.monotonic() - started) * 1000),
+                            fallback=is_fallback,
+                        )
+                    raise
+                if usage_store is not None:
+                    usage_store.record(
+                        provider_name,
+                        role_name,
+                        success=True,
+                        rate_limited=False,
+                        ms=round((time.monotonic() - started) * 1000),
+                        fallback=is_fallback,
+                    )
+                return result
+
+            try:
+                result = await invoke(role_config.provider)
+                selected_lanes[role_name] = role_config.provider
+                return result.content
+            except HostedInferenceError as exc:
+                reason = "rate_limited" if exc.reason == "rate_limited" else "provider_unavailable"
+                if role_config.fallback in {"ask", "none"}:
+                    raise RuntimeUnavailableError(
+                        _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": reason}
+                    ) from exc
+                try:
+                    result = await invoke(role_config.fallback, is_fallback=True)
+                except HostedInferenceError as fallback_error:
+                    fallback_reason = (
+                        "rate_limited"
+                        if fallback_error.reason == "rate_limited"
+                        else "provider_unavailable"
+                    )
+                    raise RuntimeUnavailableError(
+                        _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": fallback_reason}
+                    ) from fallback_error
+                selected_lanes[role_name] = role_config.fallback
+                notices.append(
+                    _FALLBACK_NOTICES.get(
+                        role_config.fallback, "Using your selected provider as your fallback."
+                    )
+                )
+                return result.content
+
+        try:
+            result_text = await run_workflow(
+                workflow,
+                history,
+                origin,
+                roles=role_rows,
+                ask_role=ask_role,
+                paid_authorized=bool(getattr(providers, "paid_allowed", False)),
+                workflow_index=next(
+                    (index for index, item in enumerate(workflows) if item.get("id") == workflow.get("id")),
+                    0,
+                ),
+                emit=event,
+            )
+        except WorkflowRunError as exc:
+            reason = (
+                exc.reason
+                if exc.reason in {"provider_unavailable", "rate_limited"}
+                else "provider_unavailable"
+            )
+            raise RuntimeUnavailableError(EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}) from exc
+        fallback_notice = notices[0] if notices else None
+        self.last_usage = {}
+        self.last_metadata = {
+            "resolved_roles": selected_lanes,
+            **(
+                {"everyday_provider": selected_lanes["everyday"]}
+                if "everyday" in selected_lanes
+                else {}
+            ),
+            **({"fallback_notice": fallback_notice} if fallback_notice else {}),
+        }
         input_count = await self.count_tokens(history)
-        output_count = await self.count_tokens(answer.content)
+        output_count = await self.count_tokens(result_text)
         return GenerationResult(
-            text=answer.content,
+            text=(f"{fallback_notice}\n{result_text}" if fallback_notice else result_text),
             input_tokens=input_count,
             output_tokens=output_count,
+            metadata=self.last_metadata.copy(),
         )
 
     def stream(
-        self, prompt: str, *, temperature: float,
-        max_output_tokens: int, top_p: float | None = None,
-        stop: list[str] | None = None, seed: int | None = None,
+        self,
+        prompt: str,
+        *,
+        temperature: float,
+        max_output_tokens: int,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> AsyncIterator[str]:
         return self.stream_messages(
-            prompt, messages=[ChatMessage(role="user", content=prompt)],
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=[ChatMessage(role="user", content=prompt)],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
         )
 
     async def stream_messages(
@@ -301,13 +498,22 @@ class HostedBackend(RuntimeBackend):
         response_format: ResponseFormat | None = None,
         disable_thinking: bool = False,
         prompt_tokens: int | None = None,
+        turn_origin: str = "text",
+        voice_brain: str = "openai_chatgpt_plan",
     ) -> AsyncIterator[str]:
         result = await self.generate_messages(
-            prompt, messages=messages,
-            temperature=temperature, max_output_tokens=max_output_tokens,
-            top_p=top_p, stop=stop, seed=seed,
+            prompt,
+            messages=messages,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            top_p=top_p,
+            stop=stop,
+            seed=seed,
             response_format=response_format,
-            disable_thinking=disable_thinking, prompt_tokens=prompt_tokens,
+            disable_thinking=disable_thinking,
+            prompt_tokens=prompt_tokens,
+            turn_origin=turn_origin,
+            voice_brain=voice_brain,
         )
         # The current gateway returns a verified complete response. This is
         # *chunked delivery*, not a claim of upstream incremental streaming.

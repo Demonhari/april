@@ -319,6 +319,50 @@ def test_claude_subscription_check_uses_documented_status_command(
     assert "private@example.invalid" not in json.dumps(status)
 
 
+def test_worktree_reviewer_has_bounded_turns_for_read_only_review_tools(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Providers(tmp_path / "cli")
+    invocations: list[list[str]] = []
+    monkeypatch.setattr(
+        "services.developer.providers.command_path",
+        lambda _name, _env: "/usr/local/bin/claude",
+    )
+
+    def fake_process(argv: list[str], **_kwargs: object) -> Outcome:
+        invocations.append(argv)
+        if argv[1:] == ["auth", "status"]:
+            return Outcome(0, '{"loggedIn":true,"authMethod":"oauth_token"}', "")
+        return Outcome(
+            0,
+            json.dumps({"structured_output": {"answer": "review complete"}}),
+            "",
+        )
+
+    monkeypatch.setattr("services.developer.providers.run_process", fake_process)
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    result = provider.generate(
+        "claude",
+        "review prompt",
+        schema,
+        threading.Event(),
+        allow_bridge=False,
+        cwd=tmp_path,
+        mode="read_only",
+    )
+    invocation = invocations[-1]
+    assert result["answer"] == "review complete"
+    assert invocation[invocation.index("--permission-mode") + 1] == "plan"
+    assert invocation[invocation.index("--tools") + 1] == "Read,Glob,Grep"
+    assert invocation[invocation.index("--max-turns") + 1] == "4"
+
+
 def test_claude_auth_command_error_is_not_mistaken_for_missing_cli(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

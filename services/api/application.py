@@ -26,10 +26,11 @@ from services.api.reporting import (
     _verification_report_detail,
     _verification_report_history,
 )
+from services.api.routes.brain import register_brain_routes
 from services.api.routes.capabilities import register_capability_routes
 from services.api.routes.chat import register_chat_routes
-from services.api.routes.conversations import register_conversation_routes
 from services.api.routes.connections import register_connection_routes
+from services.api.routes.conversations import register_conversation_routes
 from services.api.routes.developer import register_developer_routes
 from services.api.routes.diagnostics import register_diagnostic_routes
 from services.api.routes.events import register_event_routes
@@ -179,6 +180,7 @@ def create_application(
 
     register_capability_routes(app, authorized)
     register_conversation_routes(app, authorized)
+    register_brain_routes(app, authorized)
     register_connection_routes(app, authorized)
     register_event_routes(app, authorized)
     register_usage_routes(app, authorized)

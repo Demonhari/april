@@ -21,7 +21,10 @@ _JS = (
     "ui.js",
     "core_client.js",
     "voice.js",
+    "voice_commands.js",
+    "conversation_controller.js",
     "cards.js",
+    "workflow_ui.js",
     "panels.js",
     "assistant.js",
 )
@@ -57,7 +60,7 @@ def bundled_desktop_html(source: Path) -> str:
     scripts = _SCRIPT_SRC.findall(html)
     if tuple(css) != _CSS or tuple(scripts) != _JS:
         raise RuntimeError("APRIL desktop asset manifest changed unexpectedly.")
-    if "<script " in html.replace('<script src=', '<script-src=') or "<iframe" in html:
+    if "<script " in html.replace("<script src=", "<script-src=") or "<iframe" in html:
         raise RuntimeError("APRIL desktop contains an unapproved embedded resource.")
 
     def stylesheet(match: re.Match[str]) -> str:
@@ -76,15 +79,19 @@ def bundled_desktop_html(source: Path) -> str:
     # Inline code is intentionally allowed; all network loads and frames are
     # disabled. No user-generated HTML or data is placed into this document.
     policy = (
-        'default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\'; '
-        'style-src \'unsafe-inline\'; img-src data: blob:; media-src blob: data:; '
-        'connect-src \'none\'; object-src \'none\'; frame-src \'none\'; '
-        'base-uri \'none\'; form-action \'none\''
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; "
+        "style-src 'unsafe-inline'; img-src data: blob:; media-src blob: data:; "
+        "connect-src 'none'; object-src 'none'; frame-src 'none'; "
+        "base-uri 'none'; form-action 'none'"
     )
     marker = '<meta name="referrer" content="no-referrer" />'
     if html.count(marker) != 1:
         raise RuntimeError("APRIL desktop security metadata is missing.")
     return html.replace(
-        marker, marker + '\n    <meta http-equiv="Content-Security-Policy" '
-        + 'content="' + policy + '" />',
+        marker,
+        marker
+        + '\n    <meta http-equiv="Content-Security-Policy" '
+        + 'content="'
+        + policy
+        + '" />',
     )

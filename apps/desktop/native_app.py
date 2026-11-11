@@ -10,13 +10,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
+import copy
 import json
+import os
+import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import uuid
 import webbrowser
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -25,11 +34,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
-from apps.desktop.diagnostics import ACTIONS, event
+from apps.desktop.conversation_mode import ConversationModeSettings
+from apps.desktop.diagnostics import ACTIONS, event, valid_error_type
 from apps.desktop.mac_speech import MacSpeechPlayback
 from apps.desktop.reply_logging import ReplyLogging
-from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.voice_style import AprilVoiceStyle
+from apps.desktop.voice_wake import DesktopVoiceWake
 from apps.desktop.web_assets import bundled_desktop_html
 from april_common.audit import audit_startup_decision
 from april_common.service_health import ServiceHealthResult
@@ -38,31 +48,193 @@ from services.api.application import create_application
 from services.api.dependencies import build_container
 from services.api.readiness import readiness_payload
 from services.april_runtime.server import create_app as create_runtime_app
+from services.tri_triag.chatgpt_signin import CHATGPT_ERROR_REASONS
 
 _WEB_ROOT = Path(__file__).resolve().parent / "web"
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 # No browser should ever forward arbitrary origins or network locations to Core.
 _MAX_PATH_LENGTH = 2048
+_MAX_OAUTH_CALLBACK_PATH_LENGTH = 4096
 _MAX_BINARY_BYTES = 1_000_000
+_VERIFY_JS_SCREENS = frozenset(
+    {
+        "brain.roles",
+        "brain.workflows",
+        "brain.test",
+        "brain.projects",
+        "brain.usage",
+        "connections",
+        "voice",
+        "chat",
+    }
+)
+_VERIFY_RUN_FAILURE_REASONS = frozenset(
+    {
+        "provider_unavailable",
+        "rate_limited",
+        "cli_cannot_sandbox",
+        "reviewer_limit_reached",
+        "project_required",
+        "tests_failed",
+    }
+)
+
+
+def _verification_run_failure_reason(state: object, reason: object) -> str:
+    """Return a fixed run failure code for the local verification report."""
+    if state not in {"failed", "cancelled", "rejected"}:
+        return "fix_run_timeout"
+    if isinstance(reason, str) and reason in _VERIFY_RUN_FAILURE_REASONS:
+        return reason
+    return "provider_unavailable"
+
+
+def _verification_approval_run_id(runs: object) -> str | None:
+    """Select only the currently configured verify scratch Fix Code approval."""
+    if not isinstance(runs, list):
+        return None
+    for run in runs:
+        if (
+            isinstance(run, dict)
+            and run.get("project_id") == "verify-scratch"
+            and run.get("workflow_id") == "fix-code"
+            and run.get("state") == "awaiting_approval"
+            and isinstance(run.get("run_id"), str)
+        ):
+            return str(run["run_id"])
+    return None
+
+
+def _verification_home(configured_home: Path) -> Path | None:
+    if os.environ.get("APRIL_PROFILE") != "verify" or configured_home.is_symlink():
+        return None
+    try:
+        home = configured_home.resolve(strict=False)
+        expected = (
+            Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        ).resolve(strict=False)
+    except OSError:
+        return None
+    return home if home == expected else None
+
+
+def _safe_js_source(value: object) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:100] if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name) else "unknown"
+
+
+def _safe_js_stack(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    frames: list[str] = []
+    for line in value[:5]:
+        if not isinstance(line, str):
+            continue
+        match = re.search(r"([^/:\\]+\.(?:js|html)):(\d+):(\d+)", line)
+        if match:
+            frames.append(
+                f"{_safe_js_source(match.group(1))}:{int(match.group(2))}:{int(match.group(3))}"
+            )
+    return frames
+
+
+_VERIFY_JS_CAPTURE = """<script>
+(() => {
+  const pending = [];
+  function send(payload) {
+    const api = window.pywebview && window.pywebview.api;
+    if (api && typeof api.verification_js_error === "function") {
+      Promise.resolve(api.verification_js_error(payload)).catch(() => {});
+    } else if (pending.length < 20) pending.push(payload);
+  }
+  function report(message, source, line, column, error) {
+    const stack = error && typeof error.stack === "string"
+      ? error.stack.split("\\n").slice(0, 5) : [];
+    send({message: String(message || "JavaScript error").slice(0, 1000),
+      source: String(source || ""), line: Number(line) || 0,
+      column: Number(column) || 0, stack});
+  }
+  window.addEventListener("error", event =>
+    report(event.message, event.filename, event.lineno, event.colno, event.error));
+  window.addEventListener("unhandledrejection", event => {
+    const reason = event.reason;
+    report(reason && reason.message ? reason.message : String(reason),
+      "", 0, 0, reason);
+  });
+  window.addEventListener("pywebviewready", () => {
+    while (pending.length) send(pending.shift());
+  });
+})();
+</script>"""
 
 
 def _safe_path(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Invalid native action path.")
+    parsed = urlsplit(value)
+    max_length = (
+        _MAX_OAUTH_CALLBACK_PATH_LENGTH if parsed.path == "/auth/callback" else _MAX_PATH_LENGTH
+    )
     if (
-        not isinstance(value, str)
-        or not value.startswith("/")
+        not value.startswith("/")
         or value.startswith("//")
-        or len(value) > _MAX_PATH_LENGTH
+        or len(value) > max_length
         or any(ord(char) < 32 for char in value)
-        or urlsplit(value).scheme
-        or urlsplit(value).netloc
+        or parsed.scheme
+        or parsed.netloc
     ):
         raise ValueError("Invalid native action path.")
     return value
 
 
 def _failure(code: str, message: str, status: int = 409) -> dict[str, Any]:
-    return {"ok": False, "status": status, "data": None,
-            "error": {"code": code, "message": message}}
+    return {
+        "ok": False,
+        "status": status,
+        "data": None,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _oauth_callback_body(success: bool, reason: object = None, error_type: object = None) -> bytes:
+    """Build fixed callback HTML with only an allowlisted reason code."""
+    if success:
+        message = "APRIL connection received. Return to the desktop application."
+    else:
+        safe_reason = (
+            reason if isinstance(reason, str) and reason in CHATGPT_ERROR_REASONS else "other"
+        )
+        safe_type = (
+            f", {error_type}"
+            if safe_reason == "internal_error" and valid_error_type(error_type)
+            else ""
+        )
+        message = (
+            f"APRIL sign-in failed (reason: {safe_reason}{safe_type}). Return to the application."
+        )
+    return (
+        "<!doctype html><meta charset='utf-8'><title>APRIL</title><p>" + escape(message) + "</p>"
+    ).encode("utf-8")
+
+
+def _oauth_callback_failure(outcome: dict[str, Any]) -> tuple[str, object]:
+    """Classify and diagnose native callback failures without reflecting data."""
+    error = outcome.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    reason = error.get("reason")
+    error_type = error.get("error_type")
+    if isinstance(reason, str) and reason in CHATGPT_ERROR_REASONS:
+        return reason, error_type
+    code = error.get("code")
+    reason = {
+        "invalid_path": "callback_path_rejected",
+        "native_unavailable": "native_unavailable",
+    }.get(code if isinstance(code, str) else "", "native_error")
+    event("chatgpt.signin", state="failed", reason=reason)
+    return reason, None
 
 
 class DesktopHost:
@@ -74,9 +246,13 @@ class DesktopHost:
         self.voice_style = AprilVoiceStyle(home)
         self.reply_logging = ReplyLogging(home)
         self.airpods = AirPodsAutoVoice(home, voice_style=self.voice_style)
+        self.conversation_settings = ConversationModeSettings(home)
         self.mac_speech = MacSpeechPlayback(self.airpods, self.voice_style)
         self.voice_wake = DesktopVoiceWake(
-            home, self.airpods, voice_style=self.voice_style
+            home,
+            self.airpods,
+            voice_style=self.voice_style,
+            conversation_enabled=lambda: self.conversation_settings.enabled,
         )
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
@@ -93,6 +269,44 @@ class DesktopHost:
         self._oauth_server: ThreadingHTTPServer | None = None
         self._oauth_thread: threading.Thread | None = None
         self._oauth_expiry: threading.Timer | None = None
+        self._window: Any | None = None
+
+    def pick_project_folder(self) -> dict[str, object]:
+        """Open an owner-driven native folder picker and return only a git root."""
+        window = self._window
+        if window is None or sys.platform != "darwin":
+            return {"ok": False, "error": "picker_unavailable"}
+        try:
+            import webview
+
+            selected = window.create_file_dialog(webview.FOLDER_DIALOG, allow_multiple=False)
+            if not selected:
+                return {"ok": False, "error": "cancelled"}
+            from services.brain.projects import is_git_repository
+
+            candidate = Path(selected[0]).resolve(strict=True)
+            if not candidate.is_dir() or not is_git_repository(candidate):
+                return {"ok": False, "error": "project_not_git"}
+            return {"ok": True, "path": str(candidate)}
+        except Exception:
+            return {"ok": False, "error": "picker_failed"}
+
+    def open_brain_worktree(self, run_id: str) -> bool:
+        """Open only a persisted APRIL run worktree in Finder."""
+        if sys.platform != "darwin" or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", run_id):
+            return False
+        root = Path(self.settings.home) / "data" / "brain" / "worktrees"
+        target = root / run_id
+        try:
+            resolved_root = root.resolve(strict=True)
+            resolved_target = target.resolve(strict=True)
+            resolved_target.relative_to(resolved_root)
+            if not resolved_target.is_dir():
+                return False
+            subprocess.Popen(["/usr/bin/open", str(resolved_target)], shell=False)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def start(self) -> None:
         if self.settings.runtime.backend != "hosted":
@@ -170,7 +384,7 @@ class DesktopHost:
                 return _failure("invalid_audio", "Audio payload is not valid.", 400)
             try:
                 audio = base64.b64decode(body, validate=True)
-            except (ValueError, base64.binascii.Error):
+            except (ValueError, binascii.Error):
                 return _failure("invalid_audio", "Audio payload is not valid.", 400)
             if len(audio) > _MAX_BINARY_BYTES:
                 return _failure("audio_too_large", "Audio exceeds the input limit.", 413)
@@ -180,9 +394,18 @@ class DesktopHost:
             headers["Content-Type"] = "application/json"
             options["content"] = body.encode("utf-8")
         elif method in {"POST", "PUT", "PATCH"}:
-            options["json"] = body if body is not None else {}
+            payload = dict(body) if isinstance(body, dict) else body
+            if (
+                method == "POST"
+                and path in {"/chat", "/chat/stream", "/voice/input"}
+                and isinstance(payload, dict)
+                and (payload.get("origin") == "voice" or path == "/voice/input")
+            ):
+                payload["voice_brain"] = self.conversation_settings.voice_brain
+            options["json"] = payload if payload is not None else {}
         async with httpx.AsyncClient(
-            transport=self._transport, base_url="http://april.desktop",
+            transport=self._transport,
+            base_url="http://april.desktop",
             timeout=self.settings.runtime.request_timeout_seconds,
         ) as client:
             response = await client.request(method, path, headers=headers, **options)
@@ -198,8 +421,10 @@ class DesktopHost:
                 if isinstance(features, dict):
                     features["events"] = False
         elif response.is_success:
-            data = {"base64": base64.b64encode(response.content).decode("ascii"),
-                    "type": content_type}
+            data = {
+                "base64": base64.b64encode(response.content).decode("ascii"),
+                "type": content_type,
+            }
         else:
             data = None
         if response.is_success:
@@ -210,7 +435,24 @@ class DesktopHost:
         else:
             detail = data.get("detail") if isinstance(data, dict) else None
             code, message = str(detail or "request_failed"), str(detail or "Request failed.")
-        return _failure(code[:100], message[:400], response.status_code)
+        failure = _failure(code[:100], message[:400], response.status_code)
+        if path == "/brain" and response.status_code == 422 and isinstance(data, dict):
+            from services.brain.config import BRAIN_ERROR_CODES
+
+            errors = data.get("errors")
+            first = errors[0] if isinstance(errors, list) and errors else None
+            reason = first.get("code") if isinstance(first, dict) else None
+            if isinstance(reason, str) and reason in BRAIN_ERROR_CODES:
+                failure["error"]["code"] = reason
+                failure["data"] = data
+        if urlsplit(path).path == "/auth/callback":
+            reason = response.headers.get("X-APRIL-Auth-Reason")
+            if reason in CHATGPT_ERROR_REASONS:
+                failure["error"]["reason"] = reason
+                error_type = response.headers.get("X-APRIL-Auth-Error-Type")
+                if reason == "internal_error" and valid_error_type(error_type):
+                    failure["error"]["error_type"] = error_type
+        return failure
 
     def request(
         self, method: str, path: str, body: Any = None, raw_type: str | None = None
@@ -234,44 +476,67 @@ class DesktopHost:
             return _failure("native_error", "APRIL could not complete this request.", 500)
 
     async def _pump_stream(
-        self, stream_id: str, path: str, body: dict[str, Any],
+        self,
+        stream_id: str,
+        path: str,
+        body: dict[str, Any],
         queue: asyncio.Queue[dict[str, Any] | None],
     ) -> None:
         try:
             assert self._transport is not None
-            async with httpx.AsyncClient(
-                transport=self._transport, base_url="http://april.desktop",
-                timeout=self.settings.runtime.request_timeout_seconds,
-            ) as client:
-                async with client.stream(
-                    "POST", path, json=body,
+            async with (
+                httpx.AsyncClient(
+                    transport=self._transport,
+                    base_url="http://april.desktop",
+                    timeout=self.settings.runtime.request_timeout_seconds,
+                ) as client,
+                client.stream(
+                    "POST",
+                    path,
+                    json=body,
                     headers={"Authorization": "Bearer " + (self.settings.api.token or "")},
-                ) as response:
-                    if response.status_code >= 400:
-                        await queue.put({"event": "error", "payload": {
-                            "code": "chat_unavailable", "message": "APRIL could not start chat."
-                        }})
-                        return
-                    async for line in response.aiter_lines():
-                        if line.startswith("data:"):
-                            try:
-                                event = json.loads(line[5:].strip())
-                            except ValueError:
-                                continue
-                            if isinstance(event, dict) and isinstance(event.get("event"), str):
-                                await queue.put(event)
+                ) as response,
+            ):
+                if response.status_code >= 400:
+                    await queue.put(
+                        {
+                            "event": "error",
+                            "payload": {
+                                "code": "chat_unavailable",
+                                "message": "APRIL could not start chat.",
+                            },
+                        }
+                    )
+                    return
+                async for line in response.aiter_lines():
+                    if line.startswith("data:"):
+                        try:
+                            event = json.loads(line[5:].strip())
+                        except ValueError:
+                            continue
+                        if isinstance(event, dict) and isinstance(event.get("event"), str):
+                            await queue.put(event)
         except asyncio.CancelledError:
             raise
         except Exception:
-            await queue.put({"event": "error", "payload": {
-                "code": "native_stream_failed", "message": "APRIL could not finish this response."
-            }})
+            await queue.put(
+                {
+                    "event": "error",
+                    "payload": {
+                        "code": "native_stream_failed",
+                        "message": "APRIL could not finish this response.",
+                    },
+                }
+            )
         finally:
             await queue.put(None)
 
     async def _open_stream(self, path: str, body: Any) -> dict[str, Any]:
         if path != "/chat/stream" or not isinstance(body, dict):
             return _failure("unsupported_stream", "This stream is unavailable.", 404)
+        body = dict(body)
+        if body.get("origin") == "voice":
+            body["voice_brain"] = self.conversation_settings.voice_brain
         stream_id = uuid.uuid4().hex
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         task = asyncio.create_task(self._pump_stream(stream_id, path, body, queue))
@@ -291,7 +556,7 @@ class DesktopHost:
         queue, _task = item
         try:
             first = await asyncio.wait_for(queue.get(), timeout=25)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return {"events": [], "done": False}
         events: list[dict[str, Any]] = []
         done = False
@@ -318,9 +583,18 @@ class DesktopHost:
         try:
             return self._submit(self._next_stream(stream_id), timeout=35)
         except Exception:
-            return {"events": [{"event": "error", "payload": {
-                "code": "native_stream_failed", "message": "APRIL chat disconnected."
-            }}], "done": True}
+            return {
+                "events": [
+                    {
+                        "event": "error",
+                        "payload": {
+                            "code": "native_stream_failed",
+                            "message": "APRIL chat disconnected.",
+                        },
+                    }
+                ],
+                "done": True,
+            }
 
     async def _cancel_stream(self, stream_id: str) -> None:
         item = self._streams.get(stream_id)
@@ -329,10 +603,8 @@ class DesktopHost:
 
     def stream_cancel(self, stream_id: str) -> None:
         if isinstance(stream_id, str):
-            try:
+            with suppress(Exception):
                 self._submit(self._cancel_stream(stream_id), timeout=5)
-            except Exception:
-                pass
 
     def _ensure_oauth_callback(self) -> None:
         with self._oauth_lock:
@@ -347,18 +619,18 @@ class DesktopHost:
                         self.send_error(404)
                         return
                     if self.headers.get("Host", "") not in {
-                        f"127.0.0.1:{port}", f"localhost:{port}"
+                        f"127.0.0.1:{port}",
+                        f"localhost:{port}",
                     }:
                         self.send_error(403)
                         return
                     outcome = host.request("GET", self.path)
                     good = bool(outcome["ok"])
-                    message = (
-                        "APRIL connection received. Return to the desktop application."
-                        if good else "APRIL sign-in failed. Return to the application."
-                    )
-                    body = ("<!doctype html><meta charset='utf-8'><title>APRIL</title>"
-                            "<p>" + message + "</p>").encode("utf-8")
+                    if good:
+                        reason = error_type = None
+                    else:
+                        reason, error_type = _oauth_callback_failure(outcome)
+                    body = _oauth_callback_body(good, reason, error_type)
                     self.send_response(200 if good else 400)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
@@ -393,6 +665,70 @@ class DesktopHost:
             server.shutdown()
             server.server_close()
 
+    def conversation_route_status(self) -> dict[str, object]:
+        """Check fresh CoreAudio endpoints; never infer identity from labels."""
+        try:
+            snapshot = self.airpods._read_snapshot()
+            microphone = snapshot.by_uid(snapshot.input_uid or "")
+            output = snapshot.by_uid(snapshot.output_uid or "")
+            supported = (
+                snapshot.default_input_supported is True
+                and snapshot.default_output_supported is True
+            )
+            airpods = self.airpods.status()
+            if airpods.get("active") is True:
+                selected = self.airpods.approved_wake_device(snapshot)
+                input_ready = bool(
+                    supported
+                    and selected
+                    and microphone
+                    and microphone.alive is True
+                    and microphone.uid == selected.uid
+                )
+                output_ready = bool(
+                    supported
+                    and selected
+                    and output
+                    and output.alive is True
+                    and output.uid == selected.uid
+                )
+            else:
+                input_ready = bool(
+                    supported
+                    and microphone
+                    and microphone.alive is True
+                    and not microphone.bluetooth
+                    and microphone.transport == "bltn"
+                )
+                output_ready = bool(
+                    supported
+                    and output
+                    and output.alive is True
+                    and not output.bluetooth
+                    and output.transport == "bltn"
+                )
+            return {
+                "input_ready": input_ready,
+                "output_ready": output_ready,
+                "input_route": "bluetooth"
+                if input_ready and microphone and microphone.bluetooth
+                else "built_in"
+                if input_ready
+                else "missing",
+                "output_route": "bluetooth"
+                if output_ready and output and output.bluetooth
+                else "built_in"
+                if output_ready
+                else "missing",
+            }
+        except (OSError, AttributeError, ValueError):
+            return {
+                "input_ready": False,
+                "output_ready": False,
+                "input_route": "missing",
+                "output_route": "missing",
+            }
+
     def stop(self) -> None:
         self.voice_wake.stop()
         self.mac_speech.stop_reply()
@@ -409,6 +745,614 @@ class NativeBridge:
     def __init__(self, host: DesktopHost) -> None:
         self._host = host
 
+    def verification_js_error(self, payload: object) -> bool:
+        """Append bounded WebView errors only to the explicit verify log."""
+        home = _verification_home(Path(self._host.settings.home))
+        expected_log = Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
+        configured_log = os.environ.get("APRIL_LOG_PATH")
+        if (
+            home is None
+            or not isinstance(payload, dict)
+            or configured_log is None
+            or Path(configured_log).expanduser() != expected_log
+            or expected_log.is_symlink()
+        ):
+            return False
+        message = payload.get("message")
+        message_text = "".join(
+            char for char in message if ord(char) >= 32
+        )[:1000] if isinstance(message, str) else "JavaScript error"
+        line = payload.get("line")
+        column = payload.get("column")
+        if type(line) is not int or not 0 <= line <= 1_000_000:
+            line = 0
+        if type(column) is not int or not 0 <= column <= 1_000_000:
+            column = 0
+        record = {
+            "ts": time.time(),
+            "event": "verify.javascript",
+            "message": message_text,
+            "source": _safe_js_source(payload.get("source")),
+            "line": line,
+            "col": column,
+            "stack": _safe_js_stack(payload.get("stack")),
+        }
+        expected_log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        expected_log.parent.chmod(0o700)
+        descriptor = os.open(
+            expected_log,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            metadata = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1
+            ):
+                return False
+            os.fchmod(descriptor, 0o600)
+            os.write(descriptor, (json.dumps(record, separators=(",", ":")) + "\n").encode())
+        finally:
+            os.close(descriptor)
+        return True
+
+    def verification_screen_ready(self, screen: object, count: object) -> bool:
+        """Record only fixed screen names and element counts under verify data."""
+        home = _verification_home(Path(self._host.settings.home))
+        valid_screen = isinstance(screen, str) and (
+            screen in _VERIFY_JS_SCREENS
+            or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen) is not None
+        )
+        if home is None or not valid_screen or type(count) is not int or not 0 <= count <= 100_000:
+            return False
+        assert isinstance(screen, str)
+        minimums = {
+            "brain.roles": 4,
+            "brain.workflows": 1,
+            "brain.test": 1,
+            "brain.projects": 1,
+            "brain.usage": 1,
+            "connections": 1,
+            "voice": 1,
+            "chat": 1,
+        }
+        minimum = 1 if screen.startswith("brain.editor:") else minimums[screen]
+        directory = home / "data" / "verify-live" / "screens"
+        if any(path.is_symlink() for path in (home / "data", home / "data" / "verify-live", directory)):
+            return False
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = directory / (screen.replace(":", "-").replace(".", "-") + ".json")
+        if target.is_symlink():
+            return False
+        temporary = target.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(fd, json.dumps({"screen": screen, "count": count, "ready": count >= minimum}).encode())
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+        return count >= minimum
+
+    @staticmethod
+    def _owner_model_choices() -> dict[str, str]:
+        """Read only selected ChatGPT model slugs from the owner Brain file."""
+        owner_file = (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "APRIL"
+            / "personal-preview"
+            / "data"
+            / "brain.json"
+        )
+        try:
+            if owner_file.is_symlink():
+                return {}
+            metadata = owner_file.stat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077:
+                return {}
+            raw = json.loads(owner_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        roles = raw.get("roles") if isinstance(raw, dict) else None
+        if not isinstance(roles, dict):
+            return {}
+        choices: dict[str, str] = {}
+        for name in ("everyday", "deep_thinker"):
+            role = roles.get(name)
+            model = role.get("model") if isinstance(role, dict) else None
+            if (
+                isinstance(role, dict)
+                and role.get("provider") == "openai_chatgpt_plan"
+                and isinstance(model, str)
+                and 0 < len(model) <= 128
+            ):
+                choices[name] = model
+        return choices
+
+    def _verify_connections(self, config: dict[str, object]) -> dict[str, str]:
+        roles = config.get("roles")
+        copied = self._owner_model_choices()
+        if isinstance(roles, dict):
+            for name, model in copied.items():
+                role = roles.get(name)
+                if isinstance(role, dict) and role.get("provider") == "openai_chatgpt_plan":
+                    role["model"] = model
+            if copied:
+                self.request("PUT", "/brain", config)
+        outcomes: dict[str, str] = {}
+        for lane in ("openai_chatgpt_plan", "codex_cli", "claude_code_cli"):
+            result = self.request("POST", f"/connections/{lane}/verify", {})
+            if result.get("ok") is True:
+                outcomes[lane] = "connected"
+                continue
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            outcomes[lane] = (
+                code
+                if isinstance(code, str)
+                and code
+                in {
+                    "connection_required",
+                    "model_required",
+                    "model_not_permitted",
+                    "model_discovery_failed",
+                    "paid_consent_required",
+                    "spend_cap_reached",
+                    "rate_limited",
+                    "provider_unavailable",
+                }
+                else "verify_failed"
+            )
+        return outcomes
+
+    def _verify_scratch_fix_code(self, home: Path) -> dict[str, object]:
+        """Run Fix Code through Core against an isolated throwaway Git repo."""
+        if _verification_home(Path(self._host.settings.home)) != home:
+            return {"state": "failed", "reason": "verify_profile_required"}
+        scratch_root = home / "verify-scratch"
+        if scratch_root.is_symlink():
+            return {"state": "failed", "reason": "scratch_path_invalid"}
+        scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scratch = scratch_root / uuid.uuid4().hex
+        repo = scratch / "repo"
+        repo.mkdir(mode=0o700, parents=True)
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_AUTHOR_NAME": "APRIL Verify",
+                "GIT_AUTHOR_EMAIL": "verify@localhost",
+                "GIT_COMMITTER_NAME": "APRIL Verify",
+                "GIT_COMMITTER_EMAIL": "verify@localhost",
+            }
+        )
+
+        def git(args: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/usr/bin/git", *args],
+                cwd=repo,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                shell=False,
+                timeout=30,
+                check=False,
+            )
+
+        run_id: str | None = None
+        try:
+            (repo / "adder.py").write_text(
+                "def add(a, b):\n    return a - b\n", encoding="utf-8"
+            )
+            (repo / "test_adder.py").write_text(
+                "import unittest\nfrom adder import add\n\n"
+                "class AddTests(unittest.TestCase):\n"
+                "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n"
+                "if __name__ == '__main__':\n    unittest.main()\n",
+                encoding="utf-8",
+            )
+            for args in (
+                ["init", "-b", "main"],
+                ["add", "adder.py", "test_adder.py"],
+                ["commit", "-m", "initial scratch fixture"],
+            ):
+                completed = git(args)
+                if completed.returncode:
+                    return {"state": "failed", "reason": "scratch_git_failed"}
+            base_commit = git(["rev-parse", "main"]).stdout.strip()
+            project = {
+                "id": "verify-scratch",
+                "name": "APRIL verify scratch",
+                "repo_path": str(repo.resolve()),
+                "base_branch": "main",
+                "test_commands": [[sys.executable, "test_adder.py"]],
+                "allow_push": False,
+                "max_parallel_runs": 1,
+                "is_self": False,
+                "is_scratch": True,
+            }
+            registered = self.request("POST", "/brain/projects", project)
+            if registered.get("ok") is not True:
+                return {"state": "failed", "reason": "scratch_project_rejected"}
+            brain_response = self.request("GET", "/brain")
+            brain = brain_response.get("data")
+            config = brain.get("config") if isinstance(brain, dict) else None
+            workflows = config.get("workflows") if isinstance(config, dict) else None
+            if not isinstance(workflows, list):
+                return {"state": "failed", "reason": "brain_unavailable"}
+            fix = next(
+                (row for row in workflows if isinstance(row, dict) and row.get("id") == "fix-code"),
+                None,
+            )
+            if not isinstance(fix, dict):
+                return {"state": "failed", "reason": "fix_workflow_missing"}
+            fix["enabled"] = True
+            for node in fix.get("nodes", []):
+                if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                    node["config"] = {"project_id": "verify-scratch"}
+            saved = self.request("PUT", "/brain", config)
+            if saved.get("ok") is not True:
+                return {"state": "failed", "reason": "fix_workflow_invalid"}
+
+            stream = self._host.stream_start(
+                "/chat/stream",
+                {
+                    "message": "fix: make add() return a+b",
+                    "conversation_id": "verify-" + uuid.uuid4().hex,
+                    "origin": "text",
+                },
+            )
+            if stream.get("ok") is not True or not isinstance(stream.get("id"), str):
+                return {"state": "failed", "reason": "fix_stream_unavailable"}
+            stream_id = stream["id"]
+            approval_sent = False
+            stream_done = False
+            terminal_state: str | None = None
+            terminal_reason: str | None = None
+            next_run_poll = 0.0
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline:
+                batch = self._host.stream_next(stream_id)
+                events = batch.get("events", []) if isinstance(batch, dict) else []
+                for item in events if isinstance(events, list) else []:
+                    if not isinstance(item, dict) or item.get("event") != "workflow_run":
+                        continue
+                    payload = item.get("payload")
+                    run = payload.get("run") if isinstance(payload, dict) else None
+                    if not isinstance(run, dict):
+                        continue
+                    candidate_id = run.get("run_id")
+                    if isinstance(candidate_id, str):
+                        run_id = candidate_id
+                    candidate_state = run.get("state")
+                    if candidate_state in {"failed", "cancelled", "rejected"}:
+                        terminal_state = candidate_state
+                        candidate_reason = run.get("reason")
+                        if isinstance(candidate_reason, str):
+                            terminal_reason = candidate_reason
+                    if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
+                        approved = self.request(
+                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
+                        )
+                        if approved.get("ok") is not True:
+                            return {"state": "failed", "reason": "verify_approval_failed"}
+                        approval_sent = True
+                # The streamed chat response may batch or delay workflow events
+                # while the run itself has already reached its approval pause.
+                # Poll the authoritative run list as a bounded fallback so the
+                # verify-only scratch approval cannot be lost with an SSE event.
+                if not approval_sent and time.monotonic() >= next_run_poll:
+                    next_run_poll = time.monotonic() + 1.0
+                    listed = self.request("GET", "/brain/runs").get("data")
+                    runs = listed.get("runs") if isinstance(listed, dict) else None
+                    approval_run_id = _verification_approval_run_id(runs)
+                    if approval_run_id is not None:
+                        run_id = approval_run_id
+                        approved = self.request(
+                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
+                        )
+                        if approved.get("ok") is not True:
+                            return {"state": "failed", "reason": "verify_approval_failed"}
+                        approval_sent = True
+                stream_done = batch.get("done") is True if isinstance(batch, dict) else False
+                if stream_done:
+                    break
+                time.sleep(0.2)
+            if not stream_done or not run_id or not approval_sent:
+                if stream_done and terminal_state is not None:
+                    return {
+                        "state": "failed",
+                        "reason": _verification_run_failure_reason(
+                            terminal_state, terminal_reason
+                        ),
+                    }
+                return {"state": "failed", "reason": "fix_run_timeout"}
+            detail = self.request("GET", f"/brain/runs/{run_id}").get("data")
+            if not isinstance(detail, dict):
+                return {"state": "failed", "reason": "run_result_missing"}
+            branch = detail.get("branch")
+            summary = detail.get("test_summary")
+            base_after = git(["rev-parse", "main"]).stdout.strip()
+            state = detail.get("state")
+            tests_passed = isinstance(summary, dict) and summary.get("passed") is True
+            success = (
+                state == "committed"
+                and isinstance(branch, str)
+                and branch.startswith("april/")
+                and tests_passed
+                and bool(base_commit)
+                and base_commit == base_after
+            )
+            return {
+                "state": "passed" if success else "failed",
+                "reason": None if success else "fix_assertion_failed",
+                "branch": branch if isinstance(branch, str) else "",
+                "tests_passed": tests_passed,
+                "base_untouched": base_commit == base_after,
+            }
+        finally:
+            # The scratch fixture itself is disposable; run history remains in
+            # the verify profile's private data directory.
+            if run_id:
+                self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
+            self.request("DELETE", "/brain/projects/verify-scratch")
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def verification_open_screen(self) -> str | None:
+        """Expose fixed screenshot navigation only inside the isolated profile."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return None
+        screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
+        allowed = {
+            "brain.roles", "brain.workflows", "brain.test", "brain.projects",
+            "brain.usage", "connections", "voice", "chat",
+        }
+        if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
+            return screen
+        return None
+
+    def verification_run(self) -> dict[str, object]:
+        """Run bounded, isolated Core probes for the explicit verify profile."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return {"enabled": False}
+        configured_home = Path(self._host.settings.home)
+        if configured_home.is_symlink():
+            return {"enabled": False}
+        home = configured_home.resolve()
+        expected = (
+            Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        ).resolve()
+        if home != expected:
+            return {"enabled": False}
+        result_path = home / "data" / "verify-live" / "core.json"
+        data_dir = home / "data"
+        result_dir = data_dir / "verify-live"
+        if data_dir.is_symlink() or result_dir.is_symlink() or result_path.is_symlink():
+            return {"enabled": False}
+        result_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            result_dir.resolve(strict=True).relative_to(home)
+        except (OSError, ValueError):
+            return {"enabled": False}
+        os.chmod(result_dir, 0o700)
+        if result_path.exists():
+            return {"enabled": True, "already_ran": True}
+
+        report: dict[str, object] = {
+            "brain": "failed",
+            "dryrun": "failed",
+            "invalid_graph": "failed",
+        }
+        self.request("POST", "/brain/reset", {})
+        brain_response = self.request("GET", "/brain")
+        brain = brain_response.get("data")
+        verify_outcomes: dict[str, str] = {}
+        if brain_response.get("ok") and isinstance(brain, dict):
+            initial_config = brain.get("config")
+            if isinstance(initial_config, dict):
+                verify_outcomes = self._verify_connections(initial_config)
+                refreshed = self.request("GET", "/brain")
+                if refreshed.get("ok") and isinstance(refreshed.get("data"), dict):
+                    brain = refreshed["data"]
+        report["connection_verify"] = verify_outcomes
+        if brain_response.get("ok") and isinstance(brain, dict):
+            config = brain.get("config")
+            roles = config.get("roles") if isinstance(config, dict) else None
+            workflows = config.get("workflows") if isinstance(config, dict) else None
+            report["brain"] = (
+                "passed"
+                if brain.get("status") == "ok"
+                and isinstance(roles, dict)
+                and len(roles) == 4
+                and isinstance(workflows, list)
+                and len(workflows) == 5
+                else "failed"
+            )
+            report["workflow_count"] = len(workflows) if isinstance(workflows, list) else 0
+            report["everyday_provider"] = (
+                roles.get("everyday", {}).get("provider")
+                if isinstance(roles, dict) and isinstance(roles.get("everyday"), dict)
+                else "unknown"
+            )
+            report["chatgpt_connected"] = verify_outcomes.get(
+                "openai_chatgpt_plan"
+            ) == "connected"
+            workflow_response = self.request("GET", "/brain/workflows").get("data", {})
+            workflow_rows = (
+                workflow_response.get("workflows", [])
+                if isinstance(workflow_response, dict)
+                else []
+            )
+            by_id = {
+                row.get("id"): row.get("status")
+                for row in workflow_rows if isinstance(row, dict)
+            } if isinstance(workflow_rows, list) else {}
+            report["workflow_validity"] = (
+                "passed"
+                if len(workflow_rows) == 5
+                and all(
+                    by_id.get(name) == "valid"
+                    for name in (
+                        "voice-chat", "text-chat", "deep-think", "second-opinion"
+                    )
+                )
+                and by_id.get("fix-code") == "preview"
+                else "failed"
+            )
+
+            dryrun = self.request(
+                "POST", "/brain/dryrun", {"text": "think harder about pricing", "origin": "text"}
+            )
+            dryrun_data = dryrun.get("data")
+            path = dryrun_data.get("path", []) if isinstance(dryrun_data, dict) else []
+            report["dryrun"] = (
+                "passed"
+                if dryrun.get("ok")
+                and isinstance(dryrun_data, dict)
+                and dryrun_data.get("workflow_id") == "deep-think"
+                and isinstance(path, list)
+                and bool(path)
+                else "failed"
+            )
+            report["dryrun_provider_called"] = False
+
+            invalid = copy.deepcopy(config)
+            fix = next(
+                (item for item in invalid.get("workflows", []) if item.get("id") == "fix-code"),
+                None,
+            ) if isinstance(invalid, dict) else None
+            if isinstance(fix, dict):
+                fix["nodes"] = [
+                    node
+                    for node in fix.get("nodes", [])
+                    if node.get("type") != "dev.approval"
+                ]
+                fix["edges"] = [
+                    edge
+                    for edge in fix.get("edges", [])
+                    if edge.get("from", {}).get("node") != "approval"
+                    and edge.get("to", {}).get("node") != "approval"
+                ]
+                fix["edges"].append({
+                    "id": "verify-no-approval",
+                    "from": {"node": "diff", "port": "out"},
+                    "to": {"node": "commit", "port": "in"},
+                })
+                rejected = self.request("PUT", "/brain", invalid)
+                errors = (
+                    rejected.get("data", {}).get("errors", [])
+                    if isinstance(rejected.get("data"), dict)
+                    else []
+                )
+                report["invalid_graph"] = (
+                    "passed"
+                    if not rejected.get("ok")
+                    and (
+                        rejected.get("error", {}).get("code") == "commit_requires_approval"
+                        or any(
+                            isinstance(error, dict)
+                            and error.get("code") == "commit_requires_approval"
+                            for error in errors
+                        )
+                    )
+                    else "failed"
+                )
+
+            usage_before = self.request("GET", "/brain/usage").get("data", {})
+            if report.get("chatgpt_connected") is True:
+                started = time.monotonic()
+                conversation_id = "verify-" + uuid.uuid4().hex
+                stream = self.stream_start("/chat/stream", {
+                    "message": "Reply with exactly: APRIL_OK",
+                    "conversation_id": conversation_id,
+                    "origin": "text",
+                })
+                response_text = ""
+                if stream.get("ok") and isinstance(stream.get("id"), str):
+                    for _ in range(120):
+                        batch = self.stream_next(stream["id"])
+                        for item in batch.get("events", []):
+                            if not isinstance(item, dict):
+                                continue
+                            payload = item.get("payload")
+                            if not isinstance(payload, dict):
+                                continue
+                            piece = payload.get("text")
+                            if (
+                                item.get("event") in {"token", "final_answer"}
+                                and isinstance(piece, str)
+                            ):
+                                response_text += piece
+                            message = payload.get("message")
+                            if item.get("event") == "final_answer" and isinstance(message, str):
+                                response_text += message
+                        if batch.get("done"):
+                            break
+                report["text_turn"] = (
+                    "passed"
+                    if "APRIL_OK" in response_text
+                    and report.get("everyday_provider") == "openai_chatgpt_plan"
+                    else "failed"
+                )
+                report["text_lane"] = report.get("everyday_provider")
+                report["latency_ms"] = round((time.monotonic() - started) * 1000)
+                del response_text
+            else:
+                report["text_turn"] = "skipped"
+                report["text_turn_reason"] = verify_outcomes.get(
+                    "openai_chatgpt_plan", "verify_failed"
+                )
+
+            if verify_outcomes.get("codex_cli") != "connected":
+                report["fix_code"] = "skipped"
+                report["fix_code_reason"] = verify_outcomes.get("codex_cli", "verify_failed")
+            elif verify_outcomes.get("claude_code_cli") != "connected":
+                report["fix_code"] = "skipped"
+                report["fix_code_reason"] = verify_outcomes.get(
+                    "claude_code_cli", "verify_failed"
+                )
+            else:
+                fix_result = self._verify_scratch_fix_code(home)
+                report["fix_code"] = fix_result.get("state", "failed")
+                report["fix_code_reason"] = fix_result.get("reason")
+                if isinstance(fix_result.get("branch"), str):
+                    report["fix_code_branch"] = fix_result["branch"]
+                report["fix_code_tests_passed"] = fix_result.get("tests_passed") is True
+                report["fix_code_base_untouched"] = (
+                    fix_result.get("base_untouched") is True
+                )
+            usage_after = self.request("GET", "/brain/usage").get("data", {})
+            report["usage_observed"] = usage_after != usage_before
+        else:
+            report["brain"] = "failed"
+
+        encoded = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=".verify-", dir=result_path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(encoded)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, result_path)
+        finally:
+            with suppress(OSError):
+                os.unlink(temporary)
+        return {"enabled": True, "recorded": True}
+
+    def pick_project_folder(self) -> dict[str, object]:
+        return self._host.pick_project_folder()
+
+    def open_brain_worktree(self, run_id: str) -> bool:
+        return self._host.open_brain_worktree(run_id)
+
     def request(
         self, method: str, path: str, body: Any = None, raw_type: str | None = None
     ) -> dict[str, Any]:
@@ -417,16 +1361,22 @@ class NativeBridge:
             # No request body, URL, identifiers or server message is logged.
             pathname = urlsplit(path).path if isinstance(path, str) else ""
             action = (
-                "voice" if pathname.startswith("/voice/")
-                else "connections" if pathname.startswith("/connections")
-                else "projects" if pathname.startswith("/projects")
-                else "chat" if pathname.startswith("/chat")
-                else "inbox" if pathname.startswith("/work")
+                "voice"
+                if pathname.startswith("/voice/")
+                else "connections"
+                if pathname.startswith("/connections")
+                else "projects"
+                if pathname.startswith("/projects")
+                else "chat"
+                if pathname.startswith("/chat")
+                else "inbox"
+                if pathname.startswith("/work")
                 else "other"
             )
             event(
                 "core.request" if result.get("ok") else "core.failed",
-                action=action, success=bool(result.get("ok")),
+                action=action,
+                success=bool(result.get("ok")),
                 http_status=result.get("status"),
             )
         return result
@@ -485,6 +1435,97 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "speaking": False, "voice_installed": False}
 
+    def conversation_settings(self) -> dict[str, object]:
+        return self._host.conversation_settings.status()
+
+    def conversation_configure(
+        self,
+        enabled: bool,
+        microphone_consent: bool,
+        silence_timeout: int,
+        voice_brain: str,
+        show_what_i_said: bool = False,
+    ) -> dict[str, object]:
+        ok = self._host.conversation_settings.configure(
+            enabled=enabled,
+            microphone_consent=microphone_consent,
+            silence_timeout=silence_timeout,
+            voice_brain=voice_brain,
+            show_what_i_said=show_what_i_said,
+        )
+        return {"ok": ok, "settings": self._host.conversation_settings.status()}
+
+    def conversation_status(self) -> dict[str, object]:
+        return self._host.conversation_route_status()
+
+    def conversation_listen(self) -> dict[str, object]:
+        """Blocking native dictation; pywebview invokes this off the UI thread."""
+        started = time.monotonic()
+        event("conversation.listen", state="started", ms=0, text_bucket="0")
+        result = self._host.voice_wake.dictate(timeout=17.0)
+        elapsed = min(30_000, max(0, int((time.monotonic() - started) * 1000)))
+        reasons = {
+            "no_speech", "on_device_unavailable", "permission_denied",
+            "audio_engine_failed", "cancelled", "timeout", "interrupted",
+            "busy", "helper_unavailable",
+        }
+        if result.reason is None and isinstance(result.text, str):
+            text = result.text[:2000]
+            bucket = "0" if not text else "1-20" if len(text) <= 20 else "21-200" if len(text) <= 200 else "200+"
+            event("conversation.listen", state="result", ms=elapsed, text_bucket=bucket)
+            return {"ok": True, "text": text}
+        reason = result.reason if result.reason in reasons else "helper_unavailable"
+        event("conversation.listen", state="failed", reason=reason, ms=elapsed, text_bucket="0")
+        return {"ok": False, "reason": reason}
+
+    def conversation_cancel_listen(self) -> None:
+        self._host.voice_wake.cancel_dictation()
+
+    def conversation_start(self) -> dict[str, object]:
+        host = self._host
+        settings = host.conversation_settings
+        if not settings.enabled or not settings.microphone_consent:
+            return {"ok": False, "error": "conversation_consent_required"}
+        status = host.conversation_route_status()
+        event(
+            "conversation.route",
+            state="selected"
+            if status.get("input_ready") and status.get("output_ready")
+            else "unselected",
+            input_route=status.get("input_route", "missing"),
+            output_route=status.get("output_route", "missing"),
+        )
+        if not status.get("input_ready") or not status.get("output_ready"):
+            return {"ok": False, "error": "audio_route_unavailable"}
+        speech = host.mac_speech.status()
+        if speech.get("speaking"):
+            return {"ok": False, "error": "speech_in_progress"}
+        host.voice_wake.set_conversation_active(True)
+        if not host.voice_wake.pause_wake():
+            host.voice_wake.set_conversation_active(False)
+            return {"ok": False, "error": "helper_unavailable"}
+        event("conversation.start", state="started")
+        return {**status, "ok": True, "speech_done_seq": speech.get("speech_done_seq", 0)}
+
+    def conversation_end(self, reason: str) -> dict[str, object]:
+        if reason not in {
+            "goodbye",
+            "silence_timeout",
+            "app_hidden",
+            "route_changed",
+            "stt_failure",
+            "capture_error",
+            "provider_unavailable",
+            "turn_failed",
+            "user_disabled",
+            "system_error",
+        }:
+            return {"ok": False, "error": "invalid_conversation_end_reason"}
+        self._host.voice_wake.cancel_dictation()
+        self._host.voice_wake.set_conversation_active(False)
+        event("conversation.end", state="stopped", reason=reason)
+        return {"ok": True}
+
     def mac_speak_reply(self, text: str) -> dict[str, object]:
         """Speak only a bounded reply on the current, checked CoreAudio route."""
         try:
@@ -537,9 +1578,7 @@ class NativeBridge:
         except Exception:
             return {"ok": False, "error": "voice_settings_unavailable"}
 
-    def voice_emotion_configure(
-        self, emotion: str, intensity: str
-    ) -> dict[str, object]:
+    def voice_emotion_configure(self, emotion: str, intensity: str) -> dict[str, object]:
         """Only owner-selected, fixed emotional delivery profiles."""
         try:
             return self._host.voice_style.configure_emotion(emotion, intensity)
@@ -565,12 +1604,20 @@ class NativeBridge:
                 "Good evening, sir. All systems are ready."
             )
             command = [
-                "/usr/bin/say", "-v", voice, "-r", str(rate), "-a",
-                str(device.id), spoken,
+                "/usr/bin/say",
+                "-v",
+                voice,
+                "-r",
+                str(rate),
+                "-a",
+                str(device.id),
+                spoken,
             ]
             subprocess.Popen(
-                command, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
             )
             event("voice.preview", state="started")
             return {"ok": True}
@@ -589,6 +1636,9 @@ class NativeBridge:
     def voice_wake_diagnostics_configure(self, enabled: bool) -> dict[str, object]:
         return self._host.voice_wake.configure_recognition_diagnostics(enabled)
 
+    def voice_wake_phrases_configure(self, phrases: list[str]) -> dict[str, object]:
+        return self._host.voice_wake.configure_phrases(phrases)
+
     def open_macos_voice_control_settings(self) -> bool:
         """Open Apple's settings app; only the owner can change OS feedback."""
         if sys.platform != "darwin":
@@ -596,7 +1646,8 @@ class NativeBridge:
         try:
             subprocess.Popen(
                 ["/usr/bin/open", "-a", "System Settings"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             return True
@@ -614,6 +1665,8 @@ class NativeBridge:
         if not isinstance(stage, str) or stage not in mapping:
             return False
         event(mapping[stage])
+        if stage == "ui_ready":
+            self._host.voice_wake.set_webview_ready()
         # Preserve the existing console-stage diagnostics for older smoke tests.
         print(f"APRIL desktop UI: {stage}", flush=True)
         return True
@@ -621,20 +1674,25 @@ class NativeBridge:
     def ui_event(self, kind: str, action: str) -> bool:
         """Native HTML reports only fixed UI action codes, never field values."""
         names = {
-            "click": "ui.click", "change": "ui.change",
-            "section": "ui.section", "error": "ui.error",
+            "click": "ui.click",
+            "change": "ui.change",
+            "section": "ui.section",
+            "error": "ui.error",
             "handsfree": "airpods.handsfree",
         }
         if (
-            not isinstance(kind, str) or kind not in names
-            or not isinstance(action, str) or action not in ACTIONS
+            not isinstance(kind, str)
+            or kind not in names
+            or not isinstance(action, str)
+            or action not in ACTIONS
         ):
             return False
         if kind == "handsfree":
             if action not in {"handsfree_on", "handsfree_off", "handsfree_error"}:
                 return False
             state = {
-                "handsfree_on": "active", "handsfree_off": "inactive",
+                "handsfree_on": "active",
+                "handsfree_off": "inactive",
                 "handsfree_error": "failed",
             }[action]
             # The WebView owns hands-free capture. If it cannot transcribe,
@@ -652,8 +1710,13 @@ class NativeBridge:
         if not isinstance(url, str) or len(url) > 4096:
             return False
         target = urlsplit(url)
-        if (target.scheme != "https" or not target.hostname or target.username
-                or target.password or any(ord(char) < 32 for char in url)):
+        if (
+            target.scheme != "https"
+            or not target.hostname
+            or target.username
+            or target.password
+            or any(ord(char) < 32 for char in url)
+        ):
             return False
         return bool(webbrowser.open(url, new=2))
 
@@ -666,15 +1729,23 @@ def launch_native(*, start_hidden: bool = False) -> None:
     # macOS. Assemble the fixed audited asset manifest directly into the HTML
     # passed to pywebview, with no local HTTP server or filesystem origin.
     document = bundled_desktop_html(_WEB_ROOT)
-    event("webview.assets_ready")
     host = DesktopHost()
+    verify_profile = os.environ.get("APRIL_PROFILE") == "verify"
+    if verify_profile and _verification_home(Path(host.settings.home)) is not None:
+        document = document.replace("<head>", "<head>" + _VERIFY_JS_CAPTURE, 1)
+    event("webview.assets_ready")
     host.start()
     try:
+        window_size = {"width": 1440, "height": 900} if verify_profile else {}
         window = webview.create_window(
-            "APRIL", html=document,
-            js_api=NativeBridge(host), min_size=(860, 560),
+            "APRIL",
+            html=document,
+            js_api=NativeBridge(host),
+            min_size=(860, 560),
             hidden=start_hidden,
+            **window_size,
         )
+        host._window = window
         event("webview.window_created", state="started")
 
         def after_window_start() -> None:

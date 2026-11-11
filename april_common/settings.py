@@ -869,14 +869,18 @@ def load_settings(
     credential_store: CredentialStore | None = None,
     legacy_credential_migration: bool = False,
 ) -> AprilSettings:
-    home = Path(os.environ.get("APRIL_HOME", root or project_root()))
-    # Effective-settings precedence, highest first:
-    #   1. process environment   2. ${APRIL_HOME}/.env   3. YAML   4. model defaults
+    # An explicit root is an injectable profile boundary for callers and tests.
+    # The process-wide APRIL_HOME applies only when no root was supplied.
+    home = Path(root if root is not None else os.environ.get("APRIL_HOME", project_root()))
+    # Within the selected home, settings precedence is:
+    #   1. process environment   2. ${home}/.env   3. YAML   4. model defaults
     dotenv = _read_dotenv(home / ".env", _DOTENV_SUPPORTED_KEYS)
     path = config_path or home / "configs" / "april.yaml"
     data = _read_yaml(path)
     data.setdefault("home", str(home))
     for env_name, field_path in ENV_OVERRIDES.items():
+        if env_name == "APRIL_HOME" and root is not None:
+            continue
         # os.environ always wins; .env only fills keys absent from the process env.
         raw = os.environ[env_name] if env_name in os.environ else dotenv.get(env_name)
         if raw is None:

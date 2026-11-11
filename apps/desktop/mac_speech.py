@@ -8,14 +8,50 @@ Nothing is synthesized or uploaded by APRIL and no shell is invoked.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice
 from apps.desktop.voice_style import AprilVoiceStyle
 
 _MAX_REPLY_CHARS = 1500
+_CODE_SENTENCE = "I've put the code in chat."
+_TRUNCATION_SENTENCE = "The rest is in chat."
+
+
+def sanitize_spoken_reply(text: str, limit: int = _MAX_REPLY_CHARS) -> str:
+    """Remove display markup and code before text reaches the system voice."""
+    if not isinstance(text, str):
+        return ""
+    text = re.sub(r"```[\s\S]*?```", " " + _CODE_SENTENCE + " ", text)
+    text = re.sub(r"```[\s\S]*$", " " + _CODE_SENTENCE + " ", text)
+    text = re.sub(r"`[^`]*`", " " + _CODE_SENTENCE + " ", text)
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+    text = re.sub(
+        r"^\s*[-*+]\s+(.+)$",
+        lambda match: match.group(1).rstrip(".!?") + ".",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"^\s*\d+[.)]\s+(.+)$",
+        lambda match: match.group(1).rstrip(".!?") + ".",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(r"[*_~]{1,3}", "", text)
+    text = re.sub(r"\[\[[^\]]*\]\]", "", text)
+    text = re.sub(r"[ \t\r\n]+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    prefix = text[: max(0, limit - len(_TRUNCATION_SENTENCE) - 1)]
+    boundary = max(prefix.rfind(". "), prefix.rfind("? "), prefix.rfind("! "))
+    prefix = prefix[: boundary + 1] if boundary > 0 else ""
+    return (prefix + " " + _TRUNCATION_SENTENCE).strip()
 
 
 class MacSpeechPlayback:
@@ -33,6 +69,8 @@ class MacSpeechPlayback:
         self._spawn = spawn
         self._lock = threading.RLock()
         self._process: Any | None = None
+        self._speech_done_seq = 0
+        self._airpods_seq_seen = 0
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -41,16 +79,26 @@ class MacSpeechPlayback:
         try:
             headphones = self._airpods.status()
             speaking = speaking or bool(headphones.get("greeting"))
+            headphone_seq = headphones.get("speech_done_seq", 0)
+            if isinstance(headphone_seq, int):
+                with self._lock:
+                    completed = max(0, headphone_seq - self._airpods_seq_seen)
+                    self._speech_done_seq += completed
+                    self._airpods_seq_seen = max(self._airpods_seq_seen, headphone_seq)
         except (OSError, ValueError):
             pass
+        with self._lock:
+            speech_done_seq = self._speech_done_seq
         return {
             "ok": True,
             "speaking": speaking,
             "voice_installed": self._voice_style.speech()[0] is not None,
+            "speech_done_seq": speech_done_seq,
         }
 
     def speak_reply(self, text: str) -> dict[str, object]:
-        if not isinstance(text, str) or not 1 <= len(text.strip()) <= _MAX_REPLY_CHARS:
+        spoken_text = sanitize_spoken_reply(text)
+        if not 1 <= len(spoken_text) <= _MAX_REPLY_CHARS:
             return {"ok": False, "error": "invalid_speech_text"}
         voice, _ = self._voice_style.speech()
         if voice is None:
@@ -70,17 +118,24 @@ class MacSpeechPlayback:
                 try:
                     if not self._airpods.status().get("active"):
                         return {"ok": False, "error": "selected_airpods_not_active"}
-                    return self._airpods.speak_reply(text.strip())
+                    return self._airpods.speak_reply(spoken_text)
                 except (OSError, ValueError):
                     return {"ok": False, "error": "speech_failed"}
-            spoken, rate = self._voice_style.delivery(text.strip())
+            spoken, rate = self._voice_style.delivery(spoken_text)
+            spoken = sanitize_spoken_reply(spoken)
             if not spoken:
                 return {"ok": False, "error": "invalid_speech_text"}
             try:
                 process = self._spawn(
                     [
-                        "/usr/bin/say", "-v", voice, "-r", str(rate),
-                        "-a", str(device.id), spoken,
+                        "/usr/bin/say",
+                        "-v",
+                        voice,
+                        "-r",
+                        str(rate),
+                        "-a",
+                        str(device.id),
+                        spoken,
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -90,8 +145,10 @@ class MacSpeechPlayback:
                 return {"ok": False, "error": "speech_failed"}
             self._process = process
         threading.Thread(
-            target=self._reap, args=(process,),
-            name="april-system-speech", daemon=True,
+            target=self._reap,
+            args=(process,),
+            name="april-system-speech",
+            daemon=True,
         ).start()
         return {"ok": True}
 
@@ -106,6 +163,7 @@ class MacSpeechPlayback:
                 process.kill()
         finally:
             with self._lock:
+                self._speech_done_seq += 1
                 if self._process is process:
                     self._process = None
 

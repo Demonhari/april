@@ -18,12 +18,6 @@ def register_project_routes(
     app: FastAPI,
     authorized: Callable[..., Any],
 ) -> None:
-    @app.delete("/conversations/{conversation_id}")
-    async def conversation_delete(
-        conversation_id: str, active: ApiContainer = Depends(authorized)
-    ) -> object:
-        return {"deleted": await active.memory.delete_conversation(conversation_id)}
-
     @app.get("/projects")
     async def projects(active: ApiContainer = Depends(authorized)) -> object:
         return {
