@@ -32,6 +32,7 @@ SCREENS = (
 )
 INSTALLER_OWNER_WRITE_ALLOWLIST = (
     "Application Support/APRIL/backups/APRIL-<20 lowercase hex>.app/**",
+    "Application Support/APRIL/personal-preview/application.lock",
 )
 SENTINELS = (
     "Reply with exactly: APRIL_OK",
@@ -104,7 +105,7 @@ def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
 
 
 def _installer_owned_path(path: Path, roots: tuple[Path, ...]) -> bool:
-    """Match only the exact random-named app bundle retained by update.sh."""
+    """Match updater-owned backups and the single-owner lock file."""
     if len(roots) < 1:
         return False
     support_root = roots[0]
@@ -112,7 +113,16 @@ def _installer_owned_path(path: Path, roots: tuple[Path, ...]) -> bool:
         relative = path.relative_to(support_root).as_posix()
     except ValueError:
         return False
-    return re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app(?:/.*)?", relative) is not None
+    return (
+        re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app(?:/.*)?", relative)
+        is not None
+        or relative == "personal-preview/application.lock"
+    )
+
+
+def _installer_owned_file(path: Path, support_root: Path) -> bool:
+    """Allow only the metadata change made by update.sh's flock guard."""
+    return path == support_root / "personal-preview" / "application.lock"
 
 
 def _owner_instance_state() -> str | None:
@@ -604,7 +614,6 @@ def main() -> int:
             removed = old - new
             modified = {path for path in old & new if owner_before[path] != owner_after[path]}
             changed_paths = added | removed | modified
-            changed = len(changed_paths)
             roots = (
                 (
                     "APRIL support",
@@ -616,7 +625,24 @@ def main() -> int:
                 count = sum(Path(path).is_relative_to(root) for path in changed_paths)
                 if count:
                     lines.append(f"- Owner isolation delta: `{label}` ({count} file changes).")
-            lines.append(f"- Owner-profile isolation: **FAIL** ({changed} file changes).")
+            support_root = Path.home() / "Library" / "Application Support" / "APRIL"
+            allowed_changes = {
+                path
+                for path in changed_paths
+                if _installer_owned_file(Path(path), support_root)
+            }
+            unexpected_changes = changed_paths - allowed_changes
+            isolation_state = "FAIL" if unexpected_changes else "PASS"
+            lines.append(
+                f"- Owner-profile isolation: **{isolation_state}** "
+                f"({len(unexpected_changes)} unexpected; "
+                f"{len(allowed_changes)} installer-owned change)."
+            )
+            for path in sorted(allowed_changes):
+                lines.append(
+                    "  - Installer-owned relative path: `APRIL/"
+                    f"{Path(path).relative_to(support_root).as_posix()}`."
+                )
             for path in sorted(changed_paths):
                 owner_root = next(
                     (
@@ -633,7 +659,8 @@ def main() -> int:
                     lines.append(
                         f"  - `{owner_root.name}/{Path(path).relative_to(owner_root).as_posix()}`"
                     )
-            status = 1
+            if unexpected_changes:
+                status = 1
         else:
             lines.append(
                 "- Owner-profile isolation: **PASS** (owner data and logs unchanged; "

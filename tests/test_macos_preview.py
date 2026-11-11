@@ -58,10 +58,11 @@ def test_verify_cleanup_stops_only_verify_home_workers(monkeypatch: pytest.Monke
     assert sent == [123]
 
 
-def test_verify_owner_write_allowlist_is_limited_to_installer_backup_bundle() -> None:
+def test_verify_owner_write_allowlist_is_limited_to_installer_artifacts() -> None:
     support = Path("/Users/test/Library/Application Support/APRIL")
     assert verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST == (
         "Application Support/APRIL/backups/APRIL-<20 lowercase hex>.app/**",
+        "Application Support/APRIL/personal-preview/application.lock",
     )
     assert verify_live._installer_owned_path(
         support / "backups" / ("APRIL-" + "a" * 20 + ".app"), (support, Path("/logs"))
@@ -72,7 +73,13 @@ def test_verify_owner_write_allowlist_is_limited_to_installer_backup_bundle() ->
     assert not verify_live._installer_owned_path(
         support / "personal-preview" / "data" / "brain.json", (support, Path("/logs"))
     )
-    assert INSTALLER_OWNER_WRITE_ALLOWLIST == verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST
+    assert verify_live._installer_owned_file(
+        support / "personal-preview" / "application.lock", support
+    )
+    assert not verify_live._installer_owned_file(
+        support / "personal-preview" / "data" / "brain.json", support
+    )
+    assert verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST[:1] == INSTALLER_OWNER_WRITE_ALLOWLIST
     assert _is_installer_owned_bundle(
         support / "backups" / ("APRIL-" + "f" * 20 + ".app"), support
     )

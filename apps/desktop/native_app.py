@@ -68,6 +68,25 @@ _VERIFY_JS_SCREENS = frozenset(
         "chat",
     }
 )
+_VERIFY_RUN_FAILURE_REASONS = frozenset(
+    {
+        "provider_unavailable",
+        "rate_limited",
+        "cli_cannot_sandbox",
+        "reviewer_limit_reached",
+        "project_required",
+        "tests_failed",
+    }
+)
+
+
+def _verification_run_failure_reason(state: object, reason: object) -> str:
+    """Return a fixed run failure code for the local verification report."""
+    if state not in {"failed", "cancelled", "rejected"}:
+        return "fix_run_timeout"
+    if isinstance(reason, str) and reason in _VERIFY_RUN_FAILURE_REASONS:
+        return reason
+    return "provider_unavailable"
 
 
 def _verification_home(configured_home: Path) -> Path | None:
@@ -979,6 +998,8 @@ class NativeBridge:
             stream_id = stream["id"]
             approval_sent = False
             stream_done = False
+            terminal_state: str | None = None
+            terminal_reason: str | None = None
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 batch = self._host.stream_next(stream_id)
@@ -993,6 +1014,12 @@ class NativeBridge:
                     candidate_id = run.get("run_id")
                     if isinstance(candidate_id, str):
                         run_id = candidate_id
+                    candidate_state = run.get("state")
+                    if candidate_state in {"failed", "cancelled", "rejected"}:
+                        terminal_state = candidate_state
+                        candidate_reason = run.get("reason")
+                        if isinstance(candidate_reason, str):
+                            terminal_reason = candidate_reason
                     if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
                         approved = self.request(
                             "POST", f"/brain/runs/{run_id}/verify-approve", {}
@@ -1005,6 +1032,13 @@ class NativeBridge:
                     break
                 time.sleep(0.2)
             if not stream_done or not run_id or not approval_sent:
+                if stream_done and terminal_state is not None:
+                    return {
+                        "state": "failed",
+                        "reason": _verification_run_failure_reason(
+                            terminal_state, terminal_reason
+                        ),
+                    }
                 return {"state": "failed", "reason": "fix_run_timeout"}
             detail = self.request("GET", f"/brain/runs/{run_id}").get("data")
             if not isinstance(detail, dict):

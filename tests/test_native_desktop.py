@@ -21,6 +21,7 @@ from apps.desktop.native_app import (
     _oauth_callback_body,
     _oauth_callback_failure,
     _safe_path,
+    _verification_run_failure_reason,
 )
 from services.april_runtime.client import RuntimeClient
 
@@ -39,6 +40,20 @@ def test_verify_bridge_is_disabled_without_explicit_verify_profile() -> None:
     with patch.dict(os.environ, {}, clear=True):
         assert bridge.verification_open_screen() is None
         assert bridge.verification_run() == {"enabled": False}
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "expected"),
+    [
+        ("failed", "provider_unavailable", "provider_unavailable"),
+        ("failed", "untrusted provider text", "provider_unavailable"),
+        ("running", "provider_unavailable", "fix_run_timeout"),
+    ],
+)
+def test_verify_run_failure_uses_fixed_reason_codes(
+    state: object, reason: object, expected: str
+) -> None:
+    assert _verification_run_failure_reason(state, reason) == expected
 
 
 def test_verify_javascript_diagnostics_are_verify_only_and_redact_source_paths(
