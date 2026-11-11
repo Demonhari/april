@@ -42,7 +42,9 @@ def test_verify_cleanup_stops_only_verify_home_workers(monkeypatch: pytest.Monke
         "/Users/test/Library/Application Support/APRIL/personal-preview\n"
     )
     monkeypatch.setattr(
-        verify_live, "VERIFY_HOME", Path("/Users/test/Library/Application Support/APRIL-verify")
+        verify_live,
+        "VERIFY_HOME",
+        Path("/Users/test/Library/Application Support/APRIL-verify"),
     )
     monkeypatch.setattr(
         verify_live.subprocess,
@@ -66,7 +68,7 @@ def fake_app(path: Path, identifier: str = IDENTIFIER, marker: str = "version") 
 def test_update_uses_safe_git_pull_without_stashing_or_resetting() -> None:
     script = (ROOT / "update.sh").read_text(encoding="utf-8")
     assert "git pull --ff-only" in script
-    assert "git status --porcelain" in script
+    assert 'git status --porcelain' in script
     assert "git stash" not in script
     assert "git reset --hard" not in script
     assert "Commit or stash existing changes first" not in script
@@ -139,32 +141,23 @@ def test_committed_source_preserves_dirty_checkout_and_packages_head(
     root.mkdir()
     file = root / "voice.py"
     file.write_text("committed = True\n", encoding="utf-8")
-
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/usr/bin/git", "-C", str(root), *args],
-            check=True,
-            capture_output=True,
-            text=True,
+            check=True, capture_output=True, text=True,
         )
-
     git("init", "-q")
     git("add", "voice.py")
-    git(
-        "-c",
-        "user.name=April Test",
-        "-c",
-        "user.email=april@example.invalid",
-        "commit",
-        "-qm",
-        "base",
-    )
+    git("-c", "user.name=April Test",
+        "-c", "user.email=april@example.invalid", "commit", "-qm", "base")
     file.write_text("uncommitted = True\n", encoding="utf-8")
     status_before = git("status", "--porcelain").stdout
     staging = tmp_path / "temporary"
     staging.mkdir()
     with committed_source(staging, repo=root) as (snapshot, commit):
-        assert (snapshot / "voice.py").read_text(encoding="utf-8") == ("committed = True\n")
+        assert (snapshot / "voice.py").read_text(encoding="utf-8") == (
+            "committed = True\n"
+        )
         assert commit == git("rev-parse", "HEAD").stdout.strip()
         assert file.read_text(encoding="utf-8") == "uncommitted = True\n"
     assert not (staging / "checkout").exists()
@@ -176,14 +169,8 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
     tmp_path: Path,
 ) -> None:
     runtime = (
-        tmp_path
-        / "Applications"
-        / "APRIL.app"
-        / "Contents"
-        / "Resources"
-        / "runtime"
-        / "bin"
-        / "python"
+        tmp_path / "Applications" / "APRIL.app"
+        / "Contents" / "Resources" / "runtime" / "bin" / "python"
     )
     runtime.parent.mkdir(parents=True)
     runtime.write_text("private fake python executable", encoding="utf-8")
@@ -193,7 +180,7 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
         SimpleNamespace(returncode=0, stdout="", stderr=""),
         SimpleNamespace(returncode=1, stdout="ModuleNotFoundError\n", stderr="private data"),
         SimpleNamespace(returncode=-11, stdout="", stderr="private data"),
-        SimpleNamespace(returncode=0, stdout="{}\n", stderr=""),
+        SimpleNamespace(returncode=0, stdout='{}\n', stderr=""),
     ]
     with (
         patch("scripts.macos_preview.doctor"),
@@ -208,9 +195,8 @@ def test_voice_doctor_probes_installed_runtime_without_microphone(
     assert run.call_count == 5
     assert all(call.args[0][1] == "-I" for call in run.call_args_list)
     assert all("private data" not in str(call) for call in output.call_args_list)
-    assert any(
-        "APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call) for call in output.call_args_list
-    )
+    assert any("APRIL_QUIET_WAKE_BINDINGS unavailable" in str(call)
+               for call in output.call_args_list)
 
 
 def test_live_route_diagnostics_read_only_safe_installed_app_fields(
@@ -226,10 +212,8 @@ def test_live_route_diagnostics_read_only_safe_installed_app_fields(
     path.chmod(0o600)
     with patch("scripts.macos_preview.Path.home", return_value=tmp_path):
         assert _latest_app_event("wake.route") == {
-            "event": "wake.route",
-            "state": "selected",
-            "input_route": "built_in",
-            "output_route": "built_in",
+            "event": "wake.route", "state": "selected",
+            "input_route": "built_in", "output_route": "built_in",
         }
         assert _latest_app_event("wake.detected") is None
 
@@ -371,6 +355,7 @@ def test_first_run_generates_tokens_without_overwriting_settings(tmp_path: Path)
     assert env.read_text() == initial
 
 
+
 def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     tmp_path: Path,
 ) -> None:
@@ -453,6 +438,7 @@ def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) 
     logs.assert_not_called()
 
 
+
 def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
     state = tmp_path / "existing-april-profile"
     seen: dict[str, str | None] = {}
@@ -481,6 +467,7 @@ def test_installed_launcher_uses_native_hosted_profile(tmp_path: Path) -> None:
         "developer": "1",
     }
     logs.assert_called_once_with()
+
 
 
 def test_voice_wake_login_launch_starts_hidden(tmp_path: Path) -> None:
