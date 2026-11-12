@@ -147,6 +147,33 @@ def test_verify_screen_readiness_is_fixed_and_owner_profile_disabled(
     assert not bridge.verification_screen_ready("brain.workflows", 5)
 
 
+def test_verify_ui_fixture_creation_is_isolated_to_verify_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    assert bridge.verification_prepare_ui() == {"ok": False}
+    assert not (verify_home / "verify-ui").exists()
+
+    calls: list[tuple[str, str]] = []
+
+    def request(method: str, path: str, _payload: object = None) -> dict[str, object]:
+        calls.append((method, path))
+        if method == "GET":
+            return {"ok": True, "data": {"projects": []}}
+        return {"ok": True, "data": {}}
+
+    monkeypatch.setattr(bridge, "request", request)
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    assert bridge.verification_open_screen() is None
+    monkeypatch.setenv("APRIL_VERIFY_OPEN_SCREEN", "brain.setup")
+    assert bridge.verification_open_screen() == "brain.setup"
+    assert bridge.verification_prepare_ui() == {"ok": True}
+    assert calls == [("GET", "/brain/projects"), ("POST", "/brain/projects")]
+
+
 def test_verify_bootstrap_copies_only_owner_model_choices_and_calls_ui_verify_endpoints(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

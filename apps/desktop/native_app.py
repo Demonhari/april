@@ -62,6 +62,8 @@ _VERIFY_JS_SCREENS = frozenset(
         "brain.workflows",
         "brain.test",
         "brain.projects",
+        "brain.projects-edit",
+        "brain.setup",
         "brain.usage",
         "connections",
         "voice",
@@ -813,6 +815,8 @@ class NativeBridge:
             "brain.workflows": 1,
             "brain.test": 1,
             "brain.projects": 1,
+            "brain.projects-edit": 1,
+            "brain.setup": 5,
             "brain.usage": 1,
             "connections": 1,
             "voice": 1,
@@ -1112,11 +1116,59 @@ class NativeBridge:
         screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
         allowed = {
             "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-            "brain.usage", "connections", "voice", "chat",
+            "brain.projects-edit", "brain.setup", "brain.usage", "connections", "voice", "chat",
         }
         if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
             return screen
         return None
+
+    def verification_prepare_ui(self) -> dict[str, bool]:
+        """Create one disposable verify-profile project for UI acceptance checks."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return {"ok": False}
+        home = _verification_home(Path(self._host.settings.home))
+        if home is None:
+            return {"ok": False}
+        root = home / "verify-ui"
+        repo = root / "repo"
+        if root.is_symlink() or repo.is_symlink():
+            return {"ok": False}
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        repo.mkdir(parents=True, exist_ok=True, mode=0o700)
+        git = subprocess.run(
+            ["/usr/bin/git", "init", "--initial-branch=main", str(repo)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            timeout=30,
+            check=False,
+        )
+        if git.returncode:
+            return {"ok": False}
+        project = {
+            "id": "verify-ui",
+            "name": "APRIL verify UI project",
+            "repo_path": str(repo.resolve()),
+            "base_branch": "main",
+            "test_commands": [["make", "typecheck"]],
+            "allow_push": False,
+            "max_parallel_runs": 1,
+            "is_self": False,
+            "is_scratch": True,
+        }
+        current = self.request("GET", "/brain/projects").get("data")
+        projects = current.get("projects") if isinstance(current, dict) else None
+        existing = next(
+            (item for item in projects if isinstance(item, dict) and item.get("id") == "verify-ui"),
+            None,
+        ) if isinstance(projects, list) else None
+        result = (
+            self.request("PUT", "/brain/projects/verify-ui", project)
+            if existing is not None
+            else self.request("POST", "/brain/projects", project)
+        )
+        return {"ok": result.get("ok") is True}
 
     def verification_run(self) -> dict[str, object]:
         """Run bounded, isolated Core probes for the explicit verify profile."""
@@ -1222,6 +1274,34 @@ class NativeBridge:
                 else "failed"
             )
             report["dryrun_provider_called"] = False
+
+            disabled_stream = self._host.stream_start(
+                "/chat/stream",
+                {
+                    "message": "fix: verify disabled workflow guidance",
+                    "conversation_id": "verify-off-" + uuid.uuid4().hex,
+                    "origin": "text",
+                },
+            )
+            off_message = False
+            if disabled_stream.get("ok") is True and isinstance(disabled_stream.get("id"), str):
+                stream_id = disabled_stream["id"]
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    batch = self._host.stream_next(stream_id)
+                    events = batch.get("events", []) if isinstance(batch, dict) else []
+                    for item in events if isinstance(events, list) else []:
+                        if not isinstance(item, dict) or item.get("event") != "final_answer":
+                            continue
+                        payload = item.get("payload")
+                        if isinstance(payload, dict):
+                            off_message = payload.get("message") == (
+                                "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
+                            )
+                    if isinstance(batch, dict) and batch.get("done") is True:
+                        break
+                    time.sleep(0.1)
+            report["fix_code_off_message"] = "passed" if off_message else "failed"
 
             invalid = copy.deepcopy(config)
             fix = next(

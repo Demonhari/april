@@ -318,6 +318,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn-small { min-height: 30px; padding: 0 10px; font-size: 13px; }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--mist); }
+.field-error { color: var(--rose); font-size: 12px; line-height: 1.4; }
+.field[aria-invalid="true"] .input, .field[aria-invalid="true"] .select { border-color: var(--rose); }
 .input, .select, .textarea {
   width: 100%; min-height: 38px; padding: 8px 12px; border-radius: var(--r-control);
   border: 1px solid var(--line-strong); background: #070d16; color: var(--ice); font-size: 14px;

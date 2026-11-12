@@ -28,10 +28,10 @@ from services.brain.projects import (
     project_error_dicts,
     validate_project,
 )
-from services.brain.usage import UsageStore
-from services.brain.runs import BrainRunManager
-from services.developer.providers import Providers
 from services.brain.router import route_turn
+from services.brain.runs import BrainRunManager
+from services.brain.usage import UsageStore
+from services.developer.providers import Providers
 from services.tri_triag.paid_ledger import PaidUsageLedger
 
 
@@ -260,8 +260,11 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         raw: object = Body(...), active: ApiContainer = Depends(authorized)
     ) -> object:
         store = _store(app, active)
+        submitted = dict(raw) if isinstance(raw, dict) else raw
+        if isinstance(submitted, dict):
+            submitted["is_self"] = False
         validation = validate_project(
-            raw,
+            submitted,
             data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
             allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
@@ -274,10 +277,22 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         config = store.load().as_dict()
         projects_raw = config.get("projects")
         projects = list(projects_raw) if isinstance(projects_raw, list) else []
-        if any(project.get("id") == validation.project["id"] for project in projects):
+        duplicate = next(
+            (
+                project
+                for project in projects
+                if project.get("id") == validation.project["id"]
+                or project.get("repo_path") == validation.project["repo_path"]
+            ),
+            None,
+        )
+        if duplicate is not None:
             return JSONResponse(
-                status_code=422,
-                content={"errors": [{"field": "id", "code": "project_id_invalid"}]},
+                status_code=409,
+                content={
+                    "code": "already_a_project",
+                    "existing_id": duplicate.get("id"),
+                },
             )
         projects.append(validation.project)
         config["projects"] = projects
@@ -341,8 +356,18 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         if not isinstance(raw, dict) or raw.get("id") != project_id:
             raise HTTPException(422, "project_invalid")
         store = _store(app, active)
+        config = store.load().as_dict()
+        projects_raw = config.get("projects")
+        projects = list(projects_raw) if isinstance(projects_raw, list) else []
+        current = next((item for item in projects if item.get("id") == project_id), None)
+        if current is None:
+            raise HTTPException(404, "project_not_found")
+        normalized = dict(raw)
+        # Project identity is server-owned. Self-projects can edit their other
+        # fields, but callers cannot change or forge the is_self flag.
+        normalized["is_self"] = current.get("is_self") is True
         validation = validate_project(
-            raw, data_dir=active.settings.home / "data",
+            normalized, data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
             allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
         )
@@ -351,11 +376,20 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
                 status_code=422, content={"errors": project_error_dicts(validation)}
             )
         assert validation.project is not None
-        config = store.load().as_dict()
-        projects_raw = config.get("projects")
-        projects = list(projects_raw) if isinstance(projects_raw, list) else []
-        if not any(item.get("id") == project_id for item in projects):
-            raise HTTPException(404, "project_not_found")
+        duplicate = next(
+            (
+                item
+                for item in projects
+                if item.get("id") != project_id
+                and item.get("repo_path") == validation.project["repo_path"]
+            ),
+            None,
+        )
+        if duplicate is not None:
+            return JSONResponse(
+                status_code=409,
+                content={"code": "already_a_project", "existing_id": duplicate.get("id")},
+            )
         config["projects"] = [
             validation.project if item.get("id") == project_id else item for item in projects
         ]
@@ -364,26 +398,33 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
     @app.delete("/brain/projects/{project_id}")
     async def delete_brain_project(
         project_id: str, active: ApiContainer = Depends(authorized)
-    ) -> dict[str, int]:
+    ) -> object:
         store = _store(app, active)
         config = store.load().as_dict()
         projects_raw = config.get("projects")
         projects = list(projects_raw) if isinstance(projects_raw, list) else []
         if not any(item.get("id") == project_id for item in projects):
             raise HTTPException(404, "project_not_found")
-        config["projects"] = [item for item in projects if item.get("id") != project_id]
         workflows = config.get("workflows")
-        for workflow in workflows if isinstance(workflows, list) else []:
-            if not isinstance(workflow, dict):
-                continue
-            if any(
+        referenced = [
+            workflow.get("id")
+            for workflow in (workflows if isinstance(workflows, list) else [])
+            if isinstance(workflow, dict)
+            and workflow.get("enabled") is True
+            and any(
                 isinstance(node, dict)
                 and node.get("type") == "dev.worktree_create"
                 and isinstance(node.get("config"), dict)
                 and node["config"].get("project_id") == project_id
                 for node in workflow.get("nodes", [])
-            ):
-                workflow["enabled"] = False
+            )
+        ]
+        if referenced:
+            return JSONResponse(
+                status_code=409,
+                content={"code": "project_in_use", "workflow_ids": referenced},
+            )
+        config["projects"] = [item for item in projects if item.get("id") != project_id]
         return {"version": store.save(config)}
 
     @app.get("/brain/runs")

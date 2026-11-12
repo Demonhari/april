@@ -54,10 +54,11 @@ async function main() {
       { id: "b", from: { node: "ask", port: "out" }, to: { node: "speak", port: "in" } },
     ],
   };
+  const fixWorkflow = Object.assign({}, workflow, { id: "fix-code", name: "Fix code", enabled: false });
   const calls = [];
   const ctx = { core: {
     async get(path) {
-      if (path === "/brain/workflows") return { ok: true, data: { workflows: [workflow] } };
+      if (path === "/brain/workflows") return { ok: true, data: { workflows: [workflow, fixWorkflow] } };
       if (path === "/brain/workflows/voice-chat") return { ok: true, data: workflow };
       return { ok: true, data: { nodes: [
         { type: "trigger.voice_turn", label: "Voice turn", inputs: [], outputs: ["out"], config_schema: {} },
@@ -131,9 +132,14 @@ async function main() {
   addedCard.key("Delete");
   assert.equal(workflowUI._state.draft.nodes.length, 3, "Delete removes a selected node");
 
-  await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}) });
+  let setupOpened = false;
+  await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}), setupFixCode: () => { setupOpened = true; } });
   elements = host.all();
   const open = elements.find((node) => node.textContent === "Open editor");
+  const setup = elements.find((node) => node.textContent === "Set up Fix code");
+  assert.ok(setup, "Fix code row exposes the setup wizard");
+  await setup.click();
+  assert.equal(setupOpened, true, "setup button opens the single setup flow");
   let returned = false;
   await workflowUI.mountFullEditor(ctx, () => { returned = true; });
   editor = app.querySelector(".workflow-full-editor");
