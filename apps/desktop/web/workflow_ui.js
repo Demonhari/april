@@ -94,8 +94,10 @@
           if (!result.ok) { item.enabled = !ev.target.checked; root.AprilUI.toast("Workflow could not be updated.", "error"); }
           await load(ctx); await renderList(ctx, host, options);
         } })]),
-        el("button", { type: "button", class: "button button-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
-        item.id === "fix-code" ? el("button", { type: "button", class: "button button-small", text: "Set up Fix code", onclick: function () { return options.setupFixCode && options.setupFixCode(); } }) : null,
+        el("div", { class: "workflow-row-actions" }, [
+          el("button", { type: "button", class: "button button-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
+          item.id === "fix-code" ? el("button", { type: "button", class: "button button-small", text: "Set up Fix code", onclick: function () { return options.setupFixCode && options.setupFixCode(); } }) : null,
+        ]),
       ]);
       list.append(row);
     });

@@ -83,7 +83,8 @@ async function main() {
   assert.ok(elements.find((node) => node.textContent === "Valid"), "drawer shows status");
   assert.ok(elements.find((node) => node.textContent === "Open editor"), "drawer offers editor action");
   assert.equal(elements.some((node) => (node.className || "").includes("workflow-canvas")), false, "drawer has no canvas");
-  await elements.find((node) => node.textContent === "Open editor").click();
+  const openButton = elements.find((node) => node.tagName === "button" && node.textContent === "Open editor");
+  await openButton.click();
 
   let editor = app.querySelector(".workflow-full-editor");
   assert.ok(editor, "opening editor mounts a full-window view");
@@ -135,9 +136,10 @@ async function main() {
   let setupOpened = false;
   await workflowUI.render(ctx, host, {}, () => {}, { openEditor: () => workflowUI.mountFullEditor(ctx, () => {}), setupFixCode: () => { setupOpened = true; } });
   elements = host.all();
-  const open = elements.find((node) => node.textContent === "Open editor");
+  const open = elements.find((node) => node.tagName === "button" && node.textContent === "Open editor");
   const setup = elements.find((node) => node.textContent === "Set up Fix code");
   assert.ok(setup, "Fix code row exposes the setup wizard");
+  assert.ok(elements.some((node) => node.className === "workflow-row-actions"), "row actions are grouped for compact drawers");
   await setup.click();
   assert.equal(setupOpened, true, "setup button opens the single setup flow");
   let returned = false;
