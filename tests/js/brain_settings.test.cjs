@@ -101,6 +101,7 @@ async function main() {
   const source = require("node:fs").readFileSync("apps/desktop/web/panels.js", "utf8");
   assert.ok(source.includes("Voice uses your Everyday brain (APRIL Brain)."));
   assert.ok(!source.includes("Voice answer connection"));
+  assert.ok(source.includes("const connectedBody = root.document.querySelector(\"#layers .sheet-body[data-screen='brain']\")"), "the Fix-code setup callback appends into the connected Settings body");
   const assistantSource = require("node:fs").readFileSync("apps/desktop/web/assistant.js", "utf8");
   assert.ok(assistantSource.includes("state.brain.config.roles.everyday"));
   assert.ok(!assistantSource.includes("state.connections.chat_primary"));

@@ -148,7 +148,7 @@
       if (!edit) exercisePassed = false;
       else {
         edit.click();
-        const field = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [aria-label='Test commands (JSON argv arrays)']");
+        const field = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [aria-label='Test commands as JSON argv arrays']");
         const save = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [data-project-save]");
         if (!field || !save) exercisePassed = false;
         else {

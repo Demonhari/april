@@ -526,7 +526,13 @@
     body.append(brainTabs);
     if (workflowUi && ["workflows", "test"].includes(activeBrainTab)) {
       await workflowUi.render(ctx, body, data, rerender, {
-        setupFixCode: function () { return sectionBrainSetup(ctx, body, data, rerender); },
+        setupFixCode: function () {
+          // sectionBrain renders into a detached staging node and commits it
+          // after the async load. Event handlers must append follow-up UI to
+          // the connected sheet body, not that now-detached staging node.
+          const connectedBody = root.document.querySelector("#layers .sheet-body[data-screen='brain']");
+          return sectionBrainSetup(ctx, connectedBody || body, data, rerender);
+        },
         openEditor: function () {
           close();
           workflowUi.mountFullEditor(ctx, function () {
