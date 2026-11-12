@@ -1347,6 +1347,9 @@
     ]);
     startPolling();
     els.input.focus();
+    // The application shell is usable before verify-only screen automation
+    // performs its separate Core/UI acceptance actions.
+    reportNativeUi("ui_ready");
     if (nativeApi && typeof nativeApi.verification_run === "function") {
       try { Promise.resolve(nativeApi.verification_run()).catch(function () {}); }
       catch (_error) { /* Verification is opt-in and must not block the UI. */ }
@@ -1359,7 +1362,21 @@
           if (typeof nativeApi.verification_prepare_ui !== "function") preparedUi = false;
           else {
             const prepared = await nativeApi.verification_prepare_ui();
-            preparedUi = !!prepared && prepared.ok === true;
+            preparedUi = !!prepared && prepared.ok === true && typeof prepared.repo_path === "string";
+            if (preparedUi) {
+              const project = {
+                id: "verify-ui", name: "APRIL verify UI project", repo_path: prepared.repo_path,
+                base_branch: "main", test_commands: [["make", "typecheck"]],
+                allow_push: false, max_parallel_runs: 1, is_self: false, is_scratch: true,
+              };
+              const listed = await core.get("/brain/projects");
+              const projects = listed.ok && listed.data && listed.data.projects || [];
+              const existing = projects.find(function (item) { return item.id === project.id; });
+              const saved = existing
+                ? await core.put("/brain/projects/verify-ui", project)
+                : await core.post("/brain/projects", project);
+              preparedUi = saved.ok;
+            }
           }
           if (!preparedUi) await nativeApi.verification_screen_ready(screen, 0);
         }
@@ -1386,7 +1403,6 @@
       }
       if (screen && preparedUi) await reportVerificationScreen(nativeApi, screen);
     }
-    reportNativeUi("ui_ready");
     } catch (_error) {
       // A JavaScript bootstrap failure must show a visible error, not a blank
       // dark WebView. Only a fixed status code is reported to Python.

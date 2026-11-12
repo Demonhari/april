@@ -180,22 +180,14 @@ def test_verify_ui_fixture_creation_is_isolated_to_verify_profile(
     monkeypatch.setenv("APRIL_PROFILE", "owner")
     assert bridge.verification_prepare_ui() == {"ok": False}
     assert not (verify_home / "verify-ui").exists()
-
-    calls: list[tuple[str, str]] = []
-
-    def request(method: str, path: str, _payload: object = None) -> dict[str, object]:
-        calls.append((method, path))
-        if method == "GET":
-            return {"ok": True, "data": {"projects": []}}
-        return {"ok": True, "data": {}}
-
-    monkeypatch.setattr(bridge, "request", request)
     monkeypatch.setenv("APRIL_PROFILE", "verify")
     assert bridge.verification_open_screen() is None
     monkeypatch.setenv("APRIL_VERIFY_OPEN_SCREEN", "brain.setup")
     assert bridge.verification_open_screen() == "brain.setup"
-    assert bridge.verification_prepare_ui() == {"ok": True}
-    assert calls == [("GET", "/brain/projects"), ("POST", "/brain/projects")]
+    prepared = bridge.verification_prepare_ui()
+    assert prepared["ok"] is True
+    assert isinstance(prepared.get("repo_path"), str)
+    assert Path(str(prepared["repo_path"])).is_dir()
 
 
 def test_verify_bootstrap_copies_only_owner_model_choices_and_calls_ui_verify_endpoints(

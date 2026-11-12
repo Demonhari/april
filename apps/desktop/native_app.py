@@ -1156,7 +1156,7 @@ class NativeBridge:
             return screen
         return None
 
-    def verification_prepare_ui(self) -> dict[str, bool]:
+    def verification_prepare_ui(self) -> dict[str, object]:
         """Create one disposable verify-profile project for UI acceptance checks."""
         if os.environ.get("APRIL_PROFILE") != "verify":
             return {"ok": False}
@@ -1180,29 +1180,7 @@ class NativeBridge:
         )
         if git.returncode:
             return {"ok": False}
-        project = {
-            "id": "verify-ui",
-            "name": "APRIL verify UI project",
-            "repo_path": str(repo.resolve()),
-            "base_branch": "main",
-            "test_commands": [["make", "typecheck"]],
-            "allow_push": False,
-            "max_parallel_runs": 1,
-            "is_self": False,
-            "is_scratch": True,
-        }
-        current = self.request("GET", "/brain/projects").get("data")
-        projects = current.get("projects") if isinstance(current, dict) else None
-        existing = next(
-            (item for item in projects if isinstance(item, dict) and item.get("id") == "verify-ui"),
-            None,
-        ) if isinstance(projects, list) else None
-        result = (
-            self.request("PUT", "/brain/projects/verify-ui", project)
-            if existing is not None
-            else self.request("POST", "/brain/projects", project)
-        )
-        return {"ok": result.get("ok") is True}
+        return {"ok": True, "repo_path": str(repo.resolve())}
 
     def verification_run(self) -> dict[str, object]:
         """Run bounded, isolated Core probes for the explicit verify profile."""
