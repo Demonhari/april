@@ -89,6 +89,8 @@ async function main() {
   assert.ok(setupNodes.some((node) => node.props && node.props.text === "Set up Fix code"));
   assert.ok(setupNodes.some((node) => node.props && node.props.text === "Verify Codex"));
   assert.ok(setupNodes.some((node) => node.props && node.props.text === "Verify Claude Code"));
+  const suggestedCommands = setupNodes.find((node) => node.tag === "textarea" && node.props && node.props["aria-label"] === "Suggested test commands");
+  assert.deepEqual(JSON.parse(suggestedCommands.value), existing.test_commands, "the wizard prepopulates the editable test command list");
   await setupNodes.find((node) => node.props && node.props.text === "Verify Codex").props.onclick();
   await setupNodes.find((node) => node.props && node.props.text === "Verify Claude Code").props.onclick();
   const setupProject = setupNodes.find((node) => node.props && node.props["aria-label"] === "Project for Fix code");

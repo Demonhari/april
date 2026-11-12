@@ -717,8 +717,8 @@
     });
     const commands = h("textarea", {
       class: "input", rows: "5", "aria-label": "Suggested test commands",
-      value: JSON.stringify(project ? project.test_commands : [], null, 2),
     });
+    commands.value = JSON.stringify(project ? project.test_commands : [], null, 2);
     const repoPath = project && project.repo_path || "";
     const py = repoPath ? repoPath.replace(/\/$/, "") + "/.venv/bin/python" : ".venv/bin/python";
     const suggested = [
