@@ -23,6 +23,7 @@ from apps.desktop.native_app import (
     _safe_path,
     _verification_approval_run_id,
     _verification_run_failure_reason,
+    _without_verify_scratch,
 )
 from services.april_runtime.client import RuntimeClient
 
@@ -55,6 +56,29 @@ def test_verify_run_failure_uses_fixed_reason_codes(
     state: object, reason: object, expected: str
 ) -> None:
     assert _verification_run_failure_reason(state, reason) == expected
+
+
+def test_verify_scratch_cleanup_restores_projectless_disabled_preview() -> None:
+    config: dict[str, object] = {
+        "projects": [{"id": "verify-scratch", "repo_path": "/tmp/scratch"}],
+        "workflows": [
+            {
+                "id": "fix-code",
+                "enabled": True,
+                "nodes": [
+                    {"type": "dev.worktree_create", "config": {"project_id": "verify-scratch"}}
+                ],
+            }
+        ],
+    }
+    restored = _without_verify_scratch(config)
+    assert restored is not None
+    assert restored["projects"] == []
+    workflow = restored["workflows"][0]
+    assert workflow["enabled"] is False
+    assert workflow["nodes"][0]["config"] == {}
+    assert config["projects"]
+    assert config["workflows"][0]["enabled"] is True
 
 
 def test_verify_auto_approval_selects_only_scratch_fix_code_run() -> None:

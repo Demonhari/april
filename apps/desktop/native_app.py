@@ -91,6 +91,30 @@ def _verification_run_failure_reason(state: object, reason: object) -> str:
     return "provider_unavailable"
 
 
+def _without_verify_scratch(config: object) -> dict[str, object] | None:
+    """Remove the verify scratch project and restore the disabled preview graph."""
+    if not isinstance(config, dict):
+        return None
+    workflows = config.get("workflows")
+    projects = config.get("projects")
+    if not isinstance(workflows, list) or not isinstance(projects, list):
+        return None
+    result = copy.deepcopy(config)
+    result["projects"] = [
+        project
+        for project in projects
+        if not isinstance(project, dict) or project.get("id") != "verify-scratch"
+    ]
+    for workflow in result["workflows"]:
+        if not isinstance(workflow, dict) or workflow.get("id") != "fix-code":
+            continue
+        workflow["enabled"] = False
+        for node in workflow.get("nodes", []):
+            if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                node["config"] = {}
+    return result
+
+
 def _verification_approval_run_id(runs: object) -> str | None:
     """Select only the currently configured verify scratch Fix Code approval."""
     if not isinstance(runs, list):
@@ -1106,8 +1130,18 @@ class NativeBridge:
             # the verify profile's private data directory.
             if run_id:
                 self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
-            self.request("DELETE", "/brain/projects/verify-scratch")
-            shutil.rmtree(scratch, ignore_errors=True)
+            brain_response = self.request("GET", "/brain")
+            brain = brain_response.get("data")
+            config = brain.get("config") if isinstance(brain, dict) else None
+            cleaned = _without_verify_scratch(config)
+            profile_clean = (
+                cleaned is not None
+                and self.request("PUT", "/brain", cleaned).get("ok") is True
+            )
+            # Preserve the registered repo if safe config cleanup fails. A
+            # dangling project path would put Settings into repair mode.
+            if profile_clean:
+                shutil.rmtree(scratch, ignore_errors=True)
 
     def verification_open_screen(self) -> str | None:
         """Expose fixed screenshot navigation only inside the isolated profile."""
