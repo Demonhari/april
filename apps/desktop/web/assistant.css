@@ -562,6 +562,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
   * { animation: none !important; transition: none !important; }
 }
 
+.brain-run-failure-banner { border: 1px solid #a84048; background: rgba(118, 26, 34, .22); color: #ffd8dc; border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.brain-run-failure-banner ul { margin: 8px 0 0; padding-left: 20px; }
+.brain-run-override { display: flex; align-items: center; gap: 8px; }
+
 /* Send turns into Stop while April is answering. */
 .composer .send.is-stop svg { display: none; }
 .composer .send.is-stop::after { content: ""; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }

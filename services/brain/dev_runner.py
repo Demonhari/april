@@ -49,10 +49,27 @@ class DevRunner:
         self,
         data_dir: Path,
         *,
+        worktrees_dir: Path | None = None,
         process_runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     ) -> None:
+        self.data_dir = data_dir
         self.runs_dir = data_dir / "brain" / "runs"
-        self.worktrees_dir = data_dir / "brain" / "worktrees"
+        profile_home = data_dir.parent
+        owner_support = Path.home() / "Library" / "Application Support" / "APRIL"
+        verify_home = Path.home() / "Library" / "Application Support" / "APRIL-verify"
+        if worktrees_dir is None and profile_home.resolve(strict=False) == (
+            owner_support / "personal-preview"
+        ).resolve(strict=False):
+            from services.brain.worktree_folder import default_worktree_folder
+
+            worktrees_dir = default_worktree_folder()
+        elif worktrees_dir is None and profile_home.resolve(strict=False) == verify_home.resolve(strict=False):
+            from services.brain.worktree_folder import default_worktree_folder
+
+            worktrees_dir = default_worktree_folder(verify_profile=True)
+        # Temporary test stores remain isolated even when no profile is supplied.
+        self.worktrees_dir = worktrees_dir or data_dir / "brain" / "worktrees"
+        self.run_cache_dir = self.worktrees_dir.parent / "runs"
         self._process_runner = process_runner
 
     def _run(
@@ -63,6 +80,7 @@ class DevRunner:
         *,
         output_path: Path | None = None,
         cancellation: threading.Event | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         if not argv or not all(isinstance(value, str) and value for value in argv):
             raise DevRunnerError("argv_invalid")
@@ -82,6 +100,7 @@ class DevRunner:
                         stdout=output_stream,
                         stderr=subprocess.STDOUT,
                         shell=False,
+                        env=dict(env) if env is not None else None,
                     )
                     started = time.monotonic()
                     while process.poll() is None:
@@ -112,6 +131,7 @@ class DevRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 shell=False,
+                env=dict(env) if env is not None else None,
                 timeout=timeout,
                 check=False,
             )
@@ -271,7 +291,20 @@ class DevRunner:
         )
         run_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(run_dir, 0o700)
-        worktree = self.worktrees_dir / run_id
+        recorded_path = initial_state.get("worktree_path")
+        recorded_root = initial_state.get("worktree_root")
+        worktree = (
+            Path(recorded_path).expanduser()
+            if isinstance(recorded_path, str) and recorded_path
+            else self.worktrees_dir / run_id
+        )
+        worktree = worktree.resolve(strict=False)
+        if not self._allowed_worktree_path(
+            worktree,
+            recorded_root if isinstance(recorded_root, str) else None,
+            project,
+        ):
+            raise DevRunnerError("worktree_path_invalid")
         worktree.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(worktree.parent, 0o700)
         if worktree.exists():
@@ -304,6 +337,7 @@ class DevRunner:
             "branch": branch,
             "base_branch": base,
             "worktree_path": str(worktree),
+            "worktree_root": str(worktree.parent),
             "is_self": project.get("is_self") is True,
             "allow_push": project.get("allow_push") is True,
             "steps": [{"state": "created", "at": time.time()}],
@@ -346,6 +380,48 @@ class DevRunner:
         self._save(run_dir, state)
         return {"run_id": run_id, "branch": branch, "worktree": worktree, "run_dir": run_dir}
 
+    def _allowed_worktree_path(
+        self,
+        target: Path,
+        recorded_root: str | None = None,
+        project: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Accept the configured root and roots persisted by existing runs."""
+        roots = [self.worktrees_dir, self.data_dir / "brain" / "worktrees"]
+        if recorded_root:
+            candidate = Path(recorded_root).expanduser()
+            if candidate.is_absolute():
+                known = any(
+                    candidate.resolve(strict=False) == root.resolve(strict=False)
+                    for root in roots
+                )
+                if known:
+                    roots.append(candidate)
+                elif project is not None:
+                    from services.brain.worktree_folder import (
+                        WorktreeFolderError,
+                        validate_worktree_folder,
+                    )
+
+                    try:
+                        validated = validate_worktree_folder(
+                            str(candidate),
+                            home=self.data_dir.parent,
+                            projects=[dict(project)],
+                        )
+                    except WorktreeFolderError:
+                        return False
+                    roots.append(validated)
+        for root in roots:
+            try:
+                resolved_root = root.resolve(strict=False)
+                target.relative_to(resolved_root)
+                if target != resolved_root and target.parent == resolved_root:
+                    return True
+            except ValueError:
+                continue
+        return False
+
     def run_tests(
         self,
         project: Mapping[str, Any],
@@ -362,6 +438,28 @@ class DevRunner:
         log = bytearray()
         tail: list[str] = []
         passed = True
+        run_cache = self.run_cache_dir / run_id
+        test_home = run_cache / "test-profile"
+        test_home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(run_cache, 0o700)
+        os.chmod(test_home, 0o700)
+        isolated_env = os.environ.copy()
+        isolated_env.update(
+            {
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "APRIL_HOME": str(test_home),
+                "APRIL_TEST_PROFILE_HOME": str(test_home),
+                "APRIL_DATA_PATH": str(test_home / "data"),
+                "APRIL_DATABASE_PATH": str(test_home / "data" / "april.db"),
+                "APRIL_LOG_PATH": str(test_home / "logs" / "live.log"),
+                "APRIL_LOGS_PATH": str(test_home / "logs"),
+                "APRIL_AUDIT_PATH": str(test_home / "logs" / "audit.jsonl"),
+            }
+        )
+        existing_pytest_addopts = isolated_env.get("PYTEST_ADDOPTS", "").strip()
+        isolated_env["PYTEST_ADDOPTS"] = (
+            (existing_pytest_addopts + " ") if existing_pytest_addopts else ""
+        ) + "-p no:cacheprovider"
         for index, argv in enumerate(commands):
             if (
                 not isinstance(argv, list)
@@ -398,7 +496,12 @@ class DevRunner:
             tick = time.monotonic()
             command_log = self._run_dir(run_id) / f"test-{index:02d}.log"
             result = self._run(
-                argv, worktree, remaining, output_path=command_log, cancellation=cancellation
+                argv,
+                worktree,
+                remaining,
+                output_path=command_log,
+                cancellation=cancellation,
+                env=isolated_env,
             )
             output = result.stdout or b""
             report.append(
@@ -499,9 +602,12 @@ class DevRunner:
         state = self._read(run_id)
         repo = Path(str(project.get("repo_path", ""))).resolve(strict=True)
         target = Path(str(state.get("worktree_path", ""))).resolve(strict=False)
-        try:
-            target.relative_to(self.worktrees_dir.resolve(strict=False))
-        except ValueError as exc:
-            raise DevRunnerError("worktree_path_invalid") from exc
+        recorded_root = state.get("worktree_root")
+        if not self._allowed_worktree_path(
+            target,
+            recorded_root if isinstance(recorded_root, str) else None,
+            project,
+        ):
+            raise DevRunnerError("worktree_path_invalid")
         if self._run(["git", "worktree", "remove", "--force", str(target)], repo, 30).returncode:
             raise DevRunnerError("worktree_remove_failed")

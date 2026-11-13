@@ -947,6 +947,31 @@
       body.append(h("label", { class: "field" }, ["Project used by Fix code", select]));
     }
     body.append(form, list);
+    const folderResponse = await ctx.core.get("/brain/worktree-folder");
+    if (folderResponse.ok && folderResponse.data) {
+      const folderPath = h("input", {
+        class: "input", readonly: "readonly", value: folderResponse.data.path || "",
+        "aria-label": "Worktree folder path",
+      });
+      const folderSection = h("section", { class: "brain-role-card", "data-screen": "brain.worktree-folder" }, [
+        h("h4", { text: "Worktree folder" }),
+        h("p", { class: "help", text: "New Fix code worktrees are created here. Existing runs keep their recorded location." }),
+        h("label", { class: "field" }, ["Folder", folderPath]),
+        U.button("Choose folder", async function () {
+          const native = root.pywebview && root.pywebview.api;
+          if (!native || typeof native.pick_worktree_folder !== "function") { U.toast("Native folder picker is unavailable.", "error"); return; }
+          const selected = await native.pick_worktree_folder();
+          if (selected && selected.ok) folderPath.value = selected.path;
+          else if (selected && selected.error !== "cancelled") U.toast("Choose an existing folder outside APRIL data and project repositories.", "error");
+        }, { kind: "small" }),
+        U.button("Save worktree folder", async function () {
+          const saved = await ctx.core.put("/brain/worktree-folder", { path: folderPath.value });
+          if (!saved.ok) { brainToastError(saved, "Worktree folder could not be saved."); return; }
+          U.toast("Worktree folder saved.");
+        }, { kind: "primary" }),
+      ]);
+      body.append(folderSection);
+    }
   }
 
   async function sectionBrainUsage(ctx, body) {

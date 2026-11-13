@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 function h(tag, attrs, children) {
   const node = { tag, attrs: attrs || {}, children: [], textContent: attrs && attrs.text || "", hidden: attrs && attrs.hidden || false,
+    disabled: false, checked: false, listeners: {}, addEventListener(name, callback) { this.listeners[name] = callback; },
     append(...items) { this.children.push(...items.filter(Boolean)); }, querySelector(selector) { if (selector === ".brain-run-diff") return walk(this).find((item) => String(item.attrs.class || "").includes("brain-run-diff")) || null; return null; }, scrollIntoView() {} };
   (Array.isArray(children) ? children : children ? [children] : []).forEach((child) => node.append(child));
   return node;
@@ -56,6 +57,26 @@ async function main() {
   await nodes.find((node) => node.attrs.text === "View diff").attrs.onclick();
   assert.ok(calls.some((call) => call[0] === "get" && call[1] === "/brain/runs/run-12345678"));
   assert.ok(dispatched.some((action) => action.card && action.card.diff));
+
+  const decisionRun = {
+    run_id: "run-needsdecision1", state: "needs_decision", branch: "april/april-20261113-1200",
+    test_summary: { passed: false, commands: [{ argv_index: 1, exit_code: 2 }, { argv_index: 2, exit_code: 0 }] },
+    review_verdict: "request_changes", review_findings: [{ file: "x.py" }],
+  };
+  const decision = cards.renderCard({ id: "brain-run-decision", kind: "brain_run", run: decisionRun }, ctx);
+  const decisionNodes = walk(decision);
+  assert.ok(decisionNodes.some((node) => node.attrs["data-run-failure"] === "true"));
+  assert.ok(decisionNodes.some((node) => node.attrs.text === "Command 1 · exit 2"));
+  assert.ok(decisionNodes.some((node) => node.attrs.text === "Review request_changes · 1 finding(s)"));
+  const approveDespite = decisionNodes.find((node) => node.attrs.text === "Approve despite failures");
+  const override = decisionNodes.find((node) => node.attrs["data-approve-despite-failures"] === "true");
+  assert.ok(approveDespite && approveDespite.disabled);
+  assert.ok(decisionNodes.some((node) => node.attrs.text === "Retry with notes"));
+  override.checked = true;
+  override.listeners.change();
+  assert.equal(approveDespite.disabled, false);
+  await approveDespite.attrs.onclick();
+  assert.deepEqual(calls[calls.length - 1], ["post", "/brain/runs/run-needsdecision1/approve-despite-failures", { confirm: true }]);
   console.log("APRIL Fix Code run card: PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

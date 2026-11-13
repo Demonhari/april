@@ -16,8 +16,26 @@ from typing import Any
 
 _BootstrapPath = Path
 
-_TEST_HOME = _BootstrapPath(tempfile.mkdtemp(prefix="april-pytest-")).resolve()
-(_TEST_HOME / "logs").mkdir(mode=0o700)
+_RUN_TEST_HOME = os.environ.get("APRIL_TEST_PROFILE_HOME")
+if _RUN_TEST_HOME:
+    _candidate_home = _BootstrapPath(_RUN_TEST_HOME).expanduser().resolve()
+    _forbidden_test_roots = (
+        Path.home() / "Library" / "Application Support" / "APRIL",
+        Path.home() / "Library" / "Logs" / "APRIL",
+        Path.home() / ".april",
+    )
+    if any(
+        _candidate_home == _forbidden.resolve(strict=False)
+        or _candidate_home.is_relative_to(_forbidden.resolve(strict=False))
+        for _forbidden in _forbidden_test_roots
+    ):
+        _TEST_HOME = _BootstrapPath(tempfile.mkdtemp(prefix="april-pytest-")).resolve()
+    else:
+        _TEST_HOME = _candidate_home
+else:
+    _TEST_HOME = _BootstrapPath(tempfile.mkdtemp(prefix="april-pytest-")).resolve()
+_TEST_HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+(_TEST_HOME / "logs").mkdir(mode=0o700, parents=True, exist_ok=True)
 _REPOSITORY_ROOT = _BootstrapPath(__file__).resolve().parents[1]
 for _directory in ("configs", "agents"):
     shutil.copytree(_REPOSITORY_ROOT / _directory, _TEST_HOME / _directory)

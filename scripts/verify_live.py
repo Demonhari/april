@@ -27,6 +27,7 @@ SCREENS = (
     "brain.projects",
     "brain.projects-edit",
     "brain.setup",
+    "brain.run-needs-decision",
     "brain.usage",
     "connections",
     "voice",
@@ -397,8 +398,8 @@ def main() -> int:
             status = 1
             raise _StopVerification
         branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
-        if branch.returncode or branch.stdout.strip() != "feat/fix-code-setup":
-            lines.append("- Branch check: **FAIL** (expected feat/fix-code-setup).")
+        if branch.returncode or branch.stdout.strip() != "feat/fix-code-hardening":
+            lines.append("- Branch check: **FAIL** (expected feat/fix-code-hardening).")
             status = 1
             raise _StopVerification
         for label, command in (
@@ -508,11 +509,30 @@ def main() -> int:
                 ):
                     value = core.get(key, "failed")
                     label = (
-                        "SKIPPED" if value == "skipped" else "PASS" if value == "passed" else "FAIL"
+                        "SKIPPED" if value == "skipped"
+                        else "PASS"
+                        if value == "passed" or (key == "fix_code" and value == "needs_decision")
+                        else "FAIL"
                     )
                     reason = core.get(key + "_reason")
                     suffix = f" — `{reason}`" if isinstance(reason, str) else ""
                     lines.append(f"- Core {key}: **{label}**{suffix}.")
+                    if key == "fix_code" and value == "needs_decision":
+                        lines.append(
+                            "  - Failing checks looped and stopped at the owner decision card."
+                        )
+                        lines.append(
+                            f"  - Verify Run ID: `{core.get('fix_code_run_id', 'unknown')}`."
+                        )
+                        lines.append(
+                            f"  - Worktree: `{core.get('fix_code_worktree_path', 'unknown')}`."
+                        )
+                        cache_state = (
+                            "PASS" if core.get("fix_code_worktree_under_cache") else "FAIL"
+                        )
+                        lines.append(f"  - Cache root check: **{cache_state}**.")
+                        if core.get("fix_code_worktree_under_cache") is not True:
+                            status = 1
                     if label == "FAIL":
                         status = 1
                 if isinstance(core.get("latency_ms"), int):

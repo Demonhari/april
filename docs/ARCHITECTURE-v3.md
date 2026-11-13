@@ -78,14 +78,17 @@ APRIL data and installed app bundles are never valid project roots.
 
 | Run stage | Guard and result |
 | --- | --- |
-| Worktree | Fetch the configured base when available, then create an `april/*` branch worktree under APRIL's private data directory. The base branch is never changed. |
+| Worktree | Fetch the configured base when available, then create an `april/*` branch worktree under `~/Library/Caches/APRIL/worktrees/` (verify profile: `~/Library/Caches/APRIL-verify/worktrees/`). An owner-selected alternate root is validated outside profile data, projects and the installed app. The base branch is never changed. |
 | Coding | Codex CLI runs with workspace-write sandbox rooted at the worktree. An unavailable or unsupported sandbox fails closed. |
-| Tests | Only project-registered argv commands run in the worktree. They have a 15-minute combined budget; logs stay in the private run folder and only a bounded failing tail can reach the reviewer/coder. |
+| Tests | Only project-registered argv commands run in the worktree. They have a 15-minute combined budget, receive a disposable per-run APRIL home, disable Python bytecode and pytest cache writes, and write logs only in the private run folder; only a bounded failing tail can reach the coder/reviewer. |
 | Review | Claude Code CLI runs in read-only plan mode with only read/search tools. It returns schema-checked JSON and gets one retry for invalid JSON. Reviewer daily limits use APRIL's local usage counter. |
 | Approval and commit | The workflow pauses for an explicit Run-card click and a second confirmation. Commit checks that the current branch is the APRIL run branch. Push is possible only when the project explicitly allows it, and only to that branch. |
 
 Run state, step timestamps, exit codes, test summaries and review findings are
-stored under `data/brain/runs/<run_id>/` with owner-only permissions. A restart
+stored under `data/brain/runs/<run_id>/` with owner-only permissions. Failed
+tests and non-approve reviews both re-enter the bounded repair loop. Exhaustion
+ends at `needs_decision`, with Retry with notes, Reject, or an explicit
+Approve despite failures action that still enters the locked approval node. A restart
 marks an in-flight run interrupted; it never resumes automatically. Run output,
 diffs and paths are excluded from `live.log`. A self-project card directs Hari
 to merge and run `./update.sh` himself; APRIL never invokes its installer or

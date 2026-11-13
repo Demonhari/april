@@ -88,8 +88,10 @@ def _review(answer: object) -> dict[str, object] | None:
 class BrainRunManager:
     """Own in-flight approvals and persist run state under owner-private data."""
 
-    def __init__(self, data_dir: Path, cli: Providers) -> None:
-        self.runner = DevRunner(data_dir)
+    def __init__(
+        self, data_dir: Path, cli: Providers, *, worktrees_dir: Path | None = None
+    ) -> None:
+        self.runner = DevRunner(data_dir, worktrees_dir=worktrees_dir)
         self.usage = UsageStore(data_dir / "brain" / "usage.json")
         self.cli = cli
         self._approvals: dict[str, asyncio.Future[bool]] = {}
@@ -148,9 +150,11 @@ class BrainRunManager:
         projects: list[dict[str, Any]],
         roles: Mapping[str, Mapping[str, object]],
         paid_authorized: bool = False,
+        notes: str | None = None,
     ) -> bool:
         state = self.runner.get_run(run_id)
-        if state.get("state") != "interrupted":
+        needs_decision = state.get("state") == "needs_decision"
+        if state.get("state") != "interrupted" and not needs_decision:
             return False
         task = state.get("task")
         if not isinstance(task, str) or workflow.get("id") != state.get("workflow_id"):
@@ -161,7 +165,16 @@ class BrainRunManager:
             return False
         resume_node_id: str | None = None
         previous_state = state.get("interrupted_from")
-        if previous_state in {"awaiting_approval", "committing"}:
+        if needs_decision:
+            coder = next(
+                (node for node in nodes if isinstance(node, dict)
+                 and node.get("type") == "ai.ask_role"
+                 and isinstance(node.get("config"), dict)
+                 and node["config"].get("role") == "coder"),
+                None,
+            )
+            resume_node_id = coder.get("id") if isinstance(coder, dict) else None
+        elif previous_state in {"awaiting_approval", "committing"}:
             approval = next(
                 (
                     node
@@ -210,8 +223,22 @@ class BrainRunManager:
                 "state": "created",
                 "reason": None,
                 "resume_node_id": resume_node_id,
+                "owner_retry_notes": notes[:2000] if isinstance(notes, str) else None,
             }
         )
+        if needs_decision:
+            loop_node = next(
+                (
+                    node for node in nodes
+                    if isinstance(node, dict) and node.get("type") == "logic.loop"
+                ),
+                None,
+            )
+            if isinstance(loop_node, dict) and isinstance(loop_node.get("config"), dict):
+                max_rounds = loop_node["config"].get("max_rounds", 2)
+                loop_id = loop_node.get("id")
+                if type(max_rounds) is int and isinstance(loop_id, str):
+                    state["loop_counts"] = {loop_id: max_rounds}
         self.runner._save(self.runner._run_dir(run_id), state)
         cancellation = threading.Event()
         self._cancel[run_id] = cancellation
@@ -340,11 +367,12 @@ class BrainRunManager:
                 "state": "created",
                 "branch": prior_state.get("branch"),
                 "worktree_path": prior_state.get("worktree_path"),
+                "worktree_root": prior_state.get("worktree_root"),
                 "test_summary": prior_state.get("test_summary"),
                 "diff_stats": prior_state.get("diff_stats"),
                 "diff_lines": prior_state.get("diff_lines", 0),
-                "review_verdict": None,
-                "review_findings": [],
+                "review_verdict": prior_state.get("review_verdict"),
+                "review_findings": prior_state.get("review_findings", []),
                 "allow_push": project.get("allow_push") is True,
                 "is_self": project.get("is_self") is True,
                 "steps": prior_state.get("steps", [{"state": "created", "at": time.time()}]),
@@ -357,7 +385,12 @@ class BrainRunManager:
                 else None
             )
             run_state: dict[str, Any] = dict(record)
-            failing_tail: list[str] = []
+            raw_saved_tail = record.get("failing_tail")
+            failing_tail = (
+                [line for line in raw_saved_tail if isinstance(line, str)]
+                if isinstance(raw_saved_tail, list)
+                else []
+            )
             diff_text = ""
 
             async def ask_role(role: str, instruction: str, output_format: str) -> str:
@@ -377,8 +410,20 @@ class BrainRunManager:
                         + "\n\nWork to continue:\n"
                         + instruction
                         + (
+                            "\n\nOwner retry notes:\n" + str(run_state.get("owner_retry_notes"))
+                            if isinstance(run_state.get("owner_retry_notes"), str)
+                            and run_state.get("owner_retry_notes")
+                            else ""
+                        )
+                        + (
                             "\n\nPrevious test failure tail:\n" + "\n".join(failing_tail)
                             if failing_tail
+                            else ""
+                        )
+                        + (
+                            "\n\nPrevious reviewer findings:\n"
+                            + json.dumps(run_state.get("review_findings"), separators=(",", ":"))
+                            if run_state.get("review_findings")
                             else ""
                         )
                     )
@@ -599,8 +644,15 @@ class BrainRunManager:
                         "commands": result["commands"],
                     }
                     passed = result.get("passed") is True
+                    if passed:
+                        failing_tail = []
                     run_state.update(
-                        self.runner.update_run(run_id, state="reviewing", test_summary=summary)
+                        self.runner.update_run(
+                            run_id,
+                            state="reviewing",
+                            test_summary=summary,
+                            failing_tail=failing_tail[-200:],
+                        )
                     )
                     return "passed" if passed else "failed"
                 if node_type == "dev.show_diff":
@@ -631,6 +683,9 @@ class BrainRunManager:
                 raise WorkflowRunError("not_runnable_until_b4")
 
             async def owner_approval() -> bool:
+                if run_state.get("approve_despite_failures_confirmed") is True:
+                    self.runner.update_run(run_id, state="committing")
+                    return True
                 self.runner.update_run(run_id, state="awaiting_approval")
                 loop = asyncio.get_running_loop()
                 future: asyncio.Future[bool] = loop.create_future()
@@ -665,6 +720,27 @@ class BrainRunManager:
                 loop_counts: Mapping[str, int],
             ) -> None:
                 del ms
+                node = next(
+                    (item for item in workflow.get("nodes", [])
+                     if isinstance(item, dict) and item.get("id") == node_id),
+                    None,
+                )
+                config = node.get("config") if isinstance(node, dict) else None
+                is_decision_notice = (
+                    node_type == "out.notify"
+                    and isinstance(config, dict)
+                    and config.get("template") == "needs_decision"
+                )
+                if is_decision_notice:
+                    run_state.update(
+                        self.runner.update_run(
+                            run_id,
+                            state="needs_decision",
+                            reason="checks_not_approved",
+                            needs_decision=True,
+                        )
+                    )
+                    return
                 run_state.update(
                     self.runner.update_run(
                         run_id,
@@ -696,7 +772,7 @@ class BrainRunManager:
                 on_step=step_completed,
             )
             final = self.runner.get_run(run_id)
-            if final.get("state") not in {"committed", "rejected", "cancelled"}:
+            if final.get("state") not in {"committed", "rejected", "cancelled", "needs_decision"}:
                 self.runner.update_run(run_id, state="committed")
         except asyncio.CancelledError:
             with _suppress_all():
@@ -725,12 +801,75 @@ class BrainRunManager:
             self._cancel.pop(run_id, None)
 
     def approve(self, run_id: str, *, confirm: bool) -> bool:
-        if confirm is not True or self.runner.get_run(run_id).get("state") != "awaiting_approval":
+        state = self.runner.get_run(run_id)
+        if confirm is not True or state.get("state") != "awaiting_approval":
+            return False
+        summary = state.get("test_summary")
+        if isinstance(summary, dict) and summary.get("passed") is not True:
+            return False
+        if state.get("review_verdict") not in {None, "approve", "skipped"}:
             return False
         future = self._approvals.get(run_id)
         if future is None or future.done():
             return False
         future.set_result(True)
+        return True
+
+    def approve_despite_failures(
+        self,
+        run_id: str,
+        *,
+        confirm: bool,
+        workflow: Mapping[str, Any],
+        projects: list[dict[str, Any]],
+        roles: Mapping[str, Mapping[str, object]],
+        paid_authorized: bool = False,
+    ) -> bool:
+        """Resume at the locked approval node after a separate confirmed owner action."""
+        state = self.runner.get_run(run_id)
+        if not confirm or state.get("state") != "needs_decision":
+            return False
+        errors = validate_workflow(workflow, roles=roles, paid_authorized=paid_authorized)
+        if errors:
+            return False
+        task = state.get("task")
+        project_id = state.get("project_id")
+        project = next((row for row in projects if row.get("id") == project_id), None)
+        approval = next(
+            (node for node in workflow.get("nodes", []) if isinstance(node, dict)
+             and node.get("type") == "dev.approval"),
+            None,
+        )
+        if not isinstance(task, str) or project is None or not isinstance(approval, dict):
+            return False
+        approval_id = approval.get("id")
+        if not isinstance(approval_id, str):
+            return False
+        state.update({
+            "workflow_snapshot": workflow,
+            "roles_snapshot": roles,
+            "paid_authorized": paid_authorized,
+            "state": "created",
+            "reason": None,
+            "approve_despite_failures_confirmed": True,
+            "resume_node_id": approval_id,
+        })
+        self.runner._save(self.runner._run_dir(run_id), state)
+        cancellation = threading.Event()
+        self._cancel[run_id] = cancellation
+        self._tasks[run_id] = asyncio.create_task(
+            self._execute(
+                run_id,
+                workflow,
+                task,
+                projects=projects,
+                roles=roles,
+                paid_authorized=paid_authorized,
+                cancellation=cancellation,
+                resume_node_id=approval_id,
+                initial_previous="Owner confirmed approval despite failed checks.",
+            )
+        )
         return True
 
     def choose_review(self, run_id: str, choice: str) -> bool:
@@ -744,8 +883,16 @@ class BrainRunManager:
         future.set_result(choice)
         return True
 
-    def reject(self, run_id: str) -> bool:
-        if self.runner.get_run(run_id).get("state") != "awaiting_approval":
+    def reject(self, run_id: str, projects: list[dict[str, Any]] | None = None) -> bool:
+        state = self.runner.get_run(run_id)
+        if state.get("state") == "needs_decision":
+            self.runner.update_run(run_id, state="rejected")
+            try:
+                self.cleanup(run_id, projects or [])
+            except DevRunnerError:
+                self.runner.update_run(run_id, cleanup_available=True)
+            return True
+        if state.get("state") != "awaiting_approval":
             return False
         future = self._approvals.get(run_id)
         if future is None or future.done():

@@ -159,3 +159,33 @@ def test_test_timeout_is_bounded_and_self_project_cannot_run_updater(
             "run-timeout12",
         )
     runner.cleanup("run-timeout12", _project(repo))
+
+
+def test_worktree_pytest_uses_per_run_profile_and_cannot_change_owner_inventory(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    (repo / "test_environment.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "def test_isolated_profile():\n"
+        "    home = Path(os.environ['APRIL_HOME'])\n"
+        "    assert home == Path(os.environ['APRIL_TEST_PROFILE_HOME'])\n"
+        "    assert os.environ['PYTHONDONTWRITEBYTECODE'] == '1'\n"
+        "    assert '-p no:cacheprovider' in os.environ['PYTEST_ADDOPTS']\n"
+        "    assert str(home).endswith('test-profile')\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "test_environment.py")
+    _git(repo, "commit", "-m", "add environment test")
+    runner = DevRunner(tmp_path / "data")
+    run_id = "run-isolated123"
+    project = _project(repo, tests=[[sys.executable, "-m", "pytest", "-q"]])
+    created = runner.create_worktree(project, run_id)
+    worktree = created["worktree"]
+    assert isinstance(worktree, Path)
+    result = runner.run_tests(project, worktree, run_id)
+    assert result["passed"] is True
+    test_home = runner.run_cache_dir / run_id / "test-profile"
+    assert test_home.is_dir()
+    assert not (test_home / "logs" / "live.log").exists()
+    runner.cleanup(run_id, project)

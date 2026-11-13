@@ -64,6 +64,7 @@ _VERIFY_JS_SCREENS = frozenset(
         "brain.projects",
         "brain.projects-edit",
         "brain.setup",
+        "brain.run-needs-decision",
         "brain.usage",
         "connections",
         "voice",
@@ -317,21 +318,78 @@ class DesktopHost:
         except Exception:
             return {"ok": False, "error": "picker_failed"}
 
+    def pick_worktree_folder(self) -> dict[str, object]:
+        """Open a folder picker for a validated worktree root."""
+        window = self._window
+        if window is None or sys.platform != "darwin":
+            return {"ok": False, "error": "picker_unavailable"}
+        try:
+            import webview
+
+            selected = window.create_file_dialog(webview.FOLDER_DIALOG, allow_multiple=False)
+            if not selected:
+                return {"ok": False, "error": "cancelled"}
+            candidate = Path(selected[0]).resolve(strict=True)
+            if not candidate.is_dir():
+                return {"ok": False, "error": "folder_unavailable"}
+            return {"ok": True, "path": str(candidate)}
+        except Exception:
+            return {"ok": False, "error": "picker_failed"}
+
     def open_brain_worktree(self, run_id: str) -> bool:
         """Open only a persisted APRIL run worktree in Finder."""
         if sys.platform != "darwin" or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", run_id):
             return False
-        root = Path(self.settings.home) / "data" / "brain" / "worktrees"
-        target = root / run_id
         try:
-            resolved_root = root.resolve(strict=True)
-            resolved_target = target.resolve(strict=True)
+            record_path = (
+                Path(self.settings.home) / "data" / "brain" / "runs" / run_id / "run.json"
+            )
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            raw_target = record.get("worktree_path")
+            raw_root = record.get("worktree_root")
+            if not isinstance(raw_target, str) or not isinstance(raw_root, str):
+                return False
+            resolved_root = Path(raw_root).resolve(strict=True)
+            resolved_target = Path(raw_target).resolve(strict=True)
+            legacy_root = (
+                Path(self.settings.home) / "data" / "brain" / "worktrees"
+            ).resolve(strict=False)
+            if resolved_root != legacy_root:
+                from services.brain.config import BrainConfigStore
+                from services.brain.worktree_folder import validate_worktree_folder
+
+                brain = BrainConfigStore(Path(self.settings.home)).load()
+                project_id = record.get("project_id")
+                project = next(
+                    (item for item in brain.projects if item.get("id") == project_id), None
+                )
+                if project is None:
+                    return False
+                validate_worktree_folder(
+                    str(resolved_root), home=Path(self.settings.home), projects=[project]
+                )
             resolved_target.relative_to(resolved_root)
+            if resolved_target.parent != resolved_root or resolved_target.name != run_id:
+                return False
             if not resolved_target.is_dir():
+                return False
+            branch = subprocess.run(
+                ["git", "-C", str(resolved_target), "branch", "--show-current"],
+                check=False, capture_output=True, text=True, timeout=5, shell=False,
+            )
+            if branch.returncode or not branch.stdout.strip().startswith("april/"):
                 return False
             subprocess.Popen(["/usr/bin/open", str(resolved_target)], shell=False)
             return True
-        except (OSError, RuntimeError, ValueError):
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            json.JSONDecodeError,
+            subprocess.SubprocessError,
+        ):
             return False
 
     def start(self) -> None:
@@ -841,6 +899,7 @@ class NativeBridge:
             "brain.projects": 1,
             "brain.projects-edit": 1,
             "brain.setup": 5,
+            "brain.run-needs-decision": 1,
             "brain.usage": 1,
             "connections": 1,
             "voice": 1,
@@ -986,6 +1045,10 @@ class NativeBridge:
                 "if __name__ == '__main__':\n    unittest.main()\n",
                 encoding="utf-8",
             )
+            failing_test = home / "data" / "verify-live" / "fail_tests.py"
+            failing_test.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            failing_test.write_text("raise SystemExit(1)\n", encoding="utf-8")
+            os.chmod(failing_test, 0o600)
             for args in (
                 ["init", "-b", "main"],
                 ["add", "adder.py", "test_adder.py"],
@@ -1000,7 +1063,10 @@ class NativeBridge:
                 "name": "APRIL verify scratch",
                 "repo_path": str(repo.resolve()),
                 "base_branch": "main",
-                "test_commands": [[sys.executable, "test_adder.py"]],
+                # This verifier-owned command cannot be changed by the coder in
+                # its worktree. It forces the real Fix Code graph through both
+                # bounded repair rounds and into needs_decision.
+                "test_commands": [[sys.executable, str(failing_test)]],
                 "allow_push": False,
                 "max_parallel_runs": 1,
                 "is_self": False,
@@ -1029,6 +1095,13 @@ class NativeBridge:
             if saved.get("ok") is not True:
                 return {"state": "failed", "reason": "fix_workflow_invalid"}
 
+            before_data = self.request("GET", "/brain/runs").get("data")
+            before_rows = before_data.get("runs") if isinstance(before_data, dict) else None
+            prior_run_ids = {
+                item.get("run_id") for item in before_rows
+                if isinstance(item, dict) and isinstance(item.get("run_id"), str)
+            } if isinstance(before_rows, list) else set()
+
             stream = self._host.stream_start(
                 "/chat/stream",
                 {
@@ -1040,7 +1113,6 @@ class NativeBridge:
             if stream.get("ok") is not True or not isinstance(stream.get("id"), str):
                 return {"state": "failed", "reason": "fix_stream_unavailable"}
             stream_id = stream["id"]
-            approval_sent = False
             stream_done = False
             terminal_state: str | None = None
             terminal_reason: str | None = None
@@ -1060,88 +1132,127 @@ class NativeBridge:
                     if isinstance(candidate_id, str):
                         run_id = candidate_id
                     candidate_state = run.get("state")
-                    if candidate_state in {"failed", "cancelled", "rejected"}:
+                    if candidate_state in {"failed", "cancelled", "rejected", "needs_decision"}:
                         terminal_state = candidate_state
                         candidate_reason = run.get("reason")
                         if isinstance(candidate_reason, str):
                             terminal_reason = candidate_reason
-                    if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
-                        approved = self.request(
-                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
-                        )
-                        if approved.get("ok") is not True:
-                            return {"state": "failed", "reason": "verify_approval_failed"}
-                        approval_sent = True
-                # The streamed chat response may batch or delay workflow events
-                # while the run itself has already reached its approval pause.
-                # Poll the authoritative run list as a bounded fallback so the
-                # verify-only scratch approval cannot be lost with an SSE event.
-                if not approval_sent and time.monotonic() >= next_run_poll:
+                    if run.get("state") == "awaiting_approval" and run_id:
+                        self.request("POST", f"/brain/runs/{run_id}/reject", {})
+                        return {"state": "failed", "reason": "failed_checks_reached_approval"}
+                if time.monotonic() >= next_run_poll and terminal_state is None:
                     next_run_poll = time.monotonic() + 1.0
                     listed = self.request("GET", "/brain/runs").get("data")
                     runs = listed.get("runs") if isinstance(listed, dict) else None
-                    approval_run_id = _verification_approval_run_id(runs)
-                    if approval_run_id is not None:
-                        run_id = approval_run_id
-                        approved = self.request(
-                            "POST", f"/brain/runs/{run_id}/verify-approve", {}
-                        )
-                        if approved.get("ok") is not True:
-                            return {"state": "failed", "reason": "verify_approval_failed"}
-                        approval_sent = True
+                    current_run = next(
+                        (
+                            item for item in runs
+                            if isinstance(item, dict)
+                            and item.get("project_id") == "verify-scratch"
+                            and item.get("workflow_id") == "fix-code"
+                            and item.get("run_id") not in prior_run_ids
+                            and item.get("state") in {
+                                "needs_decision", "awaiting_approval", "failed", "rejected"
+                            }
+                        ),
+                        None,
+                    ) if isinstance(runs, list) else None
+                    if isinstance(current_run, dict):
+                        run_id = str(current_run.get("run_id", "")) or run_id
+                        terminal_state = str(current_run.get("state"))
+                        reason = current_run.get("reason")
+                        terminal_reason = reason if isinstance(reason, str) else None
+                        if terminal_state == "awaiting_approval":
+                            self.request("POST", f"/brain/runs/{run_id}/reject", {})
+                            return {"state": "failed", "reason": "failed_checks_reached_approval"}
                 stream_done = batch.get("done") is True if isinstance(batch, dict) else False
                 if stream_done:
                     break
                 time.sleep(0.2)
-            if not stream_done or not run_id or not approval_sent:
-                if stream_done and terminal_state is not None:
-                    return {
-                        "state": "failed",
-                        "reason": _verification_run_failure_reason(
-                            terminal_state, terminal_reason
-                        ),
-                    }
+            if not run_id:
                 return {"state": "failed", "reason": "fix_run_timeout"}
+            if terminal_state != "needs_decision" and not stream_done:
+                return {"state": "failed", "reason": "fix_run_timeout"}
+            if terminal_state is not None and terminal_state != "needs_decision":
+                return {
+                    "state": "failed",
+                    "reason": _verification_run_failure_reason(terminal_state, terminal_reason),
+                }
+            if terminal_state != "needs_decision":
+                return {"state": "failed", "reason": "fix_run_expected_needs_decision"}
             detail = self.request("GET", f"/brain/runs/{run_id}").get("data")
             if not isinstance(detail, dict):
                 return {"state": "failed", "reason": "run_result_missing"}
             branch = detail.get("branch")
+            worktree_path = detail.get("worktree_path")
             summary = detail.get("test_summary")
+            expected_root = (
+                Path.home() / "Library" / "Caches" / "APRIL-verify" / "worktrees"
+            ).resolve(strict=False)
+            try:
+                worktree_under_cache = (
+                    isinstance(worktree_path, str)
+                    and Path(worktree_path).resolve(strict=True).parent
+                    == expected_root.resolve(strict=True)
+                )
+            except (OSError, RuntimeError):
+                worktree_under_cache = False
             base_after = git(["rev-parse", "main"]).stdout.strip()
-            state = detail.get("state")
-            tests_passed = isinstance(summary, dict) and summary.get("passed") is True
+            tests_failed = isinstance(summary, dict) and summary.get("passed") is False
+            steps = detail.get("steps")
+            coder_rounds = (
+                sum(
+                    1 for step in steps if isinstance(step, dict)
+                    and step.get("node_type") == "ai.ask_role"
+                    and step.get("state") == "coding"
+                ) if isinstance(steps, list) else 0
+            )
             success = (
-                state == "committed"
+                detail.get("state") == "needs_decision"
                 and isinstance(branch, str)
                 and branch.startswith("april/")
-                and tests_passed
+                and tests_failed
+                and worktree_under_cache
                 and bool(base_commit)
-                and base_commit == base_after
+                and base_after == base_commit
+                and coder_rounds >= 3
             )
             return {
-                "state": "passed" if success else "failed",
-                "reason": None if success else "fix_assertion_failed",
-                "branch": branch if isinstance(branch, str) else "",
-                "tests_passed": tests_passed,
-                "base_untouched": base_commit == base_after,
+                "state": "needs_decision" if success else "failed",
+                "reason": None if success else "fix_code_loop_verification_failed",
+                "run_id": run_id,
+                "branch": branch if isinstance(branch, str) else None,
+                "worktree_path": worktree_path if isinstance(worktree_path, str) else None,
+                "worktree_under_cache": worktree_under_cache,
+                "tests_passed": False,
+                "coder_rounds": coder_rounds,
+                "base_untouched": base_after == base_commit,
             }
         finally:
             # The scratch fixture itself is disposable; run history remains in
             # the verify profile's private data directory.
+            pending = False
             if run_id:
+                with suppress(Exception):
+                    pending_run = self.request("GET", f"/brain/runs/{run_id}").get("data")
+                    pending = (
+                        isinstance(pending_run, dict)
+                        and pending_run.get("state") == "needs_decision"
+                    )
+            if run_id and not pending:
                 self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
-            brain_response = self.request("GET", "/brain")
-            brain = brain_response.get("data")
-            config = brain.get("config") if isinstance(brain, dict) else None
-            cleaned = _without_verify_scratch(config)
-            profile_clean = (
-                cleaned is not None
-                and self.request("PUT", "/brain", cleaned).get("ok") is True
-            )
-            # Preserve the registered repo if safe config cleanup fails. A
-            # dangling project path would put Settings into repair mode.
-            if profile_clean:
-                shutil.rmtree(scratch, ignore_errors=True)
+            if not pending:
+                brain_response = self.request("GET", "/brain")
+                brain = brain_response.get("data")
+                config = brain.get("config") if isinstance(brain, dict) else None
+                cleaned = _without_verify_scratch(config)
+                profile_clean = (
+                    cleaned is not None
+                    and self.request("PUT", "/brain", cleaned).get("ok") is True
+                )
+                # Preserve the registered repo if safe config cleanup fails.
+                if profile_clean:
+                    shutil.rmtree(scratch, ignore_errors=True)
 
     def verification_open_screen(self) -> str | None:
         """Expose fixed screenshot navigation only inside the isolated profile."""
@@ -1150,7 +1261,8 @@ class NativeBridge:
         screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
         allowed = {
             "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-            "brain.projects-edit", "brain.setup", "brain.usage", "connections", "voice", "chat",
+            "brain.projects-edit", "brain.setup", "brain.run-needs-decision",
+            "brain.usage", "connections", "voice", "chat",
         }
         if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
             return screen
@@ -1420,6 +1532,12 @@ class NativeBridge:
                 report["fix_code_base_untouched"] = (
                     fix_result.get("base_untouched") is True
                 )
+                report["fix_code_run_id"] = fix_result.get("run_id")
+                report["fix_code_worktree_path"] = fix_result.get("worktree_path")
+                report["fix_code_worktree_under_cache"] = (
+                    fix_result.get("worktree_under_cache") is True
+                )
+                report["fix_code_coder_rounds"] = fix_result.get("coder_rounds", 0)
             usage_after = self.request("GET", "/brain/usage").get("data", {})
             report["usage_observed"] = usage_after != usage_before
         else:
@@ -1441,6 +1559,9 @@ class NativeBridge:
 
     def pick_project_folder(self) -> dict[str, object]:
         return self._host.pick_project_folder()
+
+    def pick_worktree_folder(self) -> dict[str, object]:
+        return self._host.pick_worktree_folder()
 
     def open_brain_worktree(self, run_id: str) -> bool:
         return self._host.open_brain_worktree(run_id)

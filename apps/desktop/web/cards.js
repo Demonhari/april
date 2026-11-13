@@ -141,8 +141,8 @@
   function renderBrainRun(card, ctx) {
     const run = card.run || {};
     const state = String(run.state || "created");
-    const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted" };
-    const article = h("article", { class: "card card-brain-run", "data-run-id": run.run_id || "" });
+    const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", needs_decision: "Needs your decision", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted" };
+    const article = h("article", { class: "card card-brain-run", "data-run-id": run.run_id || "", "data-run-state": state });
     article.append(h("h3", { class: "card-title", text: "Fix code · " + (words[state] || "Running") }));
     if (run.branch) article.append(h("p", { class: "card-status", text: "Branch: " + run.branch }));
     if (Array.isArray(run.steps)) article.append(h("ol", { class: "brain-run-steps" }, run.steps.map(function (step) {
@@ -151,8 +151,20 @@
       return h("li", { "data-state": String(step.state || ""), text: String(step.state || "Step").replace(/_/g, " ") + (elapsed ? " · " + elapsed : "") });
     })));
     if (run.diff_stats) article.append(h("pre", { class: "brain-run-stats", text: String(run.diff_stats).slice(0, 20000) }));
-    if (run.test_summary) article.append(h("p", { class: "card-status", text: (run.test_summary.passed ? "Tests passed" : "Tests failed") + " · " + ((run.test_summary.commands || []).length) + " command(s)" }));
-    if (run.review_verdict) article.append(h("p", { class: "card-status", text: "Review: " + String(run.review_verdict) }));
+    const commands = run.test_summary && Array.isArray(run.test_summary.commands) ? run.test_summary.commands : [];
+    const failedCommands = commands.filter(function (item) { return item && Number(item.exit_code) !== 0; });
+    const reviewFailed = !!run.review_verdict && !["approve", "skipped"].includes(String(run.review_verdict));
+    const checksFailed = failedCommands.length > 0 || run.test_summary && run.test_summary.passed === false || reviewFailed || state === "needs_decision";
+    if (checksFailed) {
+      const details = failedCommands.map(function (item) { return "Command " + String(item.argv_index) + " · exit " + String(item.exit_code); });
+      if (reviewFailed) details.push("Review " + String(run.review_verdict) + " · " + (Array.isArray(run.review_findings) ? run.review_findings.length : 0) + " finding(s)");
+      article.append(h("section", { class: "brain-run-failure-banner", role: "alert", "data-run-failure": "true" }, [
+        h("strong", { text: state === "needs_decision" ? "Run stopped: needs your decision" : "Checks need attention" }),
+        h("ul", {}, details.map(function (detail) { return h("li", { text: detail }); })),
+      ]));
+    }
+    if (run.test_summary) article.append(h("p", { class: "card-status", text: (run.test_summary.passed ? "Tests passed" : "Tests failed") + " · " + commands.length + " command(s)" }));
+    if (run.review_verdict) article.append(h("p", { class: "card-status", text: "Review: " + String(run.review_verdict) + " · " + (Array.isArray(run.review_findings) ? run.review_findings.length : 0) + " finding(s)" }));
     if (run.review_fallback_used) article.append(h("p", { class: "card-status", text: "Reviewer fallback used: " + String(run.review_provider || "configured CLI") }));
     if (state === "awaiting_review_choice") article.append(h("p", { class: "card-status", text: "The reviewer's daily limit is reached. Choose how to continue." }));
     if (Array.isArray(run.review_findings) && run.review_findings.length) article.append(U.disclosure("Review findings", h("ul", {}, run.review_findings.map(function (finding) {
@@ -186,6 +198,29 @@
       ctx.store.dispatch({ type: "CARD_UPSERT", card: { id: card.id, run: result.data, diff: result.data.diff || "", diffLinesShown: 400 } });
     }, { kind: "small" }));
     const actions = [];
+    if (state === "needs_decision") {
+      const retryNotes = h("textarea", { class: "input", rows: "2", maxlength: "2000", "aria-label": "Retry notes", placeholder: "Optional notes for one additional coding round" });
+      actions.push(retryNotes);
+      actions.push(U.button("Retry with notes", async function () {
+        const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/retry", { notes: retryNotes.value.trim() });
+        if (!result.ok) U.toast("This run could not be retried.", "error");
+      }, { kind: "primary" }));
+      const override = h("input", { type: "checkbox", "aria-label": "Approve despite failures", "data-approve-despite-failures": "true" });
+      const approveLabel = h("label", { class: "field brain-run-override" }, [override, "Approve despite failures"]);
+      actions.push(approveLabel);
+      const approve = U.button("Approve despite failures", async function () {
+        if (!override.checked || typeof root.confirm !== "function" || !root.confirm("Continue to the locked commit approval despite failed tests or review findings? This will commit on the APRIL branch.")) return;
+        const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/approve-despite-failures", { confirm: true });
+        if (!result.ok) U.toast("Run could not continue.", "error");
+      }, { kind: "primary" });
+      approve.disabled = true;
+      override.addEventListener("change", function () { approve.disabled = !override.checked; });
+      actions.push(approve);
+      actions.push(U.button("Reject", async function () {
+        if (typeof root.confirm !== "function" || !root.confirm("Reject this run and remove its worktree?")) return;
+        await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/reject", {});
+      }, { kind: "quiet" }));
+    }
     if (state === "interrupted") {
       actions.push(U.button("Retry from last completed step", async function () {
         const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/retry", {});
