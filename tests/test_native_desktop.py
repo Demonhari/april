@@ -110,6 +110,49 @@ def test_verify_auto_approval_selects_only_scratch_fix_code_run() -> None:
     ) is None
 
 
+def test_verify_reset_rejects_only_prior_pending_scratch_runs_first() -> None:
+    bridge = NativeBridge(object())  # type: ignore[arg-type]
+    calls: list[tuple[str, str]] = []
+
+    def request(method: str, path: str, _body: object = None) -> dict[str, object]:
+        calls.append((method, path))
+        if method == "GET" and path == "/brain/runs":
+            return {
+                "ok": True,
+                "data": {
+                    "runs": [
+                        {
+                            "run_id": "scratch-pending",
+                            "project_id": "verify-scratch",
+                            "workflow_id": "fix-code",
+                            "state": "needs_decision",
+                        },
+                        {
+                            "run_id": "owner-run",
+                            "project_id": "owner-project",
+                            "workflow_id": "fix-code",
+                            "state": "needs_decision",
+                        },
+                        {
+                            "run_id": "scratch-finished",
+                            "project_id": "verify-scratch",
+                            "workflow_id": "fix-code",
+                            "state": "rejected",
+                        },
+                    ]
+                },
+            }
+        return {"ok": True, "data": {}}
+
+    bridge.request = request  # type: ignore[method-assign]
+    assert bridge._reset_verify_brain()
+    assert calls == [
+        ("GET", "/brain/runs"),
+        ("POST", "/brain/runs/scratch-pending/reject"),
+        ("POST", "/brain/reset"),
+    ]
+
+
 def test_verify_needs_decision_stops_polling_before_chat_stream_done(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -132,6 +132,21 @@ def _verification_approval_run_id(runs: object) -> str | None:
     return None
 
 
+def _verification_pending_scratch_run_ids(runs: object) -> list[str]:
+    """Select only pending verify scratch runs for normal-API rejection."""
+    if not isinstance(runs, list):
+        return []
+    return [
+        str(run["run_id"])
+        for run in runs
+        if isinstance(run, dict)
+        and run.get("project_id") == "verify-scratch"
+        and run.get("workflow_id") == "fix-code"
+        and run.get("state") in {"needs_decision", "awaiting_approval"}
+        and isinstance(run.get("run_id"), str)
+    ]
+
+
 def _verification_home(configured_home: Path) -> Path | None:
     if os.environ.get("APRIL_PROFILE") != "verify" or configured_home.is_symlink():
         return None
@@ -1258,6 +1273,20 @@ class NativeBridge:
                 if profile_clean:
                     shutil.rmtree(scratch, ignore_errors=True)
 
+    def _reset_verify_brain(self) -> bool:
+        """Reject prior verify scratch decisions before resetting its project."""
+        listed = self.request("GET", "/brain/runs")
+        if listed.get("ok") is not True:
+            return False
+        data = listed.get("data")
+        runs = data.get("runs") if isinstance(data, dict) else None
+        for run_id in _verification_pending_scratch_run_ids(runs):
+            rejected = self.request("POST", f"/brain/runs/{run_id}/reject", {})
+            if rejected.get("ok") is not True:
+                return False
+        reset = self.request("POST", "/brain/reset", {})
+        return reset.get("ok") is True
+
     def verification_open_screen(self) -> str | None:
         """Expose fixed screenshot navigation only inside the isolated profile."""
         if os.environ.get("APRIL_PROFILE") != "verify":
@@ -1330,7 +1359,16 @@ class NativeBridge:
             "dryrun": "failed",
             "invalid_graph": "failed",
         }
-        self.request("POST", "/brain/reset", {})
+        if not self._reset_verify_brain():
+            result_path.write_text(
+                json.dumps(
+                    {"brain": "failed", "reason": "scratch_cleanup_failed"},
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(result_path, 0o600)
+            return {"enabled": True, "already_ran": False, "reason": "scratch_cleanup_failed"}
         brain_response = self.request("GET", "/brain")
         brain = brain_response.get("data")
         verify_outcomes: dict[str, str] = {}
