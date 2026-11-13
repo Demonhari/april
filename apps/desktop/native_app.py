@@ -938,6 +938,33 @@ class NativeBridge:
         os.replace(temporary, target)
         return count >= minimum
 
+    def verification_run_card(self) -> dict[str, object]:
+        """Return the current verify scratch decision run for its screenshot."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return {"ok": False}
+        home = _verification_home(Path(self._host.settings.home))
+        if home is None:
+            return {"ok": False}
+        result_path = home / "data" / "verify-live" / "core.json"
+        try:
+            report = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"ok": False}
+        run_id = report.get("fix_code_run_id") if isinstance(report, dict) else None
+        if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
+            return {"ok": False}
+        response = self.request("GET", f"/brain/runs/{run_id}")
+        run = response.get("data")
+        if (
+            response.get("ok") is True
+            and isinstance(run, dict)
+            and run.get("run_id") == run_id
+            and run.get("project_id") == "verify-scratch"
+            and run.get("state") == "needs_decision"
+        ):
+            return {"ok": True, "run": run}
+        return {"ok": False}
+
     @staticmethod
     def _owner_model_choices() -> dict[str, str]:
         """Read only selected ChatGPT model slugs from the owner Brain file."""

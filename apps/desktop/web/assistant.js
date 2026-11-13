@@ -1359,7 +1359,17 @@
       const screen = await nativeApi.verification_open_screen();
       let preparedUi = true;
       if (screen === "brain.run-needs-decision") {
-        await refresh("brain_runs");
+        const currentRun = typeof nativeApi.verification_run_card === "function"
+          ? await nativeApi.verification_run_card() : null;
+        const run = currentRun && currentRun.ok === true && currentRun.run;
+        if (run && typeof run.run_id === "string" && run.state === "needs_decision") {
+          store.dispatch({
+            type: "CARD_UPSERT",
+            card: { id: "brain-run-" + run.run_id, kind: "brain_run", run: run },
+          });
+        } else {
+          preparedUi = false;
+        }
       } else if (screen && screen !== "chat") {
         if (screen === "brain.projects-edit" || screen === "brain.setup") {
           if (typeof nativeApi.verification_prepare_ui !== "function") preparedUi = false;

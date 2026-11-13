@@ -275,6 +275,46 @@ def test_verify_screen_readiness_is_fixed_and_owner_profile_disabled(
     assert not bridge.verification_screen_ready("brain.workflows", 5)
 
 
+def test_verify_run_card_selects_only_the_recorded_scratch_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    report = verify_home / "data" / "verify-live" / "core.json"
+    report.parent.mkdir(parents=True)
+    run_id = "a" * 32
+    report.write_text(json.dumps({"fix_code_run_id": run_id}), encoding="utf-8")
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    requests: list[str] = []
+
+    def request(method: str, path: str, _body: object = None) -> dict[str, object]:
+        requests.append(path)
+        assert method == "GET"
+        return {
+            "ok": True,
+            "data": {
+                "run_id": run_id,
+                "project_id": "verify-scratch",
+                "state": "needs_decision",
+            },
+        }
+
+    bridge.request = request  # type: ignore[method-assign]
+    assert bridge.verification_run_card() == {
+        "ok": True,
+        "run": {
+            "run_id": run_id,
+            "project_id": "verify-scratch",
+            "state": "needs_decision",
+        },
+    }
+    assert requests == [f"/brain/runs/{run_id}"]
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    assert bridge.verification_run_card() == {"ok": False}
+    assert requests == [f"/brain/runs/{run_id}"]
+
+
 def test_verify_ui_fixture_creation_is_isolated_to_verify_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

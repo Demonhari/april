@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -197,12 +198,16 @@ def _pid_for_verify_profile() -> int | None:
     return None
 
 
-def _window_id(pid: int, helper: Path) -> str | None:
+def _window_ids(pid: int, helper: Path) -> list[str]:
     result = subprocess.run(
         [str(helper), str(pid)], capture_output=True, text=True, check=False, timeout=20
     )
-    value = result.stdout.strip()
-    return value if value.isdigit() else None
+    return [value for value in result.stdout.splitlines() if value.isdigit()]
+
+
+def _window_id(pid: int, helper: Path) -> str | None:
+    values = _window_ids(pid, helper)
+    return values[0] if values else None
 
 
 def _screen_report_path(screen: str) -> Path:
@@ -344,10 +349,9 @@ for row in rows {
     if owner == Int(pid) && layer == 0,
        let window = row[kCGWindowNumber as String] {
         print(window)
-        exit(0)
     }
 }
-exit(1)
+if rows.isEmpty { exit(1) }
 """,
         encoding="utf-8",
     )
@@ -569,9 +573,9 @@ def main() -> int:
                         )
                     first_pid = pid
                     continue
-                window = _window_id(pid, helper)
+                windows = _window_ids(pid, helper)
                 target = report_path.parent / (screen.replace(":", "-") + ".png")
-                if window is None:
+                if not windows:
                     all_screens_captured = False
                     lines.append(
                         f"- Screenshot `{screen}`: **SKIPPED** "
@@ -582,26 +586,34 @@ def main() -> int:
                     # DOM readiness can precede the first WindowServer/WebView
                     # composite, especially on a cold verify-profile launch.
                     time.sleep(1.5)
-                    capture = subprocess.run(
-                        ["/usr/sbin/screencapture", "-l", window, str(target)],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=30,
-                    )
-                    if capture.returncode == 0 and target.is_file():
+                    candidates: list[tuple[int, Path]] = []
+                    for index, window in enumerate(windows):
+                        candidate = Path(temporary) / f"window-{index}.png"
+                        capture = subprocess.run(
+                            ["/usr/sbin/screencapture", "-l", window, str(candidate)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=30,
+                        )
+                        if capture.returncode == 0 and candidate.is_file():
+                            candidates.append((candidate.stat().st_size, candidate))
+                    best = max(candidates, default=(0, Path("")), key=lambda item: item[0])
+                    if best[0] >= 120_000:
+                        shutil.copyfile(best[1], target)
                         target.chmod(0o600)
                         screenshot_paths.append(str(target.relative_to(ROOT)))
                         lines.append(
                             f"- Screenshot `{screen}`: **PASS** "
                             f"(`{target.relative_to(ROOT)}`, "
+                            f"window candidates: {len(windows)}, "
                             f"{time.monotonic() - screen_started:.1f}s)."
                         )
                     else:
                         all_screens_captured = False
                         lines.append(
-                            f"- Screenshot `{screen}`: **SKIPPED** "
-                            f"(capture unavailable, {time.monotonic() - screen_started:.1f}s)."
+                            f"- Screenshot `{screen}`: **FAIL** "
+                            f"(no rendered window candidate, {time.monotonic() - screen_started:.1f}s)."
                         )
                 first_pid = pid
             _stop(first_pid)
