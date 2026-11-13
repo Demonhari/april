@@ -892,6 +892,13 @@ class BrainRunManager:
             except DevRunnerError:
                 self.runner.update_run(run_id, cleanup_available=True)
             return True
+        if state.get("state") == "interrupted":
+            self.runner.update_run(run_id, state="rejected")
+            try:
+                self.cleanup(run_id, projects or [])
+            except DevRunnerError:
+                self.runner.update_run(run_id, cleanup_available=True)
+            return True
         if state.get("state") != "awaiting_approval":
             return False
         future = self._approvals.get(run_id)

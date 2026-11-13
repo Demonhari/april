@@ -258,6 +258,22 @@ async def test_unparseable_reviewer_output_exhausts_rounds_and_requires_a_decisi
     assert rejected["state"] == "rejected"
 
 
+def test_interrupted_run_can_be_rejected_through_the_normal_action(tmp_path: Path) -> None:
+    manager = BrainRunManager(tmp_path / "data", FakeCLI("not json"))  # type: ignore[arg-type]
+    run_id = "a" * 32
+    manager.runner._save(
+        manager.runner._run_dir(run_id),
+        {
+            "run_id": run_id,
+            "state": "interrupted",
+            "interrupted_from": "awaiting_approval",
+            "project_id": "sample",
+        },
+    )
+    assert manager.reject(run_id, [{"id": "sample"}]) is True
+    assert manager.runner.get_run(run_id)["state"] == "rejected"
+
+
 def _failing_test_project(repo: Path) -> dict[str, object]:
     (repo / "always_fail.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
     subprocess.run(["/usr/bin/git", "-C", str(repo), "add", "always_fail.py"], check=True)
