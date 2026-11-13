@@ -13,8 +13,18 @@ from services.api.dependencies import ApiContainer
 from services.api.schemas import ChatRequest, ChatResponse
 from services.brain.request_context import RequestContext
 from services.capabilities.navigation import resolve_navigation
-from services.api.routes.brain import _paid_authorized, _store, get_brain_run_manager
+from services.api.routes.brain import (
+    _paid_authorized,
+    _store,
+    _workflow_preview_reason,
+    get_brain_run_manager,
+)
+from services.brain.graph import validate_workflow, workflow_matches
 from services.brain.router import route_turn
+
+FIX_CODE_OFF_REPLY = (
+    "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
+)
 
 
 async def _hosted_gate(
@@ -150,6 +160,46 @@ def register_chat_routes(
             brain_store = _store(app, active)
             brain_config = brain_store.load()
             role_rows = {name: role.as_dict(name) for name, role in brain_config.roles.items()}
+            fix_workflow = next(
+                (
+                    row
+                    for row in brain_config.workflows
+                    if row.get("id") == "fix-code"
+                ),
+                None,
+            )
+            if (
+                fix_workflow is not None
+                and workflow_matches(fix_workflow, request.message, "text")
+                and (
+                    fix_workflow.get("enabled") is not True
+                    or validate_workflow(
+                        fix_workflow,
+                        roles=role_rows,
+                        paid_authorized=_paid_authorized(active),
+                    )
+                    or _workflow_preview_reason(fix_workflow, brain_config.projects)
+                )
+            ):
+                async def disabled_fix_code_events() -> AsyncIterator[str]:
+                    conversation_id = request.conversation_id or await active.memory.create_conversation(
+                        project_id=request.project_id,
+                    )
+                    if request.conversation_id is not None:
+                        await active.memory.ensure_conversation(
+                            conversation_id, project_id=request.project_id,
+                        )
+                    await active.memory.add_message(conversation_id, "user", request.message)
+                    yield sse_event("meta", request_id, {"conversation_id": conversation_id})
+                    await active.memory.add_message(
+                        conversation_id, "assistant", FIX_CODE_OFF_REPLY
+                    )
+                    yield sse_event(
+                        "final_answer", request_id, {"message": FIX_CODE_OFF_REPLY}
+                    )
+                    yield sse_event("done", request_id, {"conversation_id": conversation_id})
+
+                return StreamingResponse(disabled_fix_code_events(), media_type="text/event-stream")
             fix_workflow = route_turn(
                 brain_config.workflows, request.message, "text", roles=role_rows,
                 paid_authorized=_paid_authorized(active),

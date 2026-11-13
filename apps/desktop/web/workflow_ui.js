@@ -85,21 +85,19 @@
         el("span", { class: "workflow-status", text: statusOf(item), "data-status": statusOf(item).toLowerCase() }),
         el("label", { class: "workflow-enabled" }, ["Enabled", el("input", { type: "checkbox", checked: item.enabled, "aria-label": "Enable " + item.name, onchange: async function (ev) {
           if (item.id === "fix-code" && ev.target.checked) {
-            const projectsResponse = await ctx.core.get("/brain/projects");
-            const projects = projectsResponse.ok && projectsResponse.data && projectsResponse.data.projects || [];
-            if (!projects.length) { ev.target.checked = false; root.AprilUI.toast("Add a project before enabling Fix code.", "error"); return; }
-            const statuses = options.brainData && options.brainData.connection_status || {};
-            const codex = statuses.codex_cli && statuses.codex_cli.state === "connected";
-            const claude = statuses.claude_code_cli && statuses.claude_code_cli.state === "connected";
-            const checklist = "Fix code checklist:\n" + (codex ? "✓" : "□") + " Codex connected\n" + (claude ? "✓" : "□") + " Claude Code connected\n✓ Project added\n\nContinue enabling?";
-            if (typeof root.confirm !== "function" || !root.confirm(checklist)) { ev.target.checked = false; return; }
+            ev.target.checked = false;
+            if (options.setupFixCode) options.setupFixCode();
+            return;
           }
           item.enabled = ev.target.checked;
           const result = await ctx.core.put("/brain/workflows/" + encodeURIComponent(item.id), graphOnly(item));
           if (!result.ok) { item.enabled = !ev.target.checked; root.AprilUI.toast("Workflow could not be updated.", "error"); }
           await load(ctx); await renderList(ctx, host, options);
         } })]),
-        el("button", { type: "button", class: "button button-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
+        el("div", { class: "workflow-row-actions" }, [
+          el("button", { type: "button", class: "button button-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
+          item.id === "fix-code" ? el("button", { type: "button", class: "button button-small", text: "Set up Fix code", onclick: function () { return options.setupFixCode && options.setupFixCode(); } }) : null,
+        ]),
       ]);
       list.append(row);
     });

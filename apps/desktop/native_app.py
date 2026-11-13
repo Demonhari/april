@@ -62,6 +62,8 @@ _VERIFY_JS_SCREENS = frozenset(
         "brain.workflows",
         "brain.test",
         "brain.projects",
+        "brain.projects-edit",
+        "brain.setup",
         "brain.usage",
         "connections",
         "voice",
@@ -87,6 +89,30 @@ def _verification_run_failure_reason(state: object, reason: object) -> str:
     if isinstance(reason, str) and reason in _VERIFY_RUN_FAILURE_REASONS:
         return reason
     return "provider_unavailable"
+
+
+def _without_verify_scratch(config: object) -> dict[str, object] | None:
+    """Remove the verify scratch project and restore the disabled preview graph."""
+    if not isinstance(config, dict):
+        return None
+    workflows = config.get("workflows")
+    projects = config.get("projects")
+    if not isinstance(workflows, list) or not isinstance(projects, list):
+        return None
+    result = copy.deepcopy(config)
+    result["projects"] = [
+        project
+        for project in projects
+        if not isinstance(project, dict) or project.get("id") != "verify-scratch"
+    ]
+    for workflow in result["workflows"]:
+        if not isinstance(workflow, dict) or workflow.get("id") != "fix-code":
+            continue
+        workflow["enabled"] = False
+        for node in workflow.get("nodes", []):
+            if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                node["config"] = {}
+    return result
 
 
 def _verification_approval_run_id(runs: object) -> str | None:
@@ -813,6 +839,8 @@ class NativeBridge:
             "brain.workflows": 1,
             "brain.test": 1,
             "brain.projects": 1,
+            "brain.projects-edit": 1,
+            "brain.setup": 5,
             "brain.usage": 1,
             "connections": 1,
             "voice": 1,
@@ -1102,8 +1130,18 @@ class NativeBridge:
             # the verify profile's private data directory.
             if run_id:
                 self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
-            self.request("DELETE", "/brain/projects/verify-scratch")
-            shutil.rmtree(scratch, ignore_errors=True)
+            brain_response = self.request("GET", "/brain")
+            brain = brain_response.get("data")
+            config = brain.get("config") if isinstance(brain, dict) else None
+            cleaned = _without_verify_scratch(config)
+            profile_clean = (
+                cleaned is not None
+                and self.request("PUT", "/brain", cleaned).get("ok") is True
+            )
+            # Preserve the registered repo if safe config cleanup fails. A
+            # dangling project path would put Settings into repair mode.
+            if profile_clean:
+                shutil.rmtree(scratch, ignore_errors=True)
 
     def verification_open_screen(self) -> str | None:
         """Expose fixed screenshot navigation only inside the isolated profile."""
@@ -1112,11 +1150,37 @@ class NativeBridge:
         screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
         allowed = {
             "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-            "brain.usage", "connections", "voice", "chat",
+            "brain.projects-edit", "brain.setup", "brain.usage", "connections", "voice", "chat",
         }
         if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
             return screen
         return None
+
+    def verification_prepare_ui(self) -> dict[str, object]:
+        """Create one disposable verify-profile project for UI acceptance checks."""
+        if os.environ.get("APRIL_PROFILE") != "verify":
+            return {"ok": False}
+        home = _verification_home(Path(self._host.settings.home))
+        if home is None:
+            return {"ok": False}
+        root = home / "verify-ui"
+        repo = root / "repo"
+        if root.is_symlink() or repo.is_symlink():
+            return {"ok": False}
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        repo.mkdir(parents=True, exist_ok=True, mode=0o700)
+        git = subprocess.run(
+            ["/usr/bin/git", "init", "--initial-branch=main", str(repo)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            timeout=30,
+            check=False,
+        )
+        if git.returncode:
+            return {"ok": False}
+        return {"ok": True, "repo_path": str(repo.resolve())}
 
     def verification_run(self) -> dict[str, object]:
         """Run bounded, isolated Core probes for the explicit verify profile."""
@@ -1222,6 +1286,34 @@ class NativeBridge:
                 else "failed"
             )
             report["dryrun_provider_called"] = False
+
+            disabled_stream = self._host.stream_start(
+                "/chat/stream",
+                {
+                    "message": "fix: verify disabled workflow guidance",
+                    "conversation_id": "verify-off-" + uuid.uuid4().hex,
+                    "origin": "text",
+                },
+            )
+            off_message = False
+            if disabled_stream.get("ok") is True and isinstance(disabled_stream.get("id"), str):
+                stream_id = disabled_stream["id"]
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    batch = self._host.stream_next(stream_id)
+                    events = batch.get("events", []) if isinstance(batch, dict) else []
+                    for item in events if isinstance(events, list) else []:
+                        if not isinstance(item, dict) or item.get("event") != "final_answer":
+                            continue
+                        payload = item.get("payload")
+                        if isinstance(payload, dict):
+                            off_message = payload.get("message") == (
+                                "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
+                            )
+                    if isinstance(batch, dict) and batch.get("done") is True:
+                        break
+                    time.sleep(0.1)
+            report["fix_code_off_message"] = "passed" if off_message else "failed"
 
             invalid = copy.deepcopy(config)
             fix = next(

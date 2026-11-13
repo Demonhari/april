@@ -132,6 +132,8 @@
       "brain.workflows": ["#layers .sheet-body[data-screen='brain'] .workflow-row", 1],
       "brain.test": ["#layers .sheet-body[data-screen='brain'] .workflow-test", 1],
       "brain.projects": ["#layers .sheet-body[data-screen='brain'] .brain-project-form", 1],
+      "brain.projects-edit": ["#layers .sheet-body[data-screen='brain'] .brain-project-list [data-project-edit]", 1],
+      "brain.setup": ["#layers .sheet-body[data-screen='brain'] .brain-fix-setup-steps li", 5],
       "brain.usage": ["#layers .sheet-body[data-screen='brain'] .brain-usage-list", 1],
       connections: ["#layers .sheet-body[data-screen='connections'] .lane", 1],
       voice: ["#layers .sheet-body[data-screen='voice'] > .help", 1],
@@ -140,9 +142,68 @@
     const editor = screen.startsWith("brain.editor:");
     const spec = editor ? [".workflow-full-editor .workflow-node", 1] : selectors[screen];
     if (!spec) return;
+    let exercisePassed = true;
+    if (screen === "brain.projects-edit") {
+      const edit = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [data-project-edit='verify-ui']");
+      if (!edit) exercisePassed = false;
+      else {
+        edit.click();
+        const field = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [aria-label='Test commands as JSON argv arrays']");
+        const save = root.document.querySelector("#layers .sheet-body[data-screen='brain'] [data-project-save]");
+        if (!field || !save) exercisePassed = false;
+        else {
+          field.value = JSON.stringify([["make", "desktop-js"]]);
+          save.click();
+          for (let attempt = 0; attempt < 40; attempt += 1) {
+            const result = await core.get("/brain/projects");
+            const projects = result.ok && result.data && result.data.projects || [];
+            const project = projects.find(function (item) { return item.id === "verify-ui"; });
+            if (project && JSON.stringify(project.test_commands) === JSON.stringify([["make", "desktop-js"]])) break;
+            if (attempt === 39) exercisePassed = false;
+            await new Promise(function (resolve) { root.setTimeout(resolve, 250); });
+          }
+        }
+      }
+    } else if (screen === "brain.setup") {
+      const setupButton = Array.from(root.document.querySelectorAll("#layers .workflow-row button")).find(function (button) { return button.textContent === "Set up Fix code"; });
+      if (!setupButton) exercisePassed = false;
+      else {
+        setupButton.click();
+        for (let attempt = 0; attempt < 40 && !root.document.querySelector(".brain-fix-setup"); attempt += 1) {
+          await new Promise(function (resolve) { root.setTimeout(resolve, 100); });
+        }
+        const setupRoot = root.document.querySelector(".brain-fix-setup");
+        if (!setupRoot) exercisePassed = false;
+        else {
+          const buttons = Array.from(setupRoot.querySelectorAll("button"));
+          const codex = buttons.find(function (button) { return button.textContent === "Verify Codex"; });
+          const claude = buttons.find(function (button) { return button.textContent === "Verify Claude Code"; });
+          const apply = buttons.find(function (button) { return button.textContent === "Apply setup and dry-run"; });
+          if (!codex || !claude || !apply) exercisePassed = false;
+          else {
+            codex.click(); claude.click();
+            for (let attempt = 0; attempt < 240; attempt += 1) {
+              const rows = Array.from(setupRoot.querySelectorAll("li"));
+              if (rows[1] && rows[1].textContent.startsWith("✓") && rows[2] && rows[2].textContent.startsWith("✓")) break;
+              if (attempt === 239) exercisePassed = false;
+              await new Promise(function (resolve) { root.setTimeout(resolve, 250); });
+            }
+            if (exercisePassed) {
+              apply.click();
+              for (let attempt = 0; attempt < 80; attempt += 1) {
+                const rows = Array.from(setupRoot.querySelectorAll("li"));
+                if (rows.length === 5 && rows.every(function (row) { return row.textContent.startsWith("✓"); })) break;
+                if (attempt === 79) exercisePassed = false;
+                await new Promise(function (resolve) { root.setTimeout(resolve, 250); });
+              }
+            }
+          }
+        }
+      }
+    }
     for (let attempt = 0; attempt < 80; attempt += 1) {
       const count = root.document.querySelectorAll(spec[0]).length;
-      if (count >= spec[1]) {
+      if (exercisePassed && count >= spec[1]) {
         try { await nativeApi.verification_screen_ready(screen, count); } catch (_error) { /* verify only */ }
         return;
       }
@@ -1286,13 +1347,40 @@
     ]);
     startPolling();
     els.input.focus();
+    // The application shell is usable before verify-only screen automation
+    // performs its separate Core/UI acceptance actions.
+    reportNativeUi("ui_ready");
     if (nativeApi && typeof nativeApi.verification_run === "function") {
       try { Promise.resolve(nativeApi.verification_run()).catch(function () {}); }
       catch (_error) { /* Verification is opt-in and must not block the UI. */ }
     }
     if (nativeApi && typeof nativeApi.verification_open_screen === "function") {
       const screen = await nativeApi.verification_open_screen();
+      let preparedUi = true;
       if (screen && screen !== "chat") {
+        if (screen === "brain.projects-edit" || screen === "brain.setup") {
+          if (typeof nativeApi.verification_prepare_ui !== "function") preparedUi = false;
+          else {
+            const prepared = await nativeApi.verification_prepare_ui();
+            preparedUi = !!prepared && prepared.ok === true && typeof prepared.repo_path === "string";
+            if (preparedUi) {
+              const project = {
+                id: "verify-ui", name: "APRIL verify UI project", repo_path: prepared.repo_path,
+                base_branch: "main", test_commands: [["make", "typecheck"]],
+                allow_push: false, max_parallel_runs: 1, is_self: false, is_scratch: true,
+              };
+              const listed = await core.get("/brain/projects");
+              const projects = listed.ok && listed.data && listed.data.projects || [];
+              const existing = projects.find(function (item) { return item.id === project.id; });
+              const saved = existing
+                ? await core.put("/brain/projects/verify-ui", project)
+                : await core.post("/brain/projects", project);
+              preparedUi = saved.ok;
+            }
+          }
+          if (!preparedUi) await nativeApi.verification_screen_ready(screen, 0);
+        }
+        if (preparedUi) {
         if (screen.startsWith("brain.editor:")) {
           const workflowUi = root.AprilWorkflowUI;
           const workflowId = screen.slice("brain.editor:".length);
@@ -1302,19 +1390,19 @@
           }
         } else if (screen.startsWith("brain.")) {
           const workflowUi = root.AprilWorkflowUI;
-          const tab = screen === "brain.workflows" || screen.startsWith("brain.editor:")
+          const tab = screen === "brain.workflows" || screen === "brain.setup" || screen.startsWith("brain.editor:")
             ? "workflows" : screen === "brain.test" ? "test"
-              : screen === "brain.projects" ? "projects"
+              : screen === "brain.projects" || screen === "brain.projects-edit" ? "projects"
                 : screen === "brain.usage" ? "usage" : "roles";
           if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
           await P.openSettings(ctx, "brain");
         } else {
           await P.openSettings(ctx, screen);
         }
+        }
       }
-      if (screen) await reportVerificationScreen(nativeApi, screen);
+      if (screen && preparedUi) await reportVerificationScreen(nativeApi, screen);
     }
-    reportNativeUi("ui_ready");
     } catch (_error) {
       // A JavaScript bootstrap failure must show a visible error, not a blank
       // dark WebView. Only a fixed status code is reported to Python.

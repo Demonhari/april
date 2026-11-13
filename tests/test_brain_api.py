@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from apps.desktop.diagnostics import LiveDiagnostics
 from services.api.routes import brain as brain_routes
 from services.api.routes.brain import register_brain_routes
+from services.brain import projects as project_service
 from services.brain.config import BrainConfigStore, default_config
 from services.brain.usage import UsageStore
 
@@ -291,6 +292,12 @@ def test_projects_crud_and_usage_are_owner_private_and_owner_selected(
     added = client.post("/brain/projects", json=project)
     assert added.status_code == 200
     assert client.get("/brain/projects").json()["projects"] == [project]
+    duplicate_path = client.post("/brain/projects", json={**project, "id": "sample-copy"})
+    assert duplicate_path.status_code == 409
+    assert duplicate_path.json() == {"code": "already_a_project", "existing_id": "sample"}
+    invalid = client.put("/brain/projects/sample", json={**project, "name": "", "test_commands": "make test"})
+    assert invalid.status_code == 422
+    assert {row["field"] for row in invalid.json()["errors"]} == {"name", "test_commands"}
 
     edited = {**project, "name": "Sample repository"}
     assert client.put("/brain/projects/sample", json=edited).status_code == 200
@@ -307,6 +314,26 @@ def test_projects_crud_and_usage_are_owner_private_and_owner_selected(
     assert usage["reviewer_calls"] == 1
     assert usage["providers"]["claude_code_cli"]["avg_ms"] == 250
     assert "APRIL only counts its own calls" in usage["notice"]
+
+
+def test_self_project_fields_are_editable_but_identity_is_server_owned(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client, _events = _client(tmp_path, monkeypatch)
+    repo = tmp_path / "april"
+    subprocess.run(["/usr/bin/git", "init", "--initial-branch=main", str(repo)], check=True, capture_output=True)
+    monkeypatch.setattr(brain_routes, "april_repo_path", lambda: repo)
+    monkeypatch.setattr(project_service, "april_repo_path", lambda: repo)
+    added = client.post("/brain/projects/april", json={})
+    assert added.status_code == 200
+    saved = client.get("/brain/projects").json()["projects"][0]
+    edited = {**saved, "name": "APRIL Self Project", "base_branch": "work", "test_commands": [["make", "desktop-js"]], "allow_push": False, "is_self": False}
+    assert client.put("/brain/projects/april-self", json=edited).status_code == 200
+    actual = client.get("/brain/projects").json()["projects"][0]
+    assert actual["name"] == "APRIL Self Project"
+    assert actual["base_branch"] == "work"
+    assert actual["test_commands"] == [["make", "desktop-js"]]
+    assert actual["is_self"] is True
 
 
 def test_invalid_brain_get_returns_repair_status_and_restore_reset_work(

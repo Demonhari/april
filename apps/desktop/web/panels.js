@@ -388,6 +388,7 @@
     const nav = h("nav", { class: "sheet-nav", "aria-label": "Settings sections" });
     const body = h("div", { class: "sheet-body", tabindex: "-1" });
     let current = SECTIONS.some(function (s) { return s[0] === section; }) ? section : "brain";
+    let renderGeneration = 0;
 
     function renderNav() {
       nav.replaceChildren();
@@ -399,8 +400,10 @@
       });
     }
     async function renderSection() {
-      body.dataset.screen = current;
-      body.replaceChildren(h("h3", { text: SECTIONS.find(function (s) { return s[0] === current; })[1] }));
+      const generation = ++renderGeneration;
+      const sectionName = current;
+      const staging = h("div", { class: "settings-section-content", "data-screen": sectionName });
+      staging.append(h("h3", { text: SECTIONS.find(function (s) { return s[0] === sectionName; })[1] }));
       const api = root.pywebview && root.pywebview.api;
       function trace(kind) {
         if (!api || typeof api.ui_event !== "function") return;
@@ -411,11 +414,16 @@
       }
       trace("section");
       try {
-        await RENDERERS[current](ctx, body, renderSection);
+        await RENDERERS[sectionName](ctx, staging, renderSection);
       } catch (err) {
         trace("error");
-        body.append(notAvailable("This section could not load: " + (err && err.message ? err.message : "unknown error")));
+        staging.append(notAvailable("This section could not load: " + (err && err.message ? err.message : "unknown error")));
       }
+      // Settings requests can overlap when the owner changes tabs while a slow
+      // Core request is in flight. Commit only the newest detached render.
+      if (generation !== renderGeneration || !panel.isConnected) return;
+      body.dataset.screen = sectionName;
+      body.replaceChildren.apply(body, Array.from(staging.childNodes));
     }
     panel.append(h("div", { class: "panel-head" }, [h("h2", { class: "panel-title", id: titleId, text: "Settings" }), closeButton("Close settings")]), nav, body);
     renderNav();
@@ -518,6 +526,13 @@
     body.append(brainTabs);
     if (workflowUi && ["workflows", "test"].includes(activeBrainTab)) {
       await workflowUi.render(ctx, body, data, rerender, {
+        setupFixCode: function () {
+          // sectionBrain renders into a detached staging node and commits it
+          // after the async load. Event handlers must append follow-up UI to
+          // the connected sheet body, not that now-detached staging node.
+          const connectedBody = root.document.querySelector("#layers .sheet-body[data-screen='brain']");
+          return sectionBrainSetup(ctx, connectedBody || body, data, rerender);
+        },
         openEditor: function () {
           close();
           workflowUi.mountFullEditor(ctx, function () {
@@ -674,6 +689,108 @@
     body.append(cards, locked, actions);
   }
 
+  async function sectionBrainSetup(ctx, host, brainData, rerender) {
+    const response = await ctx.core.get("/brain/projects");
+    const projects = response.ok && response.data && Array.isArray(response.data.projects) ? response.data.projects : [];
+    const fixCode = (brainData.config.workflows || []).find(function (item) { return item.id === "fix-code"; });
+    const worktree = fixCode && (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+    const selectedId = worktree && worktree.config && worktree.config.project_id;
+    const project = projects.find(function (item) { return item.id === selectedId; })
+      || projects.find(function (item) { return item.is_self === true; }) || projects[0];
+    const editor = h("section", { class: "brain-fix-setup", "data-screen": "brain.setup" });
+    const states = { project: false, codex: false, claude: false, workflow: false, dryrun: false };
+    const rows = h("ol", { class: "brain-fix-setup-steps" });
+    const stepNodes = {};
+    function paintStep(key, ok, label) {
+      states[key] = ok;
+      const row = stepNodes[key];
+      if (row) row.textContent = (ok ? "✓ " : "✗ ") + label;
+    }
+    function step(key, label) {
+      const row = h("li", { class: "brain-fix-setup-step", text: "✗ " + label });
+      stepNodes[key] = row;
+      rows.append(row);
+    }
+    const projectSelect = h("select", { class: "select", "aria-label": "Project for Fix code" });
+    projects.forEach(function (item) {
+      projectSelect.append(h("option", { value: item.id, selected: project && item.id === project.id, text: item.name + (item.is_self ? " · APRIL self project" : "") }));
+    });
+    const commands = h("textarea", {
+      class: "input", rows: "5", "aria-label": "Suggested test commands",
+    });
+    commands.value = JSON.stringify(project ? project.test_commands : [], null, 2);
+    const repoPath = project && project.repo_path || "";
+    const py = repoPath ? repoPath.replace(/\/$/, "") + "/.venv/bin/python" : ".venv/bin/python";
+    const suggested = [
+      [py, "-m", "mypy", "april_common", "apps", "services", "agents", "skills"],
+      ["make", "desktop-js"],
+      [py, "-m", "pytest", "-q", "tests/test_brain_graph.py", "tests/test_web_assets_manifest.py", "tests/test_brain_api.py"],
+    ];
+    if (!project || !Array.isArray(project.test_commands) || project.test_commands.length === 0) commands.value = JSON.stringify(suggested, null, 2);
+    editor.append(
+      h("h3", { text: "Set up Fix code" }),
+      h("p", { class: "help", text: "Choose the project and confirm the exact test commands that will run in its APRIL worktree." }),
+      h("label", { class: "field" }, ["Project", projectSelect]),
+      h("label", { class: "field" }, ["Test commands (JSON argv arrays)", commands]),
+      U.button("Verify Codex", async function () {
+        const result = await ctx.core.post("/connections/codex_cli/verify", {});
+        paintStep("codex", result.ok, "Codex connection verified");
+        if (!result.ok) U.toast("Codex verification failed. Sign in under Connections and retry.", "error");
+      }, { kind: "small" }),
+      U.button("Verify Claude Code", async function () {
+        const result = await ctx.core.post("/connections/claude_code_cli/verify", {});
+        paintStep("claude", result.ok, "Claude Code connection verified");
+        if (!result.ok) U.toast("Claude Code verification failed. Sign in under Connections and retry.", "error");
+      }, { kind: "small" }),
+      U.button("Open Connections", function () { openSettings(ctx, "connections"); }, { kind: "quiet" }),
+      rows,
+      U.button("Apply setup and dry-run", async function () {
+        if (!states.codex || !states.claude) {
+          paintStep("workflow", false, "Verify Codex and Claude Code before enabling Fix code");
+          U.toast("Verify both Codex and Claude Code before continuing.", "error");
+          return;
+        }
+        const chosen = projects.find(function (item) { return item.id === projectSelect.value; });
+        if (!chosen) { paintStep("project", false, "Project selected and tests saved"); return; }
+        let parsed;
+        try { parsed = JSON.parse(commands.value); }
+        catch (_error) { paintStep("project", false, "Project selected and tests saved (invalid JSON)"); return; }
+        const projectBody = Object.assign({}, chosen, { test_commands: parsed });
+        const saveProject = await ctx.core.put("/brain/projects/" + encodeURIComponent(chosen.id), projectBody);
+        paintStep("project", saveProject.ok, "Project selected and tests saved");
+        if (!saveProject.ok) return;
+        const latest = await ctx.core.get("/brain/workflows");
+        const workflow = latest.ok && latest.data && (latest.data.workflows || []).find(function (item) { return item.id === "fix-code"; });
+        if (!workflow) { paintStep("workflow", false, "Fix code points to the project and is enabled"); return; }
+        const node = (workflow.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+        if (node) node.config.project_id = chosen.id;
+        workflow.enabled = true;
+        const graph = {
+          id: workflow.id, name: workflow.name, enabled: workflow.enabled,
+          priority: workflow.priority, nodes: workflow.nodes, edges: workflow.edges,
+        };
+        const saveWorkflow = await ctx.core.put("/brain/workflows/fix-code", graph);
+        paintStep("workflow", saveWorkflow.ok, "Fix code points to the project and is enabled");
+        if (!saveWorkflow.ok) return;
+        const dryrun = await ctx.core.post("/brain/dryrun", { text: "fix: test", origin: "text" });
+        const selected = dryrun.ok && dryrun.data && dryrun.data.workflow_id === "fix-code";
+        paintStep("dryrun", selected, "Dry-run selects Fix code");
+        if (selected) {
+          editor.append(h("p", { class: "status-line", text: "Fix code will handle messages starting with 'fix' or 'build'." }));
+          U.toast("Fix code setup is complete.");
+        } else U.toast("Fix code setup could not route the sample request.", "error");
+      }, { kind: "primary" }),
+      U.button("Back to workflows", function () { rerender(); }, { kind: "quiet" }),
+    );
+    step("project", "Project selected and tests saved");
+    step("codex", "Codex connection verified");
+    step("claude", "Claude Code connection verified");
+    step("workflow", "Fix code points to the project and is enabled");
+    step("dryrun", "Dry-run selects Fix code");
+    host.querySelectorAll(".workflow-list-view").forEach(function (item) { item.remove(); });
+    host.append(editor);
+  }
+
   async function sectionBrainProjects(ctx, body, brainData, rerender) {
     const response = await ctx.core.get("/brain/projects");
     if (!response.ok || !response.data) {
@@ -701,10 +818,10 @@
       placeholder: '[["make","typecheck"],[".venv/bin/python","-m","pytest","-q"]]',
     });
     const allowPush = h("input", { type: "checkbox", "aria-label": "Allow pushing run branches" });
-    const form = h("section", { class: "brain-project-form" }, [
-      h("h4", { text: "Add or edit project" }),
-      h("label", { class: "field" }, ["Name", name]),
-      h("label", { class: "field" }, ["Git repository", path]),
+    const form = h("section", { class: "brain-project-form", "data-screen": "brain.projects-form" }, [
+      h("h4", { text: "Add project", "data-project-title": "true" }),
+      h("label", { class: "field", "data-project-field": "name" }, ["Name", name]),
+      h("label", { class: "field", "data-project-field": "repo_path" }, ["Git repository", path]),
       U.button("Choose git folder", async function () {
         const native = root.pywebview && root.pywebview.api;
         if (!native || typeof native.pick_project_folder !== "function") { U.toast("Native folder picker is unavailable.", "error"); return; }
@@ -714,13 +831,19 @@
           path.value = selected.path;
         } catch (_error) { U.toast("Folder picker could not open.", "error"); }
       }, { kind: "small" }),
-      h("label", { class: "field" }, ["Base branch", branch]),
-      h("label", { class: "field" }, ["Test commands (JSON argv arrays)", commands]),
+      h("label", { class: "field", "data-project-field": "base_branch" }, ["Base branch", branch]),
+      h("label", { class: "field", "data-project-field": "test_commands" }, ["Test commands (JSON argv arrays)", commands]),
       h("label", { class: "field" }, ["Allow pushing branches", allowPush]),
       U.button("Save project", async function () {
+        form.querySelectorAll(".field-error").forEach(function (item) { item.remove(); });
+        form.querySelectorAll("[aria-invalid]").forEach(function (item) { item.removeAttribute("aria-invalid"); });
         let testCommands;
         try { testCommands = JSON.parse(commands.value || "[]"); }
-        catch (_error) { U.toast("Test commands must be valid JSON argv arrays.", "error"); return; }
+        catch (_error) {
+          const field = form.querySelector('[data-project-field="test_commands"]');
+          if (field) field.append(h("small", { class: "field-error", role: "alert", text: "Test commands must be a JSON list of argv lists." }));
+          return;
+        }
         const projectName = name.value.trim();
         const projectId = editing || projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
         const existing = projects.find(function (item) { return item.id === editing; });
@@ -729,28 +852,76 @@
           test_commands: testCommands, allow_push: allowPush.checked, max_parallel_runs: 1,
           is_self: existing ? existing.is_self === true : false,
         };
+        if (existing && existing.is_scratch === true) row.is_scratch = true;
         const result = editing
           ? await ctx.core.put("/brain/projects/" + encodeURIComponent(editing), row)
           : await ctx.core.post("/brain/projects", row);
-        if (!result.ok) { brainToastError(result, "Project could not be saved. Check its path and test commands."); return; }
+        if (!result.ok) {
+          if (result.data && result.data.code === "already_a_project") {
+            const existingId = result.data.existing_id;
+            U.toast("This repository is already registered. Edit the existing project.", "error");
+            const existingEdit = projects.find(function (item) { return item.id === existingId; });
+            if (existingEdit) form.append(U.button("Edit existing", function () {
+              const edit = body.querySelector('[data-project-edit="' + existingId + '"]');
+              if (edit) edit.click();
+            }, { kind: "small" }));
+            return;
+          }
+          const errors = result.data && Array.isArray(result.data.errors) ? result.data.errors : [];
+          if (errors.length) {
+            errors.forEach(function (problem) {
+              const fieldName = String(problem.field || "").split(".")[0];
+              const field = form.querySelector('[data-project-field="' + fieldName + '"]');
+              if (!field) return;
+              const messages = {
+                project_name_invalid: "Name is required.",
+                project_not_git: "Not a git repository.",
+                project_path_invalid: "Choose an existing absolute repository folder.",
+                test_commands_invalid: "Test commands must be a JSON list of argv lists.",
+                project_commands_invalid: "Use at most 10 test commands.",
+                test_command_invalid: "Each test command must contain 1–20 string arguments.",
+                test_command_unsafe: "Shell commands are not allowed.",
+              };
+              field.setAttribute("aria-invalid", "true");
+              field.append(h("small", { class: "field-error", role: "alert", text: messages[problem.code] || "Check this project field." }));
+            });
+            return;
+          }
+          brainToastError(result, "Project could not be saved.");
+          return;
+        }
         U.toast(editing ? "Project updated." : "Project added.");
         rerender();
       }, { kind: "primary" }),
     ]);
+    const projectSaveButton = form.children[form.children.length - 1];
+    if (projectSaveButton && projectSaveButton.setAttribute) projectSaveButton.setAttribute("data-project-save", "true");
     const list = h("div", { class: "brain-project-list" });
     projects.forEach(function (project) {
+      const editButton = U.button("Edit", function () {
+        editing = project.id; name.value = project.name; path.value = project.repo_path;
+        branch.value = project.base_branch; commands.value = JSON.stringify(project.test_commands || [], null, 2);
+        allowPush.checked = project.allow_push === true;
+        form.querySelector("[data-project-title]").textContent = "Edit project · " + project.name;
+        if (projectSaveButton) projectSaveButton.textContent = "Update project";
+        name.focus();
+        form.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, { kind: "small" });
+      if (editButton.setAttribute) editButton.setAttribute("data-project-edit", project.id);
+      else if (editButton.dataset) editButton.dataset.projectEdit = project.id;
       const row = h("article", { class: "brain-role-card" }, [
         h("h4", { text: project.name + (project.is_self ? " · APRIL self project" : "") }),
         h("p", { class: "help", text: project.base_branch + " · " + (Array.isArray(project.test_commands) ? project.test_commands.length : 0) + " test commands" }),
         h("div", { class: "row" }, [
-          U.button("Edit", function () {
-            editing = project.id; name.value = project.name; path.value = project.repo_path;
-            branch.value = project.base_branch; commands.value = JSON.stringify(project.test_commands || [], null, 2);
-            allowPush.checked = project.allow_push === true;
-          }, { kind: "small" }),
-          project.is_self ? null : U.button("Remove", async function () {
+          editButton,
+          U.button("Remove", async function () {
             const result = await ctx.core.del("/brain/projects/" + encodeURIComponent(project.id));
-            if (!result.ok) { brainToastError(result, "Project could not be removed."); return; }
+            if (!result.ok) {
+              if (result.data && result.data.code === "project_in_use") {
+                U.toast("This project is used by an enabled workflow. Reassign it before removing.", "error");
+              } else brainToastError(result, "Project could not be removed.");
+              return;
+            }
             rerender();
           }, { kind: "quiet" }),
         ]),
@@ -1773,6 +1944,7 @@
     api._test = {
       laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced,
       sectionBrainProjects: sectionBrainProjects, sectionBrainUsage: sectionBrainUsage,
+      sectionBrainSetup: sectionBrainSetup,
     };
     module.exports = api;
   }

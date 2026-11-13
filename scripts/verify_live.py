@@ -25,6 +25,8 @@ SCREENS = (
     "brain.editor:fix-code",
     "brain.test",
     "brain.projects",
+    "brain.projects-edit",
+    "brain.setup",
     "brain.usage",
     "connections",
     "voice",
@@ -395,8 +397,8 @@ def main() -> int:
             status = 1
             raise _StopVerification
         branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
-        if branch.returncode or branch.stdout.strip() != "feat/april-brain-b4":
-            lines.append("- Branch check: **FAIL** (expected feat/april-brain-b4).")
+        if branch.returncode or branch.stdout.strip() != "feat/fix-code-setup":
+            lines.append("- Branch check: **FAIL** (expected feat/fix-code-setup).")
             status = 1
             raise _StopVerification
         for label, command in (
@@ -501,6 +503,7 @@ def main() -> int:
                     "dryrun",
                     "invalid_graph",
                     "text_turn",
+                    "fix_code_off_message",
                     "fix_code",
                 ):
                     value = core.get(key, "failed")

@@ -23,6 +23,7 @@ from apps.desktop.native_app import (
     _safe_path,
     _verification_approval_run_id,
     _verification_run_failure_reason,
+    _without_verify_scratch,
 )
 from services.april_runtime.client import RuntimeClient
 
@@ -55,6 +56,29 @@ def test_verify_run_failure_uses_fixed_reason_codes(
     state: object, reason: object, expected: str
 ) -> None:
     assert _verification_run_failure_reason(state, reason) == expected
+
+
+def test_verify_scratch_cleanup_restores_projectless_disabled_preview() -> None:
+    config: dict[str, object] = {
+        "projects": [{"id": "verify-scratch", "repo_path": "/tmp/scratch"}],
+        "workflows": [
+            {
+                "id": "fix-code",
+                "enabled": True,
+                "nodes": [
+                    {"type": "dev.worktree_create", "config": {"project_id": "verify-scratch"}}
+                ],
+            }
+        ],
+    }
+    restored = _without_verify_scratch(config)
+    assert restored is not None
+    assert restored["projects"] == []
+    workflow = restored["workflows"][0]
+    assert workflow["enabled"] is False
+    assert workflow["nodes"][0]["config"] == {}
+    assert config["projects"]
+    assert config["workflows"][0]["enabled"] is True
 
 
 def test_verify_auto_approval_selects_only_scratch_fix_code_run() -> None:
@@ -145,6 +169,25 @@ def test_verify_screen_readiness_is_fixed_and_owner_profile_disabled(
     assert result == {"screen": "brain.workflows", "count": 5, "ready": True}
     monkeypatch.setenv("APRIL_PROFILE", "owner")
     assert not bridge.verification_screen_ready("brain.workflows", 5)
+
+
+def test_verify_ui_fixture_creation_is_isolated_to_verify_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    assert bridge.verification_prepare_ui() == {"ok": False}
+    assert not (verify_home / "verify-ui").exists()
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    assert bridge.verification_open_screen() is None
+    monkeypatch.setenv("APRIL_VERIFY_OPEN_SCREEN", "brain.setup")
+    assert bridge.verification_open_screen() == "brain.setup"
+    prepared = bridge.verification_prepare_ui()
+    assert prepared["ok"] is True
+    assert isinstance(prepared.get("repo_path"), str)
+    assert Path(str(prepared["repo_path"])).is_dir()
 
 
 def test_verify_bootstrap_copies_only_owner_model_choices_and_calls_ui_verify_endpoints(

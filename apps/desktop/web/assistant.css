@@ -318,6 +318,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn-small { min-height: 30px; padding: 0 10px; font-size: 13px; }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--mist); }
+.field-error { color: var(--rose); font-size: 12px; line-height: 1.4; }
+.field[aria-invalid="true"] .input, .field[aria-invalid="true"] .select { border-color: var(--rose); }
 .input, .select, .textarea {
   width: 100%; min-height: 38px; padding: 8px 12px; border-radius: var(--r-control);
   border: 1px solid var(--line-strong); background: #070d16; color: var(--ice); font-size: 14px;
@@ -435,7 +437,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .workflow-list-view { display: grid; gap: 12px; }
 .workflow-list-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .workflow-list { display: grid; gap: 8px; min-width: 0; }
-.workflow-row { display: grid; grid-template-columns: 28px minmax(120px, 1fr) auto auto auto; gap: 12px; align-items: center; min-width: 0; padding: 9px 12px; color: var(--ice); background: var(--glass); border: 1px solid var(--line); border-radius: 10px; }
+.workflow-row { display: grid; grid-template-columns: 24px minmax(70px, 1fr) auto auto minmax(0, auto); gap: 8px; align-items: center; min-width: 0; padding: 9px 10px; color: var(--ice); background: var(--glass); border: 1px solid var(--line); border-radius: 10px; }
+.workflow-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.workflow-row-actions .button { white-space: nowrap; }
 .workflow-row.is-selected { border-color: var(--cyan); }
 .workflow-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-drag-handle { color: var(--faint); cursor: grab; text-align: center; font-size: 20px; }

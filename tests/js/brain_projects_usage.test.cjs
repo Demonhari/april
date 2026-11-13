@@ -2,13 +2,25 @@
 
 const assert = require("node:assert/strict");
 function element(tag, props, children) {
-  const node = { tag, props: props || {}, children: [], value: props && props.value || "", checked: props && props.checked || false,
-    append(...items) { items.forEach((child) => this.children.push(child)); },
-    addEventListener(name, fn) { this.props["on" + name] = fn; }, };
+  const node = { tag, props: props || {}, children: [], value: props && props.value || "", checked: props && props.checked || false, dataset: {}, className: props && props.class || "",
+    get childNodes() { return this.children; },
+    append(...items) { items.forEach((child) => { this.children.push(child); if (child && typeof child === "object") child.isConnected = true; }); },
+    replaceChildren(...items) { this.children = []; this.append(...items); },
+    addEventListener(name, fn) { this.props["on" + name] = fn; },
+    setAttribute(name, value) { this.props[name] = String(value); if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(value); },
+    removeAttribute(name) { delete this.props[name]; },
+    focus() {}, scrollIntoView() {}, remove() { this.removed = true; },
+    querySelectorAll(selector) { return walk(this).filter((item) => matches(item, selector)); },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }, };
   (Array.isArray(children) ? children : children ? [children] : []).forEach(node.append.bind(node));
   return node;
 }
 function walk(node, result = []) { if (!node || typeof node !== "object") return result; result.push(node); (node.children || []).forEach((child) => walk(child, result)); return result; }
+function matches(node, selector) {
+  if (selector.startsWith(".")) return (node.className || "").split(/\s+/).includes(selector.slice(1));
+  const attr = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+  return !!attr && node.props && Object.prototype.hasOwnProperty.call(node.props, attr[1]) && (attr[2] === undefined || String(node.props[attr[1]]) === attr[2]);
+}
 global.AprilUI = {
   h: element,
   button(label, onClick, options) { return element("button", { text: label, onclick: onClick, options }); },
@@ -47,10 +59,70 @@ async function main() {
   assert.deepEqual(save[2].test_commands, [["make", "typecheck"]]);
   assert.equal(save[2].repo_path, "/tmp/new-git-root");
   assert.ok(nodes.some((node) => node.props && node.props.text === "Remove"), "owner can remove a non-self project");
+  const edit = nodes.find((node) => node.props && node.props.text === "Edit");
+  await edit.props.onclick();
+  assert.equal(nodes.find((node) => node.props && node.props["aria-label"] === "Project name").value, "Sample", "Edit populates saved fields");
+  nodes.find((node) => node.props && node.props["aria-label"] === "Project name").value = "Sample edited";
+  await nodes.find((node) => node.props && node.props.text === "Save project").props.onclick();
+  const update = calls.filter((call) => call[0] === "put").find((call) => call[1] === "/brain/projects/sample");
+  assert.ok(update, "Edit saves through PUT by project id");
+  assert.equal(update[2].name, "Sample edited");
   const projectSelect = nodes.find((node) => node.props && node.props["aria-label"] === "Fix code project");
   projectSelect.value = "sample";
   await projectSelect.props.onchange();
-  assert.equal(calls.find((call) => call[0] === "put")[1], "/brain/workflows/fix-code");
+  assert.ok(calls.some((call) => call[0] === "put" && call[1] === "/brain/workflows/fix-code"));
+
+  const setupCalls = [];
+  const setupWorkflow = { id: "fix-code", enabled: false, nodes: [{ type: "dev.worktree_create", config: {} }] };
+  const setupCtx = { core: {
+    async get(path) {
+      if (path === "/brain/projects") return { ok: true, data: { projects: [existing] } };
+      if (path === "/brain/workflows") return { ok: true, data: { workflows: [setupWorkflow] } };
+      return { ok: false };
+    },
+    async post(path, data) { setupCalls.push(["post", path, data]); return path === "/brain/dryrun" ? { ok: true, data: { workflow_id: "fix-code" } } : { ok: true, data: {} }; },
+    async put(path, data) { setupCalls.push(["put", path, data]); return { ok: true, data: {} }; },
+  } };
+  const setupHost = element("div");
+  await panels._test.sectionBrainSetup(setupCtx, setupHost, brainData, () => {});
+  let setupNodes = walk(setupHost);
+  assert.ok(setupNodes.some((node) => node.props && node.props.text === "Set up Fix code"));
+  assert.ok(setupNodes.some((node) => node.props && node.props.text === "Verify Codex"));
+  assert.ok(setupNodes.some((node) => node.props && node.props.text === "Verify Claude Code"));
+  const suggestedCommands = setupNodes.find((node) => node.tag === "textarea" && node.props && node.props["aria-label"] === "Suggested test commands");
+  assert.deepEqual(JSON.parse(suggestedCommands.value), existing.test_commands, "the wizard prepopulates the editable test command list");
+  await setupNodes.find((node) => node.props && node.props.text === "Verify Codex").props.onclick();
+  await setupNodes.find((node) => node.props && node.props.text === "Verify Claude Code").props.onclick();
+  const setupProject = setupNodes.find((node) => node.props && node.props["aria-label"] === "Project for Fix code");
+  setupProject.value = "sample";
+  await setupNodes.find((node) => node.props && node.props.text === "Apply setup and dry-run").props.onclick();
+  assert.ok(setupCalls.some((call) => call[0] === "put" && call[1] === "/brain/projects/sample"));
+  assert.ok(setupCalls.some((call) => call[0] === "put" && call[1] === "/brain/workflows/fix-code" && call[2].enabled === true));
+  assert.ok(setupCalls.some((call) => call[0] === "post" && call[1] === "/brain/dryrun" && call[2].text === "fix: test"));
+  setupNodes = walk(setupHost);
+  assert.ok(setupNodes.some((node) => node.props && String(node.props.text || "").includes("Fix code will handle messages starting")));
+
+  const errorBody = element("div");
+  const errorCtx = { core: {
+    async get(path) { return path === "/brain/projects" ? { ok: true, data: { projects: [] } } : { ok: true, data: {} }; },
+    async post() { return { ok: false, data: { errors: [
+      { field: "name", code: "project_name_invalid" },
+      { field: "repo_path", code: "project_not_git" },
+      { field: "test_commands", code: "test_commands_invalid" },
+    ] } }; },
+    async put() { return { ok: true, data: {} }; },
+    async del() { return { ok: true, data: {} }; },
+  } };
+  await panels._test.sectionBrainProjects(errorCtx, errorBody, brainData, () => {});
+  let errorNodes = walk(errorBody);
+  errorNodes.find((node) => node.props && node.props["aria-label"] === "Project name").value = "Bad";
+  errorNodes.find((node) => node.props && node.props["aria-label"] === "Selected git repository path").value = "/tmp/not-git";
+  errorNodes.find((node) => node.props && node.props["aria-label"] === "Test commands as JSON argv arrays").value = "[]";
+  await errorNodes.find((node) => node.props && node.props.text === "Save project").props.onclick();
+  errorNodes = walk(errorBody);
+  assert.ok(errorNodes.some((node) => node.props && node.props.text === "Name is required."));
+  assert.ok(errorNodes.some((node) => node.props && node.props.text === "Not a git repository."));
+  assert.ok(errorNodes.some((node) => node.props && node.props.text === "Test commands must be a JSON list of argv lists."));
 
   const usageBody = element("div");
   await panels._test.sectionBrainUsage(ctx, usageBody);
@@ -58,6 +130,30 @@ async function main() {
   assert.ok(nodes.some((node) => String(node.props.text || "").includes("ChatGPT and Claude plan limits")));
   assert.ok(nodes.some((node) => node.props && node.props.text === "Codex CLI"));
   assert.ok(nodes.some((node) => node.props && String(node.props.text || "").includes("Reviewer calls 2 / 5 daily")));
+
+  const layers = element("div");
+  global.document = {
+    getElementById(id) { return id === "layers" ? layers : null; },
+    createElementNS(_namespace, tag) { return element(tag); },
+  };
+  global.AprilUI.trapFocus = () => () => {};
+  const mountCtx = {
+    store: { dispatch() {} },
+    core: {
+      async get(path) { return path === "/brain" ? { ok: false } : { ok: true, data: { lanes: [] } }; },
+      async connections() { return { lanes: [] }; },
+    },
+  };
+  await panels.openSettings(mountCtx, "brain");
+  let sheet = layers.children.find((node) => node.className === "sheet");
+  assert.ok(sheet, "settings has a single mounted sheet root");
+  const navButtons = sheet.children.find((node) => node.tag === "nav").children;
+  const selectNav = (label) => navButtons.find((node) => node.children.includes(label)).props.onclick();
+  selectNav("Connections");
+  selectNav("APRIL Brain");
+  selectNav("Connections");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(layers.children.filter((node) => node.className === "sheet").length, 1, "switching tabs repeatedly never duplicates the panel root");
   console.log("APRIL projects and usage UI: PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

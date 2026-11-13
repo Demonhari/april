@@ -488,7 +488,7 @@ def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) 
         patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
         patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
         patch("apps.desktop.diagnostics.event"),
-        patch("sys.argv", ["APRIL", "--profile", "verify", "--open", "brain.workflows"]),
+        patch("sys.argv", ["APRIL", "--profile", "verify", "--open", "brain.setup"]),
     ):
         main()
 
@@ -497,7 +497,7 @@ def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) 
         "env": "development",
         "profile": "verify",
         "log": str(Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"),
-        "screen": "brain.workflows",
+        "screen": "brain.setup",
     }
     logs.assert_not_called()
 
