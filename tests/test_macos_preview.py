@@ -58,6 +58,34 @@ def test_verify_cleanup_stops_only_verify_home_workers(monkeypatch: pytest.Monke
     assert sent == [123]
 
 
+def test_verify_app_stop_escalates_only_after_sigterm_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signals: list[tuple[int, int]] = []
+    tick = 0.0
+
+    def monotonic() -> float:
+        nonlocal tick
+        tick += 1.0
+        return tick
+
+    monkeypatch.setattr(verify_live.time, "monotonic", monotonic)
+    monkeypatch.setattr(verify_live.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        verify_live.os,
+        "kill",
+        lambda pid, sig: signals.append((pid, sig)),
+    )
+    monkeypatch.setattr(
+        verify_live.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=""),
+    )
+    verify_live._stop(42)
+    assert signals[0] == (42, verify_live.signal.SIGTERM)
+    assert signals[-1] == (42, verify_live.signal.SIGKILL)
+
+
 def test_verify_owner_write_allowlist_is_limited_to_installer_artifacts() -> None:
     support = Path("/Users/test/Library/Application Support/APRIL")
     assert verify_live.INSTALLER_OWNER_WRITE_ALLOWLIST == (

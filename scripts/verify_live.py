@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -240,7 +241,7 @@ def _launch(screen: str | None = None) -> tuple[int | None, str, list[dict[str, 
     launched = subprocess.run(command, capture_output=True, text=True, check=False)
     if launched.returncode:
         return None, "open_failed", []
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     pid = None
     while time.monotonic() < deadline:
         pid = _pid_for_verify_profile()
@@ -288,12 +289,17 @@ def _stop(pid: int | None) -> None:
         pass
     else:
         deadline = time.monotonic() + 15
+        alive = True
         while time.monotonic() < deadline:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
+                alive = False
                 break
             time.sleep(0.25)
+        if alive:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
     _stop_verify_children()
 
 

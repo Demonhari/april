@@ -1140,6 +1140,8 @@ class NativeBridge:
                     if run.get("state") == "awaiting_approval" and run_id:
                         self.request("POST", f"/brain/runs/{run_id}/reject", {})
                         return {"state": "failed", "reason": "failed_checks_reached_approval"}
+                if terminal_state == "needs_decision" and run_id:
+                    break
                 if time.monotonic() >= next_run_poll and terminal_state is None:
                     next_run_poll = time.monotonic() + 1.0
                     listed = self.request("GET", "/brain/runs").get("data")
@@ -1165,6 +1167,8 @@ class NativeBridge:
                         if terminal_state == "awaiting_approval":
                             self.request("POST", f"/brain/runs/{run_id}/reject", {})
                             return {"state": "failed", "reason": "failed_checks_reached_approval"}
+                    if terminal_state == "needs_decision" and run_id:
+                        break
                 stream_done = batch.get("done") is True if isinstance(batch, dict) else False
                 if stream_done:
                     break
