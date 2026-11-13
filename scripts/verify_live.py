@@ -599,7 +599,12 @@ def main() -> int:
                         if capture.returncode == 0 and candidate.is_file():
                             candidates.append((candidate.stat().st_size, candidate))
                     best = max(candidates, default=(0, Path("")), key=lambda item: item[0])
-                    if best[0] >= 120_000:
+                    # Static but valid settings screens can compress below
+                    # 120 KB. DOM readiness is checked before capture and the
+                    # screenshots are reviewed visually, so use a lower
+                    # floor to reject empty WindowServer placeholders without
+                    # rejecting ordinary low-motion UI.
+                    if best[0] >= 75_000:
                         shutil.copyfile(best[1], target)
                         target.chmod(0o600)
                         screenshot_paths.append(str(target.relative_to(ROOT)))
