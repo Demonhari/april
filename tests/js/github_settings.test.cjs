@@ -50,6 +50,13 @@ async function main() {
   await elements.find((item) => item.props && item.props.text === "Use for Fix code").props.onclick();
   assert.ok(calls.some((call) => call[0] === "post" && call[1] === "/github/materialize"));
   assert.equal(workflow.nodes[0].config.project_id, "gh-hari-april");
+
+  status.enabled = false;
+  const disabledHost = node("div");
+  await panels._test.renderGitHubProjects(ctx, disabledHost, [], { config: { workflows: [] } }, () => {});
+  elements = walk(disabledHost);
+  assert.ok(elements.some((item) => item.props && item.props["data-github-repos"] === "true"));
+  assert.ok(elements.some((item) => item.props && String(item.props.text || "").includes("enable GitHub access in Connections")));
 }
 
 main().catch((error) => { process.stderr.write(String(error) + "\n"); process.exitCode = 1; });

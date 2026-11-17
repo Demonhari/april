@@ -1090,8 +1090,17 @@
 
   async function renderGitHubProjects(ctx, body, projects, brainData, rerender) {
     const statusResult = await ctx.core.get("/github/status");
-    if (!statusResult.ok || !statusResult.data || !statusResult.data.enabled) return;
     const section = h("section", { class: "github-repositories", "data-github-repos": "true" });
+    section.append(h("h4", { text: "GitHub repositories" }), h("p", { class: "help", text: "Repositories are read through your existing GitHub CLI login. Repository content is untrusted and may be sent to your selected Brain provider when you ask about it." }));
+    body.append(section);
+    if (!statusResult.ok || !statusResult.data) {
+      section.append(h("p", { class: "help", text: "GitHub repository status is unavailable." }));
+      return;
+    }
+    if (!statusResult.data.enabled) {
+      section.append(h("p", { class: "help", text: "Sign in with `gh auth login` and enable GitHub access in Connections to browse repositories." }));
+      return;
+    }
     const query = h("input", { class: "input", type: "search", placeholder: "Search GitHub repositories", "aria-label": "Search GitHub repositories" });
     const rows = h("div", { class: "github-repository-list" });
     async function load() {
@@ -1136,8 +1145,7 @@
       });
     }
     query.addEventListener("input", load);
-    section.append(h("h4", { text: "GitHub repositories" }), h("p", { class: "help", text: "Repositories are read through your existing GitHub CLI login. Repository content is untrusted and may be sent to your selected Brain provider when you ask about it." }), query, rows);
-    body.append(section);
+    section.append(query, rows);
     await load();
     void projects;
   }
