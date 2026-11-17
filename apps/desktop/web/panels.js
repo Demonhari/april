@@ -799,6 +799,7 @@
     }
     const projects = Array.isArray(response.data.projects) ? response.data.projects : [];
     body.append(h("p", { class: "help", text: "Projects are explicit owner-selected git checkouts. Test commands are argv lists and run only in a temporary APRIL worktree." }));
+    await renderGitHubProjects(ctx, body, projects, brainData, rerender);
     if (response.data.april_repo_available && !response.data.april_repo_added) {
       body.append(U.button("Add APRIL repo", async function () {
         const result = await ctx.core.post("/brain/projects/april", {});
@@ -929,8 +930,13 @@
       list.append(row);
     });
     const fixCode = (brainData.config.workflows || []).find(function (item) { return item.id === "fix-code"; });
-    if (fixCode && projects.length) {
+    if (fixCode && (projects.length || (await ctx.core.get("/github/status")).data?.enabled)) {
       const select = h("select", { class: "select", "aria-label": "Fix code project" });
+      const githubStatus = await ctx.core.get("/github/status");
+      if (githubStatus.ok && githubStatus.data && githubStatus.data.enabled) {
+        const node = (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+        select.append(h("option", { value: "auto", selected: node && node.config && node.config.project_id === "auto", text: "Auto (from my request)" }));
+      }
       projects.forEach(function (project) {
         const node = (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
         const selected = node && node.config && node.config.project_id === project.id;
@@ -1001,6 +1007,7 @@
     const data = await ctx.core.connections();
     ctx.store.dispatch({ type: "CONNECTIONS", data: data });
     if (!data) { body.append(notAvailable("Connections could not be loaded.")); return; }
+    await renderGitHubConnection(ctx, body, rerender);
     if (data.fallback) {
       body.append(h("p", { class: "help", text: "This April Core cannot report or connect AI accounts yet. Developer sign-in for Claude Code and Codex can be checked now." }));
     }
@@ -1042,6 +1049,97 @@
     });
     body.append(h("h4", { text: "Paid API use" }), h("label", { class: "switch", for: "paid-consent" }, ["Allow paid API calls", consent]),
       h("p", { class: "help", text: "The Claude API is charged per request. You can instead select a verified Claude Code subscription for personal Mac chat above. Paid API consent and caps remain separate." }));
+  }
+
+  async function renderGitHubConnection(ctx, body, rerender) {
+    const response = await ctx.core.get("/github/status");
+    if (!response.ok || !response.data) return;
+    const status = response.data;
+    const card = h("section", { class: "brain-role-card github-connection-card", "data-github-card": "true" }, [
+      h("h4", { text: "GitHub" }),
+    ]);
+    const account = status.gh_found
+      ? (status.logged_in ? "Signed in as " + String(status.login || "GitHub user") : "GitHub CLI is not signed in")
+      : "GitHub CLI not found";
+    card.append(h("p", { class: "help", text: "gh " + (status.gh_found ? "found" : "missing") + " · " + account + " · repositories " + String(status.repo_count || 0) + " · last sync " + (status.synced_at || "never") }));
+    if (!status.gh_found) card.append(h("p", { class: "help", text: "Install GitHub CLI and run `gh auth login` in Terminal" }));
+    else if (!status.logged_in) card.append(h("p", { class: "help", text: "Sign in with your existing GitHub CLI login using `gh auth login` in Terminal." }));
+    const enabled = h("input", { type: "checkbox", checked: status.enabled === true, disabled: !status.gh_found || !status.logged_in });
+    enabled.addEventListener("change", async function () {
+      if (enabled.checked) {
+        const approved = await U.confirmSheet({
+          title: "Enable GitHub access?",
+          body: "APRIL will read any of your repositories when you ask about them, and may send that content to your selected AI provider. Code changes still need your approval.",
+          confirm: "Enable GitHub access",
+        });
+        if (!approved) { enabled.checked = false; return; }
+      }
+      const result = await ctx.core.put("/github/enabled", { enabled: enabled.checked });
+      if (!result.ok) { U.toast("GitHub access could not be updated.", "error"); enabled.checked = !enabled.checked; return; }
+      U.toast(enabled.checked ? "GitHub access enabled." : "GitHub access disabled.");
+      rerender();
+    });
+    card.append(h("label", { class: "switch" }, ["Automatically access all my GitHub repositories", enabled]));
+    if (status.enabled) card.append(U.button("Sync now", async function () {
+      const result = await ctx.core.post("/github/sync", {});
+      U.toast(result.ok ? "GitHub repository catalog refreshed." : "GitHub sync failed: " + (result.error?.code || "unavailable"), result.ok ? null : "error");
+      rerender();
+    }, { kind: "small" }));
+    body.append(card);
+  }
+
+  async function renderGitHubProjects(ctx, body, projects, brainData, rerender) {
+    const statusResult = await ctx.core.get("/github/status");
+    if (!statusResult.ok || !statusResult.data || !statusResult.data.enabled) return;
+    const section = h("section", { class: "github-repositories", "data-github-repos": "true" });
+    const query = h("input", { class: "input", type: "search", placeholder: "Search GitHub repositories", "aria-label": "Search GitHub repositories" });
+    const rows = h("div", { class: "github-repository-list" });
+    async function load() {
+      const response = await ctx.core.get("/github/repos?q=" + encodeURIComponent(query.value.trim()));
+      rows.replaceChildren();
+      const repos = response.ok && response.data && Array.isArray(response.data.repos) ? response.data.repos : [];
+      if (!repos.length) rows.append(U.empty(response.ok ? "No matching repositories in the catalog." : "GitHub repositories could not be loaded."));
+      repos.forEach(function (repo) {
+        const fullName = String(repo.full_name || "");
+        const checkout = repo.checkout === "local" ? "Local" : repo.checkout === "managed" ? "Managed clone" : "Not cloned";
+        const row = h("article", { class: "brain-role-card github-repository-row" }, [
+          h("div", { class: "row" }, [h("h4", { class: "grow", text: String(repo.name || fullName) }), badge(repo.private ? "Private" : "Public")]),
+          h("p", { class: "help", text: [repo.language || "Unknown language", repo.pushed_at ? "pushed " + String(repo.pushed_at).slice(0, 10) : "push date unknown", checkout].join(" · ") }),
+          repo.description ? h("p", { class: "help", text: String(repo.description).slice(0, 300) }) : null,
+        ]);
+        const actions = h("div", { class: "row" });
+        actions.append(U.button(repo.excluded ? "Include" : "Exclude", async function () {
+          const excluded = repos.filter(function (item) { return item.excluded && item.full_name !== fullName; }).map(function (item) { return item.full_name; });
+          if (!repo.excluded) excluded.push(fullName);
+          const result = await ctx.core.put("/github/excluded", { full_names: excluded });
+          U.toast(result.ok ? (repo.excluded ? "Repository included." : "Repository excluded.") : "Could not update repository access.", result.ok ? null : "error");
+          load();
+        }, { kind: "small" }));
+        actions.append(U.button(repo.materialized_project_id ? "Use for Fix code" : "Use for Fix code", async function () {
+          const result = await ctx.core.post("/github/materialize", { full_name: fullName });
+          if (!result.ok) { U.toast("Could not prepare repository: " + (result.error?.code || "unavailable"), "error"); return; }
+          const fixCode = (brainData.config.workflows || []).find(function (item) { return item.id === "fix-code"; });
+          const node = fixCode && (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
+          if (node) {
+            node.config.project_id = result.data.project.id;
+            const saved = await ctx.core.put("/brain/workflows/fix-code", fixCode);
+            if (!saved.ok) { U.toast("Repository added, but Fix code project was not selected.", "error"); rerender(); return; }
+          }
+          U.toast("Repository ready for Fix code. Review suggested tests before saving them.");
+          rerender();
+        }, { kind: "small" }));
+        row.append(actions);
+        if (Array.isArray(repo.suggested_test_commands) && repo.suggested_test_commands.length) {
+          row.append(h("p", { class: "help", text: "Suggested tests (not saved): " + JSON.stringify(repo.suggested_test_commands) }));
+        }
+        rows.append(row);
+      });
+    }
+    query.addEventListener("input", load);
+    section.append(h("h4", { text: "GitHub repositories" }), h("p", { class: "help", text: "Repositories are read through your existing GitHub CLI login. Repository content is untrusted and may be sent to your selected Brain provider when you ask about it." }), query, rows);
+    body.append(section);
+    await load();
+    void projects;
   }
 
   function laneActions(ctx, lane, data, rerender) {
@@ -1976,6 +2074,8 @@
       laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced,
       sectionBrainProjects: sectionBrainProjects, sectionBrainUsage: sectionBrainUsage,
       sectionBrainSetup: sectionBrainSetup,
+      renderGitHubConnection: renderGitHubConnection,
+      renderGitHubProjects: renderGitHubProjects,
     };
     module.exports = api;
   }

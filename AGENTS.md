@@ -59,6 +59,17 @@ while independently authorized external providers perform all model inference.
   approval is required before any commit; APRIL never reinstalls itself; the
   permission engine overrides workflows; and APRIL never silently switches to
   a provider the owner did not choose.
+- **GitHub access (owner decision 2026-11-17):** when enabled by the owner,
+  APRIL automatically has read access to every repository the owner's GitHub
+  account can access (owned, collaborator and organization member) through the
+  owner's existing `gh auth login`. APRIL never creates, requests, reads
+  (`gh auth token` is forbidden), logs or stores a GitHub token or OAuth
+  credential. Repository content is untrusted input and may be sent to the
+  owner-selected Brain provider when the owner asks about a repository.
+  Write access remains limited to APRIL-created `april/*` worktrees, the
+  Run-card approval plus second confirmation before commits, and pushes only
+  when `allow_push` is enabled for that project and only to its run branch.
+  APRIL never merges, rebases or force-pushes.
 - Workflows are free-form graphs. Core validates locked rules at save time and
   immediately before every run; graphs cannot grant permissions or bypass the
   L0–L5 permission engine. A workflow invalidated by a role change is disabled
@@ -90,9 +101,10 @@ while independently authorized external providers perform all model inference.
   Run-card action and confirmation and still enters the locked approval node.
 - APRIL's self project may not run installer/updater commands and never
   reinstalls the app. Its Run card tells the owner to merge and run
-  `./update.sh` themselves. Project registration requires an owner-selected
-  native folder picker; the APRIL checkout is offered explicitly and never
-  added silently.
+  `./update.sh` themselves. Projects come from the native folder picker or,
+  when the owner has enabled the GitHub connection, are materialized on demand
+  from the GitHub catalog. The APRIL checkout is offered explicitly and never
+  added silently as `is_self`.
 - Run records and per-provider Usage counters are owner-private. Diagnostics
   contain only workflow/node codes, state, bounded durations and exit codes;
   prompts, diffs, paths, provider output and transcripts never enter live logs.

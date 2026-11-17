@@ -433,3 +433,13 @@ verification. The check uses fixed phrases and reads only bounded diagnostic
 codes from the APRIL-verify log. It skips without failure when the Mac route,
 volume, permissions, owner-app state, or verify-profile ChatGPT plan connection
 does not meet the preflight. It never changes audio routes or system volume.
+
+# GitHub repository verification
+
+On macOS, `make verify-live` checks GitHub through the existing `gh auth login`
+and uses only the APRIL-verify profile. When GitHub CLI is missing or signed
+out, status, sync, README preview and Fix code resolution are skipped with a
+fixed reason. When signed in, the verify profile syncs its repository catalog,
+previews APRIL's README and checks that `fix the typo in april` resolves without
+cloning. The Connections and Projects screenshots include the GitHub card and
+catalog list.

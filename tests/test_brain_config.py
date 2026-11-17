@@ -31,6 +31,22 @@ def test_defaults_and_strict_schema(tmp_path: Path) -> None:
     assert store.validate(_raw())[0:0] == []
 
 
+def test_auto_project_requires_enabled_github_connection(tmp_path: Path) -> None:
+    raw = _raw()
+    workflow = next(row for row in raw["workflows"] if row["id"] == "fix-code")
+    workflow["enabled"] = True
+    for node in workflow["nodes"]:
+        if node["type"] == "dev.worktree_create":
+            node["config"]["project_id"] = "auto"
+    store = BrainConfigStore(tmp_path)
+    assert any(error.code == "github_connection_required" for error in store.validate(raw))
+    settings = tmp_path / "data" / "brain" / "github" / "settings.json"
+    settings.parent.mkdir(parents=True, mode=0o700)
+    settings.write_text('{"enabled":true}', encoding="utf-8")
+    settings.chmod(0o600)
+    assert not store.validate(raw)
+
+
 @pytest.mark.parametrize(
     ("role", "provider"),
     [(role, provider) for role, providers in ALLOWED_PROVIDERS.items() for provider in providers],
@@ -262,12 +278,18 @@ def test_schema_three_legacy_fix_code_graph_migrates_failure_safe_edges(tmp_path
             "to": {"node": target, "port": "in"},
         }
         for edge_id, source, target, port in (
-            ("e1", "trigger", "worktree", "out"), ("e2", "worktree", "coder", "out"),
-            ("e3", "coder", "tests", "out"), ("e4", "tests", "reviewer", "out"),
-            ("e5", "reviewer", "approved", "out"), ("e6", "approved", "diff", "true"),
-            ("e7", "approved", "loop", "false"), ("e8", "loop", "coder", "repeat"),
-            ("e9", "loop", "diff", "done"), ("e10", "diff", "approval", "out"),
-            ("e11", "approval", "commit", "out"), ("e12", "commit", "notify", "out"),
+            ("e1", "trigger", "worktree", "out"),
+            ("e2", "worktree", "coder", "out"),
+            ("e3", "coder", "tests", "out"),
+            ("e4", "tests", "reviewer", "out"),
+            ("e5", "reviewer", "approved", "out"),
+            ("e6", "approved", "diff", "true"),
+            ("e7", "approved", "loop", "false"),
+            ("e8", "loop", "coder", "repeat"),
+            ("e9", "loop", "diff", "done"),
+            ("e10", "diff", "approval", "out"),
+            ("e11", "approval", "commit", "out"),
+            ("e12", "commit", "notify", "out"),
         )
     ]
     store.path.write_text(json.dumps(raw), encoding="utf-8")

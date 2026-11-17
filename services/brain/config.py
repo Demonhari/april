@@ -90,6 +90,8 @@ BRAIN_ERROR_CODES = frozenset(
         "project_path_invalid",
         "project_commands_invalid",
         "project_command_unsafe",
+        "project_source_invalid",
+        "github_connection_required",
     }
 )
 
@@ -240,6 +242,17 @@ class BrainConfigStore:
         )
         return bool(authorized)
 
+    def _github_enabled(self) -> bool:
+        path = self.path.parent / "brain" / "github" / "settings.json"
+        try:
+            info = path.stat(follow_symlinks=False)
+            if path.is_symlink() or not path.is_file() or info.st_mode & 0o077:
+                return False
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return False
+        return isinstance(value, dict) and value.get("enabled") is True
+
     def _read_json(self, path: Path) -> object | None:
         if path.is_symlink():
             raise BrainConfigStorageError("Unsafe brain configuration path.")
@@ -254,9 +267,7 @@ class BrainConfigStore:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeError, ValueError) as exc:
-            raise BrainConfigInvalidJSONError(
-                "Brain configuration is not valid JSON."
-            ) from exc
+            raise BrainConfigInvalidJSONError("Brain configuration is not valid JSON.") from exc
         except OSError as exc:
             raise BrainConfigStorageError("Brain configuration could not be read.") from exc
 
@@ -358,11 +369,10 @@ class BrainConfigStore:
                 errors.append(BrainValidationError(f"{field}.fallback", "paid_consent_required"))
             if "model" in expected:
                 model = value.get("model")
-                if model is not None and (
-                    not isinstance(model, str) or not model or len(model) > 128
-                ):
-                    errors.append(BrainValidationError(f"{field}.model", "model_invalid"))
-                elif model is not None and provider != CHATGPT_PROVIDER:
+                if (
+                    model is not None
+                    and (not isinstance(model, str) or not model or len(model) > 128)
+                ) or (model is not None and provider != CHATGPT_PROVIDER):
                     errors.append(BrainValidationError(f"{field}.model", "model_invalid"))
                 elif (
                     model is not None
@@ -440,8 +450,14 @@ class BrainConfigStore:
             else:
                 seen_project_ids: set[str] = set()
                 project_fields = {
-                    "id", "name", "repo_path", "base_branch", "test_commands",
-                    "allow_push", "max_parallel_runs", "is_self",
+                    "id",
+                    "name",
+                    "repo_path",
+                    "base_branch",
+                    "test_commands",
+                    "allow_push",
+                    "max_parallel_runs",
+                    "is_self",
                 }
                 for index, project in enumerate(projects):
                     field = f"projects.{index}"
@@ -453,39 +469,83 @@ class BrainConfigStore:
                     allowed_project_fields = project_fields | (
                         {"is_scratch"} if verify_scratch else set()
                     )
+                    if isinstance(project, dict) and "source" in project:
+                        allowed_project_fields.add("source")
                     if not isinstance(project, dict) or set(project) != allowed_project_fields:
                         errors.append(BrainValidationError(field, "project_invalid"))
                         continue
                     project_id = project.get("id")
-                    if not isinstance(project_id, str) or not _PROJECT_ID_PATTERN.fullmatch(project_id) or project_id in seen_project_ids:
+                    if (
+                        not isinstance(project_id, str)
+                        or not _PROJECT_ID_PATTERN.fullmatch(project_id)
+                        or project_id in seen_project_ids
+                    ):
                         errors.append(BrainValidationError(f"{field}.id", "project_id_invalid"))
                     else:
                         seen_project_ids.add(project_id)
                         project_ids.add(project_id)
-                    if not isinstance(project.get("name"), str) or not project["name"].strip() or len(project["name"]) > 100:
+                    if (
+                        not isinstance(project.get("name"), str)
+                        or not project["name"].strip()
+                        or len(project["name"]) > 100
+                    ):
                         errors.append(BrainValidationError(f"{field}.name", "project_name_invalid"))
                     path = project.get("repo_path")
                     if not isinstance(path, str) or not Path(path).is_absolute():
-                        errors.append(BrainValidationError(f"{field}.repo_path", "project_path_invalid"))
+                        errors.append(
+                            BrainValidationError(f"{field}.repo_path", "project_path_invalid")
+                        )
                     branch = project.get("base_branch")
-                    if not isinstance(branch, str) or not branch or len(branch) > 128 or branch.startswith("-") or ".." in branch.split("/"):
-                        errors.append(BrainValidationError(f"{field}.base_branch", "project_invalid"))
+                    if (
+                        not isinstance(branch, str)
+                        or not branch
+                        or len(branch) > 128
+                        or branch.startswith("-")
+                        or ".." in branch.split("/")
+                    ):
+                        errors.append(
+                            BrainValidationError(f"{field}.base_branch", "project_invalid")
+                        )
                     commands = project.get("test_commands")
                     if not isinstance(commands, list) or len(commands) > 10:
-                        errors.append(BrainValidationError(f"{field}.test_commands", "project_commands_invalid"))
+                        errors.append(
+                            BrainValidationError(
+                                f"{field}.test_commands", "project_commands_invalid"
+                            )
+                        )
                     else:
                         for command_index, argv in enumerate(commands):
                             invalid_argv = not isinstance(argv, list) or not 1 <= len(argv) <= 20
                             if not invalid_argv:
-                                invalid_argv = not all(isinstance(arg, str) and arg and len(arg) <= 2048 for arg in argv)
+                                invalid_argv = not all(
+                                    isinstance(arg, str) and arg and len(arg) <= 2048
+                                    for arg in argv
+                                )
                             if not invalid_argv:
-                                invalid_argv = any(_UNSAFE_ARG_PATTERN.search(arg) for arg in argv) or Path(argv[0]).name in {"sh", "bash", "zsh", "fish", "osascript"} or "-c" in argv[1:]
+                                invalid_argv = (
+                                    any(_UNSAFE_ARG_PATTERN.search(arg) for arg in argv)
+                                    or Path(argv[0]).name
+                                    in {"sh", "bash", "zsh", "fish", "osascript"}
+                                    or "-c" in argv[1:]
+                                )
                             if invalid_argv:
-                                errors.append(BrainValidationError(f"{field}.test_commands.{command_index}", "project_command_unsafe"))
+                                errors.append(
+                                    BrainValidationError(
+                                        f"{field}.test_commands.{command_index}",
+                                        "project_command_unsafe",
+                                    )
+                                )
                     if type(project.get("allow_push")) is not bool:
-                        errors.append(BrainValidationError(f"{field}.allow_push", "project_invalid"))
-                    if type(project.get("max_parallel_runs")) is not int or project.get("max_parallel_runs") != 1:
-                        errors.append(BrainValidationError(f"{field}.max_parallel_runs", "project_invalid"))
+                        errors.append(
+                            BrainValidationError(f"{field}.allow_push", "project_invalid")
+                        )
+                    if (
+                        type(project.get("max_parallel_runs")) is not int
+                        or project.get("max_parallel_runs") != 1
+                    ):
+                        errors.append(
+                            BrainValidationError(f"{field}.max_parallel_runs", "project_invalid")
+                        )
                     if type(project.get("is_self")) is not bool:
                         errors.append(BrainValidationError(f"{field}.is_self", "project_invalid"))
                     if all(key in project for key in project_fields):
@@ -505,18 +565,33 @@ class BrainConfigStore:
                             for problem in project_validation.errors
                         )
             workflows = raw.get("workflows")
-            for workflow_index, workflow in enumerate(workflows if isinstance(workflows, list) else []):
+            for workflow_index, workflow in enumerate(
+                workflows if isinstance(workflows, list) else []
+            ):
                 if not isinstance(workflow, dict) or workflow.get("enabled") is not True:
                     continue
                 for node in workflow.get("nodes", []):
                     if not isinstance(node, dict) or node.get("type") != "dev.worktree_create":
                         continue
                     node_config = node.get("config")
-                    selected_id = node_config.get("project_id") if isinstance(node_config, dict) else None
-                    if selected_id not in project_ids:
+                    selected_id = (
+                        node_config.get("project_id") if isinstance(node_config, dict) else None
+                    )
+                    if selected_id == "auto" and self._github_enabled():
+                        continue
+                    if selected_id == "auto":
                         errors.append(
                             BrainValidationError(
-                                f"workflows.{workflow_index}.project_id", "project_required",
+                                f"workflows.{workflow_index}.project_id",
+                                "github_connection_required",
+                                (str(node.get("id", ""))[:64],),
+                            )
+                        )
+                    elif selected_id not in project_ids:
+                        errors.append(
+                            BrainValidationError(
+                                f"workflows.{workflow_index}.project_id",
+                                "project_required",
                                 (str(node.get("id", ""))[:64],),
                             )
                         )
@@ -620,9 +695,7 @@ class BrainConfigStore:
             try:
                 raw = self._read_json(self.path)
             except BrainConfigInvalidJSONError:
-                return self._repair_fallback(
-                    (BrainValidationError("$", "schema_invalid"),)
-                )
+                return self._repair_fallback((BrainValidationError("$", "schema_invalid"),))
             if raw is None:
                 config = self._migration_config()
                 self._save_validated(config)
@@ -632,9 +705,7 @@ class BrainConfigStore:
             except BrainConfigError as exc:
                 return self._repair_fallback(exc.errors)
             except (AssertionError, AttributeError, KeyError, TypeError, ValueError):
-                return self._repair_fallback(
-                    (BrainValidationError("$", "invalid_config"),)
-                )
+                return self._repair_fallback((BrainValidationError("$", "invalid_config"),))
             if isinstance(raw, dict) and raw.get("schema") in {1, 2}:
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
@@ -648,9 +719,7 @@ class BrainConfigStore:
                     return self._parse(self._read_json(self.path))
             return config
 
-    def _repair_fallback(
-        self, errors: Sequence[BrainValidationError]
-    ) -> BrainConfig:
+    def _repair_fallback(self, errors: Sequence[BrainValidationError]) -> BrainConfig:
         """Return the newest valid history snapshot, or defaults, without writes."""
         try:
             history_files = self._history_files()

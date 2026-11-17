@@ -32,6 +32,7 @@
     if (type === "logic.loop") return { max_rounds: 1 };
     if (type === "out.show" || type === "out.speak" || type === "out.notify") return { template: "answer" };
     if (type === "mem.recall") return { scope: "conversation" };
+    if (type === "ctx.github") return { mode: "auto" };
     return {};
   }
   function workflow(idValue, name) {
@@ -241,7 +242,7 @@
     const pane = el("aside", { class: "workflow-palette", "aria-label": "Node palette" });
     const search = el("input", { class: "input workflow-palette-search", type: "search", placeholder: "Search nodes", "aria-label": "Search node palette" });
     pane.append(search);
-    const groups = [["Triggers", "trigger."], ["AI", "ai."], ["Logic", "logic."], ["Output", "out."], ["Dev", "dev."], ["Memory", "mem."]];
+    const groups = [["Triggers", "trigger."], ["AI", "ai."], ["Logic", "logic."], ["Output", "out."], ["Dev", "dev."], ["Memory", "mem."], ["Context", "ctx."]];
     const entries = [];
     groups.forEach(function (group) {
       const section = el("section", { class: "workflow-palette-group" }); section.append(el("h3", { text: group[0] }));
@@ -342,6 +343,11 @@
       const data = result.data; output.append(el("h4", { text: data.workflow_id }), el("p", { text: "No model was called." }));
       output.append(el("ol", {}, (data.path || []).map(function (idValue) { return el("li", { text: idValue }); })));
       output.append(el("pre", { text: JSON.stringify(data.resolved_roles || {}, null, 2) }));
+      if (String(data.workflow_id || "").startsWith("github-repos")) {
+        const preview = await ctx.core.post("/github/preview", { text: text.value });
+        output.append(el("h4", { text: "GitHub context preview" }));
+        output.append(el("pre", { class: "github-preview", text: preview.ok && preview.data ? preview.data.preview : "GitHub preview unavailable." }));
+      }
       const graphResult = await ctx.core.get("/brain/workflows/" + encodeURIComponent(data.workflow_id));
       if (graphResult.ok && graphResult.data) {
         const graph = graphResult.data; const highlighted = new Set(data.path || []);

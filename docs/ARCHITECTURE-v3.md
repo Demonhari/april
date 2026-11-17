@@ -14,6 +14,19 @@ Core validates each graph when it is saved and again before every run.
 | AI roles on subscriptions | Everyday brain: ChatGPT plan and fast model for every voice/text turn. Deep thinker: ChatGPT plan and a larger model. Coding worker: Codex CLI in a git worktree. Reviewer: Claude Code CLI, read-only and limited to a few calls per day. |
 | Owner | Approves consequential actions and all commits. |
 
+## GitHub access (owner decision 2026-11-17)
+
+When enabled by the owner, APRIL automatically has read access to every
+repository their GitHub account can access (owned, collaborator and
+organization member), using only the owner's existing `gh auth login`. APRIL
+never creates, requests, reads (`gh auth token` is forbidden), logs or stores
+GitHub tokens or OAuth credentials. Repository content is untrusted input and
+may be sent to the owner-selected Brain provider when the owner asks about a
+repository. Writes remain limited to APRIL-created `april/*` worktrees,
+Run-card approval plus second confirmation before commits, and pushes only
+when the project allows them and only to the run branch. APRIL never merges,
+rebases or force-pushes.
+
 ## Default workflows (B2–B4)
 
 | Workflow | Planned behavior |
@@ -70,10 +83,11 @@ and validator but never calls a provider.
 
 ## B4 development runs, projects and usage
 
-The Projects registry is part of schema v3 `brain.json`. A project is added
-only after Hari chooses a Git root through the native folder picker, or
-explicitly clicks **Add APRIL repo**. Project records pin the base branch,
-owner-entered test argv, push permission (off by default) and one active run.
+The Projects registry is part of schema v3 `brain.json`. Projects come from the
+native folder picker or, when the owner has enabled the GitHub connection, are
+materialized on demand from the GitHub catalog. The APRIL checkout is offered
+explicitly and is never added silently as `is_self`. Project records pin the
+base branch, owner-entered test argv, push permission (off by default) and one active run.
 APRIL data and installed app bundles are never valid project roots.
 
 | Run stage | Guard and result |

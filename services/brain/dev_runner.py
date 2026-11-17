@@ -14,26 +14,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from services.brain.github_cli import GhClient
+from services.brain.github_safety import _BLOCKED_COMMIT_PARTS
+
 MAX_OUTPUT_BYTES = 8_000_000
 TEST_BUDGET_SECONDS = 900
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 _SLUG = re.compile(r"[^a-z0-9]+")
-_BLOCKED_COMMIT_PARTS = frozenset(
-    {
-        ".env",
-        ".ssh",
-        ".aws",
-        ".azure",
-        "credentials",
-        "keychains",
-        ".claude",
-        ".codex",
-        ".venv",
-        "venv",
-        "node_modules",
-        "data",
-    }
-)
 
 
 class DevRunnerError(RuntimeError):
@@ -51,6 +38,7 @@ class DevRunner:
         *,
         worktrees_dir: Path | None = None,
         process_runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+        gh_executable: Path | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.runs_dir = data_dir / "brain" / "runs"
@@ -63,7 +51,9 @@ class DevRunner:
             from services.brain.worktree_folder import default_worktree_folder
 
             worktrees_dir = default_worktree_folder()
-        elif worktrees_dir is None and profile_home.resolve(strict=False) == verify_home.resolve(strict=False):
+        elif worktrees_dir is None and profile_home.resolve(strict=False) == verify_home.resolve(
+            strict=False
+        ):
             from services.brain.worktree_folder import default_worktree_folder
 
             worktrees_dir = default_worktree_folder(verify_profile=True)
@@ -71,6 +61,36 @@ class DevRunner:
         self.worktrees_dir = worktrees_dir or data_dir / "brain" / "worktrees"
         self.run_cache_dir = self.worktrees_dir.parent / "runs"
         self._process_runner = process_runner
+        self._gh_executable = gh_executable
+
+    def _git_argv(self, args: Sequence[str], project: Mapping[str, Any] | None) -> list[str]:
+        source = project.get("source") if project is not None else None
+        if not isinstance(source, Mapping) or source.get("kind") != "github":
+            return ["git", *args]
+        gh = self._gh_executable or GhClient.discover()
+        if gh is None:
+            raise DevRunnerError("gh_missing")
+        path = str(gh)
+        if not Path(path).is_absolute() or any(
+            char.isspace() or char in ";&|<>`$" for char in path
+        ):
+            raise DevRunnerError("path_denied")
+        prefix = [
+            "git",
+            "-c",
+            "credential.https://github.com.helper=",
+            "-c",
+            f"credential.https://github.com.helper=!{path} auth git-credential",
+        ]
+        if args and args[0] in {"fetch", "ls-remote", "push"}:
+            source = project.get("source") if project is not None else None
+            full_name = source.get("full_name") if isinstance(source, Mapping) else None
+            if not isinstance(full_name, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", full_name
+            ):
+                raise DevRunnerError("path_denied")
+            prefix.extend(["-c", f"remote.origin.url=https://github.com/{full_name}.git"])
+        return [*prefix, *args]
 
     def _run(
         self,
@@ -313,8 +333,12 @@ class DevRunner:
                 resolved_worktree.relative_to(worktree.parent.resolve(strict=True))
             except ValueError as exc:
                 raise DevRunnerError("worktree_path_invalid") from exc
-            current_branch = self._run(["git", "branch", "--show-current"], resolved_worktree, 10)
-            top = self._run(["git", "rev-parse", "--show-toplevel"], resolved_worktree, 10)
+            current_branch = self._run(
+                self._git_argv(["branch", "--show-current"], project), resolved_worktree, 10
+            )
+            top = self._run(
+                self._git_argv(["rev-parse", "--show-toplevel"], project), resolved_worktree, 10
+            )
             if (
                 current_branch.returncode == 0
                 and current_branch.stdout.decode("utf-8", "replace").strip() == branch
@@ -340,32 +364,43 @@ class DevRunner:
             "worktree_root": str(worktree.parent),
             "is_self": project.get("is_self") is True,
             "allow_push": project.get("allow_push") is True,
+            "source": project.get("source"),
             "steps": [{"state": "created", "at": time.time()}],
         }
         self._save(run_dir, state)
-        self._run(["git", "fetch", "origin", base], repo, 15)
+        self._run(self._git_argv(["fetch", "origin", base], project), repo, 15)
         branch_check = self._run(
-            ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo, 10
+            self._git_argv(["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], project),
+            repo,
+            10,
         )
-        remote_check = self._run(["git", "ls-remote", "--heads", "origin", branch], repo, 15)
+        remote_check = self._run(
+            self._git_argv(["ls-remote", "--heads", "origin", branch], project), repo, 15
+        )
         known_resume_branch = previous_branch == branch and branch_check.returncode == 0
         if (branch_check.returncode == 0 and not known_resume_branch) or (
             remote_check.returncode == 0 and remote_check.stdout
         ):
             raise DevRunnerError("branch_exists")
         remote_base = self._run(
-            ["git", "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{base}"], repo, 10
+            self._git_argv(
+                ["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{base}"], project
+            ),
+            repo,
+            10,
         )
         source = f"origin/{base}" if remote_base.returncode == 0 else base
         worktree_args = (
-            ["git", "worktree", "add", str(worktree), branch]
+            self._git_argv(["worktree", "add", str(worktree), branch], project)
             if known_resume_branch
-            else ["git", "worktree", "add", str(worktree), "-b", branch, source]
+            else self._git_argv(["worktree", "add", str(worktree), "-b", branch, source], project)
         )
         created = self._run(worktree_args, repo, 30)
         if created.returncode and source != base:
             created = self._run(
-                ["git", "worktree", "add", str(worktree), "-b", branch, base], repo, 30
+                self._git_argv(["worktree", "add", str(worktree), "-b", branch, base], project),
+                repo,
+                30,
             )
         if created.returncode:
             state["state"] = "failed"
@@ -392,8 +427,7 @@ class DevRunner:
             candidate = Path(recorded_root).expanduser()
             if candidate.is_absolute():
                 known = any(
-                    candidate.resolve(strict=False) == root.resolve(strict=False)
-                    for root in roots
+                    candidate.resolve(strict=False) == root.resolve(strict=False) for root in roots
                 )
                 if known:
                     roots.append(candidate)
@@ -561,12 +595,19 @@ class DevRunner:
             or branch == base
         ):
             raise DevRunnerError("commit_invalid")
-        current = self._run(["git", "branch", "--show-current"], worktree, 10)
+        current = self._run(
+            self._git_argv(["branch", "--show-current"], {"source": state.get("source")}),
+            worktree,
+            10,
+        )
         if current.returncode or current.stdout.decode("utf-8", "replace").strip() != branch:
             raise DevRunnerError("commit_branch_mismatch")
-        if self._run(["git", "add", "-A"], worktree, 60).returncode:
+        git_project = {"source": state.get("source")}
+        if self._run(self._git_argv(["add", "-A"], git_project), worktree, 60).returncode:
             raise DevRunnerError("git_add_failed")
-        names = self._run(["git", "diff", "--cached", "--name-only", "-z"], worktree, 30)
+        names = self._run(
+            self._git_argv(["diff", "--cached", "--name-only", "-z"], git_project), worktree, 30
+        )
         if names.returncode:
             raise DevRunnerError("git_status_failed")
         for raw_name in names.stdout.decode("utf-8", "replace").split("\x00"):
@@ -582,12 +623,16 @@ class DevRunner:
                 or path.suffix.casefold() in {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
             ):
                 raise DevRunnerError("sensitive_file_blocked")
-        if self._run(["git", "commit", "-m", message], worktree, 120).returncode:
+        if self._run(
+            self._git_argv(["commit", "-m", message], git_project), worktree, 120
+        ).returncode:
             raise DevRunnerError("git_commit_failed")
         if state.get("allow_push") is True:
             if branch in {"main", "master", "develop"}:
                 raise DevRunnerError("push_branch_invalid")
-            if self._run(["git", "push", "origin", branch], worktree, 120).returncode:
+            if self._run(
+                self._git_argv(["push", "origin", branch], git_project), worktree, 120
+            ).returncode:
                 raise DevRunnerError("git_push_failed")
         state["state"] = "committed"
         steps = state.get("steps")
@@ -609,5 +654,7 @@ class DevRunner:
             project,
         ):
             raise DevRunnerError("worktree_path_invalid")
-        if self._run(["git", "worktree", "remove", "--force", str(target)], repo, 30).returncode:
+        if self._run(
+            self._git_argv(["worktree", "remove", "--force", str(target)], project), repo, 30
+        ).returncode:
             raise DevRunnerError("worktree_remove_failed")

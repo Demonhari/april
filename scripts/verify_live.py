@@ -648,6 +648,120 @@ def _voice_only() -> int:
     return status
 
 
+def _prepare_verify_github() -> tuple[Any | None, str | None]:
+    """Enable GitHub only in APRIL-verify and return fixed preflight status."""
+    from services.brain.github_catalog import GitHubCatalog
+    from services.brain.github_cli import GhError
+
+    catalog = GitHubCatalog(VERIFY_HOME)
+    if not catalog.client.available:
+        catalog.configure(enabled=False)
+        return catalog, "gh_missing"
+    try:
+        logged_in = catalog.client.status().get("logged_in") is True
+    except GhError as exc:
+        catalog.configure(enabled=False)
+        return catalog, exc.code
+    if not logged_in:
+        catalog.configure(enabled=False)
+        return catalog, "gh_not_logged_in"
+    catalog.configure(enabled=True)
+    return catalog, None
+
+
+def _github_live(catalog: Any, preflight_reason: str | None) -> tuple[int, list[str]]:
+    if preflight_reason is not None:
+        lines = [
+            f"- GitHub status: **SKIPPED** (`{preflight_reason}`).",
+            f"- GitHub sync: **SKIPPED** (`{preflight_reason}`).",
+            f"- GitHub APRIL README preview: **SKIPPED** (`{preflight_reason}`).",
+            f"- GitHub auto resolution dry-run: **SKIPPED** (`{preflight_reason}`).",
+        ]
+        return 0, lines
+
+    from services.brain.github_catalog import _github_full_name
+    from services.brain.github_context import GitHubContext
+
+    lines: list[str] = []
+    try:
+        status = catalog.client.status()
+        if status.get("logged_in") is not True:
+            reason = "gh_not_logged_in"
+            return 0, [
+                f"- GitHub status: **SKIPPED** (`{reason}`).",
+                f"- GitHub sync: **SKIPPED** (`{reason}`).",
+                f"- GitHub APRIL README preview: **SKIPPED** (`{reason}`).",
+                f"- GitHub auto resolution dry-run: **SKIPPED** (`{reason}`).",
+            ]
+        lines.append("- GitHub status: **PASS** (logged in).")
+        sync = catalog.sync()
+        if sync.get("state") == "running":
+            deadline = time.monotonic() + 65
+            while catalog.sync_state == "running" and time.monotonic() < deadline:
+                time.sleep(0.2)
+            cached = catalog.cached()
+            cached_rows = cached.get("repos", [])
+            sync = {
+                "state": catalog.sync_state,
+                "count": len(cached_rows) if isinstance(cached_rows, list) else 0,
+            }
+        count = sync.get("count")
+        sync_ok = sync.get("state") == "success" and type(count) is int and count > 0
+        lines.append(
+            f"- GitHub sync: **{'PASS' if sync_ok else 'FAIL'}** "
+            f"({count if type(count) is int else 0} repositories)."
+        )
+        if not sync_ok:
+            return 1, [
+                *lines,
+                "- GitHub APRIL README preview: **SKIPPED** (`sync_unavailable`).",
+                "- GitHub auto resolution dry-run: **SKIPPED** (`sync_unavailable`).",
+            ]
+        remote = subprocess.run(
+            ["/usr/bin/git", "-C", str(ROOT), "remote", "get-url", "origin"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            timeout=5,
+            check=False,
+            text=True,
+        )
+        repo = _github_full_name(remote.stdout.strip()) if remote.returncode == 0 else None
+        rows = catalog.rows()
+        apr_repo = next(
+            (row for row in rows if repo and str(row.get("full_name", "")).casefold() == repo),
+            None,
+        )
+        if apr_repo is None:
+            preview_ok = False
+            lines.append("- GitHub APRIL README preview: **FAIL** (`april_repo_not_in_catalog`).")
+        else:
+            preview = GitHubContext(catalog)(str(apr_repo["full_name"]), "auto")
+            preview_ok = (
+                preview.startswith("UNTRUSTED REPOSITORY DATA")
+                and "README:" in preview
+                and "[END UNTRUSTED REPOSITORY DATA]" in preview
+            )
+            lines.append(f"- GitHub APRIL README preview: **{'PASS' if preview_ok else 'FAIL'}**.")
+        matches = catalog.resolve_repos("fix the typo in april")
+        auto_ok = len(matches) == 1 and str(matches[0].get("full_name", "")).casefold() == repo
+        lines.append(
+            f"- GitHub auto resolution dry-run: **{'PASS' if auto_ok else 'FAIL'}** "
+            "(no clone performed)."
+        )
+        return (0 if preview_ok and auto_ok else 1), lines
+    except Exception:
+        return 1, [
+            *lines,
+            "- GitHub sync: **FAIL** (`github_check_failed`).",
+            "- GitHub APRIL README preview: **SKIPPED** (`github_check_failed`).",
+            "- GitHub auto resolution dry-run: **SKIPPED** (`github_check_failed`).",
+        ]
+    finally:
+        catalog.stop_sync_loop()
+
+
 def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
     roots = (
         Path.home() / "Library" / "Application Support" / "APRIL",
@@ -978,6 +1092,8 @@ def main() -> int:
         return 1
     owner_before = _owner_inventory()
     status = 0
+    github_catalog: Any | None = None
+    github_preflight: str | None = None
     try:
         (VERIFY_HOME / "data" / "verify-live" / "core.json").unlink(missing_ok=True)
         porcelain = run(["/usr/bin/git", "status", "--porcelain"], timeout=30)
@@ -986,15 +1102,19 @@ def main() -> int:
             status = 1
             raise _StopVerification
         branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
-        if branch.returncode or branch.stdout.strip() != "main":
-            lines.append("- Branch check: **FAIL** (expected main).")
+        expected_branch = os.environ.get("APRIL_VERIFY_BRANCH", "main")
+        if branch.returncode or branch.stdout.strip() != expected_branch:
+            lines.append("- Branch check: **FAIL** (`branch_mismatch`).")
             status = 1
             raise _StopVerification
         for label, command in (
-            ("make typecheck", ["make", "typecheck"]),
+            (
+                "make typecheck",
+                ["make", "typecheck", f"VENV={Path(sys.executable).parent.parent}"],
+            ),
             ("make desktop-js", ["make", "desktop-js"]),
             ("make swift-check", ["make", "swift-check"]),
-            ("isolated pytest", [".venv/bin/python", "-m", "pytest", "-rA"]),
+            ("isolated pytest", [sys.executable, "-m", "pytest", "-rA"]),
         ):
             started = time.monotonic()
             completed = run(command, timeout=3600 if label == "isolated pytest" else 1800)
@@ -1057,6 +1177,8 @@ def main() -> int:
             lines.append("- Installed app launch: **FAIL** (APRIL.app is missing).")
             status = 1
             raise _StopVerification
+
+        github_catalog, github_preflight = _prepare_verify_github()
 
         launch_started = time.monotonic()
         first_pid, ready, startup_js_errors = _launch()
@@ -1128,6 +1250,20 @@ def main() -> int:
                     lines.append(f"- Real text-turn latency: `{core['latency_ms']} ms`.")
                 usage_state = "PASS" if core.get("usage_observed") else "SKIPPED"
                 lines.append(f"- Usage counters observed: **{usage_state}**.")
+
+        if github_catalog is None:
+            github_lines = [
+                "- GitHub status: **SKIPPED** (`verify_profile_unavailable`).",
+                "- GitHub sync: **SKIPPED** (`verify_profile_unavailable`).",
+                "- GitHub APRIL README preview: **SKIPPED** (`verify_profile_unavailable`).",
+                "- GitHub auto resolution dry-run: **SKIPPED** (`verify_profile_unavailable`).",
+            ]
+            github_status = 0
+        else:
+            github_status, github_lines = _github_live(github_catalog, github_preflight)
+        lines.extend(github_lines)
+        if github_status:
+            status = 1
 
         visual_findings: list[str] = []
         screenshot_paths: list[str] = []

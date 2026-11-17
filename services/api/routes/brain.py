@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from april_common.diagnostics import event
 from services.api.dependencies import ApiContainer
 from services.api.routes.connections import _lane, _oauth
+from services.api.routes.github import get_github_catalog
 from services.brain.config import (
     ALLOWED_PROVIDERS,
     LOCKED_RULES,
@@ -21,7 +22,8 @@ from services.brain.config import (
     BrainConfigStore,
     permitted_model_slugs,
 )
-from services.brain.graph import NODE_PALETTE, planned_path, validate_workflow
+from services.brain.github_context import DISABLED_NOTICE, GitHubContext
+from services.brain.graph import NODE_PALETTE, GraphValidationError, planned_path, validate_workflow
 from services.brain.projects import (
     april_repo_path,
     is_git_repository,
@@ -75,6 +77,7 @@ def get_brain_run_manager(app: FastAPI, active: ApiContainer) -> BrainRunManager
     manager = getattr(app.state, "brain_run_manager", None)
     if manager is None:
         config = _store(app, active).load()
+        github_catalog = get_github_catalog(app, active)
         if os.environ.get("APRIL_ENV") == "test":
             worktrees_dir = active.settings.home / "data" / "brain" / "worktrees"
         else:
@@ -94,10 +97,69 @@ def get_brain_run_manager(app: FastAPI, active: ApiContainer) -> BrainRunManager
                     )
                 except WorktreeFolderError as exc:
                     raise HTTPException(409, exc.reason) from None
+
+        def register_github_project(project: dict[str, Any]) -> dict[str, Any]:
+            store = _store(app, active)
+            payload = store.load().as_dict()
+            rows = payload.get("projects")
+            projects = list(rows) if isinstance(rows, list) else []
+            same = next(
+                (
+                    item
+                    for item in projects
+                    if isinstance(item.get("source"), dict)
+                    and item["source"].get("full_name") == project["source"]["full_name"]
+                ),
+                None,
+            )
+            if same is not None:
+                return same
+            if len(projects) >= 100:
+                raise ValueError("project_limit_reached")
+            validation = validate_project(
+                project,
+                data_dir=active.settings.home / "data",
+                installed_bundle=Path("/Applications/APRIL.app"),
+            )
+            if validation.errors or validation.project is None:
+                raise ValueError("project_invalid")
+            projects.append(validation.project)
+            payload["projects"] = projects
+            errors = store.validate(payload)
+            if errors:
+                raise ValueError("project_invalid")
+            store.save(payload)
+            return validation.project
+
+        github_context = GitHubContext(github_catalog)
+
+        def run_github_context(text: str, mode: str = "auto") -> str:
+            try:
+                result = github_context(text, mode)
+                state = "disabled" if result == DISABLED_NOTICE else "success"
+                event(
+                    "github.context",
+                    state=state,
+                    kind=mode if mode in {"auto", "catalog"} else "auto",
+                    size_bucket=min(24, len(result) // 1000),
+                )
+                return result
+            except Exception:
+                event(
+                    "github.context",
+                    state="failed",
+                    kind=mode if mode in {"auto", "catalog"} else "auto",
+                    size_bucket=0,
+                )
+                raise
+
         manager = BrainRunManager(
             active.settings.home / "data",
             Providers(active.settings.home / "data" / "developer-preview" / "cli"),
             worktrees_dir=worktrees_dir,
+            github_context=run_github_context,
+            github_catalog=github_catalog,
+            project_registrar=register_github_project,
         )
         app.state.brain_run_manager = manager
     return manager
@@ -118,7 +180,7 @@ def _workflow_status(workflow: dict[str, object], errors: list[Any]) -> str:
 
 
 def _workflow_preview_reason(
-    workflow: dict[str, object], projects: list[dict[str, object]]
+    workflow: dict[str, object], projects: list[dict[str, object]], *, github_enabled: bool = False
 ) -> str | None:
     nodes = workflow.get("nodes")
     if not isinstance(nodes, list):
@@ -129,6 +191,8 @@ def _workflow_preview_reason(
             continue
         config = node.get("config")
         project_id = config.get("project_id") if isinstance(config, dict) else None
+        if project_id == "auto" and github_enabled:
+            continue
         if project_id not in registered:
             return "add_project"
     return None
@@ -150,10 +214,7 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {
             "config": config.as_dict(),
             "status": config.status,
-            "errors": [
-                {"code": error.code, "path": error.field or "$"}
-                for error in config.errors
-            ],
+            "errors": [{"code": error.code, "path": error.field or "$"} for error in config.errors],
             "last_good_version": config.last_good_version,
             "allowed_providers": {role: list(lanes) for role, lanes in ALLOWED_PROVIDERS.items()},
             "connection_status": statuses,
@@ -312,7 +373,10 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             "reviewer_calls": reviewer.get("reviewer_calls", 0)
             if isinstance(reviewer, dict)
             else 0,
-            "notice": "ChatGPT and Claude plan limits are set by OpenAI/Anthropic; APRIL only counts its own calls.",
+            "notice": (
+                "ChatGPT and Claude plan limits are set by OpenAI/Anthropic; "
+                "APRIL only counts its own calls."
+            ),
         }
 
     @app.post("/brain/projects")
@@ -386,7 +450,8 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         if any(item.get("id") == "april-self" for item in projects):
             return {"version": config["version"], "project": project, "existing": True}
         validation = validate_project(
-            project, data_dir=active.settings.home / "data",
+            project,
+            data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
         )
         if validation.errors:
@@ -427,7 +492,8 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         # fields, but callers cannot change or forge the is_self flag.
         normalized["is_self"] = current.get("is_self") is True
         validation = validate_project(
-            normalized, data_dir=active.settings.home / "data",
+            normalized,
+            data_dir=active.settings.home / "data",
             installed_bundle=Path("/Applications/APRIL.app"),
             allow_scratch=os.environ.get("APRIL_PROFILE") == "verify",
         )
@@ -492,7 +558,9 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {"runs": get_brain_run_manager(app, active).list()}
 
     @app.get("/brain/runs/{run_id}")
-    async def get_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+    async def get_brain_run(
+        run_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
         try:
             return get_brain_run_manager(app, active).get(run_id, include_diff=True)
         except Exception as exc:
@@ -574,7 +642,9 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {"approved": True}
 
     @app.post("/brain/runs/{run_id}/reject")
-    async def reject_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+    async def reject_brain_run(
+        run_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
         config = _store(app, active).load()
         manager = get_brain_run_manager(app, active)
         try:
@@ -604,7 +674,9 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {"accepted": True}
 
     @app.post("/brain/runs/{run_id}/cancel")
-    async def cancel_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+    async def cancel_brain_run(
+        run_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
         manager = get_brain_run_manager(app, active)
         cancelled = manager.cancel(run_id)
         if not cancelled:
@@ -636,7 +708,10 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         if validate_workflow(workflow, roles=roles, paid_authorized=_paid_authorized(active)):
             raise HTTPException(409, "workflow_invalid")
         retried = manager.retry(
-            run_id, workflow, projects=config.projects, roles=roles,
+            run_id,
+            workflow,
+            projects=config.projects,
+            roles=roles,
             paid_authorized=_paid_authorized(active),
             notes=notes,
         )
@@ -645,7 +720,9 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {"retried": True}
 
     @app.post("/brain/runs/{run_id}/cleanup")
-    async def cleanup_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+    async def cleanup_brain_run(
+        run_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
         config = _store(app, active).load()
         try:
             cleaned = get_brain_run_manager(app, active).cleanup(run_id, config.projects)
@@ -659,17 +736,31 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
     @app.get("/brain/workflows")
     async def list_workflows(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
         _, config = current_config(active)
+        github_enabled = get_github_catalog(app, active).settings().get("enabled") is True
         rows = []
         role_rows = {name: role.as_dict(name) for name, role in config.roles.items()}
         for workflow in config.workflows:
             errors = validate_workflow(
                 workflow, roles=role_rows, paid_authorized=_paid_authorized(active)
             )
+            if not github_enabled and (
+                str(workflow.get("id", "")).startswith("github-")
+                or any(
+                    isinstance(node, dict)
+                    and node.get("type") == "dev.worktree_create"
+                    and isinstance(node.get("config"), dict)
+                    and node["config"].get("project_id") == "auto"
+                    for node in workflow.get("nodes", [])
+                )
+            ):
+                errors.append(GraphValidationError("github_connection_required"))
             rows.append(
                 {
                     **workflow,
                     "status": _workflow_status(workflow, errors),
-                    "preview_reason": _workflow_preview_reason(workflow, config.projects),
+                    "preview_reason": _workflow_preview_reason(
+                        workflow, config.projects, github_enabled=github_enabled
+                    ),
                     "errors": [error.as_dict() for error in errors],
                 }
             )
@@ -704,10 +795,24 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         errors = validate_workflow(
             workflow, roles=role_rows, paid_authorized=_paid_authorized(active)
         )
+        github_enabled = get_github_catalog(app, active).settings().get("enabled") is True
+        if not github_enabled and (
+            str(workflow_id).startswith("github-")
+            or any(
+                isinstance(node, dict)
+                and node.get("type") == "dev.worktree_create"
+                and isinstance(node.get("config"), dict)
+                and node["config"].get("project_id") == "auto"
+                for node in workflow.get("nodes", [])
+            )
+        ):
+            errors.append(GraphValidationError("github_connection_required"))
         return {
             **workflow,
             "status": _workflow_status(workflow, errors),
-            "preview_reason": _workflow_preview_reason(workflow, config.projects),
+            "preview_reason": _workflow_preview_reason(
+                workflow, config.projects, github_enabled=github_enabled
+            ),
             "errors": [error.as_dict() for error in errors],
         }
 

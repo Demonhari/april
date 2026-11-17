@@ -21,6 +21,16 @@ _FIXED_OUTPUTS = {
 }
 AskRole = Callable[[str, str, str], Awaitable[str]]
 Recall = Callable[[str], Awaitable[str]]
+GitHubContext = Callable[[str, str], str]
+
+
+def _substitute_template(template: str, text: str, previous: str) -> str:
+    return _TEMPLATE.sub(
+        lambda match: text if match.group(1) == "input" else previous,
+        template,
+    )
+
+
 DevAction = Callable[[str, Mapping[str, Any], str, str], Awaitable[str]]
 Approval = Callable[[], Awaitable[bool]]
 StepCompleted = Callable[[str, str, str, int, str, Mapping[str, int]], object]
@@ -42,6 +52,7 @@ async def run_workflow(
     roles: Mapping[str, Mapping[str, object]],
     ask_role: AskRole,
     recall: Recall | None = None,
+    github_context: GitHubContext | None = None,
     dev_action: DevAction | None = None,
     approval: Approval | None = None,
     paid_authorized: bool = False,
@@ -65,7 +76,11 @@ async def run_workflow(
         for node in workflow.get("nodes", [])
         if isinstance(node, dict) and node.get("type") in {"trigger.manual", "trigger.shortcut"}
     }
-    if resume_node_id is None and not workflow_matches(workflow, text, origin) and not trigger_types:
+    if (
+        resume_node_id is None
+        and not workflow_matches(workflow, text, origin)
+        and not trigger_types
+    ):
         raise WorkflowRunError("trigger_mismatch")
     nodes = {node["id"]: node for node in workflow["nodes"]}
     outgoing: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -97,10 +112,7 @@ async def run_workflow(
             if node_type.startswith("trigger."):
                 result, port = text, "out"
             elif node_type == "ai.ask_role":
-                instruction = _TEMPLATE.sub(
-                    lambda match: text if match.group(1) == "input" else previous,
-                    config["instruction"],
-                )
+                instruction = _substitute_template(config["instruction"], text, previous)
                 result = await asyncio.wait_for(
                     ask_role(config["role"], instruction, config["output_format"]), timeout=120
                 )
@@ -118,6 +130,19 @@ async def run_workflow(
                 else:
                     result = await asyncio.wait_for(recall(config["scope"]), timeout=30)
                 previous, outputs[current], port = result, result, "out"
+            elif node_type == "ctx.github":
+                if github_context is None:
+                    result = "GitHub access is disabled or GitHub CLI is unavailable."
+                else:
+                    try:
+                        result = await asyncio.wait_for(
+                            asyncio.to_thread(github_context, text, config["mode"]), timeout=90
+                        )
+                    except TimeoutError:
+                        result = "GitHub repository data is temporarily unavailable."
+                    except Exception:
+                        result = "GitHub repository data is temporarily unavailable."
+                previous, outputs[current], port = result, result, "out"
             elif node_type == "dev.approval":
                 if approval is None:
                     raise WorkflowRunError("approval_required")
@@ -134,9 +159,7 @@ async def run_workflow(
                 previous, outputs[current], port = result, result, "out"
             elif node_type.startswith("out."):
                 template = _FIXED_OUTPUTS[config["template"]]
-                result = _TEMPLATE.sub(
-                    lambda match: text if match.group(1) == "input" else previous, template
-                )
+                result = _substitute_template(template, text, previous)
                 outputs[current], port = result, ""
                 if node_type == "out.show" or node_type == "out.speak":
                     if emit:
@@ -148,7 +171,14 @@ async def run_workflow(
                             ms=_elapsed_ms(begin),
                         )
                     if on_step:
-                        on_step(current, node_type, port, _elapsed_ms(begin), previous, dict(loop_counts))
+                        on_step(
+                            current,
+                            node_type,
+                            port,
+                            _elapsed_ms(begin),
+                            previous,
+                            dict(loop_counts),
+                        )
                     succeeded = True
                     return result
             else:
@@ -176,7 +206,7 @@ async def run_workflow(
             current = target
         succeeded = True
         return previous
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         if emit:
             emit("workflow.run", state="failed", workflow_index=workflow_index, reason="timeout")
         raise WorkflowRunError("timeout") from exc
