@@ -88,7 +88,7 @@ class GhClient:
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 shell=False,
                 timeout=timeout,
                 check=False,
@@ -104,6 +104,34 @@ class GhClient:
         if len(output) > MAX_OUTPUT:
             raise GhError("gh_output_too_large")
         if result.returncode:
+            stderr = result.stderr or b""
+            if isinstance(stderr, bytes):
+                diagnostic = stderr[:8192].decode("utf-8", "replace").casefold()
+            else:
+                diagnostic = str(stderr)[:8192].casefold()
+            if any(
+                phrase in diagnostic
+                for phrase in (
+                    "not logged in",
+                    "please run gh auth login",
+                    "authentication required",
+                    "http 401",
+                )
+            ):
+                raise GhError("gh_not_logged_in")
+            if any(
+                phrase in diagnostic
+                for phrase in (
+                    "could not resolve host",
+                    "connection refused",
+                    "connection reset",
+                    "failed to connect",
+                    "network is unreachable",
+                    "tls handshake timeout",
+                    "no route to host",
+                )
+            ):
+                raise GhError("gh_unreachable")
             raise GhError("gh_failed")
         return output
 
@@ -140,8 +168,13 @@ class GhClient:
         try:
             login = self._call(["api", "user", "--jq", ".login"]).decode().strip()
         except GhError as exc:
-            if exc.code == "gh_failed":
-                return {"logged_in": False, "login": None, "host": "github.com"}
+            if exc.code == "gh_not_logged_in":
+                return {
+                    "logged_in": False,
+                    "login": None,
+                    "host": "github.com",
+                    "error": "gh_not_logged_in",
+                }
             raise
         if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login):
             raise GhError("gh_failed")

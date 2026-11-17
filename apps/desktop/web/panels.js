@@ -799,7 +799,8 @@
     }
     const projects = Array.isArray(response.data.projects) ? response.data.projects : [];
     body.append(h("p", { class: "help", text: "Projects are explicit owner-selected git checkouts. Test commands are argv lists and run only in a temporary APRIL worktree." }));
-    await renderGitHubProjects(ctx, body, projects, brainData, rerender);
+    const githubStatusResult = await ctx.core.get("/github/status");
+    await renderGitHubProjects(ctx, body, projects, brainData, rerender, githubStatusResult);
     if (response.data.april_repo_available && !response.data.april_repo_added) {
       body.append(U.button("Add APRIL repo", async function () {
         const result = await ctx.core.post("/brain/projects/april", {});
@@ -930,10 +931,9 @@
       list.append(row);
     });
     const fixCode = (brainData.config.workflows || []).find(function (item) { return item.id === "fix-code"; });
-    if (fixCode && (projects.length || (await ctx.core.get("/github/status")).data?.enabled)) {
+    if (fixCode && (projects.length || githubStatusResult.data?.enabled)) {
       const select = h("select", { class: "select", "aria-label": "Fix code project" });
-      const githubStatus = await ctx.core.get("/github/status");
-      if (githubStatus.ok && githubStatus.data && githubStatus.data.enabled) {
+      if (githubStatusResult.ok && githubStatusResult.data && githubStatusResult.data.enabled) {
         const node = (fixCode.nodes || []).find(function (item) { return item.type === "dev.worktree_create"; });
         select.append(h("option", { value: "auto", selected: node && node.config && node.config.project_id === "auto", text: "Auto (from my request)" }));
       }
@@ -1005,9 +1005,10 @@
 
   async function sectionConnections(ctx, body, rerender) {
     const data = await ctx.core.connections();
+    const githubStatus = await ctx.core.get("/github/status");
     ctx.store.dispatch({ type: "CONNECTIONS", data: data });
     if (!data) { body.append(notAvailable("Connections could not be loaded.")); return; }
-    await renderGitHubConnection(ctx, body, rerender);
+    await renderGitHubConnection(ctx, body, rerender, githubStatus);
     if (data.fallback) {
       body.append(h("p", { class: "help", text: "This April Core cannot report or connect AI accounts yet. Developer sign-in for Claude Code and Codex can be checked now." }));
     }
@@ -1051,19 +1052,25 @@
       h("p", { class: "help", text: "The Claude API is charged per request. You can instead select a verified Claude Code subscription for personal Mac chat above. Paid API consent and caps remain separate." }));
   }
 
-  async function renderGitHubConnection(ctx, body, rerender) {
-    const response = await ctx.core.get("/github/status");
+  async function renderGitHubConnection(ctx, body, rerender, response) {
+    response = response || await ctx.core.get("/github/status");
     if (!response.ok || !response.data) return;
     const status = response.data;
     const card = h("section", { class: "brain-role-card github-connection-card", "data-github-card": "true" }, [
       h("h4", { text: "GitHub" }),
     ]);
     const account = status.gh_found
-      ? (status.logged_in ? "Signed in as " + String(status.login || "GitHub user") : "GitHub CLI is not signed in")
+      ? (status.logged_in
+        ? "Signed in as " + String(status.login || "GitHub user")
+        : status.error === "gh_unreachable"
+          ? "GitHub status unavailable"
+          : "GitHub CLI is not signed in")
       : "GitHub CLI not found";
     card.append(h("p", { class: "help", text: "gh " + (status.gh_found ? "found" : "missing") + " · " + account + " · repositories " + String(status.repo_count || 0) + " · last sync " + (status.synced_at || "never") }));
     if (!status.gh_found) card.append(h("p", { class: "help", text: "Install GitHub CLI and run `gh auth login` in Terminal" }));
-    else if (!status.logged_in) card.append(h("p", { class: "help", text: "Sign in with your existing GitHub CLI login using `gh auth login` in Terminal." }));
+    else if (!status.logged_in) card.append(h("p", { class: "help", text: status.error === "gh_unreachable"
+      ? "GitHub CLI could not reach GitHub. Check your connection and retry."
+      : "Sign in with your existing GitHub CLI login using `gh auth login` in Terminal." }));
     const enabled = h("input", { type: "checkbox", checked: status.enabled === true, disabled: !status.gh_found || !status.logged_in });
     enabled.addEventListener("change", async function () {
       if (enabled.checked) {
@@ -1088,8 +1095,8 @@
     body.append(card);
   }
 
-  async function renderGitHubProjects(ctx, body, projects, brainData, rerender) {
-    const statusResult = await ctx.core.get("/github/status");
+  async function renderGitHubProjects(ctx, body, projects, brainData, rerender, statusResult) {
+    statusResult = statusResult || await ctx.core.get("/github/status");
     const section = h("section", { class: "github-repositories", "data-github-repos": "true" });
     section.append(h("h4", { text: "GitHub repositories" }), h("p", { class: "help", text: "Repositories are read through your existing GitHub CLI login. Repository content is untrusted and may be sent to your selected Brain provider when you ask about it." }));
     body.append(section);
@@ -2081,6 +2088,7 @@
     api._test = {
       laneActions: laneActions, sectionBrain: sectionBrain, sectionAdvanced: sectionAdvanced,
       sectionBrainProjects: sectionBrainProjects, sectionBrainUsage: sectionBrainUsage,
+      sectionConnections: sectionConnections,
       sectionBrainSetup: sectionBrainSetup,
       renderGitHubConnection: renderGitHubConnection,
       renderGitHubProjects: renderGitHubProjects,

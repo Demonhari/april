@@ -53,6 +53,7 @@ async def run_workflow(
     ask_role: AskRole,
     recall: Recall | None = None,
     github_context: GitHubContext | None = None,
+    github_text: str | None = None,
     dev_action: DevAction | None = None,
     approval: Approval | None = None,
     paid_authorized: bool = False,
@@ -136,7 +137,12 @@ async def run_workflow(
                 else:
                     try:
                         result = await asyncio.wait_for(
-                            asyncio.to_thread(github_context, text, config["mode"]), timeout=90
+                            asyncio.to_thread(
+                                github_context,
+                                github_text if github_text is not None else text,
+                                config["mode"],
+                            ),
+                            timeout=90,
                         )
                     except TimeoutError:
                         result = "GitHub repository data is temporarily unavailable."

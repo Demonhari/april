@@ -69,7 +69,7 @@ def test_gh_executable_stub_records_safe_argv(tmp_path: Path) -> None:
 
 def test_gh_logout_pagination_and_repository_cap(tmp_path: Path) -> None:
     def logged_out(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 1, b"", b"private diagnostics")
+        return subprocess.CompletedProcess(argv, 1, b"", b"please run gh auth login")
 
     client = GhClient(tmp_path / "gh", logged_out, environ={"HOME": str(tmp_path)})
     assert client.status()["logged_in"] is False
@@ -95,6 +95,110 @@ def test_gh_logout_pagination_and_repository_cap(tmp_path: Path) -> None:
     ]
     assert "--jq" in argv
     assert kwargs["timeout"] == 60
+
+
+def test_gh_status_network_failure_is_not_reported_as_logged_out(tmp_path: Path) -> None:
+    def network_failure(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(argv, 1, b"", b"could not resolve host")
+
+    client = GhClient(tmp_path / "gh", network_failure, environ={"HOME": str(tmp_path)})
+    with pytest.raises(GhError, match="gh_unreachable"):
+        client.status()
+
+
+def test_gh_bounded_read_methods_and_argv(tmp_path: Path) -> None:
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        args = argv[1:]
+        calls.append((args, kwargs))
+        if args[:2] == ["api", "user"]:
+            output = b"hari\n"
+        elif "--filter=blob:none" in args:
+            output = b""
+        elif "/readme" in " ".join(args):
+            output = b"README body"
+        elif "/git/trees/" in " ".join(args):
+            output = b'["README.md", 3]'
+        elif "/contents/" in " ".join(args):
+            output = b"file body"
+        else:
+            output = b"[]"
+        return subprocess.CompletedProcess(argv, 0, output, b"")
+
+    client = GhClient(
+        Path("/usr/local/bin/gh"),
+        runner,
+        environ={
+            "HOME": str(tmp_path),
+            "PATH": "/custom/bin",
+            "GH_TOKEN": "secret",
+            "GITHUB_TOKEN": "secret",
+            "GH_ENTERPRISE_TOKEN": "secret",
+        },
+    )
+    assert client.status()["login"] == "hari"
+    assert client.readme("owner/repo") == "README body"
+    assert client.tree("owner/repo", "main") == ["README.md"]
+    assert client.file("owner/repo", "README.md", "main") == "file body"
+    assert client.commits("owner/repo", 3) == []
+    assert client.prs("owner/repo", 2) == []
+    assert client.issues("owner/repo", 1) == []
+    assert client.search_code("needle", "owner") == []
+    destination = tmp_path / "clone-destination"
+    assert client.clone("owner/repo", destination) == destination
+    assert calls[-1][0] == [
+        "repo",
+        "clone",
+        "owner/repo",
+        str(destination),
+        "--",
+        "--filter=blob:none",
+    ]
+    assert calls[-2][0][-2:] == ["--", "needle"]
+    for _argv, kwargs in calls:
+        assert kwargs["shell"] is False
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"} & set(kwargs["env"])
+    assert client._env()["PATH"].startswith("/usr/local/bin")
+
+
+def test_gh_cli_rejects_invalid_refs_queries_and_destinations(tmp_path: Path) -> None:
+    client = GhClient(
+        Path("/usr/local/bin/gh"),
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, b"[]", b""),
+        environ={"HOME": str(tmp_path)},
+    )
+    for ref in ("-main", "main/../secret", "unsafe ref"):
+        with pytest.raises(GhError, match="path_denied"):
+            client.tree("owner/repo", ref)
+    for query, owner in (("", "owner"), ("x" * 201, "owner"), ("query", "bad/owner")):
+        with pytest.raises(GhError, match="path_denied"):
+            client.search_code(query, owner)
+    for count in (0, 21, True):
+        with pytest.raises(GhError, match="path_denied"):
+            client.commits("owner/repo", count)
+    existing = tmp_path / "exists"
+    existing.mkdir()
+    with pytest.raises(GhError, match="path_denied"):
+        client.clone("owner/repo", existing)
+    with pytest.raises(GhError, match="path_denied"):
+        GhClient(Path("/tmp/gh binary"), environ={"HOME": str(tmp_path)})
+
+
+def test_gh_discovery_prefers_installed_paths_and_path_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        Path, "is_file", lambda path: str(path) in {"/opt/homebrew/bin/gh", "/usr/local/bin/gh"}
+    )
+    monkeypatch.setattr("services.brain.github_cli.os.access", lambda _path, _mode: True)
+    monkeypatch.setattr("services.brain.github_cli.shutil.which", lambda _name, path: "/custom/gh")
+    assert GhClient.discover({"PATH": "/custom"}) == Path("/opt/homebrew/bin/gh")
+    monkeypatch.setattr(Path, "is_file", lambda path: str(path) == "/usr/local/bin/gh")
+    assert GhClient.discover({"PATH": "/custom"}) == Path("/usr/local/bin/gh")
+    monkeypatch.setattr(Path, "is_file", lambda _path: False)
+    assert GhClient.discover({"PATH": "/custom"}) == Path("/custom/gh")
 
 
 def test_gh_timeout_output_limit_and_file_denials(tmp_path: Path) -> None:
@@ -196,6 +300,112 @@ def test_catalog_settings_sync_filter_and_resolution(tmp_path: Path) -> None:
     assert catalog.settings_path.stat().st_mode & 0o777 == 0o600
     assert catalog.root.stat().st_mode & 0o777 == 0o700
     catalog.stop_sync_loop()
+
+
+def test_catalog_status_is_cached_and_refresh_bypasses_cache(tmp_path: Path) -> None:
+    class StatusClient(_CatalogClient):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.status_calls = 0
+
+        def status(self) -> dict[str, object]:
+            self.status_calls += 1
+            return {"logged_in": True, "login": "hari", "host": "github.com"}
+
+    client = StatusClient()
+    catalog = GitHubCatalog(tmp_path, client=client)  # type: ignore[arg-type]
+    assert catalog.status()["logged_in"] is True
+    assert catalog.status()["login"] == "hari"
+    assert client.status_calls == 1
+    assert catalog.status(refresh=True)["logged_in"] is True
+    assert client.status_calls == 2
+    catalog.stop_sync_loop()
+
+
+def test_catalog_status_maps_unreachable_to_fixed_error(tmp_path: Path) -> None:
+    class UnreachableClient(_CatalogClient):
+        def status(self) -> dict[str, object]:
+            raise GhError("gh_timeout")
+
+    catalog = GitHubCatalog(tmp_path, client=UnreachableClient([]))  # type: ignore[arg-type]
+    assert catalog.status() == {
+        "logged_in": False,
+        "login": None,
+        "host": "github.com",
+        "error": "gh_unreachable",
+    }
+    catalog.stop_sync_loop()
+
+
+def test_catalog_storage_configure_and_sync_guard_paths(tmp_path: Path, monkeypatch: Any) -> None:
+    client = _CatalogClient([])
+    catalog = GitHubCatalog(tmp_path, client=client)  # type: ignore[arg-type]
+    catalog.settings_path.write_text("{", encoding="utf-8")
+    assert catalog.settings()["enabled"] is False
+    catalog.cache_path.write_text("not-json", encoding="utf-8")
+    assert catalog.cached() == {"repos": [], "synced_at": None}
+    catalog._atomic(catalog.cache_path, {"repos": []})
+    catalog.cache_path.chmod(0o644)
+    assert catalog.cached() == {"repos": [], "synced_at": None}
+    catalog.cache_path.unlink()
+
+    started: list[bool] = []
+    monkeypatch.setattr(catalog, "start_sync_loop", lambda: started.append(True))
+    monkeypatch.setattr(catalog, "stop_sync_loop", lambda: started.append(False))
+    assert catalog.configure(enabled=True)["enabled"] is True
+    assert catalog.configure(enabled=False)["enabled"] is False
+    assert started == [True, False]
+
+    with pytest.raises(GitHubCatalogError, match="github_disabled"):
+        catalog.sync()
+    catalog.configure(enabled=True)
+    catalog._lock.acquire()
+    try:
+        assert catalog.sync()["state"] == "running"
+    finally:
+        catalog._lock.release()
+    catalog._closed = True
+    catalog.stop_sync_loop = lambda: None  # type: ignore[method-assign]
+
+
+def test_catalog_validation_local_scan_and_checkout_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for settings in (
+        {"enabled": 1},
+        {"excluded": ["invalid"]},
+        {"repo_folders": ["x" * 4097]},
+    ):
+        with pytest.raises(GitHubCatalogError, match="settings_invalid"):
+            validate_catalog_settings(settings)
+
+    root = tmp_path / "repos"
+    root.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    catalog = GitHubCatalog(tmp_path, client=_CatalogClient([]), user_home=tmp_path)  # type: ignore[arg-type]
+    catalog._atomic(
+        catalog.settings_path,
+        {
+            "enabled": False,
+            "include_forks": True,
+            "include_archived": True,
+            "excluded": [],
+            "repo_folders": [str(alias), str(root)],
+        },
+    )
+    assert catalog.local_checkouts({"invalid", "owner/repo"}) == {}
+    with pytest.raises(GitHubCatalogError, match="path_denied"):
+        catalog.managed_checkout_dir("bad/name", "repo")
+    with pytest.raises(GitHubCatalogError, match="repo_not_found"):
+        catalog.materialize_checkout({"full_name": "invalid"})
+    catalog.stop_sync_loop()
+
+
+def validate_catalog_settings(settings: object) -> dict[str, object]:
+    from services.brain.github_catalog import validate_settings
+
+    return validate_settings(settings)
 
 
 def test_catalog_fork_archived_filters_and_registered_project_resolution(
@@ -361,7 +571,11 @@ def test_materialize_clones_only_from_local_bare_fixture(tmp_path: Path) -> None
     remote = tmp_path / "remote.git"
     work = tmp_path / "source"
     work.mkdir()
-    subprocess.run(["/usr/bin/git", "init", "--bare", str(remote)], check=True, capture_output=True)
+    subprocess.run(
+        ["/usr/bin/git", "init", "--bare", "--initial-branch=main", str(remote)],
+        check=True,
+        capture_output=True,
+    )
     subprocess.run(
         ["/usr/bin/git", "init", "--initial-branch=main", str(work)],
         check=True,
@@ -446,7 +660,7 @@ def test_dev_runner_uses_gh_credentials_only_for_github_remotes(tmp_path: Path) 
         "-c",
         "credential.https://github.com.helper=!/usr/local/bin/gh auth git-credential",
     ]
-    assert "remote.origin.url=https://github.com/owner/repo.git" in argv
+    assert "remote.origin.url=https://github.com/owner/repo.git" not in argv
     assert argv[-3:] == ["push", "origin", "branch"]
     assert runner._git_argv(["fetch", "origin"], {"source": {"kind": "manual"}}) == [
         "git",

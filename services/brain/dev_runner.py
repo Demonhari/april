@@ -82,14 +82,6 @@ class DevRunner:
             "-c",
             f"credential.https://github.com.helper=!{path} auth git-credential",
         ]
-        if args and args[0] in {"fetch", "ls-remote", "push"}:
-            source = project.get("source") if project is not None else None
-            full_name = source.get("full_name") if isinstance(source, Mapping) else None
-            if not isinstance(full_name, str) or not re.fullmatch(
-                r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", full_name
-            ):
-                raise DevRunnerError("path_denied")
-            prefix.extend(["-c", f"remote.origin.url=https://github.com/{full_name}.git"])
         return [*prefix, *args]
 
     def _run(

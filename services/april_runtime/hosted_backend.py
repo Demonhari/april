@@ -11,13 +11,14 @@ Token counts are conservative, deterministic *estimates*, not provider tokens.
 from __future__ import annotations
 
 import json
+import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
-from april_common.errors import RuntimeUnavailableError
 from april_common.diagnostics import event
+from april_common.errors import RuntimeUnavailableError
 from services.april_runtime.backend import BackendHealth, GenerationResult, RuntimeBackend
 from services.april_runtime.model_registry import ModelDefinition
 from services.april_runtime.schemas import ChatMessage, ResponseFormat
@@ -28,6 +29,7 @@ from services.brain.config import (
     permitted_model_slugs,
 )
 from services.brain.engine import WorkflowRunError, run_workflow
+from services.brain.github_context import DISABLED_NOTICE, GitHubContext
 from services.brain.router import route_turn
 from services.brain.usage import UsageStore
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
@@ -48,6 +50,47 @@ _FALLBACK_NOTICES = {
     "codex_cli": "Using Codex as your fallback.",
     "claude_code_cli": "Using Claude Code as your fallback.",
 }
+
+
+def _build_github_context(home: Path) -> GitHubContext:
+    from services.brain.github_catalog import GitHubCatalog
+
+    return GitHubContext(GitHubCatalog(home))
+
+
+# The factory is a module-level seam for isolated tests. Each APRIL home gets
+# its own owner-private catalog and context instance.
+_github_context_factory: Callable[[Path], Callable[[str, str], str]] = _build_github_context
+_github_contexts: dict[Path, Callable[[str, str], str]] = {}
+_github_context_lock = threading.Lock()
+
+
+def _github_context_for_home(home: Path) -> Callable[[str, str], str]:
+    key = home.expanduser().resolve(strict=False)
+    with _github_context_lock:
+        context = _github_contexts.get(key)
+        if context is None:
+            context = _github_context_factory(key)
+            _github_contexts[key] = context
+        return context
+
+
+def _github_kind(result: str) -> str:
+    if "Matched repositories:" in result:
+        return "multiple"
+    if "Repository:" in result:
+        return "single"
+    return "catalog"
+
+
+def _github_size_bucket(size: int) -> str:
+    if size <= 0:
+        return "0"
+    if size <= 1000:
+        return "1-1000"
+    if size <= 5000:
+        return "1001-5000"
+    return "5001+"
 
 
 def _brain_config(providers: HostedProviders) -> Any:
@@ -146,7 +189,11 @@ class HostedBackend(RuntimeBackend):
     """Keep the model-routing call shape, replace model execution entirely."""
 
     def __init__(
-        self, providers: HostedProviders | None = None, *, allow_root_override: bool = False
+        self,
+        providers: HostedProviders | None = None,
+        *,
+        allow_root_override: bool = False,
+        github_context: Callable[[str, str], str] | None = None,
     ) -> None:
         self.allow_root_override = allow_root_override
         self._managed_providers = providers is None
@@ -154,6 +201,7 @@ class HostedBackend(RuntimeBackend):
         self.model: ModelDefinition | None = None
         self.last_usage: dict[str, object] = {}
         self.last_metadata: dict[str, object] = {}
+        self._injected_github_context = github_context
 
     async def load(self, model: ModelDefinition) -> None:
         # This is a no-I/O contract handshake, not a model load.
@@ -425,15 +473,54 @@ class HostedBackend(RuntimeBackend):
                 return result.content
 
         try:
+            github_context = self._injected_github_context
+
+            def lookup_github(text: str, mode: str) -> str:
+                nonlocal github_context
+                state = "unavailable"
+                if github_context is None:
+                    home_value = providers.env.get("APRIL_HOME")
+                    if home_value:
+                        github_context = _github_context_for_home(Path(home_value))
+                if github_context is None:
+                    result = DISABLED_NOTICE
+                    kind = "catalog"
+                else:
+                    evaluate = getattr(github_context, "evaluate", None)
+                    if callable(evaluate):
+                        result, state, kind = evaluate(text, mode)
+                    else:
+                        result = github_context(text, mode)
+                        state = "unavailable" if result == DISABLED_NOTICE else "success"
+                        kind = _github_kind(result)
+                event(
+                    "github.context",
+                    state=state,
+                    kind=kind,
+                    size_bucket=_github_size_bucket(len(result)),
+                )
+                return result
+
+            workflow_nodes = workflow.get("nodes")
+            workflow_has_github = isinstance(workflow_nodes, list) and any(
+                isinstance(node, dict) and node.get("type") == "ctx.github"
+                for node in workflow_nodes
+            )
             result_text = await run_workflow(
                 workflow,
                 history,
                 origin,
                 roles=role_rows,
                 ask_role=ask_role,
+                github_context=lookup_github if workflow_has_github else None,
+                github_text=current_text,
                 paid_authorized=bool(getattr(providers, "paid_allowed", False)),
                 workflow_index=next(
-                    (index for index, item in enumerate(workflows) if item.get("id") == workflow.get("id")),
+                    (
+                        index
+                        for index, item in enumerate(workflows)
+                        if item.get("id") == workflow.get("id")
+                    ),
                     0,
                 ),
                 emit=event,

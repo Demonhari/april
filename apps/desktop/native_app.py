@@ -1383,6 +1383,79 @@ class NativeBridge:
             return {"ok": False}
         return {"ok": True, "repo_path": str(repo.resolve())}
 
+    def _verification_github_chat_turn(self) -> dict[str, object]:
+        """Exercise the real text graph only inside the explicit verify profile."""
+        status_response = self.request("GET", "/github/status?refresh=1")
+        status = status_response.get("data") if status_response.get("ok") is True else None
+        if not isinstance(status, dict) or status.get("logged_in") is not True:
+            reason = (
+                str(status.get("error"))
+                if isinstance(status, dict)
+                and status.get("error") in {"gh_missing", "gh_unreachable", "gh_not_logged_in"}
+                else "gh_not_logged_in"
+            )
+            return {"state": "skipped", "reason": reason}
+        enabled = self.request("PUT", "/github/enabled", {"enabled": True})
+        if enabled.get("ok") is not True:
+            return {"state": "failed", "reason": "github_enable_failed"}
+        if status.get("repo_count", 0) <= 0 or status.get("sync_state") != "success":
+            self.request("POST", "/github/sync", {})
+            deadline = time.monotonic() + 65
+            while time.monotonic() < deadline:
+                refreshed = self.request("GET", "/github/status?refresh=1")
+                data = refreshed.get("data") if refreshed.get("ok") is True else None
+                if (
+                    isinstance(data, dict)
+                    and data.get("sync_state") == "success"
+                    and isinstance(data.get("repo_count"), int)
+                    and data["repo_count"] > 0
+                ):
+                    break
+                time.sleep(0.25)
+            else:
+                return {"state": "failed", "reason": "github_sync_unavailable"}
+        conversation_id = "verify-github-" + uuid.uuid4().hex
+        started = self.stream_start(
+            "/chat/stream",
+            {
+                "message": "What is the APRIL repo about? Answer in one sentence.",
+                "conversation_id": conversation_id,
+                "origin": "text",
+            },
+        )
+        if started.get("ok") is not True or not isinstance(started.get("id"), str):
+            return {"state": "failed", "reason": "chat_start_failed"}
+        reply_parts: list[str] = []
+        deadline = time.monotonic() + 180
+        stream_id = started["id"]
+        while time.monotonic() < deadline:
+            batch = self.stream_next(stream_id)
+            for item in batch.get("events", []):
+                if not isinstance(item, dict):
+                    continue
+                payload = item.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                text = payload.get("text") if item.get("event") == "token" else None
+                if isinstance(text, str):
+                    reply_parts.append(text)
+                if item.get("event") == "final_answer":
+                    message = payload.get("message")
+                    if isinstance(message, str):
+                        reply_parts = [message]
+            if batch.get("done") is True:
+                break
+            time.sleep(0.1)
+        else:
+            self.stream_cancel(stream_id)
+            return {"state": "failed", "reason": "chat_timeout"}
+        reply = "".join(reply_parts)
+        return {
+            "state": "passed" if reply.strip() else "failed",
+            "reason": None if reply.strip() else "empty_reply",
+            "reply_nonempty": bool(reply.strip()),
+        }
+
     def verification_run(self) -> dict[str, object]:
         """Run bounded, isolated Core probes for the explicit verify profile."""
         if os.environ.get("APRIL_PROFILE") != "verify":
@@ -1636,6 +1709,10 @@ class NativeBridge:
                 report["fix_code_coder_rounds"] = fix_result.get("coder_rounds", 0)
             usage_after = self.request("GET", "/brain/usage").get("data", {})
             report["usage_observed"] = usage_after != usage_before
+            github_turn = self._verification_github_chat_turn()
+            report["github_chat_turn"] = github_turn.get("state", "failed")
+            report["github_chat_turn_reason"] = github_turn.get("reason")
+            report["github_chat_reply_nonempty"] = github_turn.get("reply_nonempty") is True
         else:
             report["brain"] = "failed"
 

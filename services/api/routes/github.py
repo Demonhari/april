@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import Body, Depends, FastAPI, HTTPException
+from fastapi import Body, Depends, FastAPI, HTTPException, Query
 
 from april_common.diagnostics import event
 from services.api.dependencies import ApiContainer
@@ -40,14 +40,11 @@ def get_github_catalog(app: FastAPI, active: ApiContainer) -> GitHubCatalog:
 
 def register_github_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
     @app.get("/github/status")
-    async def github_status(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+    async def github_status(
+        refresh: bool = Query(default=False), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
         catalog = get_github_catalog(app, active)
-        try:
-            status = await asyncio.to_thread(catalog.client.status)
-            code = None
-        except GhError as exc:
-            status = {"logged_in": False, "login": None, "host": "github.com"}
-            code = exc.code
+        status = await asyncio.to_thread(catalog.status, refresh=refresh)
         cached = catalog.cached()
         cached_repos = cached.get("repos", [])
         return {
@@ -58,7 +55,7 @@ def register_github_routes(app: FastAPI, authorized: Callable[..., Any]) -> None
             "repo_count": len(cached_repos) if isinstance(cached_repos, list) else 0,
             "synced_at": cached.get("synced_at"),
             "sync_state": catalog.sync_state,
-            **({"error": code} if code else {}),
+            **({"error": status["error"]} if status.get("error") else {}),
         }
 
     @app.put("/github/enabled")
@@ -75,11 +72,11 @@ def register_github_routes(app: FastAPI, authorized: Callable[..., Any]) -> None
             raise HTTPException(409, "gh_missing")
         if enabled:
             try:
-                connection = await asyncio.to_thread(catalog.client.status)
+                connection = await asyncio.to_thread(catalog.status, refresh=True)
             except GhError as exc:
                 raise HTTPException(409, exc.code) from None
             if connection.get("logged_in") is not True:
-                raise HTTPException(409, "gh_not_logged_in")
+                raise HTTPException(409, str(connection.get("error") or "gh_not_logged_in"))
         store = _store(app, active)
         config = store.load().as_dict()
         workflows = config.get("workflows")

@@ -22,25 +22,31 @@ class GitHubContext:
         self.catalog = catalog
 
     def __call__(self, text: str, mode: str = "auto") -> str:
+        return self.evaluate(text, mode)[0]
+
+    def evaluate(self, text: str, mode: str = "auto") -> tuple[str, str, str]:
         settings = self.catalog.settings()
         if settings.get("enabled") is not True or not self.catalog.client.available:
-            return DISABLED_NOTICE
+            return DISABLED_NOTICE, "unavailable", "catalog"
         if mode not in {"auto", "catalog"}:
-            return "GitHub context mode is unavailable."
+            return "GitHub context mode is unavailable.", "unavailable", "catalog"
         try:
-            if self.catalog.client.status().get("logged_in") is not True:
-                return DISABLED_NOTICE
+            if self.catalog.status().get("logged_in") is not True:
+                return DISABLED_NOTICE, "unavailable", "catalog"
             rows = self.catalog.rows()
             matches = [] if mode == "catalog" else self.catalog.resolve_repos(text)
             if not matches:
                 payload = "Repository catalog:\n" + _catalog_summary(rows)
+                kind = "catalog"
             elif len(matches) > 1:
                 payload = "Matched repositories:\n" + _catalog_summary(matches)
+                kind = "multiple"
             else:
                 payload = self._one(text, matches[0])
+                kind = "single"
         except (GhError, GitHubCatalogError):
-            return DISABLED_NOTICE
-        return _wrap(payload)
+            return DISABLED_NOTICE, "unavailable", "catalog"
+        return _wrap(payload), "success", kind
 
     def _one(self, text: str, row: Mapping[str, Any]) -> str:
         full_name = row.get("full_name")

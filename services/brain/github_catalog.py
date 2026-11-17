@@ -55,6 +55,9 @@ class GitHubCatalog:
         self._runner = process_runner
         self._lock = threading.Lock()
         self._settings_lock = threading.RLock()
+        self._status_lock = threading.Lock()
+        self._status_cache: dict[str, object] | None = None
+        self._status_cached_at = 0.0
         self._timer: threading.Timer | None = None
         self._closed = False
         self.sync_state = "idle"
@@ -131,6 +134,33 @@ class GitHubCatalog:
             return {"repos": [], "synced_at": None}
         return raw
 
+    def status(self, *, refresh: bool = False) -> dict[str, object]:
+        """Return a thread-safe, one-minute cache of the bounded gh identity check."""
+        with self._status_lock:
+            now = time.monotonic()
+            if not refresh and self._status_cache is not None and now - self._status_cached_at < 60:
+                return dict(self._status_cache)
+            try:
+                status = self.client.status()
+            except GhError as exc:
+                if exc.code in {"gh_timeout", "gh_unreachable"}:
+                    status = {
+                        "logged_in": False,
+                        "login": None,
+                        "host": "github.com",
+                        "error": "gh_unreachable",
+                    }
+                else:
+                    status = {
+                        "logged_in": False,
+                        "login": None,
+                        "host": "github.com",
+                        "error": exc.code,
+                    }
+            self._status_cache = dict(status)
+            self._status_cached_at = now
+            return dict(status)
+
     def rows(self, *, include_hidden: bool = False) -> list[dict[str, Any]]:
         settings = self.settings()
         cached_rows = self.cached().get("repos", [])
@@ -159,8 +189,9 @@ class GitHubCatalog:
             return {"state": "running", "count": count}
         self.sync_state = "running"
         try:
-            if self.client.status().get("logged_in") is not True:
-                raise GhError("gh_not_logged_in")
+            if self.status().get("logged_in") is not True:
+                status = self.status()
+                raise GhError(str(status.get("error") or "gh_not_logged_in"))
             repos = self.client.list_repos()
             if len(repos) > 2000:
                 raise GhError("gh_output_too_large")
