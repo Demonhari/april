@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
+require("../../apps/desktop/web/speech_stream.js");
 const Controller = require("../../apps/desktop/web/conversation_controller.js");
 
 function harness(responses, timeout = 30) {
   const sent = [], spoken = [], commands = [], ended = [], calls = [];
+  let deliveryBegins = 0, deliveryEnds = 0;
   let now = 0;
   let pendingListen = null;
   const listeners = responses.slice();
@@ -27,8 +29,15 @@ function harness(responses, timeout = 30) {
       return next;
     },
     cancelListen: async () => { calls.push("cancel_listen"); },
-    send: async (text, origin) => { sent.push([text, origin]); return {ok: true, reply: "Short answer."}; },
+    send: async (text, origin, onToken) => {
+      sent.push([text, origin]);
+      if (onToken) { onToken("Short answer."); onToken(" Follow-up."); }
+      return {ok: true, reply: "Short answer. Follow-up."};
+    },
     speak: async text => { spoken.push(text); return spoken.length; },
+    beginReply: async () => { deliveryBegins += 1; return {ok: true, delivery_id: "1"}; },
+    speakChunk: async text => { spoken.push(text); return spoken.length; },
+    endReply: async () => { deliveryEnds += 1; },
     speakFixed: async text => { spoken.push(text); return spoken.length; },
     stopSpeech: async () => { calls.push("stop_speech"); },
     speechSequence: async () => spoken.length,
@@ -41,6 +50,7 @@ function harness(responses, timeout = 30) {
   };
   return {
     controller: new Controller(fake), calls, sent, spoken, commands, ended,
+    deliveryCounts: () => [deliveryBegins, deliveryEnds],
     start: () => new Controller(fake).start({ enabled: true, consent: true, timeout, greetingAlreadyPlayed: true }),
     setPending: promise => { pendingListen = promise; },
   };
@@ -60,6 +70,10 @@ async function run() {
   assert.equal(success.spoken[0], "Short answer.");
   assert.equal(success.controller.state, "off");
   assert.ok(success.calls.indexOf("speech_tail") < success.calls.indexOf("listen"));
+  assert.equal(success.spoken[0], "Short answer.");
+  assert.equal(success.spoken[1], "Follow-up.");
+  assert.deepEqual(success.deliveryCounts(), [1, 1]);
+  assert.ok(success.calls.indexOf("speaking") > success.calls.indexOf("thinking"));
 
   const silence = harness([{ok: false, reason: "no_speech"}, {ok: false, reason: "no_speech"}]);
   await silence.controller.start({enabled: true, consent: true, timeout: 30, greetingAlreadyPlayed: true});

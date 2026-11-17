@@ -32,8 +32,14 @@ class FakeAirPods:
     def status(self) -> dict[str, object]:
         return {"active": self.active, "greeting": False}
 
-    def speak_reply(self, text: str) -> dict[str, object]:
+    def speak_reply(
+        self,
+        text: str,
+        *,
+        voice_selection: tuple[str | None, int] | None = None,
+    ) -> dict[str, object]:
         self.reply = text
+        self.voice_selection = voice_selection
         return {"ok": True}
 
     def stop_reply(self) -> dict[str, object]:
@@ -86,6 +92,36 @@ def test_mac_speech_uses_selected_output_and_plain_text(tmp_path: Path) -> None:
     assert playback.status()["speaking"]
     assert playback.stop_reply() == {"ok": True}
     assert not playback.status()["speaking"]
+
+
+def test_streamed_reply_freezes_delivery_once(tmp_path: Path) -> None:
+    style = _style(tmp_path)
+    deliveries: list[str] = []
+    original = style.delivery
+
+    def delivery(text: str, **kwargs: object) -> tuple[str, int]:
+        deliveries.append(text)
+        return original(text, **kwargs)  # type: ignore[arg-type]
+
+    style.delivery = delivery  # type: ignore[method-assign]
+    process = FakeProcess()
+    playback = MacSpeechPlayback(
+        FakeAirPods(AudioSnapshot((SPEAKER,), SPEAKER.uid)),
+        style,
+        spawn=lambda _argv, **_kw: process,
+    )
+    prepared = playback.begin_reply("First sentence.")
+    assert prepared["ok"]
+    delivery_id = str(prepared["delivery_id"])
+    assert playback.speak_reply("First sentence.", delivery_id)["ok"]
+    assert playback.stop_reply()["ok"]
+    for _ in range(100):
+        if playback.status()["speech_done_seq"]:
+            break
+        threading.Event().wait(0.01)
+    assert playback.speak_reply("Second sentence.", delivery_id)["ok"]
+    assert len(deliveries) == 1
+    playback.end_reply(delivery_id)
 
 
 def test_mac_speech_rejects_unknown_bluetooth_route(tmp_path: Path) -> None:

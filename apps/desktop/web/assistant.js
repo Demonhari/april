@@ -114,7 +114,7 @@
         if (!conversationSettings.enabled || !conversationSettings.microphone_consent) {
           void conversation.end("user_disabled");
         } else {
-          conversation.timeoutMs = ({ 30: 30000, 60: 60000, 120: 120000 })[conversationSettings.silence_timeout] || 60000;
+          conversation.timeoutMs = ({ 30: 30000, 60: 60000, 120: 120000, 300: 300000, 600: 600000 })[conversationSettings.silence_timeout] || 60000;
         }
       }
     },
@@ -457,7 +457,7 @@
     if (streamAbort) { streamAbort.abort(); streamAbort = null; }
   }
 
-  async function send(text, origin) {
+  async function send(text, origin, voiceToken) {
     const message = String(text || "").trim();
     if (!message || !core) return { ok: false };
     const state = store.getState();
@@ -500,6 +500,10 @@
               (evt.event === "done" || evt.event === "final_answer")) {
             replyFinished = true;
           }
+          if (origin === "voice" && typeof voiceToken === "function" && evt &&
+              evt.event === "token" && evt.payload && typeof evt.payload.text === "string") {
+            voiceToken(evt.payload.text);
+          }
           handleEvent(evt, assistantId);
         }, streamAbort.signal);
         if (!res.ok || res.aborted) {
@@ -531,10 +535,16 @@
   function setConversationState(state) {
     store.dispatch({ type: "CONVERSATION_MODE", patch: { state: state } });
     store.dispatch({ type: "VOICE", patch: { mic: state === "listening" ? "listening" : "idle", speaking: state === "speaking" } });
+    const api = root.pywebview && root.pywebview.api;
+    if (api && typeof api.conversation_diagnostic === "function") api.conversation_diagnostic(state);
   }
 
   function setConversationChatVisible(visible) {
     store.dispatch({ type: "CONVERSATION_MODE", patch: { chatVisible: Boolean(visible) } });
+    const api = root.pywebview && root.pywebview.api;
+    if (api && typeof api.conversation_visibility_diagnostic === "function") {
+      api.conversation_visibility_diagnostic(Boolean(visible));
+    }
   }
 
   function makeConversationController() {
@@ -546,6 +556,7 @@
       onChatVisible: setConversationChatVisible,
       matchCommand: VoiceCommands.matchVoiceCommand,
       command: async function (command) {
+        if (typeof api.conversation_command_diagnostic === "function") api.conversation_command_diagnostic(command);
         if (command === "show_chat") conversation.setChatVisible(true);
         else if (command === "hide_chat") conversation.setChatVisible(false);
         else if (command === "stop_speaking") await conversation.interrupt();
@@ -556,7 +567,31 @@
         const result = await send(text, origin);
         return result;
       },
+      answerStarted: function () {
+        if (typeof api.conversation_answer_diagnostic === "function") {
+          api.conversation_answer_diagnostic("started");
+        }
+      },
+      answerComplete: function () {
+        if (typeof api.conversation_answer_diagnostic === "function") {
+          api.conversation_answer_diagnostic("finished");
+        }
+      },
+      providerStarted: function () {
+        if (typeof api.conversation_provider_diagnostic === "function") api.conversation_provider_diagnostic();
+      },
       speak: async function (text) { return speakConversationText(text); },
+      beginReply: typeof api.mac_speech_begin_reply === "function"
+        ? async function (text) { return api.mac_speech_begin_reply(String(text)); }
+        : null,
+      speakChunk: async function (text, deliveryId) {
+        return speakConversationText(text, deliveryId);
+      },
+      endReply: async function (deliveryId) {
+        if (typeof api.mac_speech_end_reply === "function") {
+          return api.mac_speech_end_reply(String(deliveryId));
+        }
+      },
       speakFixed: async function (text) { return speakConversationText(text); },
       stopSpeech: async function () { stopSpeaking(); },
       interruptTurn: function () { stopStreaming(); },
@@ -583,12 +618,14 @@
     return conversation;
   }
 
-  async function speakConversationText(text) {
+  async function speakConversationText(text, deliveryId) {
     const api = root.pywebview && root.pywebview.api;
     if (!api || typeof api.mac_speak_reply !== "function") return 0;
     const beforeStatus = await api.mac_speech_status();
     const before = Number(beforeStatus.speech_done_seq || 0);
-    const result = await api.mac_speak_reply(String(text));
+    const result = await api.mac_speak_reply(
+      String(text), deliveryId === undefined ? null : String(deliveryId),
+    );
     if (!result || !result.ok) throw new Error("speech_unavailable");
     store.dispatch({ type: "VOICE", patch: { speaking: true } });
     for (let i = 0; i < 360; i += 1) {

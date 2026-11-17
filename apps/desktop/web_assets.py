@@ -22,6 +22,7 @@ _JS = (
     "core_client.js",
     "voice.js",
     "voice_commands.js",
+    "speech_stream.js",
     "conversation_controller.js",
     "cards.js",
     "workflow_ui.js",

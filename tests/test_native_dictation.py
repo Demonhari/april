@@ -27,8 +27,10 @@ from apps.desktop.wake_phrases import (
         (["hey april"], ["hey april"]),
         (["April, you up?", "Wake up April"], ["april you up", "wake up april"]),
         (["  APRIL--WAKE   UP!  "], ["april wake up"]),
-        (["april you up", "hey april", "wake up april"],
-         ["april you up", "hey april", "wake up april"]),
+        (
+            ["april you up", "hey april", "wake up april"],
+            ["april you up", "hey april", "wake up april"],
+        ),
     ],
 )
 def test_valid_wake_phrases(raw: list[str], expected: list[str]) -> None:
@@ -100,21 +102,39 @@ def test_dictation_result_is_private_to_waiter_and_never_logged(tmp_path: Path) 
     worker = threading.Thread(target=lambda: results.append(wake.dictate()), daemon=True)
     worker.start()
     request_id = wait_for_request(fake)
+    command = next(
+        json.loads(row)
+        for row in fake.stdin.getvalue().splitlines()
+        if json.loads(row).get("command") == "dictate_start"
+    )
+    assert command["max_ms"] == 30_000
+    assert command["endpoint_silence_ms"] == 1_200
     sentinel = "SENTINEL PRIVATE spoken words 837321"
     fake.stdout = io.StringIO(f"DICTATION_RESULT|{request_id}|{sentinel}\n")
     diagnostics = LiveDiagnostics(tmp_path / "live.log", echo=False)
     with patch("apps.desktop.silent_wake.event", side_effect=diagnostics.emit) as log:
         wake._read_helper(fake, 1)
     worker.join(timeout=2)
-    assert len(results) == 1 and results[0].text == sentinel
+    assert len(results) == 1
+    assert results[0].text == sentinel
     assert sentinel not in repr(results[0])
     assert sentinel not in repr(log.call_args_list)
     assert sentinel not in (tmp_path / "live.log").read_text(encoding="utf-8")
     assert fake.stdin.getvalue().count("dictate_start") == 1
 
 
-@pytest.mark.parametrize("reason", ["no_speech", "on_device_unavailable", "permission_denied",
-                                    "audio_engine_failed", "cancelled", "timeout", "interrupted"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "no_speech",
+        "on_device_unavailable",
+        "permission_denied",
+        "audio_engine_failed",
+        "cancelled",
+        "timeout",
+        "interrupted",
+    ],
+)
 def test_allowlisted_error_reaches_waiter(reason: str) -> None:
     wake, fake = make_wake()
     results: list[DictationResult] = []
@@ -132,12 +152,17 @@ def test_busy_cancel_and_unknown_reasons_are_fail_closed() -> None:
     results: list[DictationResult] = []
     worker = threading.Thread(target=lambda: results.append(wake.dictate()), daemon=True)
     worker.start()
-    request_id = wait_for_request(fake)
+    wait_for_request(fake)
     assert wake.dictate().reason == "busy"
     # Reject arbitrary error tokens without allowing them to enter the state.
     assert "private_arbitrary_reason" not in {
-        "no_speech", "on_device_unavailable", "permission_denied",
-        "audio_engine_failed", "cancelled", "timeout", "interrupted",
+        "no_speech",
+        "on_device_unavailable",
+        "permission_denied",
+        "audio_engine_failed",
+        "cancelled",
+        "timeout",
+        "interrupted",
     }
     wake.cancel_dictation()
     worker.join(timeout=2)
@@ -172,7 +197,7 @@ def test_native_conversation_order_and_fixed_diagnostics(tmp_path: Path) -> None
         def cancel_dictation(self) -> None:
             order.append("cancel")
 
-        def dictate(self, timeout: float = 17.0) -> DictationResult:
+        def dictate(self, timeout: float = 32.0) -> DictationResult:
             order.append("dictate")
             return DictationResult(text="sensitive spoken content")
 
@@ -190,8 +215,11 @@ def test_native_conversation_order_and_fixed_diagnostics(tmp_path: Path) -> None
         assert bridge.conversation_end("goodbye")["ok"] is True
     assert order == ["active", "pause", "dictate", "cancel", "inactive"]
     assert "sensitive spoken content" not in repr(diagnostics.call_args_list)
-    assert [c.kwargs.get("state") for c in diagnostics.call_args_list
-            if c.args == ("conversation.listen",)] == ["started", "result"]
+    assert [
+        c.kwargs.get("state")
+        for c in diagnostics.call_args_list
+        if c.args == ("conversation.listen",)
+    ] == ["started", "result"]
 
 
 def test_native_conversation_start_fails_closed_without_helper() -> None:
@@ -224,8 +252,13 @@ def test_native_conversation_start_fails_closed_without_helper() -> None:
 def test_conversation_listen_diagnostics_allow_only_fixed_metadata() -> None:
     from apps.desktop.diagnostics import LiveDiagnostics
 
-    fields = LiveDiagnostics._fields({
-        "state": "result", "ms": 100, "text_bucket": "21-200",
-        "text": "private dictation is never allowlisted",
-    }, "conversation.listen")
+    fields = LiveDiagnostics._fields(
+        {
+            "state": "result",
+            "ms": 100,
+            "text_bucket": "21-200",
+            "text": "private dictation is never allowlisted",
+        },
+        "conversation.listen",
+    )
     assert fields == {"state": "result", "ms": 100, "text_bucket": "21-200"}

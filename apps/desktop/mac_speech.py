@@ -71,6 +71,8 @@ class MacSpeechPlayback:
         self._process: Any | None = None
         self._speech_done_seq = 0
         self._airpods_seq_seen = 0
+        self._delivery_sequence = 0
+        self._delivery_sessions: dict[str, tuple[str, int]] = {}
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -96,11 +98,38 @@ class MacSpeechPlayback:
             "speech_done_seq": speech_done_seq,
         }
 
-    def speak_reply(self, text: str) -> dict[str, object]:
+    def begin_reply(self, first_chunk: str) -> dict[str, object]:
+        """Freeze voice and expressive rate once for a streamed reply."""
+        clean = sanitize_spoken_reply(first_chunk)
+        voice, base_rate = self._voice_style.speech()
+        if voice is None or not clean:
+            return {"ok": False, "error": "voice_not_installed"}
+        _, rate = self._voice_style.delivery(clean, voice_selection=(voice, base_rate))
+        with self._lock:
+            self._delivery_sequence += 1
+            delivery_id = str(self._delivery_sequence)
+            self._delivery_sessions[delivery_id] = (voice, rate)
+        return {"ok": True, "delivery_id": delivery_id}
+
+    def end_reply(self, delivery_id: str) -> dict[str, object]:
+        with self._lock:
+            self._delivery_sessions.pop(delivery_id, None)
+        return {"ok": True}
+
+    def speak_reply(self, text: str, delivery_id: str | None = None) -> dict[str, object]:
         spoken_text = sanitize_spoken_reply(text)
         if not 1 <= len(spoken_text) <= _MAX_REPLY_CHARS:
             return {"ok": False, "error": "invalid_speech_text"}
-        voice, _ = self._voice_style.speech()
+        if delivery_id is None:
+            voice, base_rate = self._voice_style.speech()
+            delivery_rate: int | None = None
+        else:
+            with self._lock:
+                delivery = self._delivery_sessions.get(delivery_id)
+            if delivery is None:
+                return {"ok": False, "error": "speech_delivery_unavailable"}
+            voice, delivery_rate = delivery
+            base_rate = 0
         if voice is None:
             return {"ok": False, "error": "voice_not_installed"}
         with self._lock:
@@ -118,10 +147,15 @@ class MacSpeechPlayback:
                 try:
                     if not self._airpods.status().get("active"):
                         return {"ok": False, "error": "selected_airpods_not_active"}
-                    return self._airpods.speak_reply(spoken_text)
+                    return self._airpods.speak_reply(
+                        spoken_text, voice_selection=(voice, delivery_rate or base_rate)
+                    )
                 except (OSError, ValueError):
                     return {"ok": False, "error": "speech_failed"}
-            spoken, rate = self._voice_style.delivery(spoken_text)
+            if delivery_rate is None:
+                spoken, rate = self._voice_style.delivery(spoken_text)
+            else:
+                spoken, rate = spoken_text, delivery_rate
             spoken = sanitize_spoken_reply(spoken)
             if not spoken:
                 return {"ok": False, "error": "invalid_speech_text"}

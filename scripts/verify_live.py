@@ -46,6 +46,11 @@ SENTINELS = (
     "return a+b",
     str(ROOT),
     str(VERIFY_HOME),
+    "Hey April",
+    "What is the capital of Japan?",
+    "And what is the capital of France?",
+    "Bring up chat section",
+    "Goodbye April",
 )
 
 
@@ -65,10 +70,582 @@ def run(command: list[str], *, timeout: int = 1800) -> subprocess.CompletedProce
     )
 
 
-def _write_report(path: Path, lines: list[str]) -> None:
+def _write_report(path: Path, lines: list[str], *, title: str = "verify-live") -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.write_text("# APRIL verify-live\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text(f"# APRIL {title}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
     path.chmod(0o600)
+
+
+def _voice_skip_reason() -> str | None:
+    """Return only a fixed preflight reason; never include route names or paths."""
+    if sys.platform != "darwin":
+        return "not_macos"
+    if _owner_instance_state() is not None:
+        return "owner_app_running"
+    try:
+        from apps.desktop.airpods_auto_voice import CoreAudioReader
+
+        snapshot = CoreAudioReader().snapshot()
+        output = snapshot.by_uid(snapshot.output_uid or "")
+        input_device = snapshot.by_uid(snapshot.input_uid or "")
+    except (OSError, AttributeError, ValueError):
+        return "built_in_route_unavailable"
+    if (
+        output is None
+        or input_device is None
+        or output.transport != "bltn"
+        or input_device.transport != "bltn"
+    ):
+        return "route_not_built_in"
+    try:
+        audio_status = subprocess.run(
+            ["/usr/bin/osascript", "-e", "get volume settings"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "route_not_built_in"
+    if audio_status.returncode != 0:
+        return "route_not_built_in"
+    if re.search(r"output muted\s*:\s*true", audio_status.stdout, re.I):
+        return "output_muted"
+    try:
+        import AVFoundation
+        import Speech
+
+        mic_status = int(AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_("soun"))
+        speech_status = int(Speech.SFSpeechRecognizer.authorizationStatus())
+        authorized = int(getattr(AVFoundation, "AVAuthorizationStatusAuthorized", 3))
+        speech_authorized = int(
+            getattr(Speech, "SFSpeechRecognizerAuthorizationStatusAuthorized", 3)
+        )
+        if mic_status != authorized or speech_status != speech_authorized:
+            return "microphone_or_speech_permission_missing"
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return "microphone_or_speech_permission_missing"
+    # Inspect only the verify profile's authorized ChatGPT plan connection.
+    try:
+        from april_common.credentials import select_credential_store
+        from april_common.settings import load_settings
+        from services.tri_triag.chatgpt_signin import ChatGPTAccount
+
+        settings = load_settings(root=VERIFY_HOME)
+        store = select_credential_store(
+            backend=settings.security.credential_store,
+            environment=settings.environment,
+            repository_root=VERIFY_HOME,
+            file_path=settings.security.credential_file_path,
+        )
+        account = ChatGPTAccount(
+            VERIFY_HOME / "data" / "hosted" / "oauth",
+            credential_store=store,
+        )
+        connected = account.status().get("plan_usage_enabled") is True
+    except Exception:
+        connected = False
+    if not connected:
+        return "chatgpt_plan_not_connected"
+    return None
+
+
+def _set_verify_voice_settings() -> dict[Path, bytes | None]:
+    data = VERIFY_HOME / "data"
+    if data.is_symlink():
+        raise OSError("unsafe verify profile")
+    data.mkdir(parents=True, exist_ok=True, mode=0o700)
+    data.chmod(0o700)
+    values = {
+        data / "desktop_wake.json": {
+            "version": 1,
+            "enabled": True,
+            "at_login": False,
+            "mode": "quiet",
+            "wake_phrases": ["hey april"],
+        },
+        data / "conversation_mode.json": {
+            "version": 1,
+            "enabled": True,
+            "microphone_consent": True,
+            "silence_timeout": 30,
+            "voice_brain": "openai_chatgpt_plan",
+            "show_what_i_said": False,
+        },
+    }
+    saved: dict[Path, bytes | None] = {}
+    for path, payload in values.items():
+        if path.is_symlink():
+            raise OSError("unsafe verify profile")
+        saved[path] = path.read_bytes() if path.is_file() else None
+        descriptor, temporary = tempfile.mkstemp(prefix=".verify-voice-", dir=data)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(json.dumps(payload, separators=(",", ":")).encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    return saved
+
+
+def _restore_verify_voice_settings(saved: dict[Path, bytes | None]) -> None:
+    for path, content in saved.items():
+        if content is None:
+            path.unlink(missing_ok=True)
+            continue
+        descriptor, temporary = tempfile.mkstemp(prefix=".verify-voice-", dir=path.parent)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+def _voice_events(offset: int) -> list[dict[str, Any]]:
+    try:
+        with VERIFY_LOG.open("rb") as source:
+            source.seek(offset)
+            rows = source.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    events: list[dict[str, Any]] = []
+    approved_events = {
+        "wake.detected",
+        "wake.listener",
+        "conversation.start",
+        "conversation.listen",
+        "conversation.state",
+        "conversation.answer",
+        "conversation.provider",
+        "conversation.speech",
+        "conversation.command",
+        "conversation.end",
+        "wake.error",
+    }
+    approved_states = {
+        "started",
+        "listening",
+        "matched",
+        "success",
+        "result",
+        "finished",
+        "thinking",
+        "speaking",
+        "transcribing",
+        "ending",
+        "off",
+        "visible",
+        "waiting_permission",
+        "failed",
+    }
+    approved_reasons = {"goodbye", "speech_permission_denied"}
+    approved_actions = {"show_chat", "hide_chat", "end_conversation"}
+    for row in rows:
+        try:
+            record = json.loads(row)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("event") not in approved_events:
+            continue
+        # Copy only fixed codes and bounded numeric metadata into the harness.
+        selected: dict[str, Any] = {"event": record.get("event")}
+        for field in ("ts", "state", "reason", "action", "ms", "text_bucket"):
+            value = record.get(field)
+            if field == "ts" and isinstance(value, (int, float)):
+                selected[field] = float(value)
+            elif (
+                (field == "state" and value in approved_states)
+                or (field == "reason" and value in approved_reasons)
+                or (field == "action" and value in approved_actions)
+                or (field == "text_bucket" and value in {"0", "1-20", "21-200", "200+"})
+                or (field == "ms" and type(value) is int and 0 <= value <= 30_000)
+            ):
+                selected[field] = value
+        events.append(selected)
+    return events
+
+
+def _wait_voice_events(
+    offset: int,
+    predicate: Any,
+    timeout: float = 45.0,
+) -> list[dict[str, Any]] | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        records = _voice_events(offset)
+        if predicate(records):
+            return records
+        time.sleep(0.2)
+    return None
+
+
+def _test_voice_name() -> str | None:
+    from apps.desktop.voice_style import AprilVoiceStyle
+
+    configured = AprilVoiceStyle(VERIFY_HOME).speech()[0]
+    result = subprocess.run(
+        ["/usr/bin/say", "-v", "?"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if result.returncode:
+        return None
+    installed = []
+    for row in result.stdout.splitlines():
+        match = re.match(r"^([^\s(]+)\s+([A-Za-z_]{2,5}(?:-[A-Za-z_]{2,5})?)\s+#", row)
+        if match and match.group(1) != configured:
+            installed.append(match.group(1))
+    return installed[0] if installed else None
+
+
+def _say_fixed(voice: str, phrase: str) -> float:
+    started = time.monotonic()
+    try:
+        completed = subprocess.run(
+            ["/usr/bin/say", "-v", voice, phrase],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return -1.0
+    return time.monotonic() - started if completed.returncode == 0 else -1.0
+
+
+def _voice_live() -> tuple[int, list[str]]:
+    reason = _voice_skip_reason()
+    if reason is not None:
+        lines = [f"- Voice loopback: **SKIPPED** (`{reason}`)."]
+        for name in (
+            "wake_to_listening",
+            "question_to_first_speech",
+            "continuous_follow_up",
+            "show_chat_without_provider",
+            "goodbye_and_wake_resume",
+        ):
+            lines.append(f"- {name}: **SKIPPED** (`{reason}`, 0 ms).")
+        return 0, lines
+
+    test_voice = _test_voice_name()
+    if test_voice is None:
+        reason = "speech_voice_unavailable"
+        return 0, [f"- Voice loopback: **SKIPPED** (`{reason}`)."]
+
+    try:
+        saved = _set_verify_voice_settings()
+    except (OSError, ValueError):
+        return 1, ["- Voice loopback: **FAIL** (`verify_profile_setup_failed`)."]
+    offset = VERIFY_LOG.stat().st_size if VERIFY_LOG.exists() else 0
+    pid: int | None = None
+    results: list[str] = []
+    status = 0
+    try:
+        pid, ready, _ = _launch()
+        if ready != "ready" or pid is None:
+            permission_event = any(
+                row.get("event") == "wake.listener" and row.get("state") == "waiting_permission"
+                for row in _voice_events(offset)
+            )
+            state = "SKIPPED" if ready == "permission_prompt" or permission_event else "FAIL"
+            reason = "permission_prompt" if state == "SKIPPED" else "verify_app_unavailable"
+            return (0 if state == "SKIPPED" else 1), [
+                f"- Voice loopback: **{state}** (`{reason}`)."
+            ]
+
+        helper_ready = _wait_voice_events(
+            offset,
+            lambda rows: any(
+                row.get("event") == "wake.listener" and row.get("state") == "listening"
+                for row in rows
+            ),
+            timeout=30,
+        )
+        if helper_ready is None:
+            rows = _voice_events(offset)
+            permission = any(
+                (
+                    row.get("event") == "wake.error"
+                    and row.get("reason") == "speech_permission_denied"
+                )
+                or (
+                    row.get("event") == "wake.listener" and row.get("state") == "waiting_permission"
+                )
+                for row in rows
+            )
+            state = "SKIPPED" if permission else "FAIL"
+            reason = "permission_prompt" if permission else "wake_helper_unavailable"
+            return (0 if permission else 1), [f"- Voice helper: **{state}** (`{reason}`, 30 s)."]
+
+        wake_started = time.monotonic()
+        first_listening: list[dict[str, Any]] | None = None
+        for attempt in range(1, 4):
+            before = len(_voice_events(offset))
+            duration = _say_fixed(test_voice, "Hey April")
+            if duration < 0:
+                status = 1
+                results.append(f"- wake_to_listening: **FAIL** (`say_failed`, attempt {attempt}).")
+                break
+            first_listening = _wait_voice_events(
+                offset,
+                lambda rows, mark=before: (
+                    len(rows) > mark
+                    and any(
+                        row.get("event") == "conversation.state" and row.get("state") == "listening"
+                        for row in rows[mark:]
+                    )
+                ),
+                timeout=30,
+            )
+            if first_listening is not None:
+                break
+        if first_listening is None:
+            status = 1
+            results.append("- wake_to_listening: **FAIL** (`wake_not_recognized`, 3 attempts).")
+            return status, results
+        wake_event = next(
+            (row for row in first_listening if row.get("event") == "wake.detected"), None
+        )
+        listening_event = next(
+            row
+            for row in reversed(first_listening)
+            if row.get("event") == "conversation.state" and row.get("state") == "listening"
+        )
+        wake_ms = (
+            max(0, min(30_000, int((listening_event["ts"] - wake_event["ts"]) * 1000)))
+            if wake_event and "ts" in wake_event and "ts" in listening_event
+            else max(0, min(30_000, int((time.monotonic() - wake_started) * 1000)))
+        )
+        results.append(f"- wake_to_listening: **PASS** ({wake_ms} ms).")
+
+        def do_question(name: str, phrase: str) -> tuple[bool, int, list[dict[str, Any]], int]:
+            step_started = time.monotonic()
+            mark = len(_voice_events(offset))
+            if _say_fixed(test_voice, phrase) < 0:
+                return False, 0, [], 0
+            rows = _wait_voice_events(
+                offset,
+                lambda events: (
+                    any(
+                        item.get("event") == "conversation.state"
+                        and item.get("state") == "listening"
+                        for item in events[mark:]
+                    )
+                    and any(
+                        item.get("event") == "conversation.speech"
+                        and item.get("state") == "finished"
+                        for item in events[mark:]
+                    )
+                ),
+                timeout=90,
+            )
+            if rows is None:
+                return (
+                    False,
+                    0,
+                    _voice_events(offset),
+                    int((time.monotonic() - step_started) * 1000),
+                )
+            segment = rows[mark:]
+            dictated = any(
+                item.get("event") == "conversation.listen"
+                and item.get("state") == "result"
+                and item.get("text_bucket") != "0"
+                for item in segment
+            )
+            answered = any(
+                item.get("event") == "conversation.answer" and item.get("state") == "started"
+                for item in segment
+            )
+            speech = next(
+                (
+                    item
+                    for item in segment
+                    if item.get("event") == "conversation.speech" and item.get("state") == "started"
+                ),
+                None,
+            )
+            positions = {
+                "dictation": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.listen"
+                        and row.get("state") == "result"
+                        and row.get("text_bucket") != "0"
+                    ),
+                    -1,
+                ),
+                "answer": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.answer"
+                        and row.get("state") == "started"
+                    ),
+                    -1,
+                ),
+                "answer_finished": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.answer"
+                        and row.get("state") == "finished"
+                    ),
+                    -1,
+                ),
+                "speech_started": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.speech"
+                        and row.get("state") == "started"
+                    ),
+                    -1,
+                ),
+                "speech_finished": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.speech"
+                        and row.get("state") == "finished"
+                    ),
+                    -1,
+                ),
+                "listening_again": next(
+                    (
+                        i
+                        for i, row in enumerate(segment)
+                        if row.get("event") == "conversation.state"
+                        and row.get("state") == "listening"
+                    ),
+                    -1,
+                ),
+            }
+            ordered = (
+                positions["dictation"]
+                < positions["answer"]
+                < positions["speech_started"]
+                < positions["answer_finished"]
+                < positions["speech_finished"]
+                < positions["listening_again"]
+            )
+            first_speech = (
+                int((speech or {}).get("ms", 0)) if name == "question_to_first_speech" else 0
+            )
+            return (
+                dictated and answered and speech is not None and ordered,
+                first_speech,
+                rows,
+                int((time.monotonic() - step_started) * 1000),
+            )
+
+        ok, first_speech_ms, _, question_duration = do_question(
+            "question_to_first_speech", "What is the capital of Japan?"
+        )
+        results.append(
+            f"- question_to_first_speech: **{'PASS' if ok else 'FAIL'}** "
+            f"(first speech {first_speech_ms} ms, step {question_duration} ms)."
+        )
+        if not ok:
+            return 1, results
+        ok, _, _, followup_duration = do_question(
+            "continuous_follow_up", "And what is the capital of France?"
+        )
+        results.append(
+            f"- continuous_follow_up: **{'PASS' if ok else 'FAIL'}** ({followup_duration} ms)."
+        )
+        if not ok:
+            return 1, results
+
+        step_started = time.monotonic()
+        prior_answers = sum(
+            row.get("event") == "conversation.answer" for row in _voice_events(offset)
+        )
+        prior_provider_calls = sum(
+            row.get("event") == "conversation.provider" for row in _voice_events(offset)
+        )
+        mark = len(_voice_events(offset))
+        _say_fixed(test_voice, "Bring up chat section")
+        shown = _wait_voice_events(
+            offset,
+            lambda rows: any(
+                row.get("event") == "conversation.command"
+                and row.get("action") == "show_chat"
+                and row.get("state") == "visible"
+                for row in rows[mark:]
+            ),
+            timeout=30,
+        )
+        now_answers = sum(
+            row.get("event") == "conversation.answer" for row in _voice_events(offset)
+        )
+        now_provider_calls = sum(
+            row.get("event") == "conversation.provider" for row in _voice_events(offset)
+        )
+        ok = (
+            shown is not None
+            and now_answers == prior_answers
+            and now_provider_calls == prior_provider_calls
+        )
+        results.append(
+            f"- show_chat_without_provider: **{'PASS' if ok else 'FAIL'}** "
+            f"({int((time.monotonic() - step_started) * 1000)} ms)."
+        )
+        if not ok:
+            return 1, results
+
+        step_started = time.monotonic()
+        mark = len(_voice_events(offset))
+        _say_fixed(test_voice, "Goodbye April")
+        ended = _wait_voice_events(
+            offset,
+            lambda rows: (
+                any(
+                    row.get("event") == "conversation.end" and row.get("reason") == "goodbye"
+                    for row in rows[mark:]
+                )
+                and any(
+                    row.get("event") == "wake.listener" and row.get("state") == "listening"
+                    for row in rows[mark:]
+                )
+            ),
+            timeout=45,
+        )
+        ok = ended is not None
+        results.append(
+            f"- goodbye_and_wake_resume: **{'PASS' if ok else 'FAIL'}** "
+            f"({int((time.monotonic() - step_started) * 1000)} ms)."
+        )
+        if not ok:
+            status = 1
+        return status, results
+    finally:
+        _stop(pid)
+        _restore_verify_voice_settings(saved)
+
+
+def _voice_only() -> int:
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    report_path = ROOT / "dist" / "verify-live" / stamp / "voice-report.md"
+    started = time.monotonic()
+    status, lines = _voice_live()
+    lines.append(f"- Total duration: {time.monotonic() - started:.1f}s.")
+    _write_report(report_path, lines, title="verify-voice")
+    print(report_path)
+    return status
 
 
 def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
@@ -119,8 +696,7 @@ def _installer_owned_path(path: Path, roots: tuple[Path, ...]) -> bool:
     except ValueError:
         return False
     return (
-        re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app(?:/.*)?", relative)
-        is not None
+        re.fullmatch(r"backups/APRIL-[0-9a-f]{20}\.app(?:/.*)?", relative) is not None
         or relative == "personal-preview/application.lock"
     )
 
@@ -377,6 +953,8 @@ def _isolated_core_result() -> dict[str, Any] | None:
 
 
 def main() -> int:
+    if "--voice-only" in sys.argv:
+        return _voice_only()
     if sys.platform != "darwin":
         print("verify-live is a macOS-only check; no-op on this host.")
         return 0
@@ -408,8 +986,8 @@ def main() -> int:
             status = 1
             raise _StopVerification
         branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
-        if branch.returncode or branch.stdout.strip() != "feat/fix-code-hardening":
-            lines.append("- Branch check: **FAIL** (expected feat/fix-code-hardening).")
+        if branch.returncode or branch.stdout.strip() != "main":
+            lines.append("- Branch check: **FAIL** (expected main).")
             status = 1
             raise _StopVerification
         for label, command in (
@@ -519,7 +1097,8 @@ def main() -> int:
                 ):
                     value = core.get(key, "failed")
                     label = (
-                        "SKIPPED" if value == "skipped"
+                        "SKIPPED"
+                        if value == "skipped"
                         else "PASS"
                         if value == "passed" or (key == "fix_code" and value == "needs_decision")
                         else "FAIL"
@@ -618,7 +1197,8 @@ def main() -> int:
                         all_screens_captured = False
                         lines.append(
                             f"- Screenshot `{screen}`: **FAIL** "
-                            f"(no rendered window candidate, {time.monotonic() - screen_started:.1f}s)."
+                            f"(no rendered window candidate, "
+                            f"{time.monotonic() - screen_started:.1f}s)."
                         )
                 first_pid = pid
             _stop(first_pid)
@@ -633,6 +1213,14 @@ def main() -> int:
         if not all_screens_captured:
             status = 1
         lines.extend(f"- Visual finding: {finding}" for finding in visual_findings)
+
+        if os.environ.get("APRIL_VERIFY_VOICE") == "1":
+            _stop(first_pid)
+            first_pid = None
+            voice_status, voice_lines = _voice_live()
+            lines.extend(voice_lines)
+            if voice_status:
+                status = voice_status
 
         try:
             log_text = VERIFY_LOG.read_text(encoding="utf-8")
@@ -676,9 +1264,7 @@ def main() -> int:
                     lines.append(f"- Owner isolation delta: `{label}` ({count} file changes).")
             support_root = Path.home() / "Library" / "Application Support" / "APRIL"
             allowed_changes = {
-                path
-                for path in changed_paths
-                if _installer_owned_file(Path(path), support_root)
+                path for path in changed_paths if _installer_owned_file(Path(path), support_root)
             }
             unexpected_changes = changed_paths - allowed_changes
             isolation_state = "FAIL" if unexpected_changes else "PASS"

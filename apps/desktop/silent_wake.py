@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import contextlib
 import json
-from dataclasses import dataclass, field
 import os
 import re
 import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from apps.desktop.diagnostics import event
@@ -25,15 +25,28 @@ from apps.desktop.wake_phrases import DEFAULT_WAKE_PHRASES, validate_wake_phrase
 _ALLOWED = frozenset({"hey april", "april wake up"})
 
 # Helper wire reasons plus Python-only busy/unavailable: no arbitrary text.
-_DICTATION_REASONS = frozenset({
-    "no_speech", "on_device_unavailable", "permission_denied",
-    "audio_engine_failed", "cancelled", "timeout", "interrupted",
-    "busy", "helper_unavailable",
-})
-_LANGUAGE_MODEL_REASONS = frozenset({
-    "unsupported_os", "prepare_failed", "compile_failed",
-    "assets_unavailable", "locale_mismatch",
-})
+_DICTATION_REASONS = frozenset(
+    {
+        "no_speech",
+        "on_device_unavailable",
+        "permission_denied",
+        "audio_engine_failed",
+        "cancelled",
+        "timeout",
+        "interrupted",
+        "busy",
+        "helper_unavailable",
+    }
+)
+_LANGUAGE_MODEL_REASONS = frozenset(
+    {
+        "unsupported_os",
+        "prepare_failed",
+        "compile_failed",
+        "assets_unavailable",
+        "locale_mismatch",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,46 +56,79 @@ class DictationResult:
     text: str | None = field(default=None, repr=False)
     reason: str | None = None
 
+
 _WS = re.compile(r"\s+")
 _NON_WORD = re.compile(r"[^a-z\s]")
-_HELPER_ERRORS = frozenset({
-    "speech_permission_denied", "microphone_permission_denied",
-    "on_device_speech_unavailable", "microphone_unavailable",
-    "speech_service_unavailable",
-})
+_HELPER_ERRORS = frozenset(
+    {
+        "speech_permission_denied",
+        "microphone_permission_denied",
+        "on_device_speech_unavailable",
+        "microphone_unavailable",
+        "speech_service_unavailable",
+    }
+)
 # These need an owner action (Privacy settings, Dictation, on-device assets).
 # Retrying would only re-prompt or spin, so they block until reconfigured.
 # ``microphone_unavailable`` is NOT blocking: a route change, sleep or a
 # Bluetooth hand-off can briefly leave no capture device, and the supervisor
 # in DesktopVoiceWake restarts the helper with bounded backoff.
-_BLOCKING_ERRORS = frozenset({
-    "speech_permission_denied", "microphone_permission_denied",
-    "on_device_speech_unavailable",
-})
+_BLOCKING_ERRORS = frozenset(
+    {
+        "speech_permission_denied",
+        "microphone_permission_denied",
+        "on_device_speech_unavailable",
+    }
+)
 # Recognition-request settings the helper may fall back through.
 _REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 _WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 # Owner-approved Apple custom vocabulary lifecycle (fixed codes only).
 _LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
 # Lifecycle states the native helper may report (fixed tokens only).
-_HELPER_STATES = frozenset({
-    "starting", "waiting_permission", "recognizing", "recovering",
-    "interrupted", "paused",
-})
+_HELPER_STATES = frozenset(
+    {
+        "starting",
+        "waiting_permission",
+        "recognizing",
+        "recovering",
+        "interrupted",
+        "paused",
+    }
+)
 _DIAGNOSTIC_KINDS = frozenset({"task", "partial", "final", "no_result", "error"})
-_DIAGNOSTIC_CATEGORIES = frozenset({
-    "started", "exact_hey_april", "exact_april_wake_up",
-    "phrase_with_extra_words", "partial_phrase", "wake_token_only",
-    "other_speech", "empty", "callback_error",
-})
-_DIAGNOSTIC_ERRORS = frozenset({
-    "none", "assets_missing", "dictation_disabled",
-    "recognizer_initialization_failed", "request_cancelled",
-    "speech_service_failure", "task_already_active",
-    "speech_service_invalidated", "speech_service_interrupted",
-    "no_speech", "speech_not_authorized", "speech_framework_error",
-    "speech_service_other", "recognizer_service_other", "unknown_error",
-})
+_DIAGNOSTIC_CATEGORIES = frozenset(
+    {
+        "started",
+        "exact_hey_april",
+        "exact_april_wake_up",
+        "phrase_with_extra_words",
+        "partial_phrase",
+        "wake_token_only",
+        "other_speech",
+        "empty",
+        "callback_error",
+    }
+)
+_DIAGNOSTIC_ERRORS = frozenset(
+    {
+        "none",
+        "assets_missing",
+        "dictation_disabled",
+        "recognizer_initialization_failed",
+        "request_cancelled",
+        "speech_service_failure",
+        "task_already_active",
+        "speech_service_invalidated",
+        "speech_service_interrupted",
+        "no_speech",
+        "speech_not_authorized",
+        "speech_framework_error",
+        "speech_service_other",
+        "recognizer_service_other",
+        "unknown_error",
+    }
+)
 
 
 def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
@@ -100,8 +146,19 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
     if not 0 <= wake_distance <= 20:
         return None
     (
-        _, kind, category, generation, callback, age_ms, words, alternatives,
-        alt_wake, wake_candidate, wake_emitted, wake_phrase, error_category,
+        _,
+        kind,
+        category,
+        generation,
+        callback,
+        age_ms,
+        words,
+        alternatives,
+        alt_wake,
+        wake_candidate,
+        wake_emitted,
+        wake_phrase,
+        error_category,
         error_code,
     ) = fields
     if kind not in _DIAGNOSTIC_KINDS or category not in _DIAGNOSTIC_CATEGORIES:
@@ -121,8 +178,10 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         or alt_wake not in {"0", "1"}
         or wake_candidate not in {"0", "1"}
         or wake_emitted not in {"0", "1"}
-        or not (wake_phrase in {"none", "hey_april", "april_wake_up"}
-        or (wake_phrase.isdigit() and 0 <= int(wake_phrase) <= 7))
+        or not (
+            wake_phrase in {"none", "hey_april", "april_wake_up"}
+            or (wake_phrase.isdigit() and 0 <= int(wake_phrase) <= 7)
+        )
         or error_category not in _DIAGNOSTIC_ERRORS
         or not -100_000 <= error_code_value <= 100_000
     ):
@@ -147,14 +206,15 @@ def _parse_diagnostic_message(message: str) -> dict[str, object] | None:
         return None
     if wake_emitted == "1" and wake_candidate != "1":
         return None
-    if kind in {"task", "error", "no_result"} and (
-        wake_candidate == "1" or wake_emitted == "1"
-    ):
+    if kind in {"task", "error", "no_result"} and (wake_candidate == "1" or wake_emitted == "1"):
         return None
     return {
-        "kind": kind, "category": category,
-        "generation": generation_value, "callback": callback_value,
-        "age_ms": age_value, "words": words_value,
+        "kind": kind,
+        "category": category,
+        "generation": generation_value,
+        "callback": callback_value,
+        "age_ms": age_value,
+        "words": words_value,
         "alternatives": alternatives_value,
         "alternative_wake_token": alt_wake == "1",
         "wake_candidate": wake_candidate == "1",
@@ -180,16 +240,22 @@ def _helper_path() -> Path | None:
         return Path(configured)
     source = Path(__file__).resolve().parents[2]
     return (
-        source.parents[1] / "Helpers" / "APRILWakeHelper.app" / "Contents"
-        / "MacOS" / "APRILWakeHelper"
+        source.parents[1]
+        / "Helpers"
+        / "APRILWakeHelper.app"
+        / "Contents"
+        / "MacOS"
+        / "APRILWakeHelper"
     )
 
 
 def available() -> bool:
     helper = _helper_path()
     return bool(
-        sys.platform == "darwin" and helper is not None
-        and helper.is_file() and os.access(helper, os.X_OK)
+        sys.platform == "darwin"
+        and helper is not None
+        and helper.is_file()
+        and os.access(helper, os.X_OK)
     )
 
 
@@ -197,7 +263,9 @@ class QuietMacWake:
     """Own one native listener process and consume fixed status tokens only."""
 
     def __init__(
-        self, on_command: Callable[[str], None], *,
+        self,
+        on_command: Callable[[str], None],
+        *,
         on_exit: Callable[[bool], None] | None = None,
     ) -> None:
         self._on_command = on_command
@@ -237,10 +305,7 @@ class QuietMacWake:
     @property
     def running(self) -> bool:
         with self._lock:
-            return bool(
-                self._active and self._process is not None
-                and self._process.poll() is None
-            )
+            return bool(self._active and self._process is not None and self._process.poll() is None)
 
     @property
     def diagnostics_enabled(self) -> bool:
@@ -254,14 +319,19 @@ class QuietMacWake:
             self.last_error = ""
 
     def start(
-        self, *, on_authorized: Callable[[], None], diagnostics: bool = False,
+        self,
+        *,
+        on_authorized: Callable[[], None],
+        diagnostics: bool = False,
         phrases: list[str] | None = None,
     ) -> bool:
         """Launch the bundled helper after the owner enables quiet wake."""
         helper = _helper_path()
         if (
-            sys.platform != "darwin" or helper is None
-            or not helper.is_file() or not os.access(helper, os.X_OK)
+            sys.platform != "darwin"
+            or helper is None
+            or not helper.is_file()
+            or not os.access(helper, os.X_OK)
         ):
             self.last_error = "quiet_wake_unavailable"
             return False
@@ -284,9 +354,12 @@ class QuietMacWake:
             if diagnostics:
                 arguments.append("--diagnostics")
             process = subprocess.Popen(
-                arguments, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, bufsize=1,
+                arguments,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
             )
         except OSError:
             self.last_error = "quiet_wake_helper_failed"
@@ -304,8 +377,10 @@ class QuietMacWake:
         # One line of JSON on the existing stdin pipe, never a second IPC channel.
         self._send_command({"command": "wake_phrases", "phrases": self._phrases})
         reader = threading.Thread(
-            target=self._read_helper, args=(process, session),
-            name="april-native-wake-status", daemon=True,
+            target=self._read_helper,
+            args=(process, session),
+            name="april-native-wake-status",
+            daemon=True,
         )
         self._reader = reader
         reader.start()
@@ -344,7 +419,7 @@ class QuietMacWake:
             self._pending_result = result
             self._pending_event.set()
 
-    def dictate(self, timeout: float = 17.0) -> DictationResult:
+    def dictate(self, timeout: float = 32.0) -> DictationResult:
         """One at a time; a timeout or interruption never reaches diagnostics."""
         if not isinstance(timeout, (float, int)) or not 1 <= timeout <= 32:
             return DictationResult(reason="timeout")
@@ -359,10 +434,15 @@ class QuietMacWake:
             self._pending_result = None
             waiter = threading.Event()
             self._pending_event = waiter
-        sent = self._send_command({
-            "command": "dictate_start", "request_id": request_id,
-            "locale": self._locale, "max_ms": 15000, "endpoint_silence_ms": 1200,
-        })
+        sent = self._send_command(
+            {
+                "command": "dictate_start",
+                "request_id": request_id,
+                "locale": self._locale,
+                "max_ms": 30000,
+                "endpoint_silence_ms": 1200,
+            }
+        )
         if not sent:
             self._complete_dictation(request_id, DictationResult(reason="helper_unavailable"))
         finished = waiter.wait(float(timeout))
@@ -396,7 +476,9 @@ class QuietMacWake:
             if message.startswith("DICTATION_RESULT|"):
                 fields = message.split("|", 2)
                 if (
-                    len(fields) == 3 and fields[1].isdigit() and len(fields[1]) <= 12
+                    len(fields) == 3
+                    and fields[1].isdigit()
+                    and len(fields[1]) <= 12
                     and len(fields[2]) <= 2000
                 ):
                     self._complete_dictation(fields[1], DictationResult(text=fields[2]))
@@ -430,13 +512,17 @@ class QuietMacWake:
             elif message.startswith("LANGMODEL|"):
                 parts = message.split("|")
                 if (
-                    len(parts) in {3, 4} and parts[1] in _LANGUAGE_MODEL_STATES
-                    and parts[2].isdigit() and int(parts[2]) <= 99
+                    len(parts) in {3, 4}
+                    and parts[1] in _LANGUAGE_MODEL_STATES
+                    and parts[2].isdigit()
+                    and int(parts[2]) <= 99
                     and (len(parts) == 3 or parts[3] in _LANGUAGE_MODEL_REASONS)
                 ):
                     event(
-                        "wake.recognition", state="selected",
-                        language_model=parts[1], count=int(parts[2]),
+                        "wake.recognition",
+                        state="selected",
+                        language_model=parts[1],
+                        count=int(parts[2]),
                         language_model_reason=parts[3] if len(parts) == 4 else None,
                     )
             elif message.startswith("LOCALE|"):
@@ -476,12 +562,11 @@ class QuietMacWake:
                     else:
                         phrase_index = {"hey_april": 0, "april_wake_up": 1}.get(wake_phrase)
                 state = (
-                    "started" if kind == "task"
-                    else "failed" if kind == "error"
-                    else "transcribing"
+                    "started" if kind == "task" else "failed" if kind == "error" else "transcribing"
                 )
                 event(
-                    "wake.recognition", state=state,
+                    "wake.recognition",
+                    state=state,
                     reason=("quiet_wake_interrupted" if kind == "error" else None),
                     result_kind=kind,
                     phrase_category=diagnostic["category"],
@@ -506,13 +591,15 @@ class QuietMacWake:
             elif message == "RECOGNITION_NONEXACT":
                 if not self.diagnostics_enabled:
                     event(
-                        "wake.recognition", state="rejected",
+                        "wake.recognition",
+                        state="rejected",
                         reason="wake_phrase_nonexact",
                     )
             elif message == "RECOGNITION_ERROR":
                 if not self.diagnostics_enabled:
                     event(
-                        "wake.recognition", state="failed",
+                        "wake.recognition",
+                        state="failed",
                         reason="quiet_wake_interrupted",
                     )
             elif message == "DETECTED" or message.startswith("DETECTED|"):
@@ -538,12 +625,14 @@ class QuietMacWake:
                         self._on_command(phrase)
                     except Exception:
                         event(
-                            "wake.error", state="failed",
+                            "wake.error",
+                            state="failed",
                             reason="wake_callback_failed",
                         )
 
                 try:
                     from Foundation import NSOperationQueue
+
                     NSOperationQueue.mainQueue().addOperationWithBlock_(deliver)
                 except Exception:
                     event("wake.error", state="failed", reason="wake_callback_failed")
@@ -564,7 +653,11 @@ class QuietMacWake:
         with self._lock:
             if session != self._session:
                 return  # stop() owns this shutdown.
-            if self._pending_id is not None and self._pending_event is not None and not self._pending_event.is_set():
+            if (
+                self._pending_id is not None
+                and self._pending_event is not None
+                and not self._pending_event.is_set()
+            ):
                 self._pending_result = DictationResult(reason="helper_unavailable")
                 if self._pending_event is not None:
                     self._pending_event.set()
@@ -586,7 +679,9 @@ class QuietMacWake:
                     event("wake.error", state="failed", reason="wake_callback_failed")
 
             threading.Thread(
-                target=notify, name="april-native-wake-exit", daemon=True,
+                target=notify,
+                name="april-native-wake-exit",
+                daemon=True,
             ).start()
 
     def stop(self) -> None:

@@ -8,6 +8,7 @@ service is opened by this module. User data stays in an owner-private file.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -76,28 +77,35 @@ class CoreAudioReader:
     def __init__(self) -> None:
         if sys.platform != "darwin":
             raise OSError("CoreAudio is available only on macOS")
-        self._audio = ctypes.CDLL(
-            "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
-        )
-        self._cf = ctypes.CDLL(
-            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-        )
+        self._audio = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+        self._cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         self._audio.AudioObjectGetPropertyDataSize.argtypes = [
-            ctypes.c_uint32, ctypes.POINTER(_Address), ctypes.c_uint32,
-            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_uint32,
+            ctypes.POINTER(_Address),
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
         ]
         self._audio.AudioObjectGetPropertyDataSize.restype = ctypes.c_int32
         self._audio.AudioObjectGetPropertyData.argtypes = [
-            ctypes.c_uint32, ctypes.POINTER(_Address), ctypes.c_uint32,
-            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(_Address),
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p,
         ]
         self._audio.AudioObjectGetPropertyData.restype = ctypes.c_int32
         self._audio.AudioObjectHasProperty.argtypes = [
-            ctypes.c_uint32, ctypes.POINTER(_Address),
+            ctypes.c_uint32,
+            ctypes.POINTER(_Address),
         ]
         self._audio.AudioObjectHasProperty.restype = ctypes.c_bool
         self._cf.CFStringGetCString.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_long,
+            ctypes.c_uint32,
         ]
         self._cf.CFStringGetCString.restype = ctypes.c_bool
         self._cf.CFRelease.argtypes = [ctypes.c_void_p]
@@ -128,8 +136,12 @@ class CoreAudioReader:
         value = ctypes.c_uint32()
         size = ctypes.c_uint32(ctypes.sizeof(value))
         error = self._audio.AudioObjectGetPropertyData(
-            obj, ctypes.byref(address), 0, None,
-            ctypes.byref(size), ctypes.byref(value),
+            obj,
+            ctypes.byref(address),
+            0,
+            None,
+            ctypes.byref(size),
+            ctypes.byref(value),
         )
         if error or size.value != ctypes.sizeof(value):
             raise OSError(f"Could not query CoreAudio selector: {selector}")
@@ -140,16 +152,18 @@ class CoreAudioReader:
         value = ctypes.c_void_p()
         size = ctypes.c_uint32(ctypes.sizeof(value))
         error = self._audio.AudioObjectGetPropertyData(
-            obj, ctypes.byref(address), 0, None,
-            ctypes.byref(size), ctypes.byref(value),
+            obj,
+            ctypes.byref(address),
+            0,
+            None,
+            ctypes.byref(size),
+            ctypes.byref(value),
         )
         if error or not value.value:
             raise OSError(f"Could not query CoreAudio string: {selector}")
         try:
             buffer = ctypes.create_string_buffer(2048)
-            ok = self._cf.CFStringGetCString(
-                value, buffer, ctypes.sizeof(buffer), 0x08000100
-            )
+            ok = self._cf.CFStringGetCString(value, buffer, ctypes.sizeof(buffer), 0x08000100)
             if not ok:
                 raise OSError("CoreAudio device label could not be decoded")
             return buffer.value.decode("utf-8", errors="replace")
@@ -162,7 +176,12 @@ class CoreAudioReader:
         address = self._address("dev#")
         length = ctypes.c_uint32(size)
         error = self._audio.AudioObjectGetPropertyData(
-            1, ctypes.byref(address), 0, None, ctypes.byref(length), ids,
+            1,
+            ctypes.byref(address),
+            0,
+            None,
+            ctypes.byref(length),
+            ids,
         )
         if error:
             raise OSError("Could not enumerate CoreAudio devices")
@@ -170,31 +189,27 @@ class CoreAudioReader:
             raise OSError("CoreAudio returned an invalid device list size")
         devices = []
         alive_unknown_count = 0
-        for value in ids[:length.value // 4]:
+        for value in ids[: length.value // 4]:
             try:
                 uid = self._string(value, "uid ")
             except OSError:
                 continue
             name = ""
             if self._has_property(value, "lnam"):
-                try:
+                with contextlib.suppress(OSError):
                     name = self._string(value, "lnam")
-                except OSError:
-                    pass
             transport = "unknown"
             if self._has_property(value, "tran"):
-                try:
-                    transport = self._uint(value, "tran").to_bytes(4, "big").decode(
-                        "ascii", errors="replace"
+                with contextlib.suppress(OSError):
+                    transport = (
+                        self._uint(value, "tran")
+                        .to_bytes(4, "big")
+                        .decode("ascii", errors="replace")
                     )
-                except OSError:
-                    pass
             alive: bool | None = None
             if self._has_property(value, "livn"):
-                try:
+                with contextlib.suppress(OSError):
                     alive = bool(self._uint(value, "livn"))
-                except OSError:
-                    pass
             if alive is False:
                 continue
             if alive is None:
@@ -218,7 +233,9 @@ class CoreAudioReader:
         output = next((d.uid for d in devices if d.id == output_id), None)
         mic = next((d.uid for d in devices if d.id == input_id), None)
         return AudioSnapshot(
-            tuple(devices), output, mic,
+            tuple(devices),
+            output,
+            mic,
             default_output_supported=output_supported,
             default_input_supported=input_supported,
             alive_unknown_count=alive_unknown_count,
@@ -229,8 +246,12 @@ class AirPodsAutoVoice:
     """Single-owner exact-UID monitor; greetings never target Mac speakers."""
 
     def __init__(
-        self, home: Path, *, reader: DeviceReader | None = None,
-        interval: float = 1.0, voice_style: AprilVoiceStyle | None = None,
+        self,
+        home: Path,
+        *,
+        reader: DeviceReader | None = None,
+        interval: float = 1.0,
+        voice_style: AprilVoiceStyle | None = None,
     ) -> None:
         self.path = home / "data" / "airpods_auto_voice.json"
         self.voice_style = voice_style or AprilVoiceStyle(home)
@@ -242,10 +263,8 @@ class AirPodsAutoVoice:
         self._interval = max(0.2, interval)
         self._reader = reader
         if self._reader is None and sys.platform == "darwin":
-            try:
+            with contextlib.suppress(OSError, AttributeError, ValueError):
                 self._reader = CoreAudioReader()
-            except (OSError, AttributeError, ValueError):
-                pass
         self._enabled = False
         self._uid = ""
         self._input_uid = ""
@@ -284,13 +303,16 @@ class AirPodsAutoVoice:
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if parent.stat().st_uid != os.getuid():
             raise ValueError("APRIL headphone settings must belong to the owner")
-        blob = json.dumps({
-            "version": 1,
-            "enabled": self._enabled,
-            "output_uid": self._uid,
-            "input_uid": self._input_uid,
-            "name": self._name,
-        }, sort_keys=True)
+        blob = json.dumps(
+            {
+                "version": 1,
+                "enabled": self._enabled,
+                "output_uid": self._uid,
+                "input_uid": self._input_uid,
+                "name": self._name,
+            },
+            sort_keys=True,
+        )
         fd, temp = tempfile.mkstemp(prefix=".airpods-", dir=parent)
         try:
             os.fchmod(fd, 0o600)
@@ -334,20 +356,22 @@ class AirPodsAutoVoice:
                 # needs the previously saved UID to explain stale enrolment.
                 "enrolled": enabled and d.uid == enrolled_uid,
             }
-            for d in snapshot.devices if d.bluetooth
+            for d in snapshot.devices
+            if d.bluetooth
         ]
         selected = next((d for d in items if d["active_output"]), None)
-        enrolled_active = bool(
-            enabled and selected is not None and selected["enrolled"]
-        )
+        enrolled_active = bool(enabled and selected is not None and selected["enrolled"])
         reenroll_needed = bool(enabled and selected is not None and not enrolled_active)
         status = self.status()
         status["selected_output_enrolled"] = enrolled_active
         status["reenroll_needed"] = reenroll_needed
         event(
-            "airpods.scan", supported=self._reader is not None,
-            count=len(items), active=selected is not None,
-            enrolled_active=enrolled_active, reenroll_needed=reenroll_needed,
+            "airpods.scan",
+            supported=self._reader is not None,
+            count=len(items),
+            active=selected is not None,
+            enrolled_active=enrolled_active,
+            reenroll_needed=reenroll_needed,
         )
         return {
             "supported": self._reader is not None,
@@ -365,12 +389,10 @@ class AirPodsAutoVoice:
                 event("airpods.enroll", state="rejected", reason="invalid_selection")
                 return {"ok": False, "error": "invalid_selection"}
             chosen = snapshot.by_uid(uid)
-            if (
-                chosen is None or not chosen.bluetooth or not chosen.uid
-                or chosen.alive is not True
-            ):
+            if chosen is None or not chosen.bluetooth or not chosen.uid or chosen.alive is not True:
                 event(
-                    "airpods.enroll", state="rejected",
+                    "airpods.enroll",
+                    state="rejected",
                     reason="bluetooth_device_not_connected",
                 )
                 return {"ok": False, "error": "bluetooth_device_not_connected"}
@@ -380,15 +402,19 @@ class AirPodsAutoVoice:
             # never play a greeting through the selected route.
             if chosen.uid != snapshot.output_uid:
                 event(
-                    "airpods.enroll", state="rejected",
-                    reason="selected_airpods_not_active", active=False,
+                    "airpods.enroll",
+                    state="rejected",
+                    reason="selected_airpods_not_active",
+                    active=False,
                 )
                 return {"ok": False, "error": "selected_airpods_not_active"}
             # Binding the microphone UID also prevents activating another mic.
             mic = snapshot.by_uid(snapshot.input_uid or "")
             input_uid = (
-                mic.uid if mic and mic.bluetooth and
-                (mic.uid == chosen.uid or mic.name.casefold() == chosen.name.casefold())
+                mic.uid
+                if mic
+                and mic.bluetooth
+                and (mic.uid == chosen.uid or mic.name.casefold() == chosen.name.casefold())
                 else ""
             )
             with self._lock:
@@ -402,7 +428,9 @@ class AirPodsAutoVoice:
                 self._error = ""
                 self._save()
             event(
-                "airpods.enroll", state="success", enabled=True,
+                "airpods.enroll",
+                state="success",
+                enabled=True,
                 active=chosen.uid == snapshot.output_uid,
                 mic_ready=bool(input_uid),
             )
@@ -419,7 +447,9 @@ class AirPodsAutoVoice:
     def _active_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
         selected = snapshot.by_uid(self._uid)
         if (
-            not self._enabled or selected is None or not selected.bluetooth
+            not self._enabled
+            or selected is None
+            or not selected.bluetooth
             or selected.alive is not True
             or snapshot.output_uid != self._uid
         ):
@@ -431,8 +461,7 @@ class AirPodsAutoVoice:
             return False
         mic = snapshot.by_uid(snapshot.input_uid or "")
         return bool(
-            mic is not None and mic.alive is True and mic.bluetooth
-            and mic.uid == self._input_uid
+            mic is not None and mic.alive is True and mic.bluetooth and mic.uid == self._input_uid
         )
 
     def approved_wake_device(self, snapshot: AudioSnapshot) -> AudioDevice | None:
@@ -476,13 +505,18 @@ class AirPodsAutoVoice:
         return self.voice_style.speech()[0]
 
     def _greet(
-        self, device: AudioDevice, *, activate: bool, message: str = _GREETING
+        self,
+        device: AudioDevice,
+        *,
+        activate: bool,
+        message: str = _GREETING,
+        voice_selection: tuple[str | None, int] | None = None,
     ) -> None:
         if not self._speech_gate.acquire(blocking=False):
             event("airpods.greeting", state="rejected", reason="speech_in_progress")
             return
         try:
-            voice = self._choose_voice()
+            voice = voice_selection[0] if voice_selection is not None else self._choose_voice()
             if not voice:
                 with self._lock:
                     self._error = "Install a female macOS voice such as Moira or Serena."
@@ -491,22 +525,31 @@ class AirPodsAutoVoice:
             with self._lock:
                 latest = self._read_snapshot()
                 if (
-                    not self._enabled or not self._active or self._active_device(latest) is None
-                    or latest.output_uid != device.uid or self._stop.is_set()
+                    not self._enabled
+                    or not self._active
+                    or self._active_device(latest) is None
+                    or latest.output_uid != device.uid
+                    or self._stop.is_set()
                 ):
                     event("airpods.greeting", state="rejected", reason="device_changed")
                     return
                 try:
                     spoken, rate = self.voice_style.delivery(
-                        message, greeting=activate
+                        message, greeting=activate, voice_selection=voice_selection
                     )
                     self._speech = subprocess.Popen(
                         [
-                            "/usr/bin/say", "-v", voice,
-                            "-r", str(rate),
-                            "-a", str(device.id), spoken,
+                            "/usr/bin/say",
+                            "-v",
+                            voice,
+                            "-r",
+                            str(rate),
+                            "-a",
+                            str(device.id),
+                            spoken,
                         ],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                         stdin=subprocess.DEVNULL,
                     )
                     process = self._speech
@@ -539,7 +582,12 @@ class AirPodsAutoVoice:
                 self._speech_done_seq += 1
             self._speech_gate.release()
 
-    def speak_reply(self, text: str) -> dict[str, object]:
+    def speak_reply(
+        self,
+        text: str,
+        *,
+        voice_selection: tuple[str | None, int] | None = None,
+    ) -> dict[str, object]:
         """Read a bounded reply only through the owner-selected AirPods."""
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1500:
             return {"ok": False, "error": "invalid_speech_text"}
@@ -553,8 +601,9 @@ class AirPodsAutoVoice:
         threading.Thread(
             target=self._greet,
             args=(device,),
-            kwargs={"activate": False, "message": text.strip()},
-            name="april-headphone-spoken-reply", daemon=True,
+            kwargs={"activate": False, "message": text.strip(), "voice_selection": voice_selection},
+            name="april-headphone-spoken-reply",
+            daemon=True,
         ).start()
         return {"ok": True}
 
@@ -575,7 +624,8 @@ class AirPodsAutoVoice:
             selected = self._active_device(snapshot)
             if selected is None:
                 event(
-                    "airpods.greeting", state="rejected",
+                    "airpods.greeting",
+                    state="rejected",
                     reason="selected_airpods_not_active",
                 )
                 return {"ok": False, "error": "selected_airpods_not_active"}
@@ -583,8 +633,11 @@ class AirPodsAutoVoice:
                 event("airpods.greeting", state="rejected", reason="greeting_in_progress")
                 return {"ok": False, "error": "greeting_in_progress"}
         threading.Thread(
-            target=self._greet, args=(selected,), kwargs={"activate": True},
-            name="april-headphone-greeting-test", daemon=True,
+            target=self._greet,
+            args=(selected,),
+            kwargs={"activate": True},
+            name="april-headphone-greeting-test",
+            daemon=True,
         ).start()
         return {"ok": True}
 
@@ -598,20 +651,24 @@ class AirPodsAutoVoice:
             self._active = active
             mic_ready = active and self._can_use_mic(snapshot)
             connected = any(
-                device.bluetooth and device.uid == self._uid
-                for device in snapshot.devices
+                device.bluetooth and device.uid == self._uid for device in snapshot.devices
             )
             new_route_state = (self._enabled, active, mic_ready, connected)
             if new_route_state != self._last_route_state:
                 event(
                     "airpods.route",
                     state="selected" if active else "unselected",
-                    enabled=self._enabled, active=active, mic_ready=mic_ready,
+                    enabled=self._enabled,
+                    active=active,
+                    mic_ready=mic_ready,
                     supported=self._reader is not None,
                     reason=(
-                        "needs_enrollment" if not self._enabled
-                        else "not_connected" if not connected
-                        else "mic_not_ready" if active and not mic_ready
+                        "needs_enrollment"
+                        if not self._enabled
+                        else "not_connected"
+                        if not connected
+                        else "mic_not_ready"
+                        if active and not mic_ready
                         else "audio_route_changed"
                     ),
                 )
@@ -628,8 +685,11 @@ class AirPodsAutoVoice:
             self._primed = True
         if greet is not None:
             threading.Thread(
-                target=self._greet, args=(greet,), kwargs={"activate": True},
-                name="april-headphone-welcome", daemon=True,
+                target=self._greet,
+                args=(greet,),
+                kwargs={"activate": True},
+                name="april-headphone-welcome",
+                daemon=True,
             ).start()
 
     def _run(self) -> None:
@@ -649,7 +709,9 @@ class AirPodsAutoVoice:
         # not replay a "new connection" greeting on every April launch.
         self._observe(self._read_snapshot())
         self._thread = threading.Thread(
-            target=self._run, name="april-airpods-device-watch", daemon=True,
+            target=self._run,
+            name="april-airpods-device-watch",
+            daemon=True,
         )
         self._thread.start()
 
