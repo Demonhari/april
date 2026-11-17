@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 APP = Path.home() / "Applications" / "APRIL.app"
 VERIFY_HOME = Path.home() / "Library" / "Application Support" / "APRIL-verify"
 VERIFY_LOG = Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
