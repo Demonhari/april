@@ -31,8 +31,16 @@ the upstream `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md` files are
 retained in this snapshot. Subsequent APRIL-specific modifications are
 maintained in this monorepo.
 
-Material APRIL modifications to the imported source: none. The snapshot follows
-the verified upstream revision, with the tracked runtime cache
+Material APRIL modifications to the imported source:
+
+- `c/resource_plan.py`: on macOS x86_64/amd64, use the positive
+  `hw.physicalcpu` value for the OpenMP team instead of the Apple-Silicon
+  `hw.perflevel0.logicalcpu` probe; the arm64 performance-core policy remains
+  unchanged.
+- `c/tests/test_resource_plan.py`: regression coverage for Intel and Apple
+  Silicon core selection and the resulting `OMP_NUM_THREADS` value.
+
+The snapshot follows the verified upstream revision, with the tracked runtime cache
 `c/deepseek_v4_tiny/.coli_usage` and binary test fixture
 `c/tests/fixtures/e8_case.bin` excluded as documented in the manifest. APRIL
 integration code remains outside the snapshot in
