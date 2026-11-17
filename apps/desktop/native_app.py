@@ -152,9 +152,9 @@ def _verification_home(configured_home: Path) -> Path | None:
         return None
     try:
         home = configured_home.resolve(strict=False)
-        expected = (
-            Path.home() / "Library" / "Application Support" / "APRIL-verify"
-        ).resolve(strict=False)
+        expected = (Path.home() / "Library" / "Application Support" / "APRIL-verify").resolve(
+            strict=False
+        )
     except OSError:
         return None
     return home if home == expected else None
@@ -356,9 +356,7 @@ class DesktopHost:
         if sys.platform != "darwin" or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", run_id):
             return False
         try:
-            record_path = (
-                Path(self.settings.home) / "data" / "brain" / "runs" / run_id / "run.json"
-            )
+            record_path = Path(self.settings.home) / "data" / "brain" / "runs" / run_id / "run.json"
             record = json.loads(record_path.read_text(encoding="utf-8"))
             raw_target = record.get("worktree_path")
             raw_root = record.get("worktree_root")
@@ -366,9 +364,9 @@ class DesktopHost:
                 return False
             resolved_root = Path(raw_root).resolve(strict=True)
             resolved_target = Path(raw_target).resolve(strict=True)
-            legacy_root = (
-                Path(self.settings.home) / "data" / "brain" / "worktrees"
-            ).resolve(strict=False)
+            legacy_root = (Path(self.settings.home) / "data" / "brain" / "worktrees").resolve(
+                strict=False
+            )
             if resolved_root != legacy_root:
                 from services.brain.config import BrainConfigStore
                 from services.brain.worktree_folder import validate_worktree_folder
@@ -390,7 +388,11 @@ class DesktopHost:
                 return False
             branch = subprocess.run(
                 ["git", "-C", str(resolved_target), "branch", "--show-current"],
-                check=False, capture_output=True, text=True, timeout=5, shell=False,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                shell=False,
             )
             if branch.returncode or not branch.stdout.strip().startswith("april/"):
                 return False
@@ -843,6 +845,8 @@ class NativeBridge:
 
     def __init__(self, host: DesktopHost) -> None:
         self._host = host
+        self._last_dictation_finished = 0.0
+        self._speech_seq_seen = 0
 
     def verification_js_error(self, payload: object) -> bool:
         """Append bounded WebView errors only to the explicit verify log."""
@@ -858,9 +862,11 @@ class NativeBridge:
         ):
             return False
         message = payload.get("message")
-        message_text = "".join(
-            char for char in message if ord(char) >= 32
-        )[:1000] if isinstance(message, str) else "JavaScript error"
+        message_text = (
+            "".join(char for char in message if ord(char) >= 32)[:1000]
+            if isinstance(message, str)
+            else "JavaScript error"
+        )
         line = payload.get("line")
         column = payload.get("column")
         if type(line) is not int or not 0 <= line <= 1_000_000:
@@ -922,16 +928,23 @@ class NativeBridge:
         }
         minimum = 1 if screen.startswith("brain.editor:") else minimums[screen]
         directory = home / "data" / "verify-live" / "screens"
-        if any(path.is_symlink() for path in (home / "data", home / "data" / "verify-live", directory)):
+        if any(
+            path.is_symlink() for path in (home / "data", home / "data" / "verify-live", directory)
+        ):
             return False
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = directory / (screen.replace(":", "-").replace(".", "-") + ".json")
         if target.is_symlink():
             return False
         temporary = target.with_suffix(".tmp")
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
         try:
-            os.write(fd, json.dumps({"screen": screen, "count": count, "ready": count >= minimum}).encode())
+            payload = {"screen": screen, "count": count, "ready": count >= minimum}
+            os.write(fd, json.dumps(payload).encode())
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
@@ -1077,9 +1090,7 @@ class NativeBridge:
 
         run_id: str | None = None
         try:
-            (repo / "adder.py").write_text(
-                "def add(a, b):\n    return a - b\n", encoding="utf-8"
-            )
+            (repo / "adder.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
             (repo / "test_adder.py").write_text(
                 "import unittest\nfrom adder import add\n\n"
                 "class AddTests(unittest.TestCase):\n"
@@ -1139,10 +1150,15 @@ class NativeBridge:
 
             before_data = self.request("GET", "/brain/runs").get("data")
             before_rows = before_data.get("runs") if isinstance(before_data, dict) else None
-            prior_run_ids = {
-                item.get("run_id") for item in before_rows
-                if isinstance(item, dict) and isinstance(item.get("run_id"), str)
-            } if isinstance(before_rows, list) else set()
+            prior_run_ids = (
+                {
+                    item.get("run_id")
+                    for item in before_rows
+                    if isinstance(item, dict) and isinstance(item.get("run_id"), str)
+                }
+                if isinstance(before_rows, list)
+                else set()
+            )
 
             stream = self._host.stream_start(
                 "/chat/stream",
@@ -1188,19 +1204,23 @@ class NativeBridge:
                     next_run_poll = time.monotonic() + 1.0
                     listed = self.request("GET", "/brain/runs").get("data")
                     runs = listed.get("runs") if isinstance(listed, dict) else None
-                    current_run = next(
-                        (
-                            item for item in runs
-                            if isinstance(item, dict)
-                            and item.get("project_id") == "verify-scratch"
-                            and item.get("workflow_id") == "fix-code"
-                            and item.get("run_id") not in prior_run_ids
-                            and item.get("state") in {
-                                "needs_decision", "awaiting_approval", "failed", "rejected"
-                            }
-                        ),
-                        None,
-                    ) if isinstance(runs, list) else None
+                    current_run = (
+                        next(
+                            (
+                                item
+                                for item in runs
+                                if isinstance(item, dict)
+                                and item.get("project_id") == "verify-scratch"
+                                and item.get("workflow_id") == "fix-code"
+                                and item.get("run_id") not in prior_run_ids
+                                and item.get("state")
+                                in {"needs_decision", "awaiting_approval", "failed", "rejected"}
+                            ),
+                            None,
+                        )
+                        if isinstance(runs, list)
+                        else None
+                    )
                     if isinstance(current_run, dict):
                         run_id = str(current_run.get("run_id", "")) or run_id
                         terminal_state = str(current_run.get("state"))
@@ -1236,11 +1256,9 @@ class NativeBridge:
                 Path.home() / "Library" / "Caches" / "APRIL-verify" / "worktrees"
             ).resolve(strict=False)
             try:
-                worktree_under_cache = (
-                    isinstance(worktree_path, str)
-                    and Path(worktree_path).resolve(strict=True).parent
-                    == expected_root.resolve(strict=True)
-                )
+                worktree_under_cache = isinstance(worktree_path, str) and Path(
+                    worktree_path
+                ).resolve(strict=True).parent == expected_root.resolve(strict=True)
             except (OSError, RuntimeError):
                 worktree_under_cache = False
             base_after = git(["rev-parse", "main"]).stdout.strip()
@@ -1248,10 +1266,14 @@ class NativeBridge:
             steps = detail.get("steps")
             coder_rounds = (
                 sum(
-                    1 for step in steps if isinstance(step, dict)
+                    1
+                    for step in steps
+                    if isinstance(step, dict)
                     and step.get("node_type") == "ai.ask_role"
                     and step.get("state") == "coding"
-                ) if isinstance(steps, list) else 0
+                )
+                if isinstance(steps, list)
+                else 0
             )
             success = (
                 detail.get("state") == "needs_decision"
@@ -1293,8 +1315,7 @@ class NativeBridge:
                 config = brain.get("config") if isinstance(brain, dict) else None
                 cleaned = _without_verify_scratch(config)
                 profile_clean = (
-                    cleaned is not None
-                    and self.request("PUT", "/brain", cleaned).get("ok") is True
+                    cleaned is not None and self.request("PUT", "/brain", cleaned).get("ok") is True
                 )
                 # Preserve the registered repo if safe config cleanup fails.
                 if profile_clean:
@@ -1320,9 +1341,17 @@ class NativeBridge:
             return None
         screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
         allowed = {
-            "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-            "brain.projects-edit", "brain.setup", "brain.run-needs-decision",
-            "brain.usage", "connections", "voice", "chat",
+            "brain.roles",
+            "brain.workflows",
+            "brain.test",
+            "brain.projects",
+            "brain.projects-edit",
+            "brain.setup",
+            "brain.run-needs-decision",
+            "brain.usage",
+            "connections",
+            "voice",
+            "chat",
         }
         if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
             return screen
@@ -1362,9 +1391,7 @@ class NativeBridge:
         if configured_home.is_symlink():
             return {"enabled": False}
         home = configured_home.resolve()
-        expected = (
-            Path.home() / "Library" / "Application Support" / "APRIL-verify"
-        ).resolve()
+        expected = (Path.home() / "Library" / "Application Support" / "APRIL-verify").resolve()
         if home != expected:
             return {"enabled": False}
         result_path = home / "data" / "verify-live" / "core.json"
@@ -1426,27 +1453,24 @@ class NativeBridge:
                 if isinstance(roles, dict) and isinstance(roles.get("everyday"), dict)
                 else "unknown"
             )
-            report["chatgpt_connected"] = verify_outcomes.get(
-                "openai_chatgpt_plan"
-            ) == "connected"
+            report["chatgpt_connected"] = verify_outcomes.get("openai_chatgpt_plan") == "connected"
             workflow_response = self.request("GET", "/brain/workflows").get("data", {})
             workflow_rows = (
                 workflow_response.get("workflows", [])
                 if isinstance(workflow_response, dict)
                 else []
             )
-            by_id = {
-                row.get("id"): row.get("status")
-                for row in workflow_rows if isinstance(row, dict)
-            } if isinstance(workflow_rows, list) else {}
+            by_id = (
+                {row.get("id"): row.get("status") for row in workflow_rows if isinstance(row, dict)}
+                if isinstance(workflow_rows, list)
+                else {}
+            )
             report["workflow_validity"] = (
                 "passed"
                 if len(workflow_rows) == 5
                 and all(
                     by_id.get(name) == "valid"
-                    for name in (
-                        "voice-chat", "text-chat", "deep-think", "second-opinion"
-                    )
+                    for name in ("voice-chat", "text-chat", "deep-think", "second-opinion")
                 )
                 and by_id.get("fix-code") == "preview"
                 else "failed"
@@ -1489,7 +1513,8 @@ class NativeBridge:
                         payload = item.get("payload")
                         if isinstance(payload, dict):
                             off_message = payload.get("message") == (
-                                "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
+                                "Fix code is off. Use Settings → APRIL Brain → Workflows → "
+                                "Set up Fix code."
                             )
                     if isinstance(batch, dict) and batch.get("done") is True:
                         break
@@ -1497,15 +1522,17 @@ class NativeBridge:
             report["fix_code_off_message"] = "passed" if off_message else "failed"
 
             invalid = copy.deepcopy(config)
-            fix = next(
-                (item for item in invalid.get("workflows", []) if item.get("id") == "fix-code"),
-                None,
-            ) if isinstance(invalid, dict) else None
+            fix = (
+                next(
+                    (item for item in invalid.get("workflows", []) if item.get("id") == "fix-code"),
+                    None,
+                )
+                if isinstance(invalid, dict)
+                else None
+            )
             if isinstance(fix, dict):
                 fix["nodes"] = [
-                    node
-                    for node in fix.get("nodes", [])
-                    if node.get("type") != "dev.approval"
+                    node for node in fix.get("nodes", []) if node.get("type") != "dev.approval"
                 ]
                 fix["edges"] = [
                     edge
@@ -1513,11 +1540,13 @@ class NativeBridge:
                     if edge.get("from", {}).get("node") != "approval"
                     and edge.get("to", {}).get("node") != "approval"
                 ]
-                fix["edges"].append({
-                    "id": "verify-no-approval",
-                    "from": {"node": "diff", "port": "out"},
-                    "to": {"node": "commit", "port": "in"},
-                })
+                fix["edges"].append(
+                    {
+                        "id": "verify-no-approval",
+                        "from": {"node": "diff", "port": "out"},
+                        "to": {"node": "commit", "port": "in"},
+                    }
+                )
                 rejected = self.request("PUT", "/brain", invalid)
                 errors = (
                     rejected.get("data", {}).get("errors", [])
@@ -1542,11 +1571,14 @@ class NativeBridge:
             if report.get("chatgpt_connected") is True:
                 started = time.monotonic()
                 conversation_id = "verify-" + uuid.uuid4().hex
-                stream = self.stream_start("/chat/stream", {
-                    "message": "Reply with exactly: APRIL_OK",
-                    "conversation_id": conversation_id,
-                    "origin": "text",
-                })
+                stream = self.stream_start(
+                    "/chat/stream",
+                    {
+                        "message": "Reply with exactly: APRIL_OK",
+                        "conversation_id": conversation_id,
+                        "origin": "text",
+                    },
+                )
                 response_text = ""
                 if stream.get("ok") and isinstance(stream.get("id"), str):
                     for _ in range(120):
@@ -1558,9 +1590,8 @@ class NativeBridge:
                             if not isinstance(payload, dict):
                                 continue
                             piece = payload.get("text")
-                            if (
-                                item.get("event") in {"token", "final_answer"}
-                                and isinstance(piece, str)
+                            if item.get("event") in {"token", "final_answer"} and isinstance(
+                                piece, str
                             ):
                                 response_text += piece
                             message = payload.get("message")
@@ -1588,9 +1619,7 @@ class NativeBridge:
                 report["fix_code_reason"] = verify_outcomes.get("codex_cli", "verify_failed")
             elif verify_outcomes.get("claude_code_cli") != "connected":
                 report["fix_code"] = "skipped"
-                report["fix_code_reason"] = verify_outcomes.get(
-                    "claude_code_cli", "verify_failed"
-                )
+                report["fix_code_reason"] = verify_outcomes.get("claude_code_cli", "verify_failed")
             else:
                 fix_result = self._verify_scratch_fix_code(home)
                 report["fix_code"] = fix_result.get("state", "failed")
@@ -1598,9 +1627,7 @@ class NativeBridge:
                 if isinstance(fix_result.get("branch"), str):
                     report["fix_code_branch"] = fix_result["branch"]
                 report["fix_code_tests_passed"] = fix_result.get("tests_passed") is True
-                report["fix_code_base_untouched"] = (
-                    fix_result.get("base_untouched") is True
-                )
+                report["fix_code_base_untouched"] = fix_result.get("base_untouched") is True
                 report["fix_code_run_id"] = fix_result.get("run_id")
                 report["fix_code_worktree_path"] = fix_result.get("worktree_path")
                 report["fix_code_worktree_under_cache"] = (
@@ -1713,12 +1740,49 @@ class NativeBridge:
     def mac_speech_status(self) -> dict[str, object]:
         """Read-only status for owner-selected system speech playback."""
         try:
-            return self._host.mac_speech.status()
+            status = self._host.mac_speech.status()
+            sequence = status.get("speech_done_seq", 0)
+            if type(sequence) is int and sequence > self._speech_seq_seen:
+                self._speech_seq_seen = sequence
+                event("conversation.speech", state="finished", ms=0)
+            return status
         except Exception:
             return {"ok": False, "speaking": False, "voice_installed": False}
 
     def conversation_settings(self) -> dict[str, object]:
         return self._host.conversation_settings.status()
+
+    def conversation_diagnostic(self, state: str) -> bool:
+        if state not in {"off", "ending", "listening", "transcribing", "thinking", "speaking"}:
+            return False
+        event("conversation.state", state=state, ms=0)
+        return True
+
+    def conversation_command_diagnostic(self, command: str) -> bool:
+        if command not in {"show_chat", "hide_chat", "end_conversation"}:
+            return False
+        event("conversation.command", state="matched", action=command)
+        return True
+
+    def conversation_answer_diagnostic(self, state: str) -> bool:
+        if state not in {"started", "finished"}:
+            return False
+        event("conversation.answer", state=state)
+        return True
+
+    def conversation_provider_diagnostic(self) -> bool:
+        event("conversation.provider", state="started")
+        return True
+
+    def conversation_visibility_diagnostic(self, visible: bool) -> bool:
+        if type(visible) is not bool:
+            return False
+        event(
+            "conversation.command",
+            state="visible" if visible else "hidden",
+            action="show_chat" if visible else "hide_chat",
+        )
+        return True
 
     def conversation_configure(
         self,
@@ -1744,17 +1808,32 @@ class NativeBridge:
         """Blocking native dictation; pywebview invokes this off the UI thread."""
         started = time.monotonic()
         event("conversation.listen", state="started", ms=0, text_bucket="0")
-        result = self._host.voice_wake.dictate(timeout=17.0)
+        result = self._host.voice_wake.dictate(timeout=32.0)
         elapsed = min(30_000, max(0, int((time.monotonic() - started) * 1000)))
         reasons = {
-            "no_speech", "on_device_unavailable", "permission_denied",
-            "audio_engine_failed", "cancelled", "timeout", "interrupted",
-            "busy", "helper_unavailable",
+            "no_speech",
+            "on_device_unavailable",
+            "permission_denied",
+            "audio_engine_failed",
+            "cancelled",
+            "timeout",
+            "interrupted",
+            "busy",
+            "helper_unavailable",
         }
         if result.reason is None and isinstance(result.text, str):
             text = result.text[:2000]
-            bucket = "0" if not text else "1-20" if len(text) <= 20 else "21-200" if len(text) <= 200 else "200+"
+            bucket = (
+                "0"
+                if not text
+                else "1-20"
+                if len(text) <= 20
+                else "21-200"
+                if len(text) <= 200
+                else "200+"
+            )
             event("conversation.listen", state="result", ms=elapsed, text_bucket=bucket)
+            self._last_dictation_finished = time.monotonic()
             return {"ok": True, "text": text}
         reason = result.reason if result.reason in reasons else "helper_unavailable"
         event("conversation.listen", state="failed", reason=reason, ms=elapsed, text_bucket="0")
@@ -1808,10 +1887,37 @@ class NativeBridge:
         event("conversation.end", state="stopped", reason=reason)
         return {"ok": True}
 
-    def mac_speak_reply(self, text: str) -> dict[str, object]:
+    def mac_speech_begin_reply(self, first_chunk: str) -> dict[str, object]:
+        try:
+            return self._host.mac_speech.begin_reply(first_chunk)
+        except Exception:
+            return {"ok": False, "error": "speech_failed"}
+
+    def mac_speech_end_reply(self, delivery_id: str) -> dict[str, object]:
+        if not isinstance(delivery_id, str) or not delivery_id.isdigit() or len(delivery_id) > 12:
+            return {"ok": False, "error": "invalid_speech_delivery"}
+        try:
+            return self._host.mac_speech.end_reply(delivery_id)
+        except Exception:
+            return {"ok": False, "error": "speech_failed"}
+
+    def mac_speak_reply(
+        self,
+        text: str,
+        delivery_id: str | None = None,
+    ) -> dict[str, object]:
         """Speak only a bounded reply on the current, checked CoreAudio route."""
         try:
-            return self._host.mac_speech.speak_reply(text)
+            result = self._host.mac_speech.speak_reply(text, delivery_id)
+            if result.get("ok") is True:
+                elapsed = 0
+                if self._last_dictation_finished:
+                    elapsed = min(
+                        300_000,
+                        max(0, int((time.monotonic() - self._last_dictation_finished) * 1000)),
+                    )
+                event("conversation.speech", state="started", ms=elapsed)
+            return result
         except Exception:
             return {"ok": False, "error": "speech_failed"}
 

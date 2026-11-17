@@ -826,7 +826,7 @@ private final class WakeListener {
                       !requestID.isEmpty, requestID.count <= 12,
                       requestID.allSatisfy(\.isNumber) else { return }
                 let locale = object["locale"] as? String ?? "en_GB"
-                let maxMilliseconds = object["max_ms"] as? Int ?? 15_000
+                let maxMilliseconds = object["max_ms"] as? Int ?? 30_000
                 let endpointMilliseconds = object["endpoint_silence_ms"] as? Int ?? 1_200
                 self.startDictation(
                     requestID, locale: locale, maxMilliseconds: maxMilliseconds,

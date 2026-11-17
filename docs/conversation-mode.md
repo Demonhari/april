@@ -10,11 +10,11 @@
 
 `off → greeting → listening → transcribing → thinking → speaking → listening` repeats per utterance; `ending → off` handles exits. Wake, orb long-press, or Option-Space starts only when the owner enabled Conversation Mode and microphone consent. One controller owns capture, turn state, idle timeout and native microphone ownership. The AirPods route is validated by its exact enrolled CoreAudio UID.
 
-Capture is half-duplex: stop and close the recorder before transcription or speech; never reopen it during greeting, hosted streaming or `say`. Wait for native monotonic `speech_done_seq`, then wait 400 ms before reopening. Reuse `V.startHandsFree` VAD. Empty/very short hosted transcripts are discarded. Every unmatched utterance calls `send(text, "voice")`, preserving Core as the persisted history authority.
+Capture is half-duplex: stop and close the recorder before transcription or speech; never reopen it during greeting, hosted streaming or `say`. Voice replies speak sentence chunks as the hosted stream arrives, then wait for native monotonic `speech_done_seq` and 400 ms before reopening. Reuse `V.startHandsFree` VAD. Empty/very short hosted transcripts are discarded. Every unmatched utterance calls `send(text, "voice")`, preserving Core as the persisted history authority.
 
 Fixed whole-utterance commands handle show/hide chat, stop speech and goodbye locally. They do not invoke inference. Voice cannot approve actions; approval-required turns reveal chat and use a fixed spoken prompt. Chat is hidden in orb-only mode by default during a session; showing or hiding it does not stop the session.
 
-End on goodbye, owner-selected 30/60/120 second silence, app hide, route change, STT/provider failure, or an explicit disable. Esc, orb click and Option-Space stop speech and resume listening. Ending releases capture and asks native quiet wake to resume. UI captions show state only; diagnostics never contain transcripts, prompts or replies.
+End on goodbye, owner-selected 30/60/120/300/600 second silence, app hide, route change, STT/provider failure, or an explicit disable. Each utterance is limited to 30 seconds with 1,200 ms endpoint silence. Esc, orb click and Option-Space stop speech and resume listening. Ending releases capture and asks native quiet wake to resume. UI captions show state only; diagnostics never contain transcripts, prompts or replies.
 
 ## Consent, routing and provider policy
 
@@ -32,7 +32,7 @@ Conversation Mode and enrolled AirPods hands-free. The WebView never calls
 
 APRIL sends line-delimited JSON commands over the existing helper stdin pipe:
 `wake_pause`, `wake_resume`, `wake_phrases`, `dictate_start` with a request ID,
-locale, 15,000 ms maximum and 1,200 ms endpoint silence, and `dictate_cancel`.
+locale, 30,000 ms maximum and 1,200 ms endpoint silence, and `dictate_cancel`.
 The helper replies on its existing stdout pipe with bounded `DICTATION_RESULT`
 (base64 UTF-8) or fixed `DICTATION_ERROR` codes. Only the parent's pending
 request receives text. Neither process emits transcripts to logs or stderr.
@@ -43,7 +43,7 @@ Wake stays paused from `conversation_start` until `conversation_end` (also on
 interrupts and route changes); it is never independently restarted during
 one conversation. Listening is strictly half-duplex, beginning 400 ms after
 system speech finishes. An empty dictation counts toward the configured
-30/60/120 second silence limit; deterministic UI commands never reach the AI.
+30/60/120/300/600 second silence limit; deterministic UI commands never reach the AI.
 On transient capture errors the user sees a fixed reason, not raw errors or
 transcripts. Speech is cancelled on Esc, orb interruption or session end.
 

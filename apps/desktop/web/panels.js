@@ -1142,6 +1142,8 @@
         h("option", { value: "30", text: "30 seconds", selected: settings.silence_timeout === 30 }),
         h("option", { value: "60", text: "60 seconds", selected: !settings.silence_timeout || settings.silence_timeout === 60 }),
         h("option", { value: "120", text: "120 seconds", selected: settings.silence_timeout === 120 }),
+        h("option", { value: "300", text: "5 minutes", selected: settings.silence_timeout === 300 }),
+        h("option", { value: "600", text: "10 minutes", selected: settings.silence_timeout === 600 }),
       ]);
       body.append(h("label", { class: "field" }, ["Enable Conversation Mode", enabled]));
       body.append(h("label", { class: "field" }, ["I consent to microphone capture during Conversation Mode", consent]));
@@ -1469,7 +1471,9 @@
       body.append(
         h("h4", { text: "April, wake up — Mac speakers or enrolled AirPods fallback" }),
         h("p", { class: "help", text:
-          "The optional Mac wake recognizer listens only for April's wake phrase. It uses Mac speakers normally. When hands-free transcription fails, it may listen on the already enrolled AirPods microphone instead, after your separate wake opt-in. Voice phrases never authenticate you or approve actions." })
+          "The optional Mac wake recognizer listens for your saved wake phrases: " +
+          (Array.isArray(wake.wake_phrases) && wake.wake_phrases.length ? wake.wake_phrases.join(", ") : "hey april") +
+          ". Examples include 'wake up April' and 'April are you there'. It uses Mac speakers normally. When hands-free transcription fails, it may listen on the already enrolled AirPods microphone instead, after your separate wake opt-in. Voice phrases never authenticate you or approve actions." })
       );
       if (!wake.supported) {
         body.append(notAvailable("The macOS speech command recognizer is unavailable."));
@@ -1571,7 +1575,9 @@
             if (!wake.enabled) {
               const approved = await U.confirmSheet({
                 title: "Enable hands-free wake on this Mac?",
-                body: "April will listen for the phrases 'April wake up', 'April, wake up', or 'Hey April' while its app is running. macOS may use its speech services, subject to system permissions. Anyone near the microphone can trigger a greeting, but no one can approve actions using a wake phrase. Starting hidden at login is a separate opt-in.",
+                body: "April will listen for your saved wake phrases: " +
+                  (Array.isArray(wake.wake_phrases) && wake.wake_phrases.length ? wake.wake_phrases.join(", ") : "hey april") +
+                  " while its app is running. macOS may use its speech services, subject to system permissions. Anyone near the microphone can trigger a greeting, but no one can approve actions using a wake phrase. Starting hidden at login is a separate opt-in.",
                 confirm: "Enable wake phrase",
               });
               if (!approved) return;

@@ -425,3 +425,11 @@ the owner-only preserved log directory. Read `runtime.log` and `api.log` there;
 their bounded report tails are redacted and omit bearer credentials, tokens, and
 prompts. A healthy startup or specialist smoke check does not establish routing
 or conversational readiness.
+# Opt-in voice loopback
+
+`make verify-voice` runs only the acoustic voice preflight/loopback report.
+`make verify-live VOICE=1` includes the voice section in the full installed-app
+verification. The check uses fixed phrases and reads only bounded diagnostic
+codes from the APRIL-verify log. It skips without failure when the Mac route,
+volume, permissions, owner-app state, or verify-profile ChatGPT plan connection
+does not meet the preflight. It never changes audio routes or system volume.

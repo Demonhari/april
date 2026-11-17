@@ -3,7 +3,7 @@ VENV ?= .venv
 PIP := $(VENV)/bin/pip
 PY := $(VENV)/bin/python
 
-.PHONY: install install-dev test coverage lint format format-check typecheck swift-check dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global verify-live
+.PHONY: install install-dev test coverage lint format format-check typecheck swift-check dependency-drift source-hygiene desktop-js check ci run-runtime run-api cli install-global install-global-path install-global-force install-global-force-path verify-global uninstall-global verify-live verify-voice
 
 install:
 	$(PYTHON) -m venv $(VENV)
@@ -44,7 +44,10 @@ swift-check:
 	fi
 
 verify-live:
-	$(PY) scripts/verify_live.py
+	APRIL_VERIFY_VOICE=$(VOICE) $(PY) scripts/verify_live.py
+
+verify-voice:
+	APRIL_VERIFY_VOICE=1 $(PY) scripts/verify_live.py --voice-only
 
 dependency-drift:
 	$(PYTHON) scripts/check_dependency_drift.py
@@ -63,6 +66,7 @@ desktop-js:
 		node tests/js/airpods_handsfree.test.cjs; \
 		node tests/js/voice_commands.test.cjs; \
 		node tests/js/conversation_controller.test.cjs; \
+		node tests/js/speech_stream.test.cjs; \
 		node tests/js/chatgpt_model_settings.test.cjs; \
 		node tests/js/brain_settings.test.cjs; \
 		node tests/js/brain_projects_usage.test.cjs; \

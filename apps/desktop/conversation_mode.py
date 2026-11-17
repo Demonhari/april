@@ -34,7 +34,7 @@ class ConversationModeSettings:
             self.enabled = value.get("enabled") is True
             self.microphone_consent = value.get("microphone_consent") is True
             timeout = value.get("silence_timeout")
-            self.silence_timeout = timeout if timeout in {30, 60, 120} else 60
+            self.silence_timeout = timeout if timeout in {30, 60, 120, 300, 600} else 60
             lane = value.get("voice_brain")
             self.voice_brain = (
                 lane
@@ -58,7 +58,7 @@ class ConversationModeSettings:
             type(enabled) is not bool
             or type(microphone_consent) is not bool
             or type(silence_timeout) is not int
-            or silence_timeout not in {30, 60, 120}
+            or silence_timeout not in {30, 60, 120, 300, 600}
             or voice_brain not in {"auto", "openai_chatgpt_plan", "codex_cli"}
             or type(show_what_i_said) is not bool
         ):

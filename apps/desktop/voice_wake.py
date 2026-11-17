@@ -24,12 +24,15 @@ from typing import Any
 from apps.desktop.airpods_auto_voice import AirPodsAutoVoice, CoreAudioReader
 from apps.desktop.diagnostics import event
 from apps.desktop.silent_wake import DictationResult, QuietMacWake
-from apps.desktop.wake_phrases import (
-    DEFAULT_WAKE_PHRASES, WakePhraseValidationError,
-    normalize_wake_phrase, recovery_backoff, validate_wake_phrases,
-)
 from apps.desktop.silent_wake import available as quiet_wake_available
 from apps.desktop.voice_style import AprilVoiceStyle
+from apps.desktop.wake_phrases import (
+    DEFAULT_WAKE_PHRASES,
+    WakePhraseValidationError,
+    normalize_wake_phrase,
+    recovery_backoff,
+    validate_wake_phrases,
+)
 
 PHRASES = ("Hey April",)
 LAUNCH_AGENT_LABEL = "local.april.assistant.voice-wake"
@@ -375,7 +378,6 @@ class DesktopVoiceWake:
             event("wake.recognition", state="disabled", diagnostics_active=False)
         return {"ok": True, "status": self.status()}
 
-
     def configure_phrases(self, values: list[str]) -> dict[str, object]:
         """Atomically update owner preference, then restart only the wake task."""
         try:
@@ -421,7 +423,7 @@ class DesktopVoiceWake:
     def resume_wake(self) -> bool:
         return self._quiet.resume_wake()
 
-    def dictate(self, timeout: float = 17.0) -> DictationResult:
+    def dictate(self, timeout: float = 32.0) -> DictationResult:
         with self._lock:
             if not self._conversation_active:
                 return DictationResult(reason="helper_unavailable")
@@ -567,7 +569,12 @@ class DesktopVoiceWake:
                 and time.monotonic() - listening_since >= _HELPER_STABLE_SECONDS
             ):
                 self._helper_restarts = 0
-            if not recoverable or not self._started or not (self._enabled or self._conversation_active) or self._mode != "quiet":
+            if (
+                not recoverable
+                or not self._started
+                or not (self._enabled or self._conversation_active)
+                or self._mode != "quiet"
+            ):
                 return
             if self._helper_restart_timer is not None:
                 return

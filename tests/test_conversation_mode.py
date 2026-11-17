@@ -55,6 +55,18 @@ def test_conversation_settings_default_off_and_validate_enums(tmp_path: Path) ->
         silence_timeout=30,
         voice_brain="codex_cli",
     )
+    assert settings.configure(
+        enabled=True,
+        microphone_consent=True,
+        silence_timeout=300,
+        voice_brain="codex_cli",
+    )
+    assert settings.configure(
+        enabled=True,
+        microphone_consent=True,
+        silence_timeout=600,
+        voice_brain="codex_cli",
+    )
     assert settings.status()["microphone_consent"] is True
     reloaded = ConversationModeSettings(tmp_path)
     assert reloaded.status()["voice_brain"] == "codex_cli"
