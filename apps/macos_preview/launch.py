@@ -93,7 +93,8 @@ def native_desktop_environment(
 
 _VERIFY_SCREENS = frozenset({
     "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-    "brain.projects-edit", "brain.setup", "brain.usage", "connections", "voice", "chat",
+    "brain.projects-edit", "brain.setup", "brain.run-needs-decision", "brain.usage",
+    "connections", "voice", "chat",
 })
 
 

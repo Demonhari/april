@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from conftest import INSTALLER_OWNER_WRITE_ALLOWLIST, _is_installer_owned_bundle
 
 from apps.macos_preview.launch import bootstrap, main, native_desktop_environment
 from apps.macos_preview.locking import owner_application_lock
-from conftest import INSTALLER_OWNER_WRITE_ALLOWLIST, _is_installer_owned_bundle
 from scripts import verify_live
 from scripts.macos_preview import (
     IDENTIFIER,
@@ -56,6 +56,34 @@ def test_verify_cleanup_stops_only_verify_home_workers(monkeypatch: pytest.Monke
     monkeypatch.setattr(verify_live.os, "kill", lambda pid, signal: sent.append(pid))
     verify_live._stop_verify_children()
     assert sent == [123]
+
+
+def test_verify_app_stop_escalates_only_after_sigterm_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signals: list[tuple[int, int]] = []
+    tick = 0.0
+
+    def monotonic() -> float:
+        nonlocal tick
+        tick += 1.0
+        return tick
+
+    monkeypatch.setattr(verify_live.time, "monotonic", monotonic)
+    monkeypatch.setattr(verify_live.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        verify_live.os,
+        "kill",
+        lambda pid, sig: signals.append((pid, sig)),
+    )
+    monkeypatch.setattr(
+        verify_live.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=""),
+    )
+    verify_live._stop(42)
+    assert signals[0] == (42, verify_live.signal.SIGTERM)
+    assert signals[-1] == (42, verify_live.signal.SIGKILL)
 
 
 def test_verify_owner_write_allowlist_is_limited_to_installer_artifacts() -> None:
@@ -465,7 +493,10 @@ def test_native_app_overrides_legacy_backend_without_touching_user_profile(
     assert yaml_path.read_text(encoding="utf-8") == previous_yaml
 
 
-def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) -> None:
+@pytest.mark.parametrize("screen", ["brain.setup", "brain.run-needs-decision"])
+def test_verify_profile_uses_separate_home_log_and_fixed_screen(
+    tmp_path: Path, screen: str
+) -> None:
     state = tmp_path / "APRIL-verify"
     bootstrap(Path(__file__).resolve().parents[1], state)
     captured: dict[str, str | None] = {}
@@ -488,7 +519,7 @@ def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) 
         patch("apps.desktop.native_app.launch_native", side_effect=capture_native_start),
         patch("apps.macos_preview.launch.start_terminal_log_window") as logs,
         patch("apps.desktop.diagnostics.event"),
-        patch("sys.argv", ["APRIL", "--profile", "verify", "--open", "brain.setup"]),
+        patch("sys.argv", ["APRIL", "--profile", "verify", "--open", screen]),
     ):
         main()
 
@@ -497,7 +528,7 @@ def test_verify_profile_uses_separate_home_log_and_fixed_screen(tmp_path: Path) 
         "env": "development",
         "profile": "verify",
         "log": str(Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"),
-        "screen": "brain.setup",
+        "screen": screen,
     }
     logs.assert_not_called()
 

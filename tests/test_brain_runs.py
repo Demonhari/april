@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import sys
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -63,6 +64,7 @@ class FakeCLI:
         self.calls: list[tuple[str, Path, str]] = []
         self.review = review
         self.coder_calls = 0
+        self.prompts: list[str] = []
 
     def generate(
         self,
@@ -78,6 +80,7 @@ class FakeCLI:
         mode = kwargs["mode"]
         assert isinstance(cwd, Path)
         self.calls.append((name, cwd, mode))
+        self.prompts.append(prompt)
         if name == "codex" and mode == "write_worktree":
             self.coder_calls += 1
             (cwd / f"change-{self.coder_calls}.txt").write_text(
@@ -228,7 +231,7 @@ async def test_reviewer_limit_uses_only_the_configured_read_only_cli_fallback(
 
 
 @pytest.mark.asyncio
-async def test_unparseable_reviewer_output_is_exposed_for_owner_approval_not_auto_committed(
+async def test_unparseable_reviewer_output_exhausts_rounds_and_requires_a_decision(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path / "repo")
@@ -245,15 +248,93 @@ async def test_unparseable_reviewer_output_is_exposed_for_owner_approval_not_aut
         "is_self": False,
     }
     run_id = manager.launch(_workflow(), "fix sample", projects=[project], roles=_roles())
-    run = await _wait_for(manager, run_id, "awaiting_approval")
+    run = await _wait_for(manager, run_id, "needs_decision")
     assert run["review_verdict"] == "unparseable"
-    # The invalid JSON is retried once per review pass; the locked graph allows
-    # the initial pass plus at most two bounded fix rounds.
+    # A failed review is retried through two bounded repair rounds, then stops.
     assert len([call for call in cli.calls if call[0] == "claude"]) == 6
     assert cli.coder_calls <= 3
-    assert manager.reject(run_id) is True
+    assert manager.reject(run_id, [project]) is True
     rejected = await _wait_for(manager, run_id, "rejected")
     assert rejected["state"] == "rejected"
+
+
+def test_interrupted_run_can_be_rejected_through_the_normal_action(tmp_path: Path) -> None:
+    manager = BrainRunManager(tmp_path / "data", FakeCLI("not json"))  # type: ignore[arg-type]
+    run_id = "a" * 32
+    manager.runner._save(
+        manager.runner._run_dir(run_id),
+        {
+            "run_id": run_id,
+            "state": "interrupted",
+            "interrupted_from": "awaiting_approval",
+            "project_id": "sample",
+        },
+    )
+    assert manager.reject(run_id, [{"id": "sample"}]) is True
+    assert manager.runner.get_run(run_id)["state"] == "rejected"
+
+
+def _failing_test_project(repo: Path) -> dict[str, object]:
+    (repo / "always_fail.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    subprocess.run(["/usr/bin/git", "-C", str(repo), "add", "always_fail.py"], check=True)
+    subprocess.run(
+        ["/usr/bin/git", "-C", str(repo), "commit", "-m", "failure fixture"],
+        check=True, capture_output=True,
+    )
+    return {
+        "id": "sample", "name": "Sample", "repo_path": str(repo), "base_branch": "main",
+        "test_commands": [[sys.executable, "always_fail.py"]], "allow_push": False,
+        "max_parallel_runs": 1, "is_self": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_failed_tests_loop_then_stop_and_only_confirmed_override_reaches_approval(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    project = _failing_test_project(repo)
+    cli = FakeCLI()
+    manager = BrainRunManager(tmp_path / "data", cli)  # type: ignore[arg-type]
+    workflow = _workflow()
+    run_id = manager.launch(workflow, "fix test rounds", projects=[project], roles=_roles())
+    run = await _wait_for(manager, run_id, "needs_decision")
+    assert run["state"] == "needs_decision"
+    assert run["test_summary"]["passed"] is False
+    assert cli.coder_calls == 3
+    assert not any(call[0] == "claude" for call in cli.calls)
+    assert manager.approve(run_id, confirm=True) is False
+    assert manager.approve_despite_failures(
+        run_id, confirm=False, workflow=workflow, projects=[project], roles=_roles()
+    ) is False
+    assert manager.approve_despite_failures(
+        run_id, confirm=True, workflow=workflow, projects=[project], roles=_roles()
+    ) is True
+    assert (await _wait_for(manager, run_id, "committed"))["state"] == "committed"
+
+
+@pytest.mark.asyncio
+async def test_retry_with_notes_adds_one_coder_round_and_includes_owner_notes(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    project = _failing_test_project(repo)
+    cli = FakeCLI()
+    manager = BrainRunManager(tmp_path / "data", cli)  # type: ignore[arg-type]
+    workflow = _workflow()
+    run_id = manager.launch(workflow, "fix test rounds", projects=[project], roles=_roles())
+    await _wait_for(manager, run_id, "needs_decision")
+    assert manager.retry(
+        run_id,
+        workflow,
+        projects=[project],
+        roles=_roles(),
+        notes="Check the return value",
+    )
+    run = await _wait_for(manager, run_id, "needs_decision")
+    assert cli.coder_calls == 4
+    assert any("Check the return value" in prompt for prompt in cli.prompts)
+    assert run["state"] == "needs_decision"
 
 
 @pytest.mark.asyncio

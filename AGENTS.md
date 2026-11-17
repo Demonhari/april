@@ -64,10 +64,16 @@ while independently authorized external providers perform all model inference.
   L0–L5 permission engine. A workflow invalidated by a role change is disabled
   and visibly marked invalid.
 - Fix-code runs use only owner-registered Git projects and APRIL-created
-  `april/*` worktrees. Git and tests run as argv arrays with `shell=False`, in
-  the worktree, with bounded time and output; configured test commands are
-  strict argv lists, never shell command strings. Run logs stay in the private
-  run directory and never enter `live.log`.
+  `april/*` worktrees. New worktrees default to
+  `~/Library/Caches/APRIL/worktrees/` (verify profile:
+  `~/Library/Caches/APRIL-verify/worktrees/`); an owner-selected alternate
+  folder must be validated outside APRIL profile data, project repos and the
+  installed app. Existing runs keep their recorded worktree path. Git and tests
+  run as argv arrays with `shell=False`, in the worktree, with bounded time and
+  output; configured test commands are strict argv lists, never shell command
+  strings. Test commands receive a per-run APRIL home, bytecode is disabled,
+  and pytest's cache provider is disabled. Run logs stay in the private run
+  directory and never enter `live.log`.
 - Codex may write only inside the run worktree using its workspace-write
   sandbox. Claude review is read-only with only read/search tools; if the
   installed CLI cannot enforce the requested mode, fail closed with
@@ -77,6 +83,11 @@ while independently authorized external providers perform all model inference.
   card and a second confirmation. A typed or spoken reply cannot approve. A
   push is allowed only when the owner enabled it for that project, and only
   for the run branch; APRIL never merges, rebases or force-pushes.
+- Fix-code tests and review findings both re-enter the bounded repair loop.
+  After the configured rounds are exhausted, the run enters `needs_decision`;
+  it cannot continue to commit approval automatically. Retry with notes adds
+  one bounded coder round. Approve despite failed checks requires an explicit
+  Run-card action and confirmation and still enters the locked approval node.
 - APRIL's self project may not run installer/updater commands and never
   reinstalls the app. Its Run card tells the owner to merge and run
   `./update.sh` themselves. Project registration requires an owner-selected

@@ -244,3 +244,42 @@ def test_invalid_saved_brain_uses_last_good_without_overwriting_and_can_repair(
     assert store.load().status == "needs_repair"
     store.reset()
     assert store.load().status == "ok"
+
+
+def test_schema_three_legacy_fix_code_graph_migrates_failure_safe_edges(tmp_path: Path) -> None:
+    store = BrainConfigStore(tmp_path)
+    store.load()
+    raw = store._read_json(store.path)
+    assert isinstance(raw, dict)
+    fix = next(item for item in raw["workflows"] if item["id"] == "fix-code")
+    fix["nodes"] = [
+        node for node in fix["nodes"] if node["id"] not in {"tests_ok", "needs_decision"}
+    ]
+    fix["edges"] = [
+        {
+            "id": edge_id,
+            "from": {"node": source, "port": port},
+            "to": {"node": target, "port": "in"},
+        }
+        for edge_id, source, target, port in (
+            ("e1", "trigger", "worktree", "out"), ("e2", "worktree", "coder", "out"),
+            ("e3", "coder", "tests", "out"), ("e4", "tests", "reviewer", "out"),
+            ("e5", "reviewer", "approved", "out"), ("e6", "approved", "diff", "true"),
+            ("e7", "approved", "loop", "false"), ("e8", "loop", "coder", "repeat"),
+            ("e9", "loop", "diff", "done"), ("e10", "diff", "approval", "out"),
+            ("e11", "approval", "commit", "out"), ("e12", "commit", "notify", "out"),
+        )
+    ]
+    store.path.write_text(json.dumps(raw), encoding="utf-8")
+    store.path.chmod(0o600)
+    loaded = store.load()
+    assert loaded.status == "ok"
+    migrated_fix = next(item for item in loaded.workflows if item["id"] == "fix-code")
+    node_ids = {node["id"] for node in migrated_fix["nodes"]}
+    assert {"tests_ok", "needs_decision"} <= node_ids
+    edge_pairs = {
+        (edge["from"]["node"], edge["to"]["node"], edge["from"]["port"])
+        for edge in migrated_fix["edges"]
+    }
+    assert ("tests_ok", "loop", "false") in edge_pairs
+    assert ("loop", "needs_decision", "done") in edge_pairs

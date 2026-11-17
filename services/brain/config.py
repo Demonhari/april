@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from services.brain.graph import default_workflows, validate_workflow
+from services.brain.graph import default_workflows, upgrade_legacy_fix_code, validate_workflow
 
 ROLE_ORDER = ("everyday", "deep_thinker", "coder", "reviewer")
 ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
@@ -638,6 +638,14 @@ class BrainConfigStore:
             if isinstance(raw, dict) and raw.get("schema") in {1, 2}:
                 self._save_validated(config)
                 return self._parse(self._read_json(self.path))
+            if isinstance(raw, dict) and raw.get("schema") == 3:
+                changed = False
+                for workflow in config.workflows:
+                    if workflow.get("id") == "fix-code":
+                        changed = upgrade_legacy_fix_code(workflow) or changed
+                if changed:
+                    self._save_validated(config)
+                    return self._parse(self._read_json(self.path))
             return config
 
     def _repair_fallback(

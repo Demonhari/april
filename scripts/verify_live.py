@@ -6,11 +6,13 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,7 @@ SCREENS = (
     "brain.projects",
     "brain.projects-edit",
     "brain.setup",
+    "brain.run-needs-decision",
     "brain.usage",
     "connections",
     "voice",
@@ -195,12 +198,16 @@ def _pid_for_verify_profile() -> int | None:
     return None
 
 
-def _window_id(pid: int, helper: Path) -> str | None:
+def _window_ids(pid: int, helper: Path) -> list[str]:
     result = subprocess.run(
         [str(helper), str(pid)], capture_output=True, text=True, check=False, timeout=20
     )
-    value = result.stdout.strip()
-    return value if value.isdigit() else None
+    return [value for value in result.stdout.splitlines() if value.isdigit()]
+
+
+def _window_id(pid: int, helper: Path) -> str | None:
+    values = _window_ids(pid, helper)
+    return values[0] if values else None
 
 
 def _screen_report_path(screen: str) -> Path:
@@ -239,7 +246,7 @@ def _launch(screen: str | None = None) -> tuple[int | None, str, list[dict[str, 
     launched = subprocess.run(command, capture_output=True, text=True, check=False)
     if launched.returncode:
         return None, "open_failed", []
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     pid = None
     while time.monotonic() < deadline:
         pid = _pid_for_verify_profile()
@@ -287,12 +294,17 @@ def _stop(pid: int | None) -> None:
         pass
     else:
         deadline = time.monotonic() + 15
+        alive = True
         while time.monotonic() < deadline:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
+                alive = False
                 break
             time.sleep(0.25)
+        if alive:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
     _stop_verify_children()
 
 
@@ -337,10 +349,9 @@ for row in rows {
     if owner == Int(pid) && layer == 0,
        let window = row[kCGWindowNumber as String] {
         print(window)
-        exit(0)
     }
 }
-exit(1)
+if rows.isEmpty { exit(1) }
 """,
         encoding="utf-8",
     )
@@ -397,8 +408,8 @@ def main() -> int:
             status = 1
             raise _StopVerification
         branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
-        if branch.returncode or branch.stdout.strip() != "feat/fix-code-setup":
-            lines.append("- Branch check: **FAIL** (expected feat/fix-code-setup).")
+        if branch.returncode or branch.stdout.strip() != "feat/fix-code-hardening":
+            lines.append("- Branch check: **FAIL** (expected feat/fix-code-hardening).")
             status = 1
             raise _StopVerification
         for label, command in (
@@ -508,11 +519,30 @@ def main() -> int:
                 ):
                     value = core.get(key, "failed")
                     label = (
-                        "SKIPPED" if value == "skipped" else "PASS" if value == "passed" else "FAIL"
+                        "SKIPPED" if value == "skipped"
+                        else "PASS"
+                        if value == "passed" or (key == "fix_code" and value == "needs_decision")
+                        else "FAIL"
                     )
                     reason = core.get(key + "_reason")
                     suffix = f" — `{reason}`" if isinstance(reason, str) else ""
                     lines.append(f"- Core {key}: **{label}**{suffix}.")
+                    if key == "fix_code" and value == "needs_decision":
+                        lines.append(
+                            "  - Failing checks looped and stopped at the owner decision card."
+                        )
+                        lines.append(
+                            f"  - Verify Run ID: `{core.get('fix_code_run_id', 'unknown')}`."
+                        )
+                        lines.append(
+                            f"  - Worktree: `{core.get('fix_code_worktree_path', 'unknown')}`."
+                        )
+                        cache_state = (
+                            "PASS" if core.get("fix_code_worktree_under_cache") else "FAIL"
+                        )
+                        lines.append(f"  - Cache root check: **{cache_state}**.")
+                        if core.get("fix_code_worktree_under_cache") is not True:
+                            status = 1
                     if label == "FAIL":
                         status = 1
                 if isinstance(core.get("latency_ms"), int):
@@ -543,9 +573,9 @@ def main() -> int:
                         )
                     first_pid = pid
                     continue
-                window = _window_id(pid, helper)
+                windows = _window_ids(pid, helper)
                 target = report_path.parent / (screen.replace(":", "-") + ".png")
-                if window is None:
+                if not windows:
                     all_screens_captured = False
                     lines.append(
                         f"- Screenshot `{screen}`: **SKIPPED** "
@@ -556,26 +586,39 @@ def main() -> int:
                     # DOM readiness can precede the first WindowServer/WebView
                     # composite, especially on a cold verify-profile launch.
                     time.sleep(1.5)
-                    capture = subprocess.run(
-                        ["/usr/sbin/screencapture", "-l", window, str(target)],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=30,
-                    )
-                    if capture.returncode == 0 and target.is_file():
+                    candidates: list[tuple[int, Path]] = []
+                    for index, window in enumerate(windows):
+                        candidate = Path(temporary) / f"window-{index}.png"
+                        capture = subprocess.run(
+                            ["/usr/sbin/screencapture", "-l", window, str(candidate)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=30,
+                        )
+                        if capture.returncode == 0 and candidate.is_file():
+                            candidates.append((candidate.stat().st_size, candidate))
+                    best = max(candidates, default=(0, Path("")), key=lambda item: item[0])
+                    # Static but valid settings screens can compress below
+                    # 120 KB. DOM readiness is checked before capture and the
+                    # screenshots are reviewed visually, so use a lower
+                    # floor to reject empty WindowServer placeholders without
+                    # rejecting ordinary low-motion UI.
+                    if best[0] >= 75_000:
+                        shutil.copyfile(best[1], target)
                         target.chmod(0o600)
                         screenshot_paths.append(str(target.relative_to(ROOT)))
                         lines.append(
                             f"- Screenshot `{screen}`: **PASS** "
                             f"(`{target.relative_to(ROOT)}`, "
+                            f"window candidates: {len(windows)}, "
                             f"{time.monotonic() - screen_started:.1f}s)."
                         )
                     else:
                         all_screens_captured = False
                         lines.append(
-                            f"- Screenshot `{screen}`: **SKIPPED** "
-                            f"(capture unavailable, {time.monotonic() - screen_started:.1f}s)."
+                            f"- Screenshot `{screen}`: **FAIL** "
+                            f"(no rendered window candidate, {time.monotonic() - screen_started:.1f}s)."
                         )
                 first_pid = pid
             _stop(first_pid)

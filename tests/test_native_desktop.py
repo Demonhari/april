@@ -108,6 +108,110 @@ def test_verify_auto_approval_selects_only_scratch_fix_code_run() -> None:
             }
         ]
     ) is None
+
+
+def test_verify_reset_rejects_only_prior_pending_scratch_runs_first() -> None:
+    bridge = NativeBridge(object())  # type: ignore[arg-type]
+    calls: list[tuple[str, str]] = []
+
+    def request(method: str, path: str, _body: object = None) -> dict[str, object]:
+        calls.append((method, path))
+        if method == "GET" and path == "/brain/runs":
+            return {
+                "ok": True,
+                "data": {
+                    "runs": [
+                        {
+                            "run_id": "scratch-pending",
+                            "project_id": "verify-scratch",
+                            "workflow_id": "fix-code",
+                            "state": "needs_decision",
+                        },
+                        {
+                            "run_id": "owner-run",
+                            "project_id": "owner-project",
+                            "workflow_id": "fix-code",
+                            "state": "needs_decision",
+                        },
+                        {
+                            "run_id": "scratch-finished",
+                            "project_id": "verify-scratch",
+                            "workflow_id": "fix-code",
+                            "state": "rejected",
+                        },
+                    ]
+                },
+            }
+        return {"ok": True, "data": {}}
+
+    bridge.request = request  # type: ignore[method-assign]
+    assert bridge._reset_verify_brain()
+    assert calls == [
+        ("GET", "/brain/runs"),
+        ("POST", "/brain/runs/scratch-pending/reject"),
+        ("POST", "/brain/reset"),
+    ]
+
+
+def test_verify_needs_decision_stops_polling_before_chat_stream_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    cache_root = tmp_path / "Library" / "Caches" / "APRIL-verify" / "worktrees"
+    run_id = "run-needsdecision"
+    worktree = cache_root / run_id
+    worktree.mkdir(parents=True)
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    workflow = {
+        "id": "fix-code",
+        "nodes": [{"id": "worktree", "type": "dev.worktree_create", "config": {}}],
+    }
+    config: dict[str, object] = {"workflows": [workflow]}
+    base = "a" * 40
+    detail = {
+        "state": "needs_decision",
+        "branch": "april/verify-scratch",
+        "worktree_path": str(worktree),
+        "test_summary": {"passed": False},
+        "steps": [
+            {"node_type": "ai.ask_role", "state": "coding"} for _ in range(3)
+        ],
+    }
+    bridge._host.stream_start = lambda *_args: {"ok": True, "id": "a" * 32}  # type: ignore[attr-defined]
+    stream_calls: list[int] = []
+
+    def stream_next(_stream_id: str) -> dict[str, object]:
+        stream_calls.append(1)
+        return {
+            "events": [
+                {
+                    "event": "workflow_run",
+                    "payload": {"run": {"run_id": run_id, "state": "needs_decision"}},
+                }
+            ],
+            "done": False,
+        }
+
+    bridge._host.stream_next = stream_next  # type: ignore[attr-defined]
+
+    def request(method: str, path: str, _body: object = None) -> dict[str, object]:
+        if method == "GET" and path == "/brain":
+            return {"ok": True, "data": {"config": config}}
+        if method == "GET" and path == "/brain/runs":
+            return {"ok": True, "data": {"runs": []}}
+        if method == "GET" and path == f"/brain/runs/{run_id}":
+            return {"ok": True, "data": detail}
+        return {"ok": True, "data": {}}
+
+    bridge.request = request  # type: ignore[method-assign]
+    with patch("apps.desktop.native_app.subprocess.run") as git_run:
+        git_run.return_value = SimpleNamespace(returncode=0, stdout=base + "\n")
+        result = bridge._verify_scratch_fix_code(verify_home)
+    assert result["state"] == "needs_decision"
+    assert result["worktree_under_cache"] is True
+    assert stream_calls == [1]
     assert _verification_approval_run_id(
         [
             {
@@ -169,6 +273,46 @@ def test_verify_screen_readiness_is_fixed_and_owner_profile_disabled(
     assert result == {"screen": "brain.workflows", "count": 5, "ready": True}
     monkeypatch.setenv("APRIL_PROFILE", "owner")
     assert not bridge.verification_screen_ready("brain.workflows", 5)
+
+
+def test_verify_run_card_selects_only_the_recorded_scratch_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    verify_home = tmp_path / "Library" / "Application Support" / "APRIL-verify"
+    report = verify_home / "data" / "verify-live" / "core.json"
+    report.parent.mkdir(parents=True)
+    run_id = "a" * 32
+    report.write_text(json.dumps({"fix_code_run_id": run_id}), encoding="utf-8")
+    bridge = NativeBridge(SimpleNamespace(settings=SimpleNamespace(home=verify_home)))  # type: ignore[arg-type]
+    requests: list[str] = []
+
+    def request(method: str, path: str, _body: object = None) -> dict[str, object]:
+        requests.append(path)
+        assert method == "GET"
+        return {
+            "ok": True,
+            "data": {
+                "run_id": run_id,
+                "project_id": "verify-scratch",
+                "state": "needs_decision",
+            },
+        }
+
+    bridge.request = request  # type: ignore[method-assign]
+    assert bridge.verification_run_card() == {
+        "ok": True,
+        "run": {
+            "run_id": run_id,
+            "project_id": "verify-scratch",
+            "state": "needs_decision",
+        },
+    }
+    assert requests == [f"/brain/runs/{run_id}"]
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    assert bridge.verification_run_card() == {"ok": False}
+    assert requests == [f"/brain/runs/{run_id}"]
 
 
 def test_verify_ui_fixture_creation_is_isolated_to_verify_profile(

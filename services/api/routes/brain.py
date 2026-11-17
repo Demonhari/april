@@ -31,6 +31,12 @@ from services.brain.projects import (
 from services.brain.router import route_turn
 from services.brain.runs import BrainRunManager
 from services.brain.usage import UsageStore
+from services.brain.worktree_folder import (
+    WorktreeFolderError,
+    WorktreeFolderStore,
+    default_worktree_folder,
+    validate_worktree_folder,
+)
 from services.developer.providers import Providers
 from services.tri_triag.paid_ledger import PaidUsageLedger
 
@@ -68,9 +74,30 @@ def _store(app: FastAPI, active: ApiContainer) -> BrainConfigStore:
 def get_brain_run_manager(app: FastAPI, active: ApiContainer) -> BrainRunManager:
     manager = getattr(app.state, "brain_run_manager", None)
     if manager is None:
+        config = _store(app, active).load()
+        if os.environ.get("APRIL_ENV") == "test":
+            worktrees_dir = active.settings.home / "data" / "brain" / "worktrees"
+        else:
+            folder_store = WorktreeFolderStore(
+                active.settings.home,
+                verify_profile=os.environ.get("APRIL_PROFILE") == "verify",
+            )
+            worktrees_dir = folder_store.load()
+            if worktrees_dir != default_worktree_folder(
+                verify_profile=os.environ.get("APRIL_PROFILE") == "verify"
+            ):
+                try:
+                    worktrees_dir = validate_worktree_folder(
+                        str(worktrees_dir),
+                        home=active.settings.home,
+                        projects=config.projects,
+                    )
+                except WorktreeFolderError as exc:
+                    raise HTTPException(409, exc.reason) from None
         manager = BrainRunManager(
             active.settings.home / "data",
             Providers(active.settings.home / "data" / "developer-preview" / "cli"),
+            worktrees_dir=worktrees_dir,
         )
         app.state.brain_run_manager = manager
     return manager
@@ -234,6 +261,39 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             "april_repo_available": suggested,
             "april_repo_added": any(project.get("is_self") is True for project in config.projects),
         }
+
+    @app.get("/brain/worktree-folder")
+    async def get_worktree_folder(active: ApiContainer = Depends(authorized)) -> dict[str, str]:
+        store = WorktreeFolderStore(
+            active.settings.home,
+            verify_profile=os.environ.get("APRIL_PROFILE") == "verify",
+        )
+        folder = store.load()
+        if os.environ.get("APRIL_ENV") == "test" and not store.path.exists():
+            folder = active.settings.home / "data" / "brain" / "worktrees"
+        return {"path": str(folder)}
+
+    @app.put("/brain/worktree-folder")
+    async def save_worktree_folder(
+        raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, str]:
+        if os.environ.get("APRIL_PROFILE") == "verify":
+            raise HTTPException(403, "worktree_folder_verify_locked")
+        if not isinstance(raw, dict):
+            raise HTTPException(422, "worktree_folder_invalid")
+        try:
+            config = _store(app, active).load()
+            folder = validate_worktree_folder(
+                raw.get("path"), home=active.settings.home, projects=config.projects
+            )
+            WorktreeFolderStore(active.settings.home).save(folder)
+        except WorktreeFolderError as exc:
+            raise HTTPException(422, exc.reason) from None
+        manager = getattr(app.state, "brain_run_manager", None)
+        if manager is not None:
+            manager.runner.worktrees_dir = folder
+            manager.runner.run_cache_dir = folder.parent / "runs"
+        return {"path": str(folder)}
 
     @app.get("/brain/usage")
     async def brain_usage(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
@@ -454,6 +514,37 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             raise HTTPException(409, "run_not_awaiting_approval")
         return {"approved": True}
 
+    @app.post("/brain/runs/{run_id}/approve-despite-failures")
+    async def approve_despite_failures(
+        run_id: str, raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, bool]:
+        confirm = isinstance(raw, dict) and raw.get("confirm") is True
+        store = _store(app, active)
+        config = store.load()
+        manager = get_brain_run_manager(app, active)
+        try:
+            run = manager.runner.get_run(run_id)
+        except Exception as exc:
+            del exc
+            raise HTTPException(404, "run_not_found") from None
+        workflow = next(
+            (item for item in config.workflows if item.get("id") == run.get("workflow_id")),
+            None,
+        )
+        if workflow is None:
+            raise HTTPException(409, "workflow_unavailable")
+        roles = {name: role.as_dict(name) for name, role in config.roles.items()}
+        if not manager.approve_despite_failures(
+            run_id,
+            confirm=confirm,
+            workflow=workflow,
+            projects=config.projects,
+            roles=roles,
+            paid_authorized=_paid_authorized(active),
+        ):
+            raise HTTPException(409, "run_not_awaiting_decision")
+        return {"approved": True}
+
     @app.post("/brain/runs/{run_id}/verify-approve")
     async def verify_approve_brain_run(
         run_id: str, active: ApiContainer = Depends(authorized)
@@ -484,9 +575,10 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
 
     @app.post("/brain/runs/{run_id}/reject")
     async def reject_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+        config = _store(app, active).load()
         manager = get_brain_run_manager(app, active)
         try:
-            rejected = manager.reject(run_id)
+            rejected = manager.reject(run_id, config.projects)
         except Exception as exc:
             del exc
             raise HTTPException(404, "run_not_found") from None
@@ -520,7 +612,14 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         return {"cancelled": True}
 
     @app.post("/brain/runs/{run_id}/retry")
-    async def retry_brain_run(run_id: str, active: ApiContainer = Depends(authorized)) -> dict[str, bool]:
+    async def retry_brain_run(
+        run_id: str,
+        raw: object = Body(default={}),
+        active: ApiContainer = Depends(authorized),
+    ) -> dict[str, bool]:
+        notes = raw.get("notes") if isinstance(raw, dict) else None
+        if notes is not None and (not isinstance(notes, str) or len(notes) > 2000):
+            raise HTTPException(422, "retry_notes_invalid")
         store = _store(app, active)
         config = store.load()
         manager = get_brain_run_manager(app, active)
@@ -539,9 +638,10 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
         retried = manager.retry(
             run_id, workflow, projects=config.projects, roles=roles,
             paid_authorized=_paid_authorized(active),
+            notes=notes,
         )
         if not retried:
-            raise HTTPException(409, "run_not_interrupted")
+            raise HTTPException(409, "run_not_retryable")
         return {"retried": True}
 
     @app.post("/brain/runs/{run_id}/cleanup")

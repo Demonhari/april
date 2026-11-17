@@ -40,7 +40,9 @@ TRIGGER_TYPES = frozenset(
 )
 SHORTCUTS = frozenset({"alt+space", "cmd+shift+space", "cmd+shift+c", "cmd+enter"})
 TEST_COMMANDS = frozenset({"pytest", "make check", "make desktop-js", "make typecheck"})
-TEMPLATES = frozenset({"answer", "workflow_complete", "approval_required", "tests_failed"})
+TEMPLATES = frozenset(
+    {"answer", "workflow_complete", "approval_required", "tests_failed", "needs_decision"}
+)
 MEMORY_SCOPES = frozenset({"conversation", "project", "user"})
 ROLE_NAMES = frozenset({"everyday", "deep_thinker", "coder", "reviewer"})
 CONDITIONS = frozenset({"text_contains", "verdict_is", "diff_lines_over", "tests_passed"})
@@ -285,6 +287,7 @@ def _fix_code_workflow() -> dict[str, object]:
             180,
         ),
         ("tests", "dev.run_tests", {"command": "pytest"}, 770, 180),
+        ("tests_ok", "logic.if", {"condition": "tests_passed", "value": True}, 1030, 320),
         (
             "reviewer",
             "ai.ask_role",
@@ -294,15 +297,16 @@ def _fix_code_workflow() -> dict[str, object]:
                 "output_format": "verdict_json",
                 "skip_review_if_diff_lines_under": 0,
             },
-            1030,
+            1290,
             180,
         ),
-        ("approved", "logic.if", {"condition": "verdict_is", "value": "approve"}, 1290, 180),
-        ("loop", "logic.loop", {"max_rounds": 2}, 1550, 320),
-        ("diff", "dev.show_diff", {}, 1550, 60),
-        ("approval", "dev.approval", {}, 1810, 60),
-        ("commit", "dev.commit_branch", {}, 2070, 60),
-        ("notify", "out.notify", {"template": "workflow_complete"}, 2330, 60),
+        ("approved", "logic.if", {"condition": "verdict_is", "value": "approve"}, 1550, 180),
+        ("loop", "logic.loop", {"max_rounds": 2}, 1810, 360),
+        ("diff", "dev.show_diff", {}, 2070, 60),
+        ("approval", "dev.approval", {}, 2330, 60),
+        ("commit", "dev.commit_branch", {}, 2590, 60),
+        ("notify", "out.notify", {"template": "workflow_complete"}, 2850, 60),
+        ("needs_decision", "out.notify", {"template": "needs_decision"}, 2070, 500),
     ]
     nodes = [
         {"id": node_id, "type": node_type, "config": config, "position": {"x": x, "y": y}}
@@ -318,17 +322,81 @@ def _fix_code_workflow() -> dict[str, object]:
             _edge("e1", "trigger", "worktree"),
             _edge("e2", "worktree", "coder"),
             _edge("e3", "coder", "tests"),
-            _edge("e4", "tests", "reviewer"),
-            _edge("e5", "reviewer", "approved"),
-            _edge("e6", "approved", "diff", "true"),
-            _edge("e7", "approved", "loop", "false"),
-            _edge("e8", "loop", "coder", "repeat"),
-            _edge("e9", "loop", "diff", "done"),
-            _edge("e10", "diff", "approval"),
-            _edge("e11", "approval", "commit"),
-            _edge("e12", "commit", "notify"),
+            _edge("e4", "tests", "tests_ok"),
+            _edge("e5", "tests_ok", "reviewer", "true"),
+            _edge("e6", "tests_ok", "loop", "false"),
+            _edge("e7", "reviewer", "approved"),
+            _edge("e8", "approved", "diff", "true"),
+            _edge("e9", "approved", "loop", "false"),
+            _edge("e10", "loop", "coder", "repeat"),
+            _edge("e11", "loop", "needs_decision", "done"),
+            _edge("e12", "diff", "approval"),
+            _edge("e13", "approval", "commit"),
+            _edge("e14", "commit", "notify"),
         ],
     }
+
+
+def upgrade_legacy_fix_code(workflow: dict[str, object]) -> bool:
+    """Upgrade only the unmodified B4 starter graph to the failure-safe graph."""
+    old_edges = [
+        ("trigger", "worktree", "out"),
+        ("worktree", "coder", "out"),
+        ("coder", "tests", "out"),
+        ("tests", "reviewer", "out"),
+        ("reviewer", "approved", "out"),
+        ("approved", "diff", "true"),
+        ("approved", "loop", "false"),
+        ("loop", "coder", "repeat"),
+        ("loop", "diff", "done"),
+        ("diff", "approval", "out"),
+        ("approval", "commit", "out"),
+        ("commit", "notify", "out"),
+    ]
+    nodes = workflow.get("nodes")
+    edges = workflow.get("edges")
+    expected_types = {
+        "trigger": "trigger.phrase", "worktree": "dev.worktree_create",
+        "coder": "ai.ask_role", "tests": "dev.run_tests", "reviewer": "ai.ask_role",
+        "approved": "logic.if", "loop": "logic.loop", "diff": "dev.show_diff",
+        "approval": "dev.approval", "commit": "dev.commit_branch", "notify": "out.notify",
+    }
+    if not isinstance(nodes, list) or not isinstance(edges, list):
+        return False
+    by_id = {node.get("id"): node for node in nodes if isinstance(node, dict)}
+    if set(by_id) != set(expected_types) or any(
+        by_id[node_id].get("type") != node_type for node_id, node_type in expected_types.items()
+    ):
+        return False
+    actual_edges = [
+        (
+            edge.get("from", {}).get("node"), edge.get("to", {}).get("node"),
+            edge.get("from", {}).get("port"),
+        )
+        for edge in edges if isinstance(edge, dict)
+        and isinstance(edge.get("from"), dict) and isinstance(edge.get("to"), dict)
+    ]
+    if actual_edges != old_edges:
+        return False
+    fresh = _fix_code_workflow()
+    fresh_node_rows = fresh.get("nodes")
+    if not isinstance(fresh_node_rows, list):
+        return False
+    fresh_nodes = {
+        node["id"]: node for node in fresh_node_rows if isinstance(node, dict)
+    }
+    for node_id, old in by_id.items():
+        config = old.get("config")
+        position = old.get("position")
+        if isinstance(config, dict):
+            fresh_nodes[node_id]["config"] = config
+        if isinstance(position, dict):
+            fresh_nodes[node_id]["position"] = position
+    for key in ("id", "name", "enabled", "priority"):
+        if key in workflow:
+            fresh[key] = workflow[key]
+    workflow.update(fresh)
+    return True
 
 
 def validate_workflow(

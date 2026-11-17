@@ -84,6 +84,34 @@ def test_owner_profile_cannot_use_verify_auto_approval_route(
     assert response.json()["detail"] == "run_not_found"
 
 
+def test_worktree_folder_api_validates_and_persists_owner_choice(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("APRIL_PROFILE", "owner")
+    client, _events = _client(tmp_path / "profile", monkeypatch)
+    folder = tmp_path / "Caches" / "APRIL-worktrees"
+    folder.mkdir(parents=True)
+    saved = client.put("/brain/worktree-folder", json={"path": str(folder)})
+    assert saved.status_code == 200
+    assert saved.json()["path"] == str(folder.resolve())
+    assert client.get("/brain/worktree-folder").json()["path"] == str(folder.resolve())
+    invalid = client.put(
+        "/brain/worktree-folder", json={"path": str(tmp_path / "profile" / "data")}
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"] == "worktree_folder_profile_data"
+
+
+def test_verify_profile_cannot_change_worktree_folder(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("APRIL_PROFILE", "verify")
+    client, _events = _client(tmp_path / "profile", monkeypatch)
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    response = client.put("/brain/worktree-folder", json={"path": str(folder)})
+    assert response.status_code == 403
+    assert response.json()["detail"] == "worktree_folder_verify_locked"
+
+
 def test_verify_auto_approval_requires_verify_profile_and_scratch_project(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

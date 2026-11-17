@@ -17,6 +17,7 @@ _FIXED_OUTPUTS = {
     "workflow_complete": "Workflow complete.",
     "approval_required": "That needs your approval in chat.",
     "tests_failed": "The tests need attention.",
+    "needs_decision": "Run stopped: needs your decision",
 }
 AskRole = Callable[[str, str, str], Awaitable[str]]
 Recall = Callable[[str], Awaitable[str]]
