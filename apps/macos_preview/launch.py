@@ -92,6 +92,9 @@ def native_desktop_environment(
         env["APRIL_LOG_PATH"] = str(Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log")
         if source.get("APRIL_VERIFY_GITHUB") == "1":
             env["APRIL_VERIFY_GITHUB"] = "1"
+            repo_root = source.get("APRIL_VERIFY_REPO_ROOT")
+            if isinstance(repo_root, str) and Path(repo_root).is_absolute():
+                env["APRIL_VERIFY_REPO_ROOT"] = repo_root
         if open_screen is not None:
             env["APRIL_VERIFY_OPEN_SCREEN"] = open_screen
     return env

@@ -911,6 +911,7 @@ def _launch(screen: str | None = None) -> tuple[int | None, str, list[dict[str, 
         command.extend(["--open", screen])
     launch_env = dict(os.environ)
     launch_env["APRIL_VERIFY_GITHUB"] = "1"
+    launch_env["APRIL_VERIFY_REPO_ROOT"] = str(ROOT.resolve())
     launched = subprocess.run(command, capture_output=True, text=True, check=False, env=launch_env)
     if launched.returncode:
         return None, "open_failed", []

@@ -45,13 +45,23 @@ def test_verify_flag_survives_profile_environment_selection(tmp_path) -> None:
 
     verify = native_desktop_environment(
         tmp_path / "verify",
-        {"APRIL_VERIFY_GITHUB": "1", "GH_TOKEN": "never-copy"},
+        {
+            "APRIL_VERIFY_GITHUB": "1",
+            "APRIL_VERIFY_REPO_ROOT": str(tmp_path.resolve()),
+            "GH_TOKEN": "never-copy",
+        },
         verify_profile=True,
     )
     owner = native_desktop_environment(
         tmp_path / "owner",
-        {"APRIL_VERIFY_GITHUB": "1", "GH_TOKEN": "never-copy"},
+        {
+            "APRIL_VERIFY_GITHUB": "1",
+            "APRIL_VERIFY_REPO_ROOT": str(tmp_path.resolve()),
+            "GH_TOKEN": "never-copy",
+        },
         verify_profile=False,
     )
     assert verify.get("APRIL_VERIFY_GITHUB") == "1"
+    assert verify.get("APRIL_VERIFY_REPO_ROOT") == str(tmp_path.resolve())
     assert "APRIL_VERIFY_GITHUB" not in owner
+    assert "APRIL_VERIFY_REPO_ROOT" not in owner

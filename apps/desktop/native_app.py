@@ -1562,27 +1562,39 @@ class NativeBridge:
                     report("auto_resolve", "skipped", "sync_unavailable")
                     return
 
-                remote = subprocess.run(
-                    [
-                        "/usr/bin/git",
-                        "-C",
-                        str(Path(__file__).resolve().parents[2]),
-                        "remote",
-                        "get-url",
-                        "origin",
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    shell=False,
-                    timeout=5,
-                    check=False,
-                    text=True,
-                )
+                checkout_value = os.environ.get("APRIL_VERIFY_REPO_ROOT", "")
+                checkout_root = Path(checkout_value)
+                if (
+                    not checkout_root.is_absolute()
+                    or checkout_root.is_symlink()
+                    or not checkout_root.is_dir()
+                    or not (checkout_root / ".git").exists()
+                ):
+                    remote = None
+                else:
+                    remote = subprocess.run(
+                        [
+                            "/usr/bin/git",
+                            "-C",
+                            str(checkout_root),
+                            "remote",
+                            "get-url",
+                            "origin",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        shell=False,
+                        timeout=5,
+                        check=False,
+                        text=True,
+                    )
                 from services.brain.github_catalog import _github_full_name
 
                 full_name = (
-                    _github_full_name(remote.stdout.strip()) if remote.returncode == 0 else None
+                    _github_full_name(remote.stdout.strip())
+                    if remote is not None and remote.returncode == 0
+                    else None
                 )
                 row = next(
                     (

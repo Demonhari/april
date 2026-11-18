@@ -309,6 +309,8 @@ def test_in_app_github_self_test_uses_fake_catalog_off_thread_and_never_clones(
     bridge._host.settings.home = str(tmp_path / "verify-home")
     monkeypatch.setenv("APRIL_PROFILE", "verify")
     monkeypatch.setenv("APRIL_VERIFY_GITHUB", "1")
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("APRIL_VERIFY_REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(native_app, "_verification_home", lambda _home: tmp_path / "verify-home")
     caller_thread = threading.get_ident()
     observations: list[object] = []
