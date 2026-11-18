@@ -171,6 +171,32 @@ def _default_verification_github_factory(home: Path) -> tuple[Any, Any]:
 _verification_github_factory = _default_verification_github_factory
 
 
+def _verification_preview_outcome(
+    repo_found: bool, preview: str, state: str, kind: str
+) -> tuple[bool, str | None]:
+    if not repo_found:
+        return False, "repo_not_found"
+    if state != "success":
+        return False, "github_check_failed"
+    if kind == "multiple":
+        return False, "ambiguous"
+    if kind != "single":
+        return False, "no_match"
+    if "README:" not in preview or "[END UNTRUSTED REPOSITORY DATA]" not in preview:
+        return False, "github_check_failed"
+    return True, None
+
+
+def _verification_context_size_bucket(size: int) -> str:
+    if size <= 0:
+        return "0"
+    if size <= 1000:
+        return "1-1000"
+    if size <= 5000:
+        return "1001-5000"
+    return "5001+"
+
+
 def _safe_js_source(value: object) -> str:
     if not isinstance(value, str):
         return "unknown"
@@ -1566,20 +1592,23 @@ class NativeBridge:
                     ),
                     None,
                 )
-                preview_ok = False
+                preview, preview_state, preview_kind = "", "unavailable", "catalog"
                 if row is not None:
                     preview_text = f"What is the {row.get('name', '')} repo about?"
-                    preview, state, kind = context.evaluate(preview_text, "auto")
-                    preview_ok = (
-                        state == "success"
-                        and kind == "single"
-                        and "README:" in preview
-                        and "[END UNTRUSTED REPOSITORY DATA]" in preview
+                    preview, preview_state, preview_kind = context.evaluate(preview_text, "auto")
+                    event(
+                        "github.context",
+                        state=preview_state,
+                        kind=preview_kind,
+                        size_bucket=_verification_context_size_bucket(len(preview)),
                     )
+                preview_ok, preview_reason = _verification_preview_outcome(
+                    row is not None, preview, preview_state, preview_kind
+                )
                 report(
                     "preview",
                     "pass" if preview_ok else "fail",
-                    None if preview_ok else "github_check_failed",
+                    preview_reason,
                 )
 
                 matches = catalog.resolve_repos("fix the typo in april")

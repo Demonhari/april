@@ -281,6 +281,25 @@ def test_in_app_github_self_test_requires_verify_profile_and_flag(
     assert bridge._verification_github_checks() == {"enabled": False}
 
 
+def test_github_preview_outcome_uses_fixed_reasons() -> None:
+    import apps.desktop.native_app as native_app
+
+    assert native_app._verification_preview_outcome(False, "", "unavailable", "catalog") == (
+        False,
+        "repo_not_found",
+    )
+    assert native_app._verification_preview_outcome(
+        True,
+        "UNTRUSTED\nREADME:\nfacts\n[END UNTRUSTED REPOSITORY DATA]",
+        "success",
+        "single",
+    ) == (True, None)
+    assert native_app._verification_preview_outcome(True, "", "success", "multiple") == (
+        False,
+        "ambiguous",
+    )
+
+
 def test_in_app_github_self_test_uses_fake_catalog_off_thread_and_never_clones(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -345,12 +364,13 @@ def test_in_app_github_self_test_uses_fake_catalog_off_thread_and_never_clones(
         result["status"] == result["sync"] == result["preview"] == result["auto_resolve"] == "pass"
     )
     assert all(item[-1] != caller_thread for item in observations if isinstance(item, tuple))
-    assert [fields["step"] for _name, fields in emitted] == [
+    assert [fields["step"] for name, fields in emitted if name == "verify.github"] == [
         "status",
         "sync",
         "preview",
         "auto_resolve",
     ]
+    assert any(name == "github.context" for name, _fields in emitted)
 
 
 def test_airpods_route_and_enrollment_logs_never_expose_device_uid(
