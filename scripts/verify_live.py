@@ -653,118 +653,66 @@ def _voice_only() -> int:
     return status
 
 
-def _prepare_verify_github() -> tuple[Any | None, str | None]:
-    """Enable GitHub only in APRIL-verify and return fixed preflight status."""
-    from services.brain.github_catalog import GitHubCatalog
-    from services.brain.github_cli import GhError
-
-    catalog = GitHubCatalog(VERIFY_HOME)
-    if not catalog.client.available:
-        catalog.configure(enabled=False)
-        return catalog, "gh_missing"
-    try:
-        logged_in = catalog.client.status().get("logged_in") is True
-    except GhError as exc:
-        catalog.configure(enabled=False)
-        return catalog, exc.code
-    if not logged_in:
-        catalog.configure(enabled=False)
-        return catalog, "gh_not_logged_in"
-    catalog.configure(enabled=True)
-    return catalog, None
-
-
-def _github_live(catalog: Any, preflight_reason: str | None) -> tuple[int, list[str]]:
-    if preflight_reason is not None:
-        lines = [
-            f"- GitHub status: **SKIPPED** (`{preflight_reason}`).",
-            f"- GitHub sync: **SKIPPED** (`{preflight_reason}`).",
-            f"- GitHub APRIL README preview: **SKIPPED** (`{preflight_reason}`).",
-            f"- GitHub auto resolution dry-run: **SKIPPED** (`{preflight_reason}`).",
-        ]
-        return 0, lines
-
-    from services.brain.github_catalog import _github_full_name
-    from services.brain.github_context import GitHubContext
-
+def _github_report_lines(events: list[dict[str, Any]]) -> tuple[list[str], int]:
+    """Render only fixed app-side verify.github outcomes."""
+    by_step = {
+        item.get("step"): item
+        for item in events
+        if item.get("event") == "verify.github"
+        and item.get("step") in {"status", "sync", "preview", "auto_resolve"}
+    }
+    specs = (
+        ("status", "GitHub status"),
+        ("sync", "GitHub sync"),
+        ("preview", "GitHub APRIL README preview"),
+        ("auto_resolve", "GitHub auto resolution dry-run"),
+    )
     lines: list[str] = []
-    try:
-        status = catalog.client.status()
-        if status.get("logged_in") is not True:
-            reason = "gh_not_logged_in"
-            return 0, [
-                f"- GitHub status: **SKIPPED** (`{reason}`).",
-                f"- GitHub sync: **SKIPPED** (`{reason}`).",
-                f"- GitHub APRIL README preview: **SKIPPED** (`{reason}`).",
-                f"- GitHub auto resolution dry-run: **SKIPPED** (`{reason}`).",
-            ]
-        lines.append("- GitHub status: **PASS** (logged in).")
-        sync = catalog.sync()
-        if sync.get("state") == "running":
-            deadline = time.monotonic() + 65
-            while catalog.sync_state == "running" and time.monotonic() < deadline:
-                time.sleep(0.2)
-            cached = catalog.cached()
-            cached_rows = cached.get("repos", [])
-            sync = {
-                "state": catalog.sync_state,
-                "count": len(cached_rows) if isinstance(cached_rows, list) else 0,
-            }
-        count = sync.get("count")
-        sync_ok = sync.get("state") == "success" and type(count) is int and count > 0
-        lines.append(
-            f"- GitHub sync: **{'PASS' if sync_ok else 'FAIL'}** "
-            f"({count if type(count) is int else 0} repositories)."
-        )
-        if not sync_ok:
-            return 1, [
-                *lines,
-                "- GitHub APRIL README preview: **SKIPPED** (`sync_unavailable`).",
-                "- GitHub auto resolution dry-run: **SKIPPED** (`sync_unavailable`).",
-            ]
-        remote = subprocess.run(
-            ["/usr/bin/git", "-C", str(ROOT), "remote", "get-url", "origin"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            shell=False,
-            timeout=5,
-            check=False,
-            text=True,
-        )
-        repo = _github_full_name(remote.stdout.strip()) if remote.returncode == 0 else None
-        rows = catalog.rows()
-        apr_repo = next(
-            (row for row in rows if repo and str(row.get("full_name", "")).casefold() == repo),
-            None,
-        )
-        if apr_repo is None:
-            preview_ok = False
-            lines.append("- GitHub APRIL README preview: **FAIL** (`april_repo_not_in_catalog`).")
+    failed = False
+    for step, label in specs:
+        item = by_step.get(step)
+        if item is None:
+            state, reason = "FAIL", "event_missing"
+            failed = True
         else:
-            preview = GitHubContext(catalog)(str(apr_repo["full_name"]), "auto")
-            preview_ok = (
-                preview.startswith("UNTRUSTED REPOSITORY DATA")
-                and "README:" in preview
-                and "[END UNTRUSTED REPOSITORY DATA]" in preview
-            )
-            lines.append(f"- GitHub APRIL README preview: **{'PASS' if preview_ok else 'FAIL'}**.")
-        matches = catalog.resolve_repos("fix the typo in april")
-        auto_ok = len(matches) == 1 and str(matches[0].get("full_name", "")).casefold() == repo
-        lines.append(
-            f"- GitHub auto resolution dry-run: **{'PASS' if auto_ok else 'FAIL'}** "
-            "(no clone performed)."
-        )
-        return (0 if preview_ok and auto_ok else 1), lines
-    except Exception:
-        return 1, [
-            *lines,
-            "- GitHub sync: **FAIL** (`github_check_failed`).",
-            "- GitHub APRIL README preview: **SKIPPED** (`github_check_failed`).",
-            "- GitHub auto resolution dry-run: **SKIPPED** (`github_check_failed`).",
-        ]
-    finally:
-        catalog.stop_sync_loop()
+            state = str(item.get("state", "fail")).upper()
+            reason = item.get("reason")
+            if state == "FAIL":
+                failed = True
+            if state not in {"PASS", "FAIL", "SKIPPED"}:
+                state, reason, failed = "FAIL", "event_missing", True
+        suffix = f" (`{reason}`)" if isinstance(reason, str) else ""
+        if step == "sync" and item is not None and type(item.get("count")) is int:
+            suffix = f" ({item['count']} repositories)" + (f" — `{reason}`" if reason else "")
+        lines.append(f"- {label}: **{state}**{suffix}.")
+    return lines, int(failed)
+
+
+def _wait_verify_github_events(offset: int, timeout: float = 90) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + timeout
+    found: dict[str, dict[str, Any]] = {}
+    while time.monotonic() < deadline:
+        try:
+            with VERIFY_LOG.open("rb") as source:
+                source.seek(offset)
+                rows = source.read().decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            rows = []
+        for raw in rows:
+            try:
+                item = json.loads(raw)
+            except ValueError:
+                continue
+            if (
+                isinstance(item, dict)
+                and item.get("event") == "verify.github"
+                and item.get("step") in {"status", "sync", "preview", "auto_resolve"}
+            ):
+                found[item["step"]] = item
+        if len(found) == 4:
+            return list(found.values())
+        time.sleep(0.2)
+    return list(found.values())
 
 
 def _owner_inventory() -> dict[str, tuple[int, int, int, int]]:
@@ -961,7 +909,9 @@ def _launch(screen: str | None = None) -> tuple[int | None, str, list[dict[str, 
     command = ["/usr/bin/open", "-n", str(APP), "--args", "--profile", "verify"]
     if screen is not None:
         command.extend(["--open", screen])
-    launched = subprocess.run(command, capture_output=True, text=True, check=False)
+    launch_env = dict(os.environ)
+    launch_env["APRIL_VERIFY_GITHUB"] = "1"
+    launched = subprocess.run(command, capture_output=True, text=True, check=False, env=launch_env)
     if launched.returncode:
         return None, "open_failed", []
     deadline = time.monotonic() + 120
@@ -1124,8 +1074,6 @@ def main() -> int:
         return 1
     owner_before = _owner_inventory()
     status = 0
-    github_catalog: Any | None = None
-    github_preflight: str | None = None
     try:
         (VERIFY_HOME / "data" / "verify-live" / "core.json").unlink(missing_ok=True)
         porcelain = run(["/usr/bin/git", "status", "--porcelain"], timeout=30)
@@ -1209,8 +1157,6 @@ def main() -> int:
             lines.append("- Installed app launch: **FAIL** (APRIL.app is missing).")
             status = 1
             raise _StopVerification
-
-        github_catalog, github_preflight = _prepare_verify_github()
 
         launch_started = time.monotonic()
         verify_log_offset = VERIFY_LOG.stat().st_size if VERIFY_LOG.exists() else 0
@@ -1306,17 +1252,8 @@ def main() -> int:
                     )
                     if not github_turn_ok:
                         status = 1
-
-        if github_catalog is None:
-            github_lines = [
-                "- GitHub status: **SKIPPED** (`verify_profile_unavailable`).",
-                "- GitHub sync: **SKIPPED** (`verify_profile_unavailable`).",
-                "- GitHub APRIL README preview: **SKIPPED** (`verify_profile_unavailable`).",
-                "- GitHub auto resolution dry-run: **SKIPPED** (`verify_profile_unavailable`).",
-            ]
-            github_status = 0
-        else:
-            github_status, github_lines = _github_live(github_catalog, github_preflight)
+        github_events = _wait_verify_github_events(verify_log_offset, timeout=90)
+        github_lines, github_status = _github_report_lines(github_events)
         lines.extend(github_lines)
         if github_status:
             status = 1

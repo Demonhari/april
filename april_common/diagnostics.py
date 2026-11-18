@@ -89,6 +89,10 @@ EVENTS = frozenset(
         "chatgpt.models",
         "brain.save",
         "workflow.run",
+        "github.sync",
+        "github.context",
+        "github.materialize",
+        "verify.github",
         "terminal.open",
         "terminal.failed",
     }
@@ -358,6 +362,23 @@ REASONS = frozenset(
         "compile_failed",
         "assets_unavailable",
         "locale_mismatch",
+        "gh_missing",
+        "gh_not_logged_in",
+        "gh_unreachable",
+        "gh_timeout",
+        "gh_failed",
+        "gh_output_too_large",
+        "repo_not_found",
+        "repo_archived",
+        "path_denied",
+        "project_limit_reached",
+        "materialize_failed",
+        "sync_unavailable",
+        "no_match",
+        "ambiguous",
+        "github_check_failed",
+        "event_missing",
+        "prompt_too_large",
     }
 )
 ROUTES = frozenset({"built_in", "bluetooth", "other", "missing"})
@@ -402,6 +423,10 @@ REQUEST_PROFILES = frozenset({"contextual_search", "contextual", "plain"})
 WAKE_LOCALES = frozenset({"en_GB", "en_US", "en_IE", "en_IN", "en_AU"})
 LANGUAGE_MODEL_STATES = frozenset({"preparing", "ready", "failed", "rejected"})
 CHATGPT_MODEL_SIZE_BUCKETS = frozenset({"<1MB", "1-4MB", "4-8MB"})
+GITHUB_CONTEXT_KINDS = frozenset({"catalog", "single", "multiple"})
+GITHUB_CONTEXT_SIZE_BUCKETS = frozenset({"0", "1-1000", "1001-5000", "5001+"})
+GITHUB_MATERIALIZE_KINDS = frozenset({"local", "managed"})
+VERIFY_GITHUB_STEPS = frozenset({"status", "sync", "preview", "auto_resolve"})
 _FIELDS = frozenset(
     {
         "action",
@@ -416,6 +441,8 @@ _FIELDS = frozenset(
         "version",
         "http_status",
         "size_bucket",
+        "kind",
+        "step",
         "ready_seq",
         "enrolled_active",
         "reenroll_needed",
@@ -534,6 +561,8 @@ class LiveDiagnostics:
         for key, value in metadata.items():
             if key not in _FIELDS:
                 continue
+            if event_name == "verify.github" and key == "count" and metadata.get("step") != "sync":
+                continue
             if key in {
                 "enabled",
                 "active",
@@ -600,7 +629,25 @@ class LiveDiagnostics:
             elif isinstance(value, str) and (
                 (key == "action" and value in ACTIONS)
                 or (key == "state" and value in STATES)
+                or (
+                    key == "state"
+                    and event_name == "verify.github"
+                    and value in {"pass", "fail", "skipped"}
+                )
                 or (key == "reason" and value in REASONS)
+                or (
+                    key == "kind"
+                    and event_name == "github.context"
+                    and value in GITHUB_CONTEXT_KINDS
+                )
+                or (
+                    key == "kind"
+                    and event_name == "github.materialize"
+                    and value in GITHUB_MATERIALIZE_KINDS
+                )
+                or (
+                    key == "step" and event_name == "verify.github" and value in VERIFY_GITHUB_STEPS
+                )
                 or (key in {"input_route", "output_route"} and value in ROUTES)
                 or (key == "result_kind" and value in RECOGNITION_KINDS)
                 or (key == "phrase_category" and value in PHRASE_CATEGORIES)
@@ -617,6 +664,11 @@ class LiveDiagnostics:
                     key == "size_bucket"
                     and event_name == "chatgpt.models"
                     and value in CHATGPT_MODEL_SIZE_BUCKETS
+                )
+                or (
+                    key == "size_bucket"
+                    and event_name == "github.context"
+                    and value in GITHUB_CONTEXT_SIZE_BUCKETS
                 )
             ):
                 clean[key] = value

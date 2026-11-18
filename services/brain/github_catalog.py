@@ -210,6 +210,7 @@ class GitHubCatalog:
             event(
                 "github.sync",
                 state="failed",
+                reason=exc.code,
                 count=0,
                 ms=max(0, min(600_000, int((time.monotonic() - started) * 1000))),
             )
@@ -219,6 +220,7 @@ class GitHubCatalog:
             event(
                 "github.sync",
                 state="failed",
+                reason="github_check_failed",
                 count=0,
                 ms=max(0, min(600_000, int((time.monotonic() - started) * 1000))),
             )
@@ -262,6 +264,11 @@ class GitHubCatalog:
         folded = text.casefold()
         rows = self.rows()
         projects = list(self._project_rows())
+        exact_full_names = [
+            row for row in rows if _whole_word(folded, str(row.get("full_name", "")).casefold())
+        ]
+        if exact_full_names:
+            return exact_full_names
         matched: list[dict[str, Any]] = []
         for row in rows:
             full = str(row.get("full_name", ""))
@@ -375,11 +382,14 @@ class GitHubCatalog:
         full_name = row.get("full_name")
         owner, sep, repo = full_name.partition("/") if isinstance(full_name, str) else ("", "", "")
         if not sep or not _FULL_NAME.fullmatch(str(full_name)):
+            event("github.materialize", state="failed", reason="repo_not_found")
             raise GitHubCatalogError("repo_not_found")
         if row.get("archived") is True:
+            event("github.materialize", state="failed", reason="repo_archived")
             raise GitHubCatalogError("repo_archived")
         local = self.local_checkout(str(full_name))
         if local:
+            event("github.materialize", state="success", kind="local")
             return local, "local"
         destination = self.managed_checkout_dir(owner, repo)
         root = destination.parent.parent
@@ -390,7 +400,14 @@ class GitHubCatalog:
         try:
             self.client.clone(str(full_name), destination)
         except GhError as exc:
+            event(
+                "github.materialize",
+                state="failed",
+                kind="managed",
+                reason=exc.code,
+            )
             raise GitHubCatalogError(exc.code) from None
+        event("github.materialize", state="success", kind="managed")
         return destination.resolve(strict=True), "managed"
 
 

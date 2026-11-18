@@ -33,7 +33,11 @@ from services.brain.github_context import DISABLED_NOTICE, GitHubContext
 from services.brain.router import route_turn
 from services.brain.usage import UsageStore
 from services.tri_triag.chatgpt_signin import ChatGPTAccount
-from services.tri_triag.hosted_providers import HostedInferenceError, HostedProviders
+from services.tri_triag.hosted_providers import (
+    MAX_PROMPT_CHARS,
+    HostedInferenceError,
+    HostedProviders,
+)
 from services.tri_triag.policy import ConnectionLane, Role
 
 EVERYDAY_UNAVAILABLE_MESSAGE = "Your Everyday brain (ChatGPT) isn't available right now."
@@ -448,7 +452,11 @@ class HostedBackend(RuntimeBackend):
                 selected_lanes[role_name] = role_config.provider
                 return result.content
             except HostedInferenceError as exc:
-                reason = "rate_limited" if exc.reason == "rate_limited" else "provider_unavailable"
+                reason = (
+                    exc.reason
+                    if exc.reason in {"rate_limited", "prompt_too_large"}
+                    else "provider_unavailable"
+                )
                 if role_config.fallback in {"ask", "none"}:
                     raise RuntimeUnavailableError(
                         _ROLE_UNAVAILABLE_MESSAGES[role_name], {"reason": reason}
@@ -457,8 +465,8 @@ class HostedBackend(RuntimeBackend):
                     result = await invoke(role_config.fallback, is_fallback=True)
                 except HostedInferenceError as fallback_error:
                     fallback_reason = (
-                        "rate_limited"
-                        if fallback_error.reason == "rate_limited"
+                        fallback_error.reason
+                        if fallback_error.reason in {"rate_limited", "prompt_too_large"}
                         else "provider_unavailable"
                     )
                     raise RuntimeUnavailableError(
@@ -514,6 +522,7 @@ class HostedBackend(RuntimeBackend):
                 ask_role=ask_role,
                 github_context=lookup_github if workflow_has_github else None,
                 github_text=current_text,
+                prompt_limit=MAX_PROMPT_CHARS - 2_000,
                 paid_authorized=bool(getattr(providers, "paid_allowed", False)),
                 workflow_index=next(
                     (
@@ -528,7 +537,7 @@ class HostedBackend(RuntimeBackend):
         except WorkflowRunError as exc:
             reason = (
                 exc.reason
-                if exc.reason in {"provider_unavailable", "rate_limited"}
+                if exc.reason in {"provider_unavailable", "rate_limited", "prompt_too_large"}
                 else "provider_unavailable"
             )
             raise RuntimeUnavailableError(EVERYDAY_UNAVAILABLE_MESSAGE, {"reason": reason}) from exc

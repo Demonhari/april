@@ -44,6 +44,7 @@ HOSTED_INFERENCE_REASONS = frozenset(
         "model_not_permitted",
         "model_discovery_failed",
         "payload_too_large",
+        "prompt_too_large",
         "connection_required",
         "paid_consent_required",
         "spend_cap_reached",
@@ -85,7 +86,12 @@ class InferenceResult:
 
 def _valid_text(value: str, *, name: str, limit: int) -> None:
     if not isinstance(value, str) or not 0 < len(value) <= limit:
-        raise HostedInferenceError(f"{name} must contain 1..{limit} characters.")
+        reason = (
+            "prompt_too_large"
+            if name == "prompt" and isinstance(value, str) and len(value) > limit
+            else "other"
+        )
+        raise HostedInferenceError(f"{name} must contain 1..{limit} characters.", reason=reason)
 
 
 def _free_endpoint(url: str) -> str:
@@ -257,15 +263,15 @@ class HostedProviders:
                 owner_subscription_lane=owner_subscription_lane,
             )
         except ConnectionUnavailable as exc:
-            raise HostedInferenceError(
-                str(exc), reason="provider_unavailable"
-            ) from exc
+            raise HostedInferenceError(str(exc), reason="provider_unavailable") from exc
         if lane in (ConnectionLane.CLAUDE_CODE_CLI, ConnectionLane.CODEX_CLI):
             return await self._cli(lane, system, prompt, cwd=cwd, mode=mode)
         if lane is ConnectionLane.CLAUDE_API:
             return await self._claude(system, prompt, model_override=model_override)
         return await self._openai(
-            system, prompt, chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN,
+            system,
+            prompt,
+            chatgpt_plan=lane is ConnectionLane.OPENAI_CHATGPT_PLAN,
             model_override=model_override,
         )
 
@@ -296,9 +302,7 @@ class HostedProviders:
             if cwd is None:
                 result = await asyncio.to_thread(cli.generate, *arguments)
             else:
-                result = await asyncio.to_thread(
-                    cli.generate, *arguments, cwd=cwd, mode=mode
-                )
+                result = await asyncio.to_thread(cli.generate, *arguments, cwd=cwd, mode=mode)
         except Exception as exc:
             if str(exc) == "cli_cannot_sandbox":
                 raise HostedInferenceError(
@@ -346,9 +350,7 @@ class HostedProviders:
                 raise HostedInferenceError(
                     "Claude is unavailable or returned an invalid response.",
                     reason=(
-                        "rate_limited"
-                        if response.status_code == 429
-                        else "provider_unavailable"
+                        "rate_limited" if response.status_code == 429 else "provider_unavailable"
                     ),
                 )
             try:
@@ -478,9 +480,7 @@ class HostedProviders:
                 else self.env.get("APRIL_CHATGPT_MODEL", "")
             )
             if not model and model_override is None:
-                raise HostedInferenceError(
-                    "Choose a ChatGPT model first.", reason="model_required"
-                )
+                raise HostedInferenceError("Choose a ChatGPT model first.", reason="model_required")
             discovered = await self.chatgpt_models()
             permitted = {row["slug"] for row in discovered}
             if not model and discovered:

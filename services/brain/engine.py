@@ -12,6 +12,8 @@ from typing import Any
 from services.brain.graph import validate_workflow, workflow_matches
 
 _TEMPLATE = re.compile(r"\{\{(input|prev)\}\}")
+_GITHUB_CONTEXT_END = "[END UNTRUSTED REPOSITORY DATA]"
+_PROMPT_TRUNCATED = "[truncated]"
 _FIXED_OUTPUTS = {
     "answer": "{{prev}}",
     "workflow_complete": "Workflow complete.",
@@ -29,6 +31,50 @@ def _substitute_template(template: str, text: str, previous: str) -> str:
         lambda match: text if match.group(1) == "input" else previous,
         template,
     )
+
+
+def _truncate_previous(previous: str, limit: int) -> str:
+    """Bound upstream context while retaining the repository-data boundary."""
+    end_at = previous.rfind(_GITHUB_CONTEXT_END)
+    first_newline = previous.find("\n")
+    wrapped = previous.startswith("UNTRUSTED REPOSITORY DATA") and end_at >= 0
+    if wrapped and first_newline >= 0:
+        header = previous[: first_newline + 1]
+        suffix = f"\n{_PROMPT_TRUNCATED}\n{_GITHUB_CONTEXT_END}"
+        body_limit = max(0, limit - len(header) - len(suffix))
+        body = previous[first_newline + 1 : end_at]
+        return header + body[:body_limit] + suffix
+    if limit <= 0:
+        return ""
+    suffix = f"\n{_PROMPT_TRUNCATED}"
+    return previous[: max(0, limit - len(suffix))] + suffix
+
+
+def _fit_prompt(template: str, text: str, previous: str, limit: int) -> str:
+    instruction = _substitute_template(template, "", "")
+    if len(instruction) > limit:
+        raise WorkflowRunError("prompt_too_large")
+    rendered = _substitute_template(template, text, previous)
+    if len(rendered) <= limit:
+        return rendered
+
+    previous_count = template.count("{{prev}}")
+    if previous_count:
+        fixed = _substitute_template(template, text, "")
+        previous_limit = max(0, (limit - len(fixed)) // previous_count)
+        previous = _truncate_previous(previous, previous_limit)
+        rendered = _substitute_template(template, text, previous)
+
+    if len(rendered) > limit:
+        input_count = template.count("{{input}}")
+        if input_count:
+            fixed = _substitute_template(template, "", previous)
+            input_limit = max(0, (limit - len(fixed)) // input_count)
+            text = text[-input_limit:] if input_limit else ""
+            rendered = _substitute_template(template, text, previous)
+    if len(rendered) > limit:
+        raise WorkflowRunError("prompt_too_large")
+    return rendered
 
 
 DevAction = Callable[[str, Mapping[str, Any], str, str], Awaitable[str]]
@@ -54,6 +100,7 @@ async def run_workflow(
     recall: Recall | None = None,
     github_context: GitHubContext | None = None,
     github_text: str | None = None,
+    prompt_limit: int | None = None,
     dev_action: DevAction | None = None,
     approval: Approval | None = None,
     paid_authorized: bool = False,
@@ -113,7 +160,10 @@ async def run_workflow(
             if node_type.startswith("trigger."):
                 result, port = text, "out"
             elif node_type == "ai.ask_role":
-                instruction = _substitute_template(config["instruction"], text, previous)
+                if prompt_limit is None:
+                    instruction = _substitute_template(config["instruction"], text, previous)
+                else:
+                    instruction = _fit_prompt(config["instruction"], text, previous, prompt_limit)
                 result = await asyncio.wait_for(
                     ask_role(config["role"], instruction, config["output_format"]), timeout=120
                 )
@@ -229,7 +279,7 @@ async def run_workflow(
         detail_reason = details.get("reason") if isinstance(details, dict) else None
         reason = (
             detail_reason
-            if detail_reason in {"provider_unavailable", "rate_limited"}
+            if detail_reason in {"provider_unavailable", "rate_limited", "prompt_too_large"}
             else "provider_unavailable"
         )
         if emit:

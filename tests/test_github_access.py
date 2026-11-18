@@ -302,6 +302,18 @@ def test_catalog_settings_sync_filter_and_resolution(tmp_path: Path) -> None:
     catalog.stop_sync_loop()
 
 
+def test_exact_full_name_resolution_suppresses_profile_bare_name_match(tmp_path: Path) -> None:
+    rows = [_row("Demonhari/april"), _row("Demonhari/Demonhari")]
+    catalog = GitHubCatalog(tmp_path, client=_CatalogClient(rows))  # type: ignore[arg-type]
+    catalog.configure(enabled=True)
+    catalog._atomic(catalog.cache_path, {"repos": rows, "synced_at": "now"})
+    exact = catalog.resolve_repos("What is Demonhari/april about?")
+    assert [row["full_name"] for row in exact] == ["Demonhari/april"]
+    bare = catalog.resolve_repos("fix Demonhari readme")
+    assert [row["full_name"] for row in bare] == ["Demonhari/Demonhari"]
+    catalog.stop_sync_loop()
+
+
 def test_catalog_status_is_cached_and_refresh_bypasses_cache(tmp_path: Path) -> None:
     class StatusClient(_CatalogClient):
         def __init__(self) -> None:
@@ -503,11 +515,13 @@ def test_context_selects_commits_prs_issues_files_and_code_search(tmp_path: Path
         "search_code",
     }
     long_client = _CatalogClient([_row("me/april")])
-    long_client.readme = lambda _repo: "x" * 30_000  # type: ignore[method-assign]
+    long_client.readme = lambda _repo: "x" * 63_854  # type: ignore[method-assign]
     catalog.client = long_client  # type: ignore[assignment]
     bounded = GitHubContext(catalog)("april")
-    assert len(bounded) <= 24_000
+    assert len(bounded) <= 12_000
     assert bounded.endswith("[END UNTRUSTED REPOSITORY DATA]")
+    assert "[README truncated]" in bounded
+    assert bounded.count("x") <= 8_000
     catalog.stop_sync_loop()
 
 
