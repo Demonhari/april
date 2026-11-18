@@ -38,3 +38,20 @@ def test_github_event_lines_mark_missing_steps_as_fixed_failure() -> None:
     lines, code = verify_live._github_report_lines([])
     assert code == 1
     assert all("event_missing" in line for line in lines)
+
+
+def test_verify_flag_survives_profile_environment_selection(tmp_path) -> None:
+    from apps.macos_preview.launch import native_desktop_environment
+
+    verify = native_desktop_environment(
+        tmp_path / "verify",
+        {"APRIL_VERIFY_GITHUB": "1", "GH_TOKEN": "never-copy"},
+        verify_profile=True,
+    )
+    owner = native_desktop_environment(
+        tmp_path / "owner",
+        {"APRIL_VERIFY_GITHUB": "1", "GH_TOKEN": "never-copy"},
+        verify_profile=False,
+    )
+    assert verify.get("APRIL_VERIFY_GITHUB") == "1"
+    assert "APRIL_VERIFY_GITHUB" not in owner
