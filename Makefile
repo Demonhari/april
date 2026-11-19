@@ -44,7 +44,7 @@ swift-check:
 	fi
 
 verify-live:
-	APRIL_VERIFY_VOICE=$(VOICE) $(PY) scripts/verify_live.py
+	APRIL_VERIFY_BRANCH=$$(git branch --show-current) APRIL_VERIFY_VOICE=$(VOICE) $(PY) scripts/verify_live.py
 
 verify-voice:
 	APRIL_VERIFY_VOICE=1 $(PY) scripts/verify_live.py --voice-only
@@ -70,6 +70,7 @@ desktop-js:
 		node tests/js/chatgpt_model_settings.test.cjs; \
 		node tests/js/brain_settings.test.cjs; \
 		node tests/js/brain_projects_usage.test.cjs; \
+		node tests/js/github_settings.test.cjs; \
 		node tests/js/brain_run_card.test.cjs; \
 		node tests/js/workflow_ui.test.cjs; \
 		node --check apps/desktop/web/classic/app.js; \

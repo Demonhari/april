@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from typing import Any
 _PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SHELL_META = re.compile(r"[\x00-\x1f;&|<>`$\n\r]")
 _SHELLS = frozenset({"sh", "bash", "zsh", "fish", "osascript", "eval"})
+_SOURCE_FIELDS = {"kind", "full_name"}
 MAX_TEST_COMMANDS = 10
 MAX_ARGS = 20
 
@@ -84,7 +86,7 @@ def validate_project(
         "max_parallel_runs",
         "is_self",
     }
-    optional = {"is_scratch"} if allow_scratch else set()
+    optional = ({"is_scratch"} if allow_scratch else set()) | {"source"}
     errors: list[ProjectProblem] = [
         ProjectProblem("unknown_field", str(key)[:64])
         for key in raw
@@ -172,10 +174,17 @@ def validate_project(
         errors.append(ProjectProblem("parallel_runs_invalid", "max_parallel_runs"))
     if type(raw.get("is_self")) is not bool:
         errors.append(ProjectProblem("is_self_invalid", "is_self"))
-    if "is_scratch" in raw and (
-        not allow_scratch or type(raw.get("is_scratch")) is not bool
-    ):
+    if "is_scratch" in raw and (not allow_scratch or type(raw.get("is_scratch")) is not bool):
         errors.append(ProjectProblem("scratch_project_invalid", "is_scratch"))
+    source = raw.get("source")
+    if "source" in raw and (
+        not isinstance(source, dict)
+        or set(source) != _SOURCE_FIELDS
+        or source.get("kind") != "github"
+        or not isinstance(source.get("full_name"), str)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", source["full_name"])
+    ):
+        errors.append(ProjectProblem("project_source_invalid", "source"))
     is_self = raw.get("is_self") is True
     if is_self and resolved is not None:
         expected_self = april_repo_path().resolve(strict=False)
@@ -189,17 +198,19 @@ def validate_project(
     assert isinstance(commands, list)
     assert resolved is not None
     project: dict[str, object] = {
-            "id": project_id,
-            "name": name.strip(),
-            "repo_path": str(resolved),
-            "base_branch": base_branch,
-            "test_commands": [list(argv) for argv in commands],
-            "allow_push": raw["allow_push"],
-            "max_parallel_runs": 1,
-            "is_self": is_self,
-        }
+        "id": project_id,
+        "name": name.strip(),
+        "repo_path": str(resolved),
+        "base_branch": base_branch,
+        "test_commands": [list(argv) for argv in commands],
+        "allow_push": raw["allow_push"],
+        "max_parallel_runs": 1,
+        "is_self": is_self,
+    }
     if allow_scratch and raw.get("is_scratch") is True:
         project["is_scratch"] = True
+    if isinstance(source, dict) and not any(problem.field == "source" for problem in errors):
+        project["source"] = dict(source)
     return ProjectValidation(
         project,
         (),
@@ -212,3 +223,47 @@ def project_error_dicts(validation: ProjectValidation) -> list[dict[str, str]]:
 
 def project_by_id(projects: list[dict[str, Any]], project_id: str) -> dict[str, Any] | None:
     return next((project for project in projects if project.get("id") == project_id), None)
+
+
+def suggest_tests(repo_path: Path) -> list[list[str]]:
+    """Return bounded argv suggestions; callers require an owner click to save."""
+    root = repo_path.resolve(strict=False)
+    suggestions: list[list[str]] = []
+    makefile = next(
+        (
+            root / name
+            for name in ("Makefile", "makefile", "GNUmakefile")
+            if (root / name).is_file()
+        ),
+        None,
+    )
+    if makefile:
+        try:
+            text = makefile.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for target in ("test", "typecheck", "lint", "check"):
+            if re.search(rf"(?m)^{target}(?:\s*[:!])", text):
+                suggestions.append(["make", target])
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file() or ((root / "tests").is_dir() and any(root.glob("test_*.py"))):
+        python = root / ".venv" / "bin" / "python"
+        suggestions.append([str(python) if python.is_file() else "python3", "-m", "pytest", "-q"])
+    package = root / "package.json"
+    if package.is_file():
+        try:
+            raw = json.loads(package.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            raw = None
+        scripts = raw.get("scripts") if isinstance(raw, dict) else None
+        if isinstance(scripts, dict):
+            for name in ("test", "typecheck", "lint", "check"):
+                if isinstance(scripts.get(name), str):
+                    suggestions.append(["npm", "run", name])
+    if (root / "Cargo.toml").is_file():
+        suggestions.append(["cargo", "test"])
+    if (root / "go.mod").is_file():
+        suggestions.append(["go", "test", "./..."])
+    if any(root.glob("gradlew")):
+        suggestions.append(["./gradlew", "test"])
+    return suggestions[:10]

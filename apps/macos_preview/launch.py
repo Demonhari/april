@@ -69,33 +69,52 @@ def native_desktop_environment(
         if APP_SOURCE.name == "source" and APP_SOURCE.parent.name == "Resources"
         else APP_SOURCE / "dist"
     )
-    env.update({
-        "APRIL_HOME": str(home),
-        "APRIL_ENV": "development",
-        "APRIL_DEVELOPER_ENABLED": "1",
-        "APRIL_PERSONAL_MAC_DESKTOP": "1",
-        "APRIL_WAKE_HELPER": str(
-            helper_bundle / "Helpers" / "APRILWakeHelper.app"
-            / "Contents" / "MacOS" / "APRILWakeHelper"
-        ),
-        "APRIL_RUNTIME_BACKEND": "hosted",
-        "APRIL_RUNTIME_PREFIX_PREWARM": "false",
-    })
+    env.update(
+        {
+            "APRIL_HOME": str(home),
+            "APRIL_ENV": "development",
+            "APRIL_DEVELOPER_ENABLED": "1",
+            "APRIL_PERSONAL_MAC_DESKTOP": "1",
+            "APRIL_WAKE_HELPER": str(
+                helper_bundle
+                / "Helpers"
+                / "APRILWakeHelper.app"
+                / "Contents"
+                / "MacOS"
+                / "APRILWakeHelper"
+            ),
+            "APRIL_RUNTIME_BACKEND": "hosted",
+            "APRIL_RUNTIME_PREFIX_PREWARM": "false",
+        }
+    )
     if verify_profile:
         env["APRIL_PROFILE"] = "verify"
-        env["APRIL_LOG_PATH"] = str(
-            Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log"
-        )
+        env["APRIL_LOG_PATH"] = str(Path.home() / "Library" / "Logs" / "APRIL-verify" / "live.log")
+        if source.get("APRIL_VERIFY_GITHUB") == "1":
+            env["APRIL_VERIFY_GITHUB"] = "1"
+            repo_root = source.get("APRIL_VERIFY_REPO_ROOT")
+            if isinstance(repo_root, str) and Path(repo_root).is_absolute():
+                env["APRIL_VERIFY_REPO_ROOT"] = repo_root
         if open_screen is not None:
             env["APRIL_VERIFY_OPEN_SCREEN"] = open_screen
     return env
 
 
-_VERIFY_SCREENS = frozenset({
-    "brain.roles", "brain.workflows", "brain.test", "brain.projects",
-    "brain.projects-edit", "brain.setup", "brain.run-needs-decision", "brain.usage",
-    "connections", "voice", "chat",
-})
+_VERIFY_SCREENS = frozenset(
+    {
+        "brain.roles",
+        "brain.workflows",
+        "brain.test",
+        "brain.projects",
+        "brain.projects-edit",
+        "brain.setup",
+        "brain.run-needs-decision",
+        "brain.usage",
+        "connections",
+        "voice",
+        "chat",
+    }
+)
 
 
 def start_terminal_log_window() -> None:
@@ -108,9 +127,9 @@ def start_terminal_log_window() -> None:
 def main() -> None:
     args = [arg for arg in sys.argv[1:] if not arg.startswith("-psn_")]
     profile_index = args.index("--profile") if "--profile" in args else -1
-    verify_profile = (
-        profile_index >= 0 and args[profile_index + 1 : profile_index + 2] == ["verify"]
-    )
+    verify_profile = profile_index >= 0 and args[profile_index + 1 : profile_index + 2] == [
+        "verify"
+    ]
     open_screen: str | None = None
     if verify_profile:
         remaining = list(args)
@@ -123,13 +142,10 @@ def main() -> None:
             open_screen = remaining[index + 1]
             del remaining[index : index + 2]
         editor_screen = bool(
-            open_screen
-            and re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", open_screen)
+            open_screen and re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", open_screen)
         )
         screen_invalid = (
-            open_screen is not None
-            and open_screen not in _VERIFY_SCREENS
-            and not editor_screen
+            open_screen is not None and open_screen not in _VERIFY_SCREENS and not editor_screen
         )
         if remaining or screen_invalid:
             raise SystemExit("Unknown APRIL verification option.")

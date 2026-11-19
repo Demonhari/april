@@ -38,6 +38,10 @@ capabilities:
   - {id: voice.local_setup, endpoint: "POST /setup/voice", examples: ["install Whisper or Piper"], confirmation: none, surfaces: [classic], retired: "Local voice engines are prohibited; use hosted speech."}
   - {id: settings.open, endpoint: "GET /capabilities", examples: ["open settings"], confirmation: none, surfaces: [desktop, web, android]}
   - {id: connections.open, endpoint: "GET /connections", examples: ["show AI connections"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: github.open, endpoint: "GET /github/status", examples: ["show my GitHub connection"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: github.repos, endpoint: "GET /github/repos", examples: ["list my repos"], confirmation: none, surfaces: [desktop, web, android]}
+  - {id: github.sync, endpoint: "POST /github/sync", examples: ["refresh my repos"], confirmation: none, surfaces: [desktop]}
+  - {id: github.toggle, endpoint: "PUT /github/enabled", examples: ["turn on GitHub access"], confirmation: confirm_card, surfaces: [desktop]}
   - {id: connections.verify, endpoint: "POST /connections/{lane}/verify", examples: ["check Claude sign-in"], confirmation: confirm_card, surfaces: [desktop]}
   - {id: connections.paid_consent, endpoint: "PUT /connections/paid-consent", examples: ["change paid AI consent"], confirmation: confirm_card, surfaces: [desktop]}
   - {id: usage.open, endpoint: "GET /usage", examples: ["show AI usage"], confirmation: none, surfaces: [desktop, web, android]}

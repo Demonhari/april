@@ -160,6 +160,43 @@ def _verification_home(configured_home: Path) -> Path | None:
     return home if home == expected else None
 
 
+def _default_verification_github_factory(home: Path) -> tuple[Any, Any]:
+    from services.brain.github_catalog import GitHubCatalog
+    from services.brain.github_context import GitHubContext
+
+    catalog = GitHubCatalog(home)
+    return catalog, GitHubContext(catalog)
+
+
+_verification_github_factory = _default_verification_github_factory
+
+
+def _verification_preview_outcome(
+    repo_found: bool, preview: str, state: str, kind: str
+) -> tuple[bool, str | None]:
+    if not repo_found:
+        return False, "repo_not_found"
+    if state != "success":
+        return False, "github_check_failed"
+    if kind == "multiple":
+        return False, "ambiguous"
+    if kind != "single":
+        return False, "no_match"
+    if "README:" not in preview or "[END UNTRUSTED REPOSITORY DATA]" not in preview:
+        return False, "github_check_failed"
+    return True, None
+
+
+def _verification_context_size_bucket(size: int) -> str:
+    if size <= 0:
+        return "0"
+    if size <= 1000:
+        return "1-1000"
+    if size <= 5000:
+        return "1001-5000"
+    return "5001+"
+
+
 def _safe_js_source(value: object) -> str:
     if not isinstance(value, str):
         return "unknown"
@@ -1383,6 +1420,268 @@ class NativeBridge:
             return {"ok": False}
         return {"ok": True, "repo_path": str(repo.resolve())}
 
+    def _verification_github_chat_turn(self) -> dict[str, object]:
+        """Exercise the real text graph only inside the explicit verify profile."""
+        status_response = self.request("GET", "/github/status?refresh=1")
+        status = status_response.get("data") if status_response.get("ok") is True else None
+        if not isinstance(status, dict) or status.get("logged_in") is not True:
+            reason = (
+                str(status.get("error"))
+                if isinstance(status, dict)
+                and status.get("error") in {"gh_missing", "gh_unreachable", "gh_not_logged_in"}
+                else "gh_not_logged_in"
+            )
+            return {"state": "skipped", "reason": reason}
+        enabled = self.request("PUT", "/github/enabled", {"enabled": True})
+        if enabled.get("ok") is not True:
+            return {"state": "failed", "reason": "github_enable_failed"}
+        if status.get("repo_count", 0) <= 0 or status.get("sync_state") != "success":
+            self.request("POST", "/github/sync", {})
+            deadline = time.monotonic() + 65
+            while time.monotonic() < deadline:
+                refreshed = self.request("GET", "/github/status?refresh=1")
+                data = refreshed.get("data") if refreshed.get("ok") is True else None
+                if (
+                    isinstance(data, dict)
+                    and data.get("sync_state") == "success"
+                    and isinstance(data.get("repo_count"), int)
+                    and data["repo_count"] > 0
+                ):
+                    break
+                time.sleep(0.25)
+            else:
+                return {"state": "failed", "reason": "github_sync_unavailable"}
+        conversation_id = "verify-github-" + uuid.uuid4().hex
+        started = self.stream_start(
+            "/chat/stream",
+            {
+                "message": "What is the APRIL repo about? Answer in one sentence.",
+                "conversation_id": conversation_id,
+                "origin": "text",
+            },
+        )
+        if started.get("ok") is not True or not isinstance(started.get("id"), str):
+            return {"state": "failed", "reason": "chat_start_failed"}
+        reply_parts: list[str] = []
+        deadline = time.monotonic() + 180
+        stream_id = started["id"]
+        while time.monotonic() < deadline:
+            batch = self.stream_next(stream_id)
+            for item in batch.get("events", []):
+                if not isinstance(item, dict):
+                    continue
+                payload = item.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                text = payload.get("text") if item.get("event") == "token" else None
+                if isinstance(text, str):
+                    reply_parts.append(text)
+                if item.get("event") == "final_answer":
+                    message = payload.get("message")
+                    if isinstance(message, str):
+                        reply_parts = [message]
+            if batch.get("done") is True:
+                break
+            time.sleep(0.1)
+        else:
+            self.stream_cancel(stream_id)
+            return {"state": "failed", "reason": "chat_timeout"}
+        reply = "".join(reply_parts)
+        return {
+            "state": "passed" if reply.strip() else "failed",
+            "reason": None if reply.strip() else "empty_reply",
+            "reply_nonempty": bool(reply.strip()),
+        }
+
+    def _verification_github_checks(self) -> dict[str, object]:
+        """Run GitHub live probes only in the explicitly flagged verify profile."""
+        home = _verification_home(Path(self._host.settings.home))
+        if home is None or os.environ.get("APRIL_VERIFY_GITHUB") != "1":
+            return {"enabled": False}
+
+        results: dict[str, object] = {"enabled": True}
+
+        def report(
+            step: str, state: str, reason: str | None = None, count: int | None = None
+        ) -> None:
+            fields: dict[str, object] = {"step": step, "state": state}
+            if reason:
+                fields["reason"] = reason
+            if step == "sync" and count is not None:
+                fields["count"] = max(0, min(2000, count))
+            event("verify.github", **fields)
+            results[step] = state
+            if reason:
+                results[step + "_reason"] = reason
+            if step == "sync" and count is not None:
+                results["repo_count"] = max(0, min(2000, count))
+
+        def run_checks() -> None:
+            catalog = None
+            try:
+                catalog, context = _verification_github_factory(home)
+                catalog.configure(enabled=True)
+                status = catalog.status(refresh=True)
+                if status.get("logged_in") is not True:
+                    reason = str(status.get("error") or "gh_not_logged_in")
+                    if reason not in {
+                        "gh_missing",
+                        "gh_not_logged_in",
+                        "gh_unreachable",
+                        "gh_timeout",
+                        "gh_failed",
+                    }:
+                        reason = "gh_failed"
+                    report("status", "fail", reason)
+                    report("sync", "skipped", reason, 0)
+                    report("preview", "skipped", reason)
+                    report("auto_resolve", "skipped", reason)
+                    return
+                report("status", "pass")
+
+                sync_result = catalog.sync()
+                if sync_result.get("state") == "running":
+                    deadline = time.monotonic() + 65
+                    while catalog.sync_state == "running" and time.monotonic() < deadline:
+                        time.sleep(0.2)
+                    cached_rows = catalog.cached().get("repos", [])
+                    sync_result = {
+                        "state": catalog.sync_state,
+                        "count": len(cached_rows) if isinstance(cached_rows, list) else 0,
+                    }
+                count = sync_result.get("count")
+                sync_ok = sync_result.get("state") == "success" and type(count) is int and count > 0
+                report(
+                    "sync",
+                    "pass" if sync_ok else "fail",
+                    None if sync_ok else "sync_unavailable",
+                    count if type(count) is int else 0,
+                )
+                if not sync_ok:
+                    report("preview", "skipped", "sync_unavailable")
+                    report("auto_resolve", "skipped", "sync_unavailable")
+                    return
+
+                checkout_value = os.environ.get("APRIL_VERIFY_REPO_ROOT", "")
+                checkout_root = Path(checkout_value)
+                if (
+                    not checkout_root.is_absolute()
+                    or checkout_root.is_symlink()
+                    or not checkout_root.is_dir()
+                    or not (checkout_root / ".git").exists()
+                ):
+                    remote = None
+                else:
+                    remote = subprocess.run(
+                        [
+                            "/usr/bin/git",
+                            "-C",
+                            str(checkout_root),
+                            "remote",
+                            "get-url",
+                            "origin",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        shell=False,
+                        timeout=5,
+                        check=False,
+                        text=True,
+                    )
+                from services.brain.github_catalog import _github_full_name
+
+                full_name = (
+                    _github_full_name(remote.stdout.strip())
+                    if remote is not None and remote.returncode == 0
+                    else None
+                )
+                row = next(
+                    (
+                        item
+                        for item in catalog.rows()
+                        if full_name and str(item.get("full_name", "")).casefold() == full_name
+                    ),
+                    None,
+                )
+                preview, preview_state, preview_kind = "", "unavailable", "catalog"
+                if row is not None:
+                    preview_text = f"What is the {row.get('name', '')} repo about?"
+                    preview, preview_state, preview_kind = context.evaluate(preview_text, "auto")
+                    event(
+                        "github.context",
+                        state=preview_state,
+                        kind=preview_kind,
+                        size_bucket=_verification_context_size_bucket(len(preview)),
+                    )
+                preview_ok, preview_reason = _verification_preview_outcome(
+                    row is not None, preview, preview_state, preview_kind
+                )
+                report(
+                    "preview",
+                    "pass" if preview_ok else "fail",
+                    preview_reason,
+                )
+
+                matches = catalog.resolve_repos("fix the typo in april")
+                report(
+                    "auto_resolve",
+                    "pass" if len(matches) == 1 else "fail",
+                    None if len(matches) == 1 else ("no_match" if not matches else "ambiguous"),
+                )
+            except Exception:
+                # Only fixed diagnostics are emitted; exception details stay private.
+                completed = {
+                    key for key in ("status", "sync", "preview", "auto_resolve") if key in results
+                }
+                previous_reason = next(
+                    (
+                        results.get(key + "_reason")
+                        for key in ("status", "sync", "preview")
+                        if results.get(key + "_reason")
+                    ),
+                    None,
+                )
+                reason = (
+                    previous_reason
+                    if previous_reason
+                    in {
+                        "gh_missing",
+                        "gh_not_logged_in",
+                        "gh_unreachable",
+                        "gh_timeout",
+                        "gh_failed",
+                        "sync_unavailable",
+                    }
+                    else "github_check_failed"
+                )
+                for step in ("status", "sync", "preview", "auto_resolve"):
+                    if step not in completed:
+                        report(
+                            step,
+                            "fail" if step == "status" else "skipped",
+                            reason,
+                            0 if step == "sync" else None,
+                        )
+            finally:
+                if catalog is not None:
+                    catalog.stop_sync_loop()
+
+        worker = threading.Thread(target=run_checks, name="april-verify-github", daemon=True)
+        worker.start()
+        worker.join(timeout=90)
+        if worker.is_alive():
+            # Timeout is fixed, and the worker is daemonized so Core remains responsive.
+            for step in ("status", "sync", "preview", "auto_resolve"):
+                if step not in results:
+                    report(
+                        step,
+                        "fail" if step == "status" else "skipped",
+                        "gh_timeout",
+                        0 if step == "sync" else None,
+                    )
+        return results
+
     def verification_run(self) -> dict[str, object]:
         """Run bounded, isolated Core probes for the explicit verify profile."""
         if os.environ.get("APRIL_PROFILE") != "verify":
@@ -1636,6 +1935,22 @@ class NativeBridge:
                 report["fix_code_coder_rounds"] = fix_result.get("coder_rounds", 0)
             usage_after = self.request("GET", "/brain/usage").get("data", {})
             report["usage_observed"] = usage_after != usage_before
+            github_checks = self._verification_github_checks()
+            if github_checks.get("enabled") is True:
+                report["github_steps"] = {
+                    step: github_checks.get(step, "skipped")
+                    for step in ("status", "sync", "preview", "auto_resolve")
+                }
+                if github_checks.get("status") == "pass":
+                    github_turn = self._verification_github_chat_turn()
+                else:
+                    github_turn = {
+                        "state": "skipped",
+                        "reason": github_checks.get("status_reason", "github_check_failed"),
+                    }
+                report["github_chat_turn"] = github_turn.get("state", "failed")
+                report["github_chat_turn_reason"] = github_turn.get("reason")
+                report["github_chat_reply_nonempty"] = github_turn.get("reply_nonempty") is True
         else:
             report["brain"] = "failed"
 

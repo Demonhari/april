@@ -12,6 +12,8 @@ from typing import Any
 from services.brain.graph import validate_workflow, workflow_matches
 
 _TEMPLATE = re.compile(r"\{\{(input|prev)\}\}")
+_GITHUB_CONTEXT_END = "[END UNTRUSTED REPOSITORY DATA]"
+_PROMPT_TRUNCATED = "[truncated]"
 _FIXED_OUTPUTS = {
     "answer": "{{prev}}",
     "workflow_complete": "Workflow complete.",
@@ -21,6 +23,77 @@ _FIXED_OUTPUTS = {
 }
 AskRole = Callable[[str, str, str], Awaitable[str]]
 Recall = Callable[[str], Awaitable[str]]
+GitHubContext = Callable[[str, str], str]
+
+
+def _substitute_template(template: str, text: str, previous: str) -> str:
+    return _TEMPLATE.sub(
+        lambda match: text if match.group(1) == "input" else previous,
+        template,
+    )
+
+
+def _truncate_previous(previous: str, limit: int) -> str:
+    """Bound upstream context while retaining the repository-data boundary."""
+    end_at = previous.rfind(_GITHUB_CONTEXT_END)
+    first_newline = previous.find("\n")
+    wrapped = previous.startswith("UNTRUSTED REPOSITORY DATA") and end_at >= 0
+    if wrapped and first_newline >= 0:
+        header = previous[: first_newline + 1]
+        suffix = f"\n{_PROMPT_TRUNCATED}\n{_GITHUB_CONTEXT_END}"
+        body_limit = max(0, limit - len(header) - len(suffix))
+        body = previous[first_newline + 1 : end_at]
+        return header + body[:body_limit] + suffix
+    if limit <= 0:
+        return ""
+    suffix = f"\n{_PROMPT_TRUNCATED}"
+    return previous[: max(0, limit - len(suffix))] + suffix
+
+
+def _reserve_previous(previous: str, budget: int) -> str:
+    """Reserve a share of the prompt for context, excluding wrapper overhead."""
+    end_at = previous.rfind(_GITHUB_CONTEXT_END)
+    first_newline = previous.find("\n")
+    wrapped = previous.startswith("UNTRUSTED REPOSITORY DATA") and end_at >= 0
+    if wrapped and first_newline >= 0:
+        header = previous[: first_newline + 1]
+        suffix = f"\n{_PROMPT_TRUNCATED}\n{_GITHUB_CONTEXT_END}"
+        body = previous[first_newline + 1 : end_at]
+        if len(body) <= budget:
+            return previous
+        return _truncate_previous(previous, len(header) + budget + len(suffix))
+    if len(previous) <= budget:
+        return previous
+    return _truncate_previous(previous, budget)
+
+
+def _fit_prompt(template: str, text: str, previous: str, limit: int) -> str:
+    instruction = _substitute_template(template, "", "")
+    if len(instruction) > limit:
+        raise WorkflowRunError("prompt_too_large")
+    previous_count = template.count("{{prev}}")
+    input_count = template.count("{{input}}")
+    if previous_count:
+        previous_budget = min(len(previous), limit // 2)
+        previous = _reserve_previous(previous, previous_budget)
+
+    rendered = _substitute_template(template, text, previous)
+    if len(rendered) > limit and input_count:
+        fixed = _substitute_template(template, "", previous)
+        input_budget = max(0, (limit - len(fixed)) // input_count)
+        text = text[-input_budget:] if input_budget else ""
+        rendered = _substitute_template(template, text, previous)
+
+    if len(rendered) > limit and previous_count:
+        fixed = _substitute_template(template, text, "")
+        previous_limit = max(0, (limit - len(fixed)) // previous_count)
+        previous = _truncate_previous(previous, previous_limit)
+        rendered = _substitute_template(template, text, previous)
+    if len(rendered) > limit:
+        raise WorkflowRunError("prompt_too_large")
+    return rendered
+
+
 DevAction = Callable[[str, Mapping[str, Any], str, str], Awaitable[str]]
 Approval = Callable[[], Awaitable[bool]]
 StepCompleted = Callable[[str, str, str, int, str, Mapping[str, int]], object]
@@ -42,6 +115,9 @@ async def run_workflow(
     roles: Mapping[str, Mapping[str, object]],
     ask_role: AskRole,
     recall: Recall | None = None,
+    github_context: GitHubContext | None = None,
+    github_text: str | None = None,
+    prompt_limit: int | None = None,
     dev_action: DevAction | None = None,
     approval: Approval | None = None,
     paid_authorized: bool = False,
@@ -65,7 +141,11 @@ async def run_workflow(
         for node in workflow.get("nodes", [])
         if isinstance(node, dict) and node.get("type") in {"trigger.manual", "trigger.shortcut"}
     }
-    if resume_node_id is None and not workflow_matches(workflow, text, origin) and not trigger_types:
+    if (
+        resume_node_id is None
+        and not workflow_matches(workflow, text, origin)
+        and not trigger_types
+    ):
         raise WorkflowRunError("trigger_mismatch")
     nodes = {node["id"]: node for node in workflow["nodes"]}
     outgoing: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -97,10 +177,10 @@ async def run_workflow(
             if node_type.startswith("trigger."):
                 result, port = text, "out"
             elif node_type == "ai.ask_role":
-                instruction = _TEMPLATE.sub(
-                    lambda match: text if match.group(1) == "input" else previous,
-                    config["instruction"],
-                )
+                if prompt_limit is None:
+                    instruction = _substitute_template(config["instruction"], text, previous)
+                else:
+                    instruction = _fit_prompt(config["instruction"], text, previous, prompt_limit)
                 result = await asyncio.wait_for(
                     ask_role(config["role"], instruction, config["output_format"]), timeout=120
                 )
@@ -118,6 +198,24 @@ async def run_workflow(
                 else:
                     result = await asyncio.wait_for(recall(config["scope"]), timeout=30)
                 previous, outputs[current], port = result, result, "out"
+            elif node_type == "ctx.github":
+                if github_context is None:
+                    result = "GitHub access is disabled or GitHub CLI is unavailable."
+                else:
+                    try:
+                        result = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                github_context,
+                                github_text if github_text is not None else text,
+                                config["mode"],
+                            ),
+                            timeout=90,
+                        )
+                    except TimeoutError:
+                        result = "GitHub repository data is temporarily unavailable."
+                    except Exception:
+                        result = "GitHub repository data is temporarily unavailable."
+                previous, outputs[current], port = result, result, "out"
             elif node_type == "dev.approval":
                 if approval is None:
                     raise WorkflowRunError("approval_required")
@@ -134,9 +232,7 @@ async def run_workflow(
                 previous, outputs[current], port = result, result, "out"
             elif node_type.startswith("out."):
                 template = _FIXED_OUTPUTS[config["template"]]
-                result = _TEMPLATE.sub(
-                    lambda match: text if match.group(1) == "input" else previous, template
-                )
+                result = _substitute_template(template, text, previous)
                 outputs[current], port = result, ""
                 if node_type == "out.show" or node_type == "out.speak":
                     if emit:
@@ -148,7 +244,14 @@ async def run_workflow(
                             ms=_elapsed_ms(begin),
                         )
                     if on_step:
-                        on_step(current, node_type, port, _elapsed_ms(begin), previous, dict(loop_counts))
+                        on_step(
+                            current,
+                            node_type,
+                            port,
+                            _elapsed_ms(begin),
+                            previous,
+                            dict(loop_counts),
+                        )
                     succeeded = True
                     return result
             else:
@@ -176,7 +279,7 @@ async def run_workflow(
             current = target
         succeeded = True
         return previous
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         if emit:
             emit("workflow.run", state="failed", workflow_index=workflow_index, reason="timeout")
         raise WorkflowRunError("timeout") from exc
@@ -193,7 +296,7 @@ async def run_workflow(
         detail_reason = details.get("reason") if isinstance(details, dict) else None
         reason = (
             detail_reason
-            if detail_reason in {"provider_unavailable", "rate_limited"}
+            if detail_reason in {"provider_unavailable", "rate_limited", "prompt_too_large"}
             else "provider_unavailable"
         )
         if emit:

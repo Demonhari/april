@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +16,7 @@ from typing import Any, Literal
 from april_common.diagnostics import event
 from services.brain.dev_runner import DevRunner, DevRunnerError
 from services.brain.engine import WorkflowRunError, run_workflow
+from services.brain.github_catalog import GitHubCatalog, GitHubCatalogError
 from services.brain.graph import validate_workflow
 from services.brain.usage import UsageStore
 from services.developer.common import DeveloperError
@@ -89,11 +91,21 @@ class BrainRunManager:
     """Own in-flight approvals and persist run state under owner-private data."""
 
     def __init__(
-        self, data_dir: Path, cli: Providers, *, worktrees_dir: Path | None = None
+        self,
+        data_dir: Path,
+        cli: Providers,
+        *,
+        worktrees_dir: Path | None = None,
+        github_context: Callable[[str, str], str] | None = None,
+        github_catalog: GitHubCatalog | None = None,
+        project_registrar: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self.runner = DevRunner(data_dir, worktrees_dir=worktrees_dir)
         self.usage = UsageStore(data_dir / "brain" / "usage.json")
         self.cli = cli
+        self.github_context = github_context
+        self.github_catalog = github_catalog
+        self.project_registrar = project_registrar
         self._approvals: dict[str, asyncio.Future[bool]] = {}
         self._review_choices: dict[str, asyncio.Future[str]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -167,10 +179,14 @@ class BrainRunManager:
         previous_state = state.get("interrupted_from")
         if needs_decision:
             coder = next(
-                (node for node in nodes if isinstance(node, dict)
-                 and node.get("type") == "ai.ask_role"
-                 and isinstance(node.get("config"), dict)
-                 and node["config"].get("role") == "coder"),
+                (
+                    node
+                    for node in nodes
+                    if isinstance(node, dict)
+                    and node.get("type") == "ai.ask_role"
+                    and isinstance(node.get("config"), dict)
+                    and node["config"].get("role") == "coder"
+                ),
                 None,
             )
             resume_node_id = coder.get("id") if isinstance(coder, dict) else None
@@ -229,7 +245,8 @@ class BrainRunManager:
         if needs_decision:
             loop_node = next(
                 (
-                    node for node in nodes
+                    node
+                    for node in nodes
                     if isinstance(node, dict) and node.get("type") == "logic.loop"
                 ),
                 None,
@@ -336,12 +353,162 @@ class BrainRunManager:
                 )
                 return
             project_id = None
+            project: dict[str, Any] | None = None
+            worktree_node: dict[str, Any] | None = None
             for node in workflow.get("nodes", []):
                 if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
                     config = node.get("config")
                     project_id = config.get("project_id") if isinstance(config, dict) else None
+                    worktree_node = node
                     break
-            project = next((row for row in projects if row.get("id") == project_id), None)
+            if project_id == "auto":
+                if (
+                    self.github_catalog is None
+                    or self.github_catalog.settings().get("enabled") is not True
+                ):
+                    self._needs_repository_decision(run_id, workflow, task, projects, [])
+                    return
+                task_folded = task.casefold()
+
+                def has_phrase(phrase: str) -> bool:
+                    import re
+
+                    return (
+                        re.search(
+                            r"(?<!\w)" + re.escape(phrase.casefold()) + r"(?!\w)", task_folded
+                        )
+                        is not None
+                    )
+
+                registered = []
+                excluded = self.github_catalog.settings().get("excluded")
+                excluded_names = (
+                    {name.casefold() for name in excluded if isinstance(name, str)}
+                    if isinstance(excluded, list)
+                    else set()
+                )
+                for project_row in projects:
+                    source = project_row.get("source")
+                    names = [project_row.get("name"), project_row.get("id")]
+                    if isinstance(source, dict) and isinstance(source.get("full_name"), str):
+                        source_name = source["full_name"]
+                        if source_name.casefold() in excluded_names:
+                            continue
+                        names.append(source_name)
+                    if any(isinstance(value, str) and has_phrase(value) for value in names):
+                        registered.append(project_row)
+                if len(registered) == 1:
+                    project = registered[0]
+                elif len(registered) > 1:
+                    candidates: list[Mapping[str, Any]] = [
+                        {
+                            "name": str(item.get("name", "")),
+                            "full_name": str(
+                                item.get("source", {}).get("full_name", item.get("name", ""))
+                            ),
+                        }
+                        for item in registered
+                    ]
+                    self._needs_repository_decision(run_id, workflow, task, projects, candidates)
+                    return
+                else:
+                    matches = self.github_catalog.resolve_repos(task)
+                    candidates_by_name: dict[str, dict[str, Any]] = {
+                        str(row.get("full_name")): row for row in matches
+                    }
+                    candidates = list(candidates_by_name.values())
+                    if len(candidates) != 1:
+                        self._needs_repository_decision(
+                            run_id, workflow, task, projects, candidates
+                        )
+                        return
+                    row: Mapping[str, Any] = candidates[0]
+                    full_name = str(row.get("full_name", ""))
+                    existing_project = next(
+                        (
+                            item
+                            for item in projects
+                            if isinstance(item.get("source"), dict)
+                            and str(item["source"].get("full_name", "")).casefold()
+                            == full_name.casefold()
+                        ),
+                        None,
+                    )
+                    if existing_project is not None:
+                        if row.get("archived") is True:
+                            event("github.materialize", state="failed", reason="repo_archived")
+                            self.runner.update_run(run_id, state="failed", reason="repo_archived")
+                            return
+                        project = existing_project
+                    elif len(projects) >= 100:
+                        event("github.materialize", state="failed", reason="project_limit_reached")
+                        self.runner.update_run(
+                            run_id, state="failed", reason="project_limit_reached"
+                        )
+                        return
+                    else:
+                        try:
+                            if row.get("archived") is True:
+                                raise GitHubCatalogError("repo_archived")
+                            checkout, kind = await asyncio.to_thread(
+                                self.github_catalog.materialize_checkout, row
+                            )
+                            if self.project_registrar is None:
+                                raise GitHubCatalogError("project_registry_unavailable")
+                            owner, repo_name = str(row["full_name"]).split("/", 1)
+                            slug = re.sub(
+                                r"[^a-z0-9_-]+", "-", f"gh-{owner}-{repo_name}".lower()
+                            ).strip("-")[:64]
+                            project = self.project_registrar(
+                                {
+                                    "id": slug,
+                                    "name": str(row.get("name") or repo_name)[:100],
+                                    "repo_path": str(checkout),
+                                    "base_branch": str(row.get("default_branch") or "main")[:128],
+                                    "test_commands": [],
+                                    "allow_push": False,
+                                    "max_parallel_runs": 1,
+                                    "is_self": False,
+                                    "source": {
+                                        "kind": "github",
+                                        "full_name": str(row["full_name"]),
+                                    },
+                                }
+                            )
+                            projects.append(project)
+                            event(
+                                "github.materialize",
+                                state="success",
+                                reason=kind if kind in {"local", "managed"} else "managed",
+                            )
+                        except GitHubCatalogError as exc:
+                            reason = (
+                                exc.code
+                                if exc.code
+                                in {
+                                    "repo_archived",
+                                    "repo_not_found",
+                                    "path_denied",
+                                    "gh_missing",
+                                    "gh_failed",
+                                    "gh_timeout",
+                                    "gh_not_logged_in",
+                                    "project_limit_reached",
+                                }
+                                else "materialize_failed"
+                            )
+                            event("github.materialize", state="failed", reason=reason)
+                            self.runner.update_run(run_id, state="failed", reason=exc.code)
+                            return
+                        except Exception:
+                            event("github.materialize", state="failed", reason="project_invalid")
+                            self.runner.update_run(run_id, state="failed", reason="project_invalid")
+                            return
+                project_id = project.get("id")
+                if worktree_node is not None and isinstance(worktree_node.get("config"), dict):
+                    worktree_node["config"]["project_id"] = project_id
+            else:
+                project = next((row for row in projects if row.get("id") == project_id), None)
             if project is None:
                 self.runner._save(
                     run_dir,
@@ -721,8 +888,11 @@ class BrainRunManager:
             ) -> None:
                 del ms
                 node = next(
-                    (item for item in workflow.get("nodes", [])
-                     if isinstance(item, dict) and item.get("id") == node_id),
+                    (
+                        item
+                        for item in workflow.get("nodes", [])
+                        if isinstance(item, dict) and item.get("id") == node_id
+                    ),
                     None,
                 )
                 config = node.get("config") if isinstance(node, dict) else None
@@ -758,6 +928,7 @@ class BrainRunManager:
                 "text",
                 roles=roles,
                 ask_role=ask_role,
+                github_context=self.github_context,
                 dev_action=dev_action,
                 approval=owner_approval,
                 paid_authorized=paid_authorized,
@@ -779,11 +950,12 @@ class BrainRunManager:
                 self.runner.update_run(run_id, state="cancelled")
             raise
         except (DevRunnerError, WorkflowRunError, DeveloperError) as exc:
-            reason = getattr(exc, "reason", None)
-            if not isinstance(reason, str):
-                reason = {
+            raw_reason = getattr(exc, "reason", None)
+            if not isinstance(raw_reason, str):
+                raw_reason = {
                     "cli_cannot_sandbox": "cli_cannot_sandbox",
                 }.get(str(exc), "provider_unavailable")
+            reason = raw_reason
             with _suppress_all():
                 self.runner.update_run(
                     run_id,
@@ -799,6 +971,30 @@ class BrainRunManager:
         finally:
             self._tasks.pop(run_id, None)
             self._cancel.pop(run_id, None)
+
+    def _needs_repository_decision(
+        self,
+        run_id: str,
+        workflow: Mapping[str, Any],
+        task: str,
+        projects: list[dict[str, Any]],
+        candidates: Sequence[Mapping[str, Any]],
+    ) -> None:
+        del projects
+        names: list[str] = []
+        for item in candidates[:5]:
+            full_name = item.get("name") or item.get("full_name")
+            if isinstance(full_name, str) and full_name not in names:
+                names.append(full_name)
+        self.runner.update_run(
+            run_id,
+            state="needs_decision",
+            reason="repository_ambiguous",
+            decision_message="Which repository? Say e.g. 'fix … in <repo name>'.",
+            candidate_repositories=names,
+            workflow_id=workflow.get("id"),
+            task=task,
+        )
 
     def approve(self, run_id: str, *, confirm: bool) -> bool:
         state = self.runner.get_run(run_id)
@@ -836,8 +1032,11 @@ class BrainRunManager:
         project_id = state.get("project_id")
         project = next((row for row in projects if row.get("id") == project_id), None)
         approval = next(
-            (node for node in workflow.get("nodes", []) if isinstance(node, dict)
-             and node.get("type") == "dev.approval"),
+            (
+                node
+                for node in workflow.get("nodes", [])
+                if isinstance(node, dict) and node.get("type") == "dev.approval"
+            ),
             None,
         )
         if not isinstance(task, str) or project is None or not isinstance(approval, dict):
@@ -845,15 +1044,17 @@ class BrainRunManager:
         approval_id = approval.get("id")
         if not isinstance(approval_id, str):
             return False
-        state.update({
-            "workflow_snapshot": workflow,
-            "roles_snapshot": roles,
-            "paid_authorized": paid_authorized,
-            "state": "created",
-            "reason": None,
-            "approve_despite_failures_confirmed": True,
-            "resume_node_id": approval_id,
-        })
+        state.update(
+            {
+                "workflow_snapshot": workflow,
+                "roles_snapshot": roles,
+                "paid_authorized": paid_authorized,
+                "state": "created",
+                "reason": None,
+                "approve_despite_failures_confirmed": True,
+                "resume_node_id": approval_id,
+            }
+        )
         self.runner._save(self.runner._run_dir(run_id), state)
         cancellation = threading.Event()
         self._cancel[run_id] = cancellation

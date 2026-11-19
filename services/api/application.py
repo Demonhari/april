@@ -35,6 +35,7 @@ from services.api.routes.developer import register_developer_routes
 from services.api.routes.diagnostics import register_diagnostic_routes
 from services.api.routes.events import register_event_routes
 from services.api.routes.evolution import register_evolution_routes
+from services.api.routes.github import register_github_routes
 from services.api.routes.health import register_health_routes
 from services.api.routes.jobs import register_job_routes
 from services.api.routes.memory import register_memory_routes
@@ -73,12 +74,21 @@ def create_application(
                 # Authenticated endpoints retry assembly and surface the real error.
                 app.state.container_error = True
         active: ApiContainer | None = app.state.container
+        if active is not None:
+            from services.api.routes.github import get_github_catalog
+
+            catalog = get_github_catalog(app, active)
+            if catalog.settings().get("enabled") is True:
+                catalog.start_sync_loop()
         if active is not None and active.scheduler is not None:
             # start() is a no-op unless scheduler.enabled, so this is safe in tests.
             await active.scheduler.start()
         prewarm_task: asyncio.Task[None] | None = None
-        if (active is not None and active.settings.runtime.prefix_prewarm
-                and active.settings.runtime.backend != "hosted"):
+        if (
+            active is not None
+            and active.settings.runtime.prefix_prewarm
+            and active.settings.runtime.backend != "hosted"
+        ):
             prewarm_task = _schedule_router_prewarm(active)
         app.state.router_prewarm_task = prewarm_task
         wake_bus: WakeBus | None = None
@@ -94,6 +104,9 @@ def create_application(
         if app.state.wake_bus is not None:
             await app.state.wake_bus.stop()
             app.state.wake_bus = None
+        catalog_after: Any = getattr(app.state, "github_catalog", None)
+        if catalog_after is not None:
+            catalog_after.stop_sync_loop()
         prewarm_task = app.state.router_prewarm_task
         if prewarm_task is not None and not prewarm_task.done():
             prewarm_task.cancel()
@@ -181,6 +194,7 @@ def create_application(
     register_capability_routes(app, authorized)
     register_conversation_routes(app, authorized)
     register_brain_routes(app, authorized)
+    register_github_routes(app, authorized)
     register_connection_routes(app, authorized)
     register_event_routes(app, authorized)
     register_usage_routes(app, authorized)

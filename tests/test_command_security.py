@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 import yaml
 
@@ -113,7 +115,10 @@ def test_command_policy_builds_restricted_environment(settings_tmp) -> None:
 
 
 @pytest.mark.asyncio
-async def test_timeout_handled(settings_tmp) -> None:
+async def test_timeout_handled(settings_tmp, tmp_path, monkeypatch) -> None:
+    python = tmp_path / "python"
+    python.symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
     code, _stdout, stderr = await run_restricted_command(
         ["python", "-m", "timeit", "while True: pass"],
         settings_tmp.home,
@@ -124,7 +129,10 @@ async def test_timeout_handled(settings_tmp) -> None:
 
 
 @pytest.mark.asyncio
-async def test_output_capped(settings_tmp) -> None:
+async def test_output_capped(settings_tmp, tmp_path, monkeypatch) -> None:
+    python = tmp_path / "python"
+    python.symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
     code, stdout, _stderr = await run_restricted_command(
         ["python", "-m", "timeit", "-n", "1", "'x' * 10"],
         settings_tmp.home,

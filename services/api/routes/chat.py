@@ -10,21 +10,20 @@ from fastapi.responses import StreamingResponse
 
 from april_common.errors import AprilError
 from services.api.dependencies import ApiContainer
-from services.api.schemas import ChatRequest, ChatResponse
-from services.brain.request_context import RequestContext
-from services.capabilities.navigation import resolve_navigation
 from services.api.routes.brain import (
     _paid_authorized,
     _store,
     _workflow_preview_reason,
     get_brain_run_manager,
 )
+from services.api.routes.github import get_github_catalog
+from services.api.schemas import ChatRequest, ChatResponse
 from services.brain.graph import validate_workflow, workflow_matches
+from services.brain.request_context import RequestContext
 from services.brain.router import route_turn
+from services.capabilities.navigation import resolve_navigation
 
-FIX_CODE_OFF_REPLY = (
-    "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
-)
+FIX_CODE_OFF_REPLY = "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
 
 
 async def _hosted_gate(
@@ -156,17 +155,29 @@ def register_chat_routes(
                 yield sse_event("done", request_id, {"conversation_id": conversation_id})
 
             return StreamingResponse(navigation_events(), media_type="text/event-stream")
+        brain_store = _store(app, active)
+        brain_config = brain_store.load()
+        role_rows = {name: role.as_dict(name) for name, role in brain_config.roles.items()}
         if request.origin == "text":
-            brain_store = _store(app, active)
-            brain_config = brain_store.load()
-            role_rows = {name: role.as_dict(name) for name, role in brain_config.roles.items()}
             fix_workflow = next(
-                (
-                    row
-                    for row in brain_config.workflows
-                    if row.get("id") == "fix-code"
-                ),
+                (row for row in brain_config.workflows if row.get("id") == "fix-code"),
                 None,
+            )
+            workflow_nodes = fix_workflow.get("nodes") if fix_workflow is not None else None
+            auto_project = bool(
+                isinstance(workflow_nodes, list)
+                and any(
+                    isinstance(node, dict)
+                    and node.get("type") == "dev.worktree_create"
+                    and isinstance(node.get("config"), dict)
+                    and node["config"].get("project_id") == "auto"
+                    for node in workflow_nodes
+                )
+            )
+            github_enabled = (
+                get_github_catalog(app, active).settings().get("enabled") is True
+                if auto_project
+                else False
             )
             if (
                 fix_workflow is not None
@@ -178,30 +189,40 @@ def register_chat_routes(
                         roles=role_rows,
                         paid_authorized=_paid_authorized(active),
                     )
-                    or _workflow_preview_reason(fix_workflow, brain_config.projects)
+                    or _workflow_preview_reason(
+                        fix_workflow,
+                        brain_config.projects,
+                        github_enabled=github_enabled,
+                    )
                 )
             ):
+
                 async def disabled_fix_code_events() -> AsyncIterator[str]:
-                    conversation_id = request.conversation_id or await active.memory.create_conversation(
-                        project_id=request.project_id,
+                    conversation_id = (
+                        request.conversation_id
+                        or await active.memory.create_conversation(
+                            project_id=request.project_id,
+                        )
                     )
                     if request.conversation_id is not None:
                         await active.memory.ensure_conversation(
-                            conversation_id, project_id=request.project_id,
+                            conversation_id,
+                            project_id=request.project_id,
                         )
                     await active.memory.add_message(conversation_id, "user", request.message)
                     yield sse_event("meta", request_id, {"conversation_id": conversation_id})
                     await active.memory.add_message(
                         conversation_id, "assistant", FIX_CODE_OFF_REPLY
                     )
-                    yield sse_event(
-                        "final_answer", request_id, {"message": FIX_CODE_OFF_REPLY}
-                    )
+                    yield sse_event("final_answer", request_id, {"message": FIX_CODE_OFF_REPLY})
                     yield sse_event("done", request_id, {"conversation_id": conversation_id})
 
                 return StreamingResponse(disabled_fix_code_events(), media_type="text/event-stream")
             fix_workflow = route_turn(
-                brain_config.workflows, request.message, "text", roles=role_rows,
+                brain_config.workflows,
+                request.message,
+                "text",
+                roles=role_rows,
                 paid_authorized=_paid_authorized(active),
             )
             if fix_workflow is not None and fix_workflow.get("id") == "fix-code":
@@ -215,12 +236,16 @@ def register_chat_routes(
                 )
 
                 async def brain_run_events() -> AsyncIterator[str]:
-                    conversation_id = request.conversation_id or await active.memory.create_conversation(
-                        project_id=request.project_id,
+                    conversation_id = (
+                        request.conversation_id
+                        or await active.memory.create_conversation(
+                            project_id=request.project_id,
+                        )
                     )
                     if request.conversation_id is not None:
                         await active.memory.ensure_conversation(
-                            conversation_id, project_id=request.project_id,
+                            conversation_id,
+                            project_id=request.project_id,
                         )
                     await active.memory.add_message(conversation_id, "user", request.message)
                     yield sse_event("meta", request_id, {"conversation_id": conversation_id})
@@ -231,20 +256,36 @@ def register_chat_routes(
                             yield sse_event("workflow_run", request_id, {"run": run})
                             previous = run
                         state = run.get("state")
-                        if state in {"committed", "rejected", "failed", "cancelled", "interrupted"}:
+                        if state in {
+                            "committed",
+                            "rejected",
+                            "failed",
+                            "cancelled",
+                            "interrupted",
+                            "needs_decision",
+                        }:
                             break
                         await asyncio.sleep(0.5)
                     branch = run.get("branch")
                     if state == "committed":
-                        message = "Fix-code run committed on " + str(branch or "its APRIL branch") + ". Review the branch before merging."
+                        message = (
+                            "Fix-code run committed on "
+                            + str(branch or "its APRIL branch")
+                            + ". Review the branch before merging."
+                        )
                     elif state == "rejected":
                         message = "Fix-code run rejected. The worktree is ready for cleanup."
                     elif state == "cancelled":
                         message = "Fix-code run cancelled."
                     elif state == "interrupted":
-                        message = "Fix-code run was interrupted by an app restart. Retry or cancel it from the run card."
+                        message = (
+                            "Fix-code run was interrupted by an app restart. "
+                            "Retry or cancel it from the run card."
+                        )
                     else:
-                        message = "Fix-code run stopped safely. Check the run card for the failed step."
+                        message = (
+                            "Fix-code run stopped safely. Check the run card for the failed step."
+                        )
                     await active.memory.add_message(conversation_id, "assistant", message)
                     yield sse_event("final_answer", request_id, {"message": message})
                     yield sse_event("done", request_id, {"conversation_id": conversation_id})
