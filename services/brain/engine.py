@@ -50,28 +50,45 @@ def _truncate_previous(previous: str, limit: int) -> str:
     return previous[: max(0, limit - len(suffix))] + suffix
 
 
+def _reserve_previous(previous: str, budget: int) -> str:
+    """Reserve a share of the prompt for context, excluding wrapper overhead."""
+    end_at = previous.rfind(_GITHUB_CONTEXT_END)
+    first_newline = previous.find("\n")
+    wrapped = previous.startswith("UNTRUSTED REPOSITORY DATA") and end_at >= 0
+    if wrapped and first_newline >= 0:
+        header = previous[: first_newline + 1]
+        suffix = f"\n{_PROMPT_TRUNCATED}\n{_GITHUB_CONTEXT_END}"
+        body = previous[first_newline + 1 : end_at]
+        if len(body) <= budget:
+            return previous
+        return _truncate_previous(previous, len(header) + budget + len(suffix))
+    if len(previous) <= budget:
+        return previous
+    return _truncate_previous(previous, budget)
+
+
 def _fit_prompt(template: str, text: str, previous: str, limit: int) -> str:
     instruction = _substitute_template(template, "", "")
     if len(instruction) > limit:
         raise WorkflowRunError("prompt_too_large")
-    rendered = _substitute_template(template, text, previous)
-    if len(rendered) <= limit:
-        return rendered
-
     previous_count = template.count("{{prev}}")
+    input_count = template.count("{{input}}")
     if previous_count:
+        previous_budget = min(len(previous), limit // 2)
+        previous = _reserve_previous(previous, previous_budget)
+
+    rendered = _substitute_template(template, text, previous)
+    if len(rendered) > limit and input_count:
+        fixed = _substitute_template(template, "", previous)
+        input_budget = max(0, (limit - len(fixed)) // input_count)
+        text = text[-input_budget:] if input_budget else ""
+        rendered = _substitute_template(template, text, previous)
+
+    if len(rendered) > limit and previous_count:
         fixed = _substitute_template(template, text, "")
         previous_limit = max(0, (limit - len(fixed)) // previous_count)
         previous = _truncate_previous(previous, previous_limit)
         rendered = _substitute_template(template, text, previous)
-
-    if len(rendered) > limit:
-        input_count = template.count("{{input}}")
-        if input_count:
-            fixed = _substitute_template(template, "", previous)
-            input_limit = max(0, (limit - len(fixed)) // input_count)
-            text = text[-input_limit:] if input_limit else ""
-            rendered = _substitute_template(template, text, previous)
     if len(rendered) > limit:
         raise WorkflowRunError("prompt_too_large")
     return rendered
