@@ -614,3 +614,25 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .composer .send.is-stop svg { display: none; }
 .composer .send.is-stop::after { content: ""; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }
 .msg-noreply { color: var(--faint); font-size: 14px; }
+
+/* --- Conversation-first repo work ------------------------------------------ */
+.activity-strip { display: inline-flex; width: fit-content; justify-self: start; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--mist); font-size: 13px; background: var(--glass); }
+.activity-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cyan); }
+.activity-strip[data-stage="opening"] .activity-dot, .activity-strip[data-stage="reading"] .activity-dot { animation: activity-pulse 1.4s ease-in-out infinite; }
+.activity-strip[data-stage="done"] .activity-dot { background: var(--leaf); }
+.activity-strip[data-stage="failed"] .activity-dot { background: var(--coral); }
+@keyframes activity-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .activity-strip .activity-dot { animation: none !important; } }
+.run-strip { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 8px 0; padding: 0; }
+.run-stage { padding: 3px 10px; border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--faint); font-size: 12px; }
+.run-stage[data-status="done"] { color: var(--leaf); border-color: rgba(102, 214, 162, 0.45); }
+.run-stage[data-status="done"]::before { content: "✓ "; }
+.run-stage[data-status="current"] { color: var(--cyan); border-color: rgba(94, 211, 230, 0.55); background: rgba(94, 211, 230, 0.08); }
+.run-stage[data-status="stopped"] { color: var(--amber); border-color: rgba(240, 180, 94, 0.5); }
+.brain-run-details { display: grid; gap: 6px; }
+.repo-list { display: grid; gap: 2px; margin-top: 8px; }
+.repo-row { display: grid; gap: 2px; text-align: left; }
+.repo-name { font-weight: 600; color: var(--ice); }
+.repo-meta { font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-github-off { display: grid; gap: 6px; padding: 10px 4px; }
+.repo-legacy { display: grid; gap: 8px; padding-top: 8px; }

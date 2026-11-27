@@ -68,7 +68,7 @@
     const panel = h("aside", { class: "drawer", id: "drawer" });
     const body = h("div", { class: "panel-body" });
     const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Drawer sections" });
-    const names = [["conversations", "Conversations"], ["projects", "Projects"], ["inbox", "Inbox"]];
+    const names = [["conversations", "Conversations"], ["projects", "Repos"], ["inbox", "Inbox"]];
     let current = tab || "conversations";
 
     function renderTabs() {
@@ -99,7 +99,7 @@
       body.setAttribute("role", "tabpanel");
       body.setAttribute("aria-labelledby", "tab-" + current);
       if (current === "conversations") await renderConversations(ctx, body);
-      else if (current === "projects") await renderProjects(ctx, body);
+      else if (current === "projects") await renderRepos(ctx, body);
       else await renderInbox(ctx, body, function () { renderTabs(); renderBody(); });
     }
 
@@ -160,6 +160,58 @@
     });
   }
 
+  // Repositories, not folders: APRIL first, then registered projects, then the
+  // owner's GitHub repositories. Picking one makes this conversation work in it.
+  async function renderRepos(ctx, body) {
+    const current = ctx.store.getState().repo;
+    const query = h("input", { class: "input", type: "search", placeholder: "Search your repositories", "aria-label": "Search repositories" });
+    const list = h("div", { class: "repo-list", role: "list" });
+    body.append(h("p", { class: "help", text: "Or just say it: “look into my april repo”, “fix the checkout bug in goodone”." }), query, list);
+    async function load() {
+      const r = await ctx.core.get("/brain/repos?q=" + encodeURIComponent(query.value.trim()));
+      list.replaceChildren();
+      list.append(h("button", {
+        type: "button", class: "list-row", role: "listitem", "aria-current": current ? null : "true",
+        onclick: async function () { await ctx.setRepo(null); close(); },
+      }, [h("span", { class: "grow", text: "No repo · general chat" })]));
+      if (!r.ok || !r.data) { list.append(notAvailable("Repositories could not be loaded.")); return; }
+      (r.data.repos || []).forEach(function (repo) {
+        const selected = current && current.kind === repo.kind && current.project_id === repo.project_id && current.full_name === repo.full_name;
+        list.append(h("button", {
+          type: "button", class: "list-row repo-row", role: "listitem", "aria-current": selected ? "true" : null, title: repo.full_name || repo.label,
+          "data-repo": repo.full_name || repo.project_id || repo.label,
+          onclick: async function () {
+            await ctx.setRepo({ kind: repo.kind, label: repo.label, project_id: repo.project_id || null, full_name: repo.full_name || null });
+            close();
+          },
+        }, [
+          h("span", { class: "repo-name", text: repo.label }),
+          h("span", { class: "repo-meta", text: repo.kind === "self" ? "APRIL itself" : repo.full_name || "Local project" }),
+        ]));
+      });
+      if (r.data.github_enabled !== true) {
+        list.append(h("div", { class: "repo-github-off" }, [
+          h("p", { class: "help", text: "Turn on GitHub access to see all your repositories here." }),
+          U.button("Turn on GitHub access", async function () {
+            const res = await ctx.core.put("/github/enabled", { enabled: true });
+            if (!res.ok) { U.toast("GitHub access could not be turned on. Check that gh is signed in.", "error"); return; }
+            await ctx.core.post("/github/sync", {});
+            await load();
+          }, { kind: "small" }),
+        ]));
+      }
+    }
+    let timer = null;
+    query.addEventListener("input", function () {
+      if (timer) root.clearTimeout(timer);
+      timer = root.setTimeout(load, 200);
+    });
+    await load();
+    const legacy = h("div", { class: "repo-legacy" });
+    body.append(U.disclosure("Local folders (advanced)", legacy));
+    await renderProjects(ctx, legacy);
+  }
+
   async function renderProjects(ctx, body) {
     const r = await ctx.core.get("/projects");
     const projects = r.ok && r.data ? r.data.projects || [] : [];
@@ -206,6 +258,20 @@
     state.approvals.forEach(function (ap) {
       body.append(C.renderApproval({ id: "approval-" + ap.id, approval: ap, status: "pending" }, cardCtx(ctx, rerender)));
     });
+
+    // Fix code runs that are waiting for the owner, from any conversation.
+    const runsResult = await ctx.core.get("/brain/runs");
+    const runs = runsResult.ok && runsResult.data && Array.isArray(runsResult.data.runs) ? runsResult.data.runs : [];
+    const waiting = runs.filter(function (run) {
+      if (!run || run.active === true) return false;
+      return ["awaiting_approval", "needs_decision", "awaiting_review_choice"].includes(run.state) || (run.state === "failed" && run.retryable === true);
+    });
+    if (waiting.length) {
+      body.append(h("p", { class: "group-label", text: "Code changes waiting for you" }));
+      waiting.slice(0, 10).forEach(function (run) {
+        body.append(C.renderCard({ id: "inbox-run-" + run.run_id, kind: "brain_run", run: run }, cardCtx(ctx, rerender)));
+      });
+    }
 
     const shares = state.work.filter(function (w) { return w.share; });
     shares.forEach(function (w) { body.append(shareCard(ctx, w, rerender)); });
@@ -2172,6 +2238,7 @@
       sectionConnections: sectionConnections,
       sectionBrainSetup: sectionBrainSetup,
       sectionBrainHealing: sectionBrainHealing,
+      renderRepos: renderRepos,
       renderGitHubConnection: renderGitHubConnection,
       renderGitHubProjects: renderGitHubProjects,
     };

@@ -177,14 +177,46 @@
     return steps.filter(function (step, index) { return index === 0 || !steps[index - 1] || steps[index - 1].state !== step.state; });
   }
 
+  // One quiet line while APRIL reads a repository ("Reading Demonhari/april · 12s").
+  function renderActivity(card) {
+    const stage = String(card.stage || "reading");
+    const repo = String(card.repo || "the repository");
+    const seconds = Number(card.seconds || 0);
+    const text = stage === "opening" ? "Opening " + repo + "…"
+      : stage === "reading" ? "Reading " + repo + (seconds > 0 ? " · " + seconds + "s" : "…")
+      : stage === "done" ? "Read " + repo
+      : "Couldn't read " + repo;
+    return h("div", { class: "activity-strip", "data-stage": stage, role: "status", "aria-live": "polite" }, [
+      h("span", { class: "activity-dot", "aria-hidden": "true" }),
+      h("span", { class: "activity-text", text: text }),
+    ]);
+  }
+
+  // Compact progress for a Fix code run: Worktree · Coding · Tests · Review · Land/Approve.
+  const RUN_STAGES = [["worktree", "Worktree"], ["coding", "Coding"], ["testing", "Tests"], ["reviewing", "Review"], ["finish", "Approval"]];
+  const STAGE_INDEX = { created: 0, worktree: 0, coding: 1, fixing: 1, healing: 1, testing: 2, reviewing: 3, awaiting_review_choice: 3, awaiting_approval: 4, committing: 4, committed: 5, needs_decision: 3 };
+
+  function runStrip(run, state) {
+    const reached = STAGE_INDEX[state] !== undefined ? STAGE_INDEX[state] : -1;
+    const stopped = ["failed", "cancelled", "rejected", "interrupted", "needs_decision"].includes(state);
+    const finishLabel = run.auto_land_main === true || run.landed === true ? "Land on main" : "Approval";
+    return h("ol", { class: "run-strip", "aria-label": "Run progress" }, RUN_STAGES.map(function (stage, index) {
+      let status = index < reached ? "done" : index === reached ? (stopped ? "stopped" : state === "committed" ? "done" : "current") : "pending";
+      if (state === "committed") status = "done";
+      return h("li", { class: "run-stage", "data-status": status, text: stage[0] === "finish" ? finishLabel : stage[1] });
+    }));
+  }
+
   function renderBrainRun(card, ctx) {
     const run = card.run || {};
     const state = String(run.state || "created");
     const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", needs_decision: "Needs your decision", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted", healing: "Self-healing" };
     const article = h("article", { class: "card card-brain-run", "data-run-id": run.run_id || "", "data-run-state": state });
     article.append(h("h3", { class: "card-title", text: "Fix code · " + (words[state] || "Running") }));
-    if (run.branch) article.append(h("p", { class: "card-status", text: "Branch: " + run.branch }));
-    if (Array.isArray(run.steps)) article.append(h("ol", { class: "brain-run-steps" }, dedupeSteps(run.steps).map(function (step) {
+    article.append(runStrip(run, state));
+    const details = h("div", { class: "brain-run-details" });
+    if (run.branch) details.append(h("p", { class: "card-status", text: "Branch: " + run.branch }));
+    if (Array.isArray(run.steps)) details.append(h("ol", { class: "brain-run-steps" }, dedupeSteps(run.steps).map(function (step) {
       const at = Number(step.at || 0) * 1000;
       const elapsed = at > 0 ? Math.max(0, Math.round((Date.now() - at) / 1000)) + "s ago" : "";
       return h("li", { "data-state": String(step.state || ""), text: String(step.state || "Step").replace(/_/g, " ") + (elapsed ? " · " + elapsed : "") });
@@ -213,7 +245,8 @@
       return h("li", { text: "Attempt " + String(item.attempt) + " · " + (runReasonText(item.reason) || String(item.reason)) });
     }))));
     if (run.healing_plan) article.append(U.disclosure("Self-healing plan", h("pre", { class: "brain-run-plan", text: String(run.healing_plan).slice(0, 2000) })));
-    if (run.diff_stats) article.append(h("pre", { class: "brain-run-stats", text: String(run.diff_stats).slice(0, 20000) }));
+    if (run.diff_stats) details.append(h("pre", { class: "brain-run-stats", text: String(run.diff_stats).slice(0, 20000) }));
+    article.append(U.disclosure("Details", details));
     const commands = run.test_summary && Array.isArray(run.test_summary.commands) ? run.test_summary.commands : [];
     const failedCommands = commands.filter(function (item) { return item && Number(item.exit_code) !== 0; });
     const reviewFailed = !!run.review_verdict && !["approve", "skipped"].includes(String(run.review_verdict));
@@ -353,6 +386,7 @@
       case "needs_input": return renderNeedsInput(card, ctx);
       case "work": return renderWork(card, ctx);
       case "brain_run": return renderBrainRun(card, ctx);
+      case "activity": return renderActivity(card, ctx);
       case "result": return renderResult(card, ctx);
       default: return null;
     }

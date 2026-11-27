@@ -22,6 +22,7 @@ from services.brain.config import (
     BrainConfigStore,
     permitted_model_slugs,
 )
+from services.brain.conversation_repos import ConversationRepoStore
 from services.brain.github_context import DISABLED_NOTICE, GitHubContext
 from services.brain.graph import NODE_PALETTE, GraphValidationError, planned_path, validate_workflow
 from services.brain.healing import HealingSettingsError
@@ -31,6 +32,7 @@ from services.brain.projects import (
     project_error_dicts,
     validate_project,
 )
+from services.brain.repo_intent import RepoRef
 from services.brain.router import route_turn
 from services.brain.runs import BrainRunManager
 from services.brain.usage import UsageStore
@@ -197,6 +199,81 @@ def _workflow_preview_reason(
         if project_id not in registered:
             return "add_project"
     return None
+
+
+def get_conversation_repos(app: FastAPI, active: ApiContainer) -> ConversationRepoStore:
+    """Per-profile store of the repository each conversation works in."""
+    home = active.settings.home
+    store = getattr(app.state, "conversation_repos", None)
+    if store is None or getattr(app.state, "conversation_repos_home", None) != home:
+        store = ConversationRepoStore(home / "data" / "brain" / "conversation_repos.json")
+        app.state.conversation_repos = store
+        app.state.conversation_repos_home = home
+    return store
+
+
+def list_repo_choices(
+    projects: list[dict[str, Any]], catalog_rows: list[dict[str, Any]], query: str = ""
+) -> list[dict[str, object]]:
+    """APRIL first, then registered projects, then GitHub repositories."""
+    needle = query.casefold().strip()
+    choices: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for row in projects:
+        if row.get("is_scratch") is True or not isinstance(row.get("id"), str):
+            continue
+        source = row.get("source")
+        full_name = (
+            str(source["full_name"])
+            if isinstance(source, dict) and isinstance(source.get("full_name"), str)
+            else None
+        )
+        is_self = row.get("is_self") is True
+        ref = RepoRef(
+            "self" if is_self else "project",
+            "APRIL" if is_self else str(row.get("name") or row["id"]),
+            str(row["id"]),
+            full_name,
+        )
+        choices.append({**ref.as_dict(), "local": True, "description": "Registered project"})
+        if full_name:
+            seen.add(full_name.casefold())
+    self_listed = any(item["kind"] == "self" for item in choices)
+    self_name = april_repo_path().name.casefold()
+    for row in catalog_rows:
+        full_name = row.get("full_name")
+        if not isinstance(full_name, str) or full_name.casefold() in seen:
+            continue
+        name = str(row.get("name") or full_name.split("/", 1)[-1])
+        if name.casefold() == self_name:
+            # APRIL's own repository is "APRIL itself", never a stranger repo.
+            if not self_listed:
+                choices.append(
+                    {
+                        **RepoRef("self", "APRIL", None, full_name).as_dict(),
+                        "local": False,
+                        "description": "APRIL itself",
+                    }
+                )
+                self_listed = True
+            continue
+        choices.append(
+            {
+                **RepoRef("github", name, None, full_name).as_dict(),
+                "local": False,
+                "description": str(row.get("description") or "")[:200],
+                "pushed_at": row.get("pushed_at"),
+            }
+        )
+    if needle:
+        choices = [
+            item
+            for item in choices
+            if needle in str(item.get("label", "")).casefold()
+            or needle in str(item.get("full_name") or "").casefold()
+        ]
+    choices.sort(key=lambda item: (item["kind"] != "self", item["kind"] != "project"))
+    return choices[:200]
 
 
 class SelfProjectError(RuntimeError):
@@ -603,6 +680,38 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             )
         config["projects"] = [item for item in projects if item.get("id") != project_id]
         return {"version": store.save(config)}
+
+    @app.get("/brain/repos")
+    async def list_brain_repos(
+        q: str = "", active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
+        config = _store(app, active).load()
+        catalog = get_github_catalog(app, active)
+        github_on = catalog.settings().get("enabled") is True
+        return {
+            "github_enabled": github_on,
+            "repos": list_repo_choices(
+                config.projects, catalog.rows() if github_on else [], q[:100]
+            ),
+        }
+
+    @app.get("/brain/conversations/{conversation_id}/repo")
+    async def get_conversation_repo(
+        conversation_id: str, active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
+        repo = get_conversation_repos(app, active).get(conversation_id)
+        return {"repo": repo.as_dict() if repo else None}
+
+    @app.put("/brain/conversations/{conversation_id}/repo")
+    async def put_conversation_repo(
+        conversation_id: str, raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
+        value = raw.get("repo") if isinstance(raw, dict) else None
+        repo = RepoRef.from_dict(value) if value is not None else None
+        if value is not None and repo is None:
+            raise HTTPException(422, "repo_invalid")
+        get_conversation_repos(app, active).set(conversation_id, repo)
+        return {"repo": repo.as_dict() if repo else None}
 
     @app.get("/brain/healing")
     async def get_brain_healing(active: ApiContainer = Depends(authorized)) -> dict[str, object]:

@@ -155,6 +155,42 @@ async function main() {
   assert.equal(landSave[1].auto_land_main, true);
   assert.equal(landSave[1].is_self, true);
 
+  // Drawer → Repos: GitHub repositories, not folder paths.
+  const repoCalls = [];
+  let chosenRepo = "unset";
+  const repoCtx = {
+    store: { getState() { return { repo: null }; }, dispatch() {} },
+    setRepo: async (repo) => { chosenRepo = repo; },
+    core: {
+      async get(path) {
+        repoCalls.push(path);
+        if (path.startsWith("/brain/repos")) return { ok: true, data: { github_enabled: false, repos: [
+          { kind: "self", label: "APRIL", project_id: "april-self", full_name: null, local: true },
+          { kind: "github", label: "GoodOne", project_id: null, full_name: "Demonhari/GoodOne", local: false },
+        ] } };
+        if (path === "/projects") return { ok: true, data: { projects: [] } };
+        return { ok: true, data: {} };
+      },
+      async put(path, data) { repoCalls.push([path, data]); return { ok: true, data: {} }; },
+      async post(path) { repoCalls.push(path); return { ok: true, data: {} }; },
+    },
+  };
+  global.AprilUI.disclosure = (label, content) => element("details", { text: label }, [element("summary", { text: label }), content]);
+  global.AprilUI.empty = (text) => element("p", { text });
+  global.document = { getElementById() { return element("div"); }, createElementNS(_namespace, tag) { return element(tag); } };
+  const repoBody = element("div");
+  await panels._test.renderRepos(repoCtx, repoBody);
+  let repoNodes = walk(repoBody);
+  assert.ok(repoCalls.includes("/brain/repos?q="));
+  assert.ok(repoNodes.some((node) => node.props && node.props.text === "No repo · general chat"));
+  assert.ok(repoNodes.some((node) => node.props && node.props.text === "APRIL itself"));
+  assert.ok(!repoNodes.some((node) => node.props && node.props.placeholder === "/Users/you/code/project" && !walk(repoBody).some((d) => d.tag === "details")), "folder paths only under Advanced");
+  assert.ok(repoNodes.some((node) => node.tag === "details" && node.props.text === "Local folders (advanced)"));
+  await repoNodes.find((node) => node.props && node.props["data-repo"] === "Demonhari/GoodOne").props.onclick();
+  assert.deepEqual(chosenRepo, { kind: "github", label: "GoodOne", project_id: null, full_name: "Demonhari/GoodOne" });
+  await repoNodes.find((node) => node.props && node.props.text === "Turn on GitHub access").props.onclick();
+  assert.ok(repoCalls.some((call) => Array.isArray(call) && call[0] === "/github/enabled" && call[1].enabled === true));
+
   const healingCalls = [];
   const healingBody = element("div");
   const healingCtx = { core: {

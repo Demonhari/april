@@ -103,6 +103,7 @@
     sendMessage: function (text) { return send(text, "text"); },
     newConversation: newConversation,
     loadConversation: loadConversation,
+    setRepo: setRepo,
     forgetConversation: forgetConversation,
     setActiveProject: setActiveProject,
     prefs: function () { return prefs; },
@@ -240,7 +241,9 @@
     els.attention.setAttribute("aria-label", "Inbox: " + count + (count === 1 ? " item needs" : " items need") + " your attention");
 
     const project = state.projects.find(function (p) { return p.id === state.activeProjectId; });
-    els.projectName.textContent = project ? project.name || U.basename(project.path) : "General";
+    // The chip shows the repository this conversation works in.
+    els.projectName.textContent = state.repo ? state.repo.label : project ? project.name || U.basename(project.path) : "No repo";
+    els.projectChip.setAttribute("aria-label", state.repo ? "Repository: " + state.repo.label + ". Change repository" : "Choose a repository");
 
     renderConnection(state);
     renderComposer(state);
@@ -286,7 +289,7 @@
     const last = state.conversations.find(function (c) { return c.id !== state.conversation.id; });
     if (last) list.push({ text: "Continue: " + (last.title || "last conversation"), run: function () { loadConversation(last.id); } });
     list.push({ text: "What's on today?", run: function () { send("What's on today?", "text"); } });
-    list.push({ text: "Show my projects", run: function () { open("drawer/projects"); } });
+    list.push({ text: "Pick a repo", run: function () { open("drawer/projects"); } });
     const key = list.map(function (s) { return s.text; }).join("|");
     if (els.suggestions.dataset.key === key) return;
     els.suggestions.dataset.key = key;
@@ -425,11 +428,25 @@
           projectId: r.data.conversation && r.data.conversation.project_id,
           messages: r.data.messages || [],
         });
+        void loadConversationRepo(id);
         return;
       }
       if (!local) { U.toast("Could not open that conversation: " + r.error.message, "error"); return; }
     }
     if (local) store.dispatch({ type: "CONVERSATION_RESTORE", conversation: local.conversation, cards: local.cards });
+  }
+
+  async function loadConversationRepo(id) {
+    const r = await core.get("/brain/conversations/" + encodeURIComponent(id) + "/repo");
+    if (r.ok && r.data && store.getState().conversation.id === id) store.dispatch({ type: "REPO", repo: r.data.repo || null });
+  }
+
+  async function setRepo(repo) {
+    store.dispatch({ type: "REPO", repo: repo || null });
+    const id = store.getState().conversation.id;
+    if (!id) return;
+    const r = await core.put("/brain/conversations/" + encodeURIComponent(id) + "/repo", { repo: repo || null });
+    if (!r.ok) U.toast("The repository applies to this window only.", "error");
   }
 
   function forgetConversation(id) {
@@ -478,6 +495,7 @@
     touchConversation(message);
     const conv = store.getState().conversation;
     const body = { message: message, conversation_id: conv.id, project_id: store.getState().activeProjectId };
+    if (store.getState().repo) body.repo = store.getState().repo;
     try {
       if (origin === "voice" && !core.has("chat_origin")) {
         // Older Core: /voice/input keeps origin=voice but does not stream.
@@ -674,6 +692,12 @@
   }
 
   function handleEvent(evt, messageId) {
+    if (evt && evt.event === "repo_selected" && evt.payload && evt.payload.repo) {
+      store.dispatch({ type: "REPO", repo: evt.payload.repo });
+    }
+    if (evt && evt.event === "repo_activity" && evt.payload) {
+      store.dispatch({ type: "CARD_UPSERT", card: { id: "activity-" + messageId, kind: "activity", stage: evt.payload.stage, repo: evt.payload.repo, seconds: evt.payload.seconds } });
+    }
     if (evt && evt.event === "workflow_run" && evt.payload && evt.payload.run) {
       const run = evt.payload.run;
       if (typeof run.run_id === "string") {
@@ -1288,7 +1312,7 @@
   };
   const LOGGED_UI_LABELS = {
     "Voice": "voice", "Connections": "connections",
-    "Projects": "projects", "Inbox": "inbox",
+    "Projects": "projects", "Repos": "projects", "Inbox": "inbox",
     "Conversations": "conversations", "Settings": "settings",
     "Diagnostics": "diagnostics", "Advanced": "advanced",
     "Memory & privacy": "memory",

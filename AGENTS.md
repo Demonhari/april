@@ -140,6 +140,22 @@ while independently authorized external providers perform all model inference.
   "April" or "in April" never counts as a reference to APRIL's code.
 - Auto-land additionally requires at least one executed, passing test command;
   an empty test list never lands.
+- **Conversation-first repository work (owner decision 2026-11-27):** text
+  turns that ask to look into or change a repository are routed by
+  `services/brain/repo_intent.py` with fixed, deterministic rules (no model
+  call). Targets are APRIL itself, owner-registered projects, or repositories
+  in the owner's enabled GitHub catalog; a bare "April" never selects a repo,
+  and two matches ask which. The chosen repo is remembered per conversation in
+  owner-private `data/brain/conversation_repos.json` (0600, bounded) and used
+  for follow-ups that still talk about code. "Look into …" runs Codex in the
+  checkout with its **read-only** sandbox (`services/brain/explorer.py`),
+  bounded by the CLI limits, and answers in chat; nothing is written and
+  repository text stays untrusted. Change requests start a normal Fix-code run
+  on that repository (all approval, healing and auto-land rules above apply;
+  GitHub repos are materialized and registered as today). "Go ahead" after a
+  read-only answer starts a Fix-code run whose task includes those findings; it
+  is never an approval of a commit or of an approval record. Voice turns never
+  start explorer or Fix-code work.
 - Run records and per-provider Usage counters are owner-private. Diagnostics
   contain only workflow/node codes, state, bounded durations and exit codes;
   prompts, diffs, paths, provider output and transcripts never enter live logs.

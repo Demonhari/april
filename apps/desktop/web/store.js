@@ -33,6 +33,7 @@
       work: [],
       projects: [],
       activeProjectId: null,
+      repo: null,
       connections: null,
       brain: null,
       voice: { mic: "idle", speaking: false, readAloud: false, speechAvailable: null, autoSendMs: 2000 },
@@ -90,14 +91,18 @@
         return state.online === action.online ? state : Object.assign({}, state, { online: action.online });
       case "FEATURES":
         return Object.assign({}, state, { features: normalizeFeatures(action.features) });
+      case "REPO":
+        return Object.assign({}, state, { repo: action.repo || null });
       case "CONVERSATION_NEW":
         return Object.assign({}, state, {
+          repo: null,
           conversation: { id: action.id, title: null, projectId: state.activeProjectId, timeline: [], streaming: false },
           cards: {},
           lastError: null,
         });
       case "CONVERSATION_LOADED":
         return Object.assign({}, state, {
+          repo: null,
           conversation: {
             id: action.id,
             title: action.title || null,

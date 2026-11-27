@@ -16,6 +16,8 @@ class ChatRequest(BaseModel):
     mode: Literal["standard", "deep", "council"] = "standard"
     origin: Literal["text", "voice"] = "text"
     voice_brain: Literal["auto", "openai_chatgpt_plan", "codex_cli"] = "openai_chatgpt_plan"
+    # Repository the owner picked for this conversation (drawer → Repos).
+    repo: dict[str, Any] | None = None
 
 
 class ChatResponse(BaseModel):

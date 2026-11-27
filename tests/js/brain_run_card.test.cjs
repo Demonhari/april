@@ -132,6 +132,23 @@ async function main() {
   const notLandedText = notLanded.map((node) => node.textContent || node.attrs.text || "").join(" ");
   assert.ok(notLandedText.includes("Not landed on main: main moved while the run was working."));
   assert.ok(notLandedText.includes("Merge, then run ./update.sh yourself."));
+  // Reading a repository: one quiet status line.
+  const reading = cards.renderCard({ id: "activity-1", kind: "activity", stage: "reading", repo: "Demonhari/april", seconds: 12 }, ctx);
+  assert.equal(reading.attrs.role, "status");
+  assert.ok(walk(reading).some((node) => node.attrs.text === "Reading Demonhari/april · 12s"));
+  const readDone = cards.renderCard({ id: "activity-2", kind: "activity", stage: "done", repo: "Demonhari/april" }, ctx);
+  assert.ok(walk(readDone).some((node) => node.attrs.text === "Read Demonhari/april"));
+
+  // Compact progress strip: done, current and pending stages; details tucked away.
+  const coding = walk(cards.renderCard({ id: "brain-run-strip", kind: "brain_run", run: {
+    run_id: "run-strip000001", state: "testing", auto_land_main: true, steps: [{ state: "coding", at: 1 }], active: true,
+  } }, ctx));
+  const stages = coding.filter((node) => node.attrs.class === "run-stage");
+  assert.deepEqual(stages.map((node) => node.attrs.text), ["Worktree", "Coding", "Tests", "Review", "Land on main"]);
+  assert.deepEqual(stages.map((node) => node.attrs["data-status"]), ["done", "done", "current", "pending", "pending"]);
+  assert.ok(coding.some((node) => node.tag === "details" && node.attrs.text === "Details"));
+  const finished = walk(cards.renderCard({ id: "brain-run-done", kind: "brain_run", run: { run_id: "run-strip000002", state: "committed" } }, ctx));
+  assert.ok(finished.filter((node) => node.attrs.class === "run-stage").every((node) => node.attrs["data-status"] === "done"));
   console.log("APRIL Fix Code run card: PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

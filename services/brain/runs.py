@@ -161,6 +161,7 @@ class BrainRunManager:
         projects: list[dict[str, Any]],
         roles: Mapping[str, Mapping[str, object]],
         paid_authorized: bool = False,
+        target_full_name: str | None = None,
     ) -> str:
         run_id = uuid.uuid4().hex
         cancellation = threading.Event()
@@ -177,6 +178,7 @@ class BrainRunManager:
                 "workflow_snapshot": workflow,
                 "roles_snapshot": roles,
                 "paid_authorized": paid_authorized,
+                "target_full_name": target_full_name,
                 "steps": [{"state": "created", "at": time.time()}],
             },
         )
@@ -691,6 +693,7 @@ class BrainRunManager:
                     )
 
                 registered = []
+                target_name = self.runner.get_run(run_id).get("target_full_name")
                 excluded = self.github_catalog.settings().get("excluded")
                 excluded_names = (
                     {name.casefold() for name in excluded if isinstance(name, str)}
@@ -699,6 +702,14 @@ class BrainRunManager:
                 )
                 for project_row in projects:
                     source = project_row.get("source")
+                    if isinstance(target_name, str) and target_name:
+                        if (
+                            isinstance(source, dict)
+                            and str(source.get("full_name", "")).casefold()
+                            == target_name.casefold()
+                        ):
+                            registered.append(project_row)
+                        continue
                     names = [project_row.get("name"), project_row.get("id")]
                     if isinstance(source, dict) and isinstance(source.get("full_name"), str):
                         source_name = source["full_name"]
@@ -722,7 +733,17 @@ class BrainRunManager:
                     self._needs_repository_decision(run_id, workflow, task, projects, candidates)
                     return
                 else:
-                    matches = self.github_catalog.resolve_repos(task)
+                    # A conversation follow-up may not name the repo again; the
+                    # chat layer passes the repo the conversation works in.
+                    matches = (
+                        [
+                            row
+                            for row in self.github_catalog.rows()
+                            if str(row.get("full_name", "")).casefold() == target_name.casefold()
+                        ]
+                        if isinstance(target_name, str) and target_name
+                        else self.github_catalog.resolve_repos(task)
+                    )
                     candidates_by_name: dict[str, dict[str, Any]] = {
                         str(row.get("full_name")): row for row in matches
                     }

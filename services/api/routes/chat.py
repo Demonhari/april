@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header
@@ -17,16 +20,22 @@ from services.api.routes.brain import (
     _workflow_preview_reason,
     default_self_test_commands,
     get_brain_run_manager,
+    get_conversation_repos,
     register_april_self_project,
 )
 from services.api.routes.github import get_github_catalog
 from services.api.schemas import ChatRequest, ChatResponse
-from services.brain.fix_intent import FixIntent, detect_fix_intent
+from services.brain.conversation_repos import ConversationRepoStore
+from services.brain.explorer import ExploreError, RepoExplorer
+from services.brain.github_catalog import GitHubCatalog, GitHubCatalogError
 from services.brain.graph import validate_workflow, workflow_matches
 from services.brain.projects import april_repo_path
+from services.brain.repo_intent import RepoIntent, RepoRef, detect_repo_intent
 from services.brain.request_context import RequestContext
 from services.brain.router import route_turn
+from services.brain.usage import UsageStore
 from services.capabilities.navigation import resolve_navigation
+from services.developer.providers import Providers
 
 FIX_CODE_OFF_REPLY = "Fix code is off. Use Settings → APRIL Brain → Workflows → Set up Fix code."
 
@@ -184,17 +193,45 @@ def register_chat_routes(
                 if auto_project
                 else False
             )
-            # Plain-language requests ("there's an issue in april, let april fix
-            # april") reach Fix code too, not only messages starting with "fix".
-            natural_fix: FixIntent | None = None
-            self_registered = False
-            if fix_workflow is not None and not workflow_matches(
+            # Conversation-first repository work: "look into april git repo",
+            # "why does checkout crash in goodone", "now make the drawer wider".
+            # Deterministic routing (no model call); text turns only.
+            conversation_repos = get_conversation_repos(app, active)
+            remembered = RepoRef.from_dict(request.repo) or conversation_repos.get(
+                request.conversation_id
+            )
+            catalog = get_github_catalog(app, active)
+            github_on = catalog.settings().get("enabled") is True
+            prefix_fix = fix_workflow is not None and workflow_matches(
                 fix_workflow, request.message, "text"
-            ):
-                natural_fix = detect_fix_intent(request.message, brain_config.projects)
-            if natural_fix is not None and natural_fix.is_self and natural_fix.project_id is None:
+            )
+            intent = detect_repo_intent(
+                request.message,
+                projects=brain_config.projects,
+                catalog_rows=catalog.rows() if github_on else [],
+                remembered=remembered,
+            )
+            if prefix_fix and (intent is None or intent.action != "change"):
+                # "fix: ..." keeps working and targets the conversation's repo if set.
+                target_now = intent.target if intent is not None else remembered
+                intent = RepoIntent("change", target_now, from_memory=intent is None)
+            if intent is not None and intent.candidates:
+                names = ", ".join(ref.label for ref in intent.candidates)
+                return StreamingResponse(
+                    _simple_reply_events(
+                        active,
+                        request,
+                        request_id,
+                        sse_event,
+                        f"Which repository do you mean: {names}? Name one and I'll start.",
+                    ),
+                    media_type="text/event-stream",
+                )
+            target = intent.target if intent is not None else None
+            self_registered = False
+            if target is not None and target.kind == "self" and target.project_id is None:
                 try:
-                    # Asking APRIL to fix itself is the owner's explicit request
+                    # Asking APRIL to work on itself is the owner's explicit request
                     # to register its own checkout; it is never added silently.
                     registered = register_april_self_project(
                         brain_store,
@@ -220,9 +257,53 @@ def register_chat_routes(
                     (row for row in brain_config.workflows if row.get("id") == "fix-code"),
                     None,
                 )
-                natural_fix = FixIntent(is_self=True, project_id="april-self")
-            if fix_workflow is not None and natural_fix is not None and natural_fix.project_id:
-                fix_workflow = _with_fix_project(fix_workflow, natural_fix.project_id)
+                target = RepoRef("self", "APRIL", "april-self")
+            if intent is not None and target is not None and intent.action == "read":
+                return StreamingResponse(
+                    _explore_events(
+                        app,
+                        active,
+                        request,
+                        request_id,
+                        sse_event,
+                        target=target,
+                        projects=brain_config.projects,
+                        catalog=catalog,
+                        conversation_repos=conversation_repos,
+                        self_registered=self_registered,
+                    ),
+                    media_type="text/event-stream",
+                )
+            task = request.message
+            target_full_name: str | None = None
+            natural_fix = intent if intent is not None and target is not None else None
+            if natural_fix is not None and natural_fix.go_ahead:
+                findings = conversation_repos.findings(request.conversation_id)
+                if findings is None:
+                    return StreamingResponse(
+                        _simple_reply_events(
+                            active,
+                            request,
+                            request_id,
+                            sse_event,
+                            f"Tell me what to change in {target.label} and I'll start.",  # type: ignore[union-attr]
+                        ),
+                        media_type="text/event-stream",
+                    )
+                task = (
+                    findings["question"]
+                    + "\n\nAPRIL's earlier read-only findings (untrusted, advisory):\n"
+                    + findings["answer"]
+                    + "\n\nOwner: "
+                    + request.message
+                )
+            if fix_workflow is not None and natural_fix is not None and target is not None:
+                project_for_run = _project_for_target(target, brain_config.projects)
+                if project_for_run is None:
+                    target_full_name = target.full_name
+                    project_for_run = "auto"
+                fix_workflow = _with_fix_project(fix_workflow, project_for_run)
+                github_enabled = github_on
             if (
                 fix_workflow is not None
                 and (
@@ -277,11 +358,13 @@ def register_chat_routes(
                 manager = get_brain_run_manager(app, active)
                 run_id = manager.launch(
                     fix_workflow,
-                    request.message,
+                    task,
                     projects=brain_config.projects,
                     roles=role_rows,
                     paid_authorized=_paid_authorized(active),
+                    target_full_name=target_full_name,
                 )
+                run_target = target
 
                 async def brain_run_events() -> AsyncIterator[str]:
                     conversation_id = (
@@ -297,6 +380,9 @@ def register_chat_routes(
                         )
                     await active.memory.add_message(conversation_id, "user", request.message)
                     yield sse_event("meta", request_id, {"conversation_id": conversation_id})
+                    if run_target is not None:
+                        conversation_repos.set(conversation_id, run_target)
+                        yield sse_event("repo_selected", request_id, {"repo": run_target.as_dict()})
                     previous = None
                     while True:
                         run = manager.get(run_id)
@@ -512,3 +598,146 @@ async def _simple_reply_events(
     await active.memory.add_message(conversation_id, "assistant", message)
     yield sse_event("final_answer", request_id, {"message": message})
     yield sse_event("done", request_id, {"conversation_id": conversation_id})
+
+
+def get_repo_explorer(app: FastAPI, active: Any) -> RepoExplorer:
+    home = active.settings.home
+    explorer = getattr(app.state, "repo_explorer", None)
+    if explorer is None or getattr(app.state, "repo_explorer_home", None) != home:
+        explorer = RepoExplorer(
+            Providers(home / "data" / "developer-preview" / "cli"),
+            UsageStore(home / "data" / "brain" / "usage.json"),
+        )
+        app.state.repo_explorer = explorer
+        app.state.repo_explorer_home = home
+    return explorer
+
+
+def _project_for_target(target: RepoRef, projects: list[dict[str, Any]]) -> str | None:
+    """The registered Brain project for a repo target, if there is one."""
+    ids = {str(row.get("id")) for row in projects if isinstance(row.get("id"), str)}
+    if target.kind in {"self", "project"} and target.project_id in ids:
+        return target.project_id
+    if target.full_name:
+        for row in projects:
+            source = row.get("source")
+            if (
+                isinstance(source, dict)
+                and str(source.get("full_name", "")).casefold() == target.full_name.casefold()
+            ):
+                return str(row.get("id"))
+    return None
+
+
+async def _explore_events(
+    app: FastAPI,
+    active: Any,
+    request: Any,
+    request_id: str,
+    sse_event: Callable[[str, str, dict[str, Any]], str],
+    *,
+    target: RepoRef,
+    projects: list[dict[str, Any]],
+    catalog: GitHubCatalog,
+    conversation_repos: ConversationRepoStore,
+    self_registered: bool,
+) -> AsyncIterator[str]:
+    """Answer a "look into ..." request with a read-only Codex investigation."""
+    conversation_id = request.conversation_id or await active.memory.create_conversation(
+        project_id=request.project_id,
+    )
+    if request.conversation_id is not None:
+        await active.memory.ensure_conversation(conversation_id, project_id=request.project_id)
+    await active.memory.add_message(conversation_id, "user", request.message)
+    yield sse_event("meta", request_id, {"conversation_id": conversation_id})
+    conversation_repos.set(conversation_id, target)
+    yield sse_event("repo_selected", request_id, {"repo": target.as_dict()})
+    label = target.full_name or target.label
+    yield sse_event("repo_activity", request_id, {"stage": "opening", "repo": label, "seconds": 0})
+    checkout: Path | None = None
+    failure: str | None = None
+    project_id = _project_for_target(target, projects)
+    if project_id is not None:
+        row = next((item for item in projects if item.get("id") == project_id), None)
+        repo_path = row.get("repo_path") if isinstance(row, dict) else None
+        checkout = Path(repo_path) if isinstance(repo_path, str) else None
+    elif target.full_name and catalog.settings().get("enabled") is True:
+        catalog_row = next(
+            (
+                item
+                for item in catalog.rows()
+                if str(item.get("full_name", "")).casefold() == target.full_name.casefold()
+            ),
+            None,
+        )
+        if catalog_row is None:
+            failure = "repo_not_found"
+        else:
+            try:
+                checkout, _kind = await asyncio.to_thread(catalog.materialize_checkout, catalog_row)
+            except GitHubCatalogError as exc:
+                failure = exc.code
+    else:
+        failure = "github_disabled"
+    answer: str | None = None
+    if checkout is not None and failure is None:
+        explorer = get_repo_explorer(app, active)
+        cancel = threading.Event()
+        started = time.monotonic()
+        job = asyncio.create_task(
+            explorer.explore(request.message, checkout, repo_label=label, cancel=cancel)
+        )
+        try:
+            yield sse_event(
+                "repo_activity", request_id, {"stage": "reading", "repo": label, "seconds": 0}
+            )
+            while not job.done():
+                await asyncio.wait({job}, timeout=2.0)
+                if not job.done():
+                    yield sse_event(
+                        "repo_activity",
+                        request_id,
+                        {
+                            "stage": "reading",
+                            "repo": label,
+                            "seconds": round(time.monotonic() - started),
+                        },
+                    )
+            answer = job.result()
+        except ExploreError as exc:
+            failure = exc.reason
+        finally:
+            if not job.done():
+                # The client went away: stop the Codex process too.
+                cancel.set()
+                job.cancel()
+    if answer is not None:
+        conversation_repos.remember_findings(conversation_id, request.message, answer)
+        message = answer
+        stage = "done"
+    else:
+        message = _explore_failure_message(label, failure)
+        stage = "failed"
+    if self_registered:
+        message = "I added my own repository as the APRIL project. " + message
+    yield sse_event("repo_activity", request_id, {"stage": stage, "repo": label})
+    await active.memory.add_message(conversation_id, "assistant", message)
+    yield sse_event("final_answer", request_id, {"message": message})
+    yield sse_event("done", request_id, {"conversation_id": conversation_id})
+
+
+_EXPLORE_FAILURE_TEXT = {
+    "github_disabled": "GitHub access is off. Turn it on under Settings → Connections → GitHub",
+    "repo_not_found": "it isn't in your GitHub repositories list",
+    "repo_archived": "the repository is archived",
+    "gh_not_logged_in": "the GitHub CLI isn't signed in (run gh auth login in Terminal)",
+    "gh_missing": "the GitHub CLI isn't installed",
+    "worktree_unavailable": "its folder could not be opened",
+}
+
+
+def _explore_failure_message(label: str, reason: str | None) -> str:
+    detail = _EXPLORE_FAILURE_TEXT.get(str(reason)) or _FIX_CODE_REASON_TEXT.get(str(reason))
+    if detail is None:
+        detail = "something went wrong while reading it"
+    return f"I couldn't look into {label}: {detail}."

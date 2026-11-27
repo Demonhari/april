@@ -66,7 +66,7 @@ def test_enabled_fix_code_phrase_starts_manager_and_streams_run_card(
         ensure_conversation=lambda *_args, **_kwargs: _async_value(None),
         add_message=lambda *_args, **_kwargs: _async_value(None),
     )
-    active = SimpleNamespace(memory=memory)
+    active = SimpleNamespace(memory=memory, settings=SimpleNamespace(home=tmp_path))
 
     async def authorized() -> Any:
         return active
@@ -105,16 +105,19 @@ def test_disabled_fix_code_phrase_returns_setup_message_without_legacy_intercept
         ensure_conversation=lambda *_args, **_kwargs: _async_value(None),
         add_message=lambda _conversation_id, role, text: _append(messages, role, text),
     )
-    active = SimpleNamespace(memory=memory)
+    active = SimpleNamespace(memory=memory, settings=SimpleNamespace(home=tmp_path))
 
     async def authorized() -> Any:
         return active
 
     app = FastAPI()
     register_chat_routes(app, authorized, sse_event=sse_event)
-    response = TestClient(app).post("/chat/stream", json={"message": "fix: sample task", "origin": "text"})
+    response = TestClient(app).post(
+        "/chat/stream", json={"message": "fix: sample task", "origin": "text"}
+    )
     assert response.status_code == 200
-    assert "Fix code is off." in response.text and "Set up Fix code." in response.text
+    assert "Fix code is off." in response.text
+    assert "Set up Fix code." in response.text
     assert "This request needs a selected local project" not in response.text
     assert messages[-1] == (
         "assistant",

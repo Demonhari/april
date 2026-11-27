@@ -85,7 +85,9 @@ def _config(projects: list[dict[str, object]], project_id: str | None) -> Any:
     return replace(config, projects=projects)
 
 
-def _app(monkeypatch: Any, store: Any, manager: Any, messages: list[str]) -> TestClient:
+def _app(
+    monkeypatch: Any, store: Any, manager: Any, messages: list[str], home: Path | None = None
+) -> TestClient:
     monkeypatch.setattr(chat_routes, "_store", lambda _app, _active: store)
     monkeypatch.setattr(chat_routes, "_paid_authorized", lambda _active: False)
     monkeypatch.setattr(chat_routes, "get_brain_run_manager", lambda _app, _active: manager)
@@ -101,7 +103,11 @@ def _app(monkeypatch: Any, store: Any, manager: Any, messages: list[str]) -> Tes
         ensure_conversation=lambda *_args, **_kwargs: value(None),
         add_message=add,
     )
-    active = SimpleNamespace(memory=memory, settings=SimpleNamespace(home=Path("/nonexistent")))
+    import tempfile
+
+    active = SimpleNamespace(
+        memory=memory, settings=SimpleNamespace(home=home or Path(tempfile.mkdtemp()))
+    )
 
     async def authorized() -> Any:
         return active
