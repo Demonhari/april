@@ -6,7 +6,7 @@ const webDir = "apps/desktop/web";
 for (const entry of fs.readdirSync(webDir, { withFileTypes: true })) {
   if (entry.isFile() && entry.name.endsWith(".js")) {
     const source = fs.readFileSync(webDir + "/" + entry.name, "utf8");
-    assert.doesNotMatch(source, /class:\s*"button(?:\s|")/, entry.name + " uses legacy button classes");
+    assert.doesNotMatch(source, /class:\s*"button/, entry.name + " uses legacy button classes");
   }
 }
 
