@@ -96,27 +96,27 @@
           await load(ctx); await renderList(ctx, host, options);
         } })]),
         el("div", { class: "workflow-row-actions" }, [
-          el("button", { type: "button", class: "button button-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
-          item.id === "fix-code" ? el("button", { type: "button", class: "button button-small", text: "Set up Fix code", onclick: function () { return options.setupFixCode && options.setupFixCode(); } }) : null,
+          el("button", { type: "button", class: "btn btn-small", text: "Open editor", onclick: function () { state.selected = item.id; state.draft = graphOnly(item); state.undo = []; state.redo = []; return options.openEditor && options.openEditor(); } }),
+          item.id === "fix-code" ? el("button", { type: "button", class: "btn btn-small", text: "Set up Fix code", onclick: function () { return options.setupFixCode && options.setupFixCode(); } }) : null,
         ]),
       ]);
       list.append(row);
     });
     const selected = function () { return state.draft || workflow("new-workflow", "New workflow"); };
     actions.append(
-      el("button", { type: "button", class: "button button-small", text: "New", onclick: async function () {
+      el("button", { type: "button", class: "btn btn-small", text: "New", onclick: async function () {
         const created = workflow(id("workflow"), "New workflow");
         const result = await ctx.core.post("/brain/workflows", created);
         if (!result.ok) { root.AprilUI.toast("Workflow could not be created.", "error"); return; }
         state.selected = created.id; state.draft = graphOnly(created); await load(ctx); await renderList(ctx, host, options);
       } }),
-      el("button", { type: "button", class: "button button-small", text: "Duplicate", onclick: async function () {
+      el("button", { type: "button", class: "btn btn-small", text: "Duplicate", onclick: async function () {
         const copy = clone(selected()); copy.id = id("workflow"); copy.name += " copy"; copy.enabled = false;
         const result = await ctx.core.post("/brain/workflows", copy);
         if (!result.ok) { root.AprilUI.toast("Workflow could not be duplicated.", "error"); return; }
         state.selected = copy.id; state.draft = graphOnly(copy); await load(ctx); await renderList(ctx, host, options);
       } }),
-      el("button", { type: "button", class: "button button-small", text: "Delete", onclick: async function () {
+      el("button", { type: "button", class: "btn btn-small btn-danger", text: "Delete", onclick: async function () {
         const target = selected(); if (target.id === "voice-chat" || target.id === "text-chat") return;
         const result = await ctx.core.del("/brain/workflows/" + encodeURIComponent(target.id));
         if (!result.ok) return;
@@ -154,34 +154,49 @@
     const name = el("input", { class: "input workflow-name", value: state.draft.name, "aria-label": "Workflow name", onchange: function (ev) { state.draft.name = ev.target.value.slice(0, 100); } });
     const enabled = el("input", { type: "checkbox", checked: state.draft.enabled, "aria-label": "Enable workflow", onchange: function (ev) { state.draft.enabled = ev.target.checked; } });
     const currentItem = state.workflows.find(function (item) { return item.id === state.selected; }) || state.draft;
-    toolbar.append(switcher, name, el("label", { class: "workflow-enabled" }, ["Enabled", enabled]), el("span", { class: "workflow-status", text: statusOf(currentItem) }));
-    function action(label, callback, className) { toolbar.append(el("button", { type: "button", class: className || "button button-small", text: label, onclick: callback })); }
-    action("Undo", function () { if (!state.undo.length) return; state.redo.push(clone(state.draft)); state.draft = state.undo.pop(); onRerender(); });
-    action("Redo", function () { if (!state.redo.length) return; state.undo.push(clone(state.draft)); state.draft = state.redo.pop(); onRerender(); });
-    const paletteToggle = el("button", { type: "button", class: "button button-small workflow-panel-toggle", text: "Nodes", "aria-expanded": "false" });
-    const settingsToggle = el("button", { type: "button", class: "button button-small workflow-panel-toggle", text: "Settings", "aria-expanded": "false" });
-    toolbar.append(paletteToggle, settingsToggle);
-    action("−", function () { state.zoom = Math.max(0.5, (state.zoom || 1) - 0.1); onRerender(); });
-    const zoomLabel = el("span", { class: "workflow-zoom-label", text: Math.round((state.zoom || 1) * 100) + "%" }); toolbar.append(zoomLabel);
-    action("+", function () { state.zoom = Math.min(1.5, (state.zoom || 1) + 0.1); onRerender(); });
-    action("Fit", function () {
+    function toolbarGroup() {
+      const group = el("div", { class: "workflow-toolbar-group" });
+      toolbar.append(group);
+      return group;
+    }
+    const workflowGroup = toolbarGroup();
+    workflowGroup.append(switcher, name, el("label", { class: "workflow-enabled" }, ["Enabled", enabled]), el("span", { class: "workflow-status", text: statusOf(currentItem) }));
+    function action(group, label, callback, className, attrs) {
+      const button = el("button", Object.assign({ type: "button", class: className || "btn btn-small", text: label, onclick: callback }, attrs || {}));
+      group.append(button);
+      return button;
+    }
+    const historyGroup = toolbarGroup();
+    action(historyGroup, "Undo", function () { if (!state.undo.length) return; state.redo.push(clone(state.draft)); state.draft = state.undo.pop(); onRerender(); }, null, { disabled: state.undo.length ? null : "" });
+    action(historyGroup, "Redo", function () { if (!state.redo.length) return; state.undo.push(clone(state.draft)); state.draft = state.redo.pop(); onRerender(); }, null, { disabled: state.redo.length ? null : "" });
+    const panelGroup = toolbarGroup();
+    const paletteToggle = el("button", { type: "button", class: "btn btn-small workflow-panel-toggle", text: "Nodes", "aria-expanded": "false" });
+    const settingsToggle = el("button", { type: "button", class: "btn btn-small workflow-panel-toggle", text: "Settings", "aria-expanded": "false" });
+    panelGroup.append(paletteToggle, settingsToggle);
+    const zoomGroup = toolbarGroup();
+    action(zoomGroup, "−", function () { state.zoom = Math.max(0.5, (state.zoom || 1) - 0.1); onRerender(); }, null, { "aria-label": "Zoom out" });
+    const zoomLabel = el("span", { class: "workflow-zoom-label", text: Math.round((state.zoom || 1) * 100) + "%" }); zoomGroup.append(zoomLabel);
+    action(zoomGroup, "+", function () { state.zoom = Math.min(1.5, (state.zoom || 1) + 0.1); onRerender(); }, null, { "aria-label": "Zoom in" });
+    action(zoomGroup, "Fit", function () {
       const width = canvasScroll.clientWidth || 640; const height = canvasScroll.clientHeight || 480;
       const maxX = Math.max.apply(null, state.draft.nodes.map(function (node) { return point(node).x + 190; }).concat([480]));
       const maxY = Math.max.apply(null, state.draft.nodes.map(function (node) { return point(node).y + 64; }).concat([360]));
       state.zoom = Math.max(0.5, Math.min(1.5, (width - 32) / maxX, (height - 32) / maxY));
       canvasScroll.scrollLeft = 0; canvasScroll.scrollTop = 0; onRerender();
     });
-    action("Validate", async function () {
+    toolbar.append(el("div", { class: "workflow-toolbar-spacer", "aria-hidden": "true" }));
+    const saveGroup = toolbarGroup();
+    action(saveGroup, "Validate", async function () {
       const result = await ctx.core.post("/brain/workflows/" + encodeURIComponent(state.draft.id) + "/validate", graphOnly(state.draft));
       state.errors = result.ok ? (result.data && result.data.errors || []) : (result.data && result.data.errors || [{ code: "validation_failed", node_ids: [] }]); onRerender();
-    });
-    action("Save", async function () {
+    }, "btn btn-small btn-quiet");
+    const saveButton = action(saveGroup, "Save", async function () {
       const result = await ctx.core.put("/brain/workflows/" + encodeURIComponent(state.draft.id), state.draft);
       state.errors = result.ok ? [] : result.data && result.data.errors || [];
       if (result.ok) root.AprilUI.toast("Workflow saved."); else root.AprilUI.toast("Workflow has validation errors.", "error");
       onRerender();
-    }, "button button-primary button-small");
-    action("Close", function () { const app = document.getElementById("app"); closeFullEditor(app, host, onClose); });
+    }, "btn btn-small btn-primary");
+    action(saveGroup, "Close", function () { const app = document.getElementById("app"); closeFullEditor(app, host, onClose); }, "btn btn-small btn-quiet");
 
     const rules = el("details", { class: "workflow-locked-banner" }, [el("summary", { text: "🔒 7 locked rules always apply · Show" }), el("p", { text: "Paid APIs need consent and spend caps; voice never uses CLI lanes; code changes stay in a branch worktree; owner approval is required before commits; APRIL never reinstalls itself; the permission engine overrides workflows; providers never change silently." })]);
     const layout = el("div", { class: "workflow-editor-layout" });
@@ -213,7 +228,7 @@
     shell.addEventListener("keydown", function (ev) {
       if (ev.code === "Space") { spacePan = true; ev.preventDefault(); }
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z") { ev.preventDefault(); if (ev.shiftKey) { if (state.redo.length) { state.undo.push(clone(state.draft)); state.draft = state.redo.pop(); onRerender(); } } else if (state.undo.length) { state.redo.push(clone(state.draft)); state.draft = state.undo.pop(); onRerender(); } }
-      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); const saveButton = Array.from(toolbar.children).find(function (item) { return item.textContent === "Save"; }); if (saveButton) saveButton.click(); }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); saveButton.click(); }
       const editing = ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName);
       if (ev.key === "Delete" && !editing && state.selectedNodes.length) { checkpoint(); removeSelected(); onRerender(); }
     });
@@ -326,7 +341,7 @@
         panel.append(el("label", { class: "field" }, [key.replace(/_/g, " "), input]));
       });
       if (active.type === "dev.approval") panel.append(el("p", { class: "help", text: "🔒 Required owner approval. This node cannot be removed or bypassed." }));
-      focus(active);
+      // The active node is already selected; rendering its settings must not trigger another render.
     }
     errors.forEach(function (error) { panel.append(el("button", { type: "button", class: "workflow-error", text: error.code, onclick: function () { const node = graph.nodes.find(function (item) { return (error.node_ids || []).includes(item.id); }); if (node) focus(node); } })); });
     return panel;
@@ -337,7 +352,7 @@
     const text = el("textarea", { class: "input", rows: "3", placeholder: "Enter a sample turn", "aria-label": "Dry-run input" });
     const origin = el("select", { class: "select", "aria-label": "Turn origin" }, [el("option", { value: "text", text: "Text" }), el("option", { value: "voice", text: "Voice" })]);
     const output = el("section", { class: "workflow-test-result", "aria-live": "polite" });
-    form.append(text, origin, el("button", { type: "button", class: "button button-primary", text: "Dry run", onclick: async function () {
+    form.append(text, origin, el("button", { type: "button", class: "btn btn-primary", text: "Dry run", onclick: async function () {
       const result = await ctx.core.post("/brain/dryrun", { text: text.value, origin: origin.value }); output.replaceChildren();
       if (!result.ok) { output.append(el("p", { text: "Dry-run unavailable." })); return; }
       const data = result.data; output.append(el("h4", { text: data.workflow_id }), el("p", { text: "No model was called." }));
