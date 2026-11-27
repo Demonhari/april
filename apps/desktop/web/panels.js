@@ -516,12 +516,29 @@
     const workflowUi = root.AprilWorkflowUI;
     const activeBrainTab = workflowUi && workflowUi.getTab ? workflowUi.getTab() : "roles";
     const brainTabs = h("div", { class: "brain-tabs", role: "tablist", "aria-label": "APRIL Brain settings" });
-    ["roles", "workflows", "test", "projects", "usage"].forEach(function (tab) {
+    const brainTabNames = ["roles", "workflows", "test", "projects", "usage"];
+    async function selectBrainTab(tab) {
+      if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
+      await rerender();
+      const selected = root.document && root.document.getElementById("brain-tab-" + tab);
+      if (selected) selected.focus();
+    }
+    brainTabNames.forEach(function (tab) {
       const label = tab === "test" ? "Test" : tab.charAt(0).toUpperCase() + tab.slice(1);
-      brainTabs.append(h("button", { type: "button", role: "tab", "aria-selected": String(activeBrainTab === tab), class: "button button-small", text: label, onclick: function () {
-        if (workflowUi && workflowUi.setTab) workflowUi.setTab(tab);
-        rerender();
+      brainTabs.append(h("button", { type: "button", role: "tab", id: "brain-tab-" + tab, "aria-selected": String(activeBrainTab === tab), tabindex: activeBrainTab === tab ? "0" : "-1", class: "tab", text: label, onclick: function () {
+        return selectBrainTab(tab);
       } }));
+    });
+    brainTabs.addEventListener("keydown", function (event) {
+      const index = brainTabNames.indexOf(activeBrainTab);
+      let next;
+      if (event.key === "ArrowLeft") next = (index + brainTabNames.length - 1) % brainTabNames.length;
+      else if (event.key === "ArrowRight") next = (index + 1) % brainTabNames.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = brainTabNames.length - 1;
+      else return;
+      event.preventDefault();
+      return selectBrainTab(brainTabNames[next]);
     });
     body.append(brainTabs);
     if (workflowUi && ["workflows", "test"].includes(activeBrainTab)) {
@@ -576,16 +593,15 @@
       const providers = Array.isArray(allowed[role]) ? allowed[role] : [];
       const card = h("section", { class: "brain-role-card", "aria-labelledby": "brain-role-" + role });
       const status = statuses[roleConfig.provider];
-      card.append(
+      card.append(h("div", { class: "brain-role-intro" }, [
         h("div", { class: "panel-head" }, [
           h("h4", { id: "brain-role-" + role, text: role.replace(/_/g, " ").replace(/^./, function (s) { return s.toUpperCase(); }) }),
-          h("span", { class: "brain-status", "data-tone": LANE_TONE[(status && status.state) || "unknown"] }, [
-            h("span", { class: "brain-status-dot", "aria-hidden": "true" }),
-            h("span", { text: LANE_WORD[(status && status.state) || "unknown"] }),
-          ]),
+          badge(LANE_WORD[(status && status.state) || "unknown"] || "Unknown", LANE_TONE[(status && status.state) || "unknown"]),
         ]),
         h("p", { class: "help", text: BRAIN_ROLE_PURPOSE[role] }),
-      );
+      ]));
+      const fields = h("div", { class: "brain-role-fields" });
+      let roleActions = null;
       const providerSelect = h("select", { class: "select", "aria-label": role + " provider" });
       providers.forEach(function (provider) {
         const providerStatus = statuses[provider];
@@ -603,7 +619,7 @@
         if (role !== "everyday" || roleConfig.provider !== "openai_chatgpt_plan") roleConfig.model = null;
         rerender();
       });
-      card.append(h("label", { class: "field" }, ["Provider", providerSelect]));
+      fields.append(h("label", { class: "field" }, ["Provider", providerSelect]));
       if ((role === "everyday" || role === "deep_thinker") && roleConfig.provider === "openai_chatgpt_plan") {
         const modelSelect = h("select", { class: "select", "aria-label": role + " ChatGPT model" });
         modelSelect.append(h("option", { value: "", selected: !roleConfig.model, text: "Lane default" }));
@@ -618,7 +634,7 @@
         modelSelect.addEventListener("change", function () {
           roleConfig.model = modelSelect.value || null;
         });
-        card.append(h("label", { class: "field" }, ["Model", modelSelect]));
+        fields.append(h("label", { class: "field" }, ["Model", modelSelect]));
         if (role === "everyday") {
           const verifyButton = U.button("Verify ChatGPT", async function () {
             const saved = await ctx.core.put("/brain", config);
@@ -628,7 +644,7 @@
             else U.toast("ChatGPT verified.");
             rerender();
           }, { kind: "small" });
-          card.append(verifyButton);
+          roleActions = h("div", { class: "brain-role-actions" }, [verifyButton]);
         }
       }
       const fallbackSelect = h("select", { class: "select", "aria-label": role + " fallback" });
@@ -646,12 +662,14 @@
         });
       fallbackSelect.value = roleConfig.fallback;
       fallbackSelect.addEventListener("change", function () { roleConfig.fallback = fallbackSelect.value; });
-      card.append(h("label", { class: "field" }, ["Fallback", fallbackSelect]));
+      fields.append(h("label", { class: "field" }, ["Fallback", fallbackSelect]));
       if (role === "reviewer") {
         const limit = h("input", { class: "input", type: "number", min: "0", max: "50", value: String(roleConfig.daily_limit) });
         limit.addEventListener("change", function () { roleConfig.daily_limit = Number(limit.value); });
-        card.append(h("label", { class: "field" }, ["Daily review limit", limit]));
+        fields.append(h("label", { class: "field" }, ["Daily review limit", limit]));
       }
+      card.append(fields);
+      if (roleActions) card.append(roleActions);
       cards.append(card);
     });
     const locked = h("section", { class: "brain-locked-rules", "aria-labelledby": "brain-locked-title" });
@@ -704,10 +722,13 @@
     function paintStep(key, ok, label) {
       states[key] = ok;
       const row = stepNodes[key];
-      if (row) row.textContent = (ok ? "✓ " : "✗ ") + label;
+      if (row) {
+        row.textContent = (ok ? "✓ " : "✗ ") + label;
+        row.setAttribute("data-state", ok ? "ok" : "pending");
+      }
     }
     function step(key, label) {
-      const row = h("li", { class: "brain-fix-setup-step", text: "✗ " + label });
+      const row = h("li", { class: "brain-fix-setup-step", "data-state": "pending", text: "✗ " + label });
       stepNodes[key] = row;
       rows.append(row);
     }
@@ -811,7 +832,7 @@
     }
     let editing = null;
     const name = h("input", { class: "input", maxlength: "100", "aria-label": "Project name" });
-    const path = h("input", { class: "input", readonly: "readonly", "aria-label": "Selected git repository path" });
+    const path = h("input", { class: "input", id: "brain-project-repo-path", readonly: "readonly", "aria-label": "Selected git repository path" });
     const branch = h("input", { class: "input", value: "main", "aria-label": "Base branch" });
     const commands = h("textarea", {
       class: "input",
@@ -823,19 +844,24 @@
     const form = h("section", { class: "brain-project-form", "data-screen": "brain.projects-form" }, [
       h("h4", { text: "Add project", "data-project-title": "true" }),
       h("label", { class: "field", "data-project-field": "name" }, ["Name", name]),
-      h("label", { class: "field", "data-project-field": "repo_path" }, ["Git repository", path]),
-      U.button("Choose git folder", async function () {
-        const native = root.pywebview && root.pywebview.api;
-        if (!native || typeof native.pick_project_folder !== "function") { U.toast("Native folder picker is unavailable.", "error"); return; }
-        try {
-          const selected = await native.pick_project_folder();
-          if (!selected || !selected.ok) { if (selected && selected.error !== "cancelled") U.toast("Choose a valid git repository.", "error"); return; }
-          path.value = selected.path;
-        } catch (_error) { U.toast("Folder picker could not open.", "error"); }
-      }, { kind: "small" }),
+      h("div", { class: "field", "data-project-field": "repo_path" }, [
+        h("label", { for: "brain-project-repo-path", text: "Git repository" }),
+        h("div", { class: "brain-project-path" }, [
+          path,
+          U.button("Choose git folder", async function () {
+            const native = root.pywebview && root.pywebview.api;
+            if (!native || typeof native.pick_project_folder !== "function") { U.toast("Native folder picker is unavailable.", "error"); return; }
+            try {
+              const selected = await native.pick_project_folder();
+              if (!selected || !selected.ok) { if (selected && selected.error !== "cancelled") U.toast("Choose a valid git repository.", "error"); return; }
+              path.value = selected.path;
+            } catch (_error) { U.toast("Folder picker could not open.", "error"); }
+          }, { kind: "small" }),
+        ]),
+      ]),
       h("label", { class: "field", "data-project-field": "base_branch" }, ["Base branch", branch]),
       h("label", { class: "field", "data-project-field": "test_commands" }, ["Test commands (JSON argv arrays)", commands]),
-      h("label", { class: "field" }, ["Allow pushing branches", allowPush]),
+      h("label", { class: "brain-project-allow-push" }, [allowPush, "Allow pushing branches"]),
       U.button("Save project", async function () {
         form.querySelectorAll(".field-error").forEach(function (item) { item.remove(); });
         form.querySelectorAll("[aria-invalid]").forEach(function (item) { item.removeAttribute("aria-invalid"); });
@@ -993,11 +1019,13 @@
     const providers = data.providers || {};
     Object.keys(names).forEach(function (provider) {
       const item = providers[provider] || {};
-      rows.append(h("article", { class: "brain-role-card" }, [
+      rows.append(h("article", { class: "brain-usage-row" }, [
         h("h4", { text: names[provider] }),
-        h("p", { class: "help", text: "Calls " + (item.calls || 0) + " · failures " + (item.failures || 0) + " · rate limited " + (item.rate_limited || 0) + " · average " + (item.avg_ms || 0) + " ms" }),
-        provider === data.reviewer_provider ? h("p", { class: "help", text: "Reviewer calls " + (data.reviewer_calls || 0) + " / " + (data.reviewer_daily_limit || 0) + " daily" }) : null,
-        h("p", { class: "help", text: "Fallbacks " + (item.fallbacks || 0) + " · last call used fallback: " + (item.last_fallback ? "yes" : "no") }),
+        h("div", { class: "brain-usage-values" }, [
+          h("p", { class: "help", text: "Calls " + (item.calls || 0) + " · failures " + (item.failures || 0) + " · rate limited " + (item.rate_limited || 0) + " · average " + (item.avg_ms || 0) + " ms" }),
+          provider === data.reviewer_provider ? h("p", { class: "help", text: "Reviewer calls " + (data.reviewer_calls || 0) + " / " + (data.reviewer_daily_limit || 0) + " daily" }) : null,
+          h("p", { class: "help", text: "Fallbacks " + (item.fallbacks || 0) + " · last call used fallback: " + (item.last_fallback ? "yes" : "no") }),
+        ]),
       ]));
     });
     body.append(rows);

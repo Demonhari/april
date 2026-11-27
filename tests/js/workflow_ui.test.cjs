@@ -2,6 +2,13 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const webDir = "apps/desktop/web";
+for (const entry of fs.readdirSync(webDir, { withFileTypes: true })) {
+  if (entry.isFile() && entry.name.endsWith(".js")) {
+    const source = fs.readFileSync(webDir + "/" + entry.name, "utf8");
+    assert.doesNotMatch(source, /class:\s*"button/, entry.name + " uses legacy button classes");
+  }
+}
 
 class FakeNode {
   constructor(tag) {
@@ -89,6 +96,19 @@ async function main() {
   let editor = app.querySelector(".workflow-full-editor");
   assert.ok(editor, "opening editor mounts a full-window view");
   elements = editor.all();
+  const toolbar = elements.find((node) => node.attributes["aria-label"] === "Workflow actions");
+  const groups = toolbar.children.filter((node) => node.className === "workflow-toolbar-group");
+  assert.equal(groups.length, 5, "toolbar has five related control groups");
+  assert.deepEqual(groups[1].children.map((node) => node.textContent), ["Undo", "Redo"]);
+  assert.deepEqual(groups[2].children.map((node) => node.textContent), ["Nodes", "Settings"]);
+  assert.deepEqual(groups[3].children.map((node) => node.textContent), ["−", "100%", "+", "Fit"]);
+  assert.deepEqual(groups[4].children.map((node) => node.textContent), ["Validate", "Save", "Close"]);
+  assert.ok(toolbar.children.some((node) => node.className === "workflow-toolbar-spacer"), "toolbar has a flexible spacer");
+  assert.ok(Object.hasOwn(groups[1].children[0].attributes, "disabled"), "Undo starts disabled");
+  assert.ok(Object.hasOwn(groups[1].children[1].attributes, "disabled"), "Redo starts disabled");
+  assert.equal(groups[3].children[0].attributes["aria-label"], "Zoom out");
+  assert.equal(groups[3].children[2].attributes["aria-label"], "Zoom in");
+  assert.equal(groups[4].children[1].className, "btn btn-small btn-primary");
   ["Workflow actions", "Node palette", "Workflow canvas area", "Node settings"].forEach((label) => assert.ok(elements.find((node) => node.attributes["aria-label"] === label), label + " region exists"));
   const canvas = elements.find((node) => (node.className || "").includes("workflow-canvas") && !(node.className || "").includes("workflow-test-canvas"));
   assert.ok(canvas, "editor has a canvas");
@@ -117,6 +137,7 @@ async function main() {
   await workflowUI.mountFullEditor(ctx, () => {});
   editor = app.querySelector(".workflow-full-editor");
   elements = editor.all();
+  assert.equal(Object.hasOwn(elements.find((node) => node.textContent === "Undo").attributes, "disabled"), false, "Undo is enabled after adding a node");
   const outputPort = elements.find((node) => node.attributes["aria-label"] === "trigger.voice_turn output out");
   const inputPort = elements.find((node) => node.attributes["aria-label"] === "ai.ask_role input in");
   outputPort.click({ stopPropagation() {} });
@@ -154,7 +175,11 @@ async function main() {
   host = new FakeNode("section");
   await workflowUI.render(ctx, host, {}, () => {});
   elements = host.all();
-  await elements.find((node) => node.textContent === "Dry run").click();
+  const dryRun = elements.find((node) => node.textContent === "Dry run");
+  assert.equal(dryRun.className, "btn btn-primary");
+  assert.match(css, /\.workflow-test-result:empty\s*\{[^}]*display:\s*none/s);
+  assert.match(css, /\.workflow-node-ai\s*\{[^}]*border-left-color:\s*var\(--violet\)/s);
+  await dryRun.click();
   assert.ok(host.all().some((node) => node.textContent === "voice"));
   const testCanvas = host.all().find((node) => (node.className || "").includes("workflow-test-canvas"));
   assert.ok(testCanvas, "Test renders the shared read-only canvas");
