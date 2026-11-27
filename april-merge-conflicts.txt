@@ -1,0 +1,208 @@
+diff --cc apps/desktop/native_app.py
+index 9bcace0,5eb63bf..0000000
+--- a/apps/desktop/native_app.py
++++ b/apps/desktop/native_app.py
+@@@ -1179,53 -1074,37 +1188,85 @@@ class NativeBridge
+                          candidate_reason = run.get("reason")
+                          if isinstance(candidate_reason, str):
+                              terminal_reason = candidate_reason
+++<<<<<<< Updated upstream
+ +                    if run.get("state") == "awaiting_approval" and run_id:
+ +                        self.request("POST", f"/brain/runs/{run_id}/reject", {})
+ +                        return {"state": "failed", "reason": "failed_checks_reached_approval"}
+ +                if terminal_state == "needs_decision" and run_id:
+ +                    break
+ +                if time.monotonic() >= next_run_poll and terminal_state is None:
+ +                    next_run_poll = time.monotonic() + 1.0
+ +                    listed = self.request("GET", "/brain/runs").get("data")
+ +                    runs = listed.get("runs") if isinstance(listed, dict) else None
+ +                    current_run = next(
+ +                        (
+ +                            item for item in runs
+ +                            if isinstance(item, dict)
+ +                            and item.get("project_id") == "verify-scratch"
+ +                            and item.get("workflow_id") == "fix-code"
+ +                            and item.get("run_id") not in prior_run_ids
+ +                            and item.get("state") in {
+ +                                "needs_decision", "awaiting_approval", "failed", "rejected"
+ +                            }
+ +                        ),
+ +                        None,
+ +                    ) if isinstance(runs, list) else None
+ +                    if isinstance(current_run, dict):
+ +                        run_id = str(current_run.get("run_id", "")) or run_id
+ +                        terminal_state = str(current_run.get("state"))
+ +                        reason = current_run.get("reason")
+ +                        terminal_reason = reason if isinstance(reason, str) else None
+ +                        if terminal_state == "awaiting_approval":
+ +                            self.request("POST", f"/brain/runs/{run_id}/reject", {})
+ +                            return {"state": "failed", "reason": "failed_checks_reached_approval"}
+ +                    if terminal_state == "needs_decision" and run_id:
+ +                        break
+++=======
++                     if run.get("state") == "awaiting_approval" and run_id and not approval_sent:
++                         approved = self.request("POST", f"/brain/runs/{run_id}/verify-approve", {})
++                         if approved.get("ok") is not True:
++                             return {"state": "failed", "reason": "verify_approval_failed"}
++                         approval_sent = True
++                 # The streamed chat response may batch or delay workflow events
++                 # while the run itself has already reached its approval pause.
++                 # Poll the authoritative run list as a bounded fallback so the
++                 # verify-only scratch approval cannot be lost with an SSE event.
++                 if not approval_sent and time.monotonic() >= next_run_poll:
++                     next_run_poll = time.monotonic() + 1.0
++                     listed = self.request("GET", "/brain/runs").get("data")
++                     runs = listed.get("runs") if isinstance(listed, dict) else None
++                     approval_run_id = _verification_approval_run_id(runs)
++                     if approval_run_id is not None:
++                         run_id = approval_run_id
++                         approved = self.request("POST", f"/brain/runs/{run_id}/verify-approve", {})
++                         if approved.get("ok") is not True:
++                             return {"state": "failed", "reason": "verify_approval_failed"}
++                         approval_sent = True
+++>>>>>>> Stashed changes
+                  stream_done = batch.get("done") is True if isinstance(batch, dict) else False
+                  if stream_done:
+                      break
+                  time.sleep(0.2)
+++<<<<<<< Updated upstream
+ +            if not run_id:
+++=======
++             if not stream_done or not run_id or not approval_sent:
++                 if stream_done and terminal_state is not None:
++                     return {
++                         "state": "failed",
++                         "reason": _verification_run_failure_reason(terminal_state, terminal_reason),
++                     }
+++>>>>>>> Stashed changes
+ +                return {"state": "failed", "reason": "fix_run_timeout"}
+ +            if terminal_state != "needs_decision" and not stream_done:
+                  return {"state": "failed", "reason": "fix_run_timeout"}
+ +            if terminal_state is not None and terminal_state != "needs_decision":
+ +                return {
+ +                    "state": "failed",
+ +                    "reason": _verification_run_failure_reason(terminal_state, terminal_reason),
+ +                }
+ +            if terminal_state != "needs_decision":
+ +                return {"state": "failed", "reason": "fix_run_expected_needs_decision"}
+              detail = self.request("GET", f"/brain/runs/{run_id}").get("data")
+              if not isinstance(detail, dict):
+                  return {"state": "failed", "reason": "run_result_missing"}
+@@@ -1277,42 -1131,19 +1318,56 @@@
+          finally:
+              # The scratch fixture itself is disposable; run history remains in
+              # the verify profile's private data directory.
+ +            pending = False
+              if run_id:
+ +                with suppress(Exception):
+ +                    pending_run = self.request("GET", f"/brain/runs/{run_id}").get("data")
+ +                    pending = (
+ +                        isinstance(pending_run, dict)
+ +                        and pending_run.get("state") == "needs_decision"
+ +                    )
+ +            if run_id and not pending:
+                  self.request("POST", f"/brain/runs/{run_id}/cleanup", {})
+++<<<<<<< Updated upstream
+ +            if not pending:
+ +                brain_response = self.request("GET", "/brain")
+ +                brain = brain_response.get("data")
+ +                config = brain.get("config") if isinstance(brain, dict) else None
+ +                cleaned = _without_verify_scratch(config)
+ +                profile_clean = (
+ +                    cleaned is not None
+ +                    and self.request("PUT", "/brain", cleaned).get("ok") is True
+ +                )
+ +                # Preserve the registered repo if safe config cleanup fails.
+ +                if profile_clean:
+ +                    shutil.rmtree(scratch, ignore_errors=True)
+ +
+ +    def _reset_verify_brain(self) -> bool:
+ +        """Reject prior verify scratch decisions before resetting its project."""
+ +        listed = self.request("GET", "/brain/runs")
+ +        if listed.get("ok") is not True:
+ +            return False
+ +        data = listed.get("data")
+ +        runs = data.get("runs") if isinstance(data, dict) else None
+ +        for run_id in _verification_pending_scratch_run_ids(runs):
+ +            rejected = self.request("POST", f"/brain/runs/{run_id}/reject", {})
+ +            if rejected.get("ok") is not True:
+ +                return False
+ +        reset = self.request("POST", "/brain/reset", {})
+ +        return reset.get("ok") is True
+++=======
++             brain_response = self.request("GET", "/brain")
++             brain = brain_response.get("data")
++             config = brain.get("config") if isinstance(brain, dict) else None
++             cleaned = _without_verify_scratch(config)
++             profile_clean = (
++                 cleaned is not None and self.request("PUT", "/brain", cleaned).get("ok") is True
++             )
++             # Preserve the registered repo if safe config cleanup fails. A
++             # dangling project path would put Settings into repair mode.
++             if profile_clean:
++                 shutil.rmtree(scratch, ignore_errors=True)
+++>>>>>>> Stashed changes
+  
+      def verification_open_screen(self) -> str | None:
+          """Expose fixed screenshot navigation only inside the isolated profile."""
+@@@ -1320,9 -1151,16 +1375,22 @@@
+              return None
+          screen = os.environ.get("APRIL_VERIFY_OPEN_SCREEN", "")
+          allowed = {
+++<<<<<<< Updated upstream
+ +            "brain.roles", "brain.workflows", "brain.test", "brain.projects",
+ +            "brain.projects-edit", "brain.setup", "brain.run-needs-decision",
+ +            "brain.usage", "connections", "voice", "chat",
+++=======
++             "brain.roles",
++             "brain.workflows",
++             "brain.test",
++             "brain.projects",
++             "brain.projects-edit",
++             "brain.setup",
++             "brain.usage",
++             "connections",
++             "voice",
++             "chat",
+++>>>>>>> Stashed changes
+          }
+          if screen in allowed or re.fullmatch(r"brain\.editor:[A-Za-z0-9_-]{1,64}", screen):
+              return screen
+@@@ -1598,15 -1427,7 +1666,19 @@@
+                  if isinstance(fix_result.get("branch"), str):
+                      report["fix_code_branch"] = fix_result["branch"]
+                  report["fix_code_tests_passed"] = fix_result.get("tests_passed") is True
+++<<<<<<< Updated upstream
+ +                report["fix_code_base_untouched"] = (
+ +                    fix_result.get("base_untouched") is True
+ +                )
+ +                report["fix_code_run_id"] = fix_result.get("run_id")
+ +                report["fix_code_worktree_path"] = fix_result.get("worktree_path")
+ +                report["fix_code_worktree_under_cache"] = (
+ +                    fix_result.get("worktree_under_cache") is True
+ +                )
+ +                report["fix_code_coder_rounds"] = fix_result.get("coder_rounds", 0)
+++=======
++                 report["fix_code_base_untouched"] = fix_result.get("base_untouched") is True
+++>>>>>>> Stashed changes
+              usage_after = self.request("GET", "/brain/usage").get("data", {})
+              report["usage_observed"] = usage_after != usage_before
+          else:
+diff --cc scripts/verify_live.py
+index 60f9818,1355a79..0000000
+--- a/scripts/verify_live.py
++++ b/scripts/verify_live.py
+@@@ -408,8 -975,8 +986,13 @@@ def main() -> int
+              status = 1
+              raise _StopVerification
+          branch = run(["/usr/bin/git", "branch", "--show-current"], timeout=30)
+++<<<<<<< Updated upstream
+ +        if branch.returncode or branch.stdout.strip() != "feat/fix-code-hardening":
+ +            lines.append("- Branch check: **FAIL** (expected feat/fix-code-hardening).")
+++=======
++         if branch.returncode or branch.stdout.strip() != "feat/jarvis-voice-presence":
++             lines.append("- Branch check: **FAIL** (expected feat/jarvis-voice-presence).")
+++>>>>>>> Stashed changes
+              status = 1
+              raise _StopVerification
+          for label, command in (
