@@ -31,6 +31,22 @@ class DevRunnerError(RuntimeError):
         super().__init__(reason)
 
 
+FINISHED_STATES = frozenset({"committed", "rejected", "failed", "cancelled", "interrupted"})
+WORKING_STATES = frozenset(
+    {
+        "created",
+        "worktree",
+        "coding",
+        "testing",
+        "reviewing",
+        "fixing",
+        "healing",
+        "awaiting_approval",
+        "awaiting_review_choice",
+    }
+)
+
+
 class DevRunner:
     def __init__(
         self,
@@ -223,6 +239,21 @@ class DevRunner:
         self._save(self._run_dir(run_id), state)
         return state
 
+    def active_run_for_project(self, project_id: object, *, exclude: str) -> str | None:
+        """Return the id of a non-finished run that holds this project, if any."""
+        if not isinstance(project_id, str) or not self.runs_dir.exists():
+            return None
+        for old_path in sorted(self.runs_dir.glob("*/run.json")):
+            if old_path.parent.name == exclude:
+                continue
+            try:
+                old = json.loads(old_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if old.get("project_id") == project_id and old.get("state") not in FINISHED_STATES:
+                return old_path.parent.name
+        return None
+
     def mark_interrupted(self) -> list[str]:
         interrupted: list[str] = []
         if not self.runs_dir.exists():
@@ -233,16 +264,7 @@ class DevRunner:
                 state = self._read(run_id)
             except DevRunnerError:
                 continue
-            if state.get("state") in {
-                "created",
-                "worktree",
-                "coding",
-                "testing",
-                "reviewing",
-                "fixing",
-                "awaiting_approval",
-                "awaiting_review_choice",
-            }:
+            if state.get("state") in WORKING_STATES:
                 self.update_run(
                     run_id,
                     state="interrupted",
@@ -279,21 +301,8 @@ class DevRunner:
             initial_state = self._read(run_id)
             if initial_state.get("project_id") not in {None, project_id}:
                 raise DevRunnerError("run_exists")
-        for old_path in self.runs_dir.glob("*/run.json") if self.runs_dir.exists() else ():
-            if old_path.parent.name == run_id:
-                continue
-            try:
-                old = json.loads(old_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if old.get("project_id") == project_id and old.get("state") not in {
-                "committed",
-                "rejected",
-                "failed",
-                "cancelled",
-                "interrupted",
-            }:
-                raise DevRunnerError("project_run_active")
+        if self.active_run_for_project(project_id, exclude=run_id) is not None:
+            raise DevRunnerError("project_run_active")
         slug = _SLUG.sub("-", str(project.get("name", project_id)).lower()).strip("-")[:32]
         previous_branch = initial_state.get("branch")
         branch = (

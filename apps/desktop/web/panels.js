@@ -558,6 +558,7 @@
           }, data);
         },
       });
+      if (activeBrainTab === "workflows") await sectionBrainHealing(ctx, body);
       return;
     }
     if (activeBrainTab === "projects") {
@@ -705,6 +706,47 @@
       rerender();
     }, { kind: "quiet" }));
     body.append(cards, locked, actions);
+  }
+
+  async function sectionBrainHealing(ctx, body) {
+    const response = await ctx.core.get("/brain/healing");
+    const section = h("section", { class: "brain-healing", "data-screen": "brain.healing", "aria-labelledby": "brain-healing-title" });
+    section.append(h("h4", { id: "brain-healing-title", text: "Self-healing for Fix code" }));
+    section.append(h("p", { class: "help", text: "When a Fix code run fails, APRIL retries timeouts and provider hiccups from the step that failed. When tests or review fail, it asks for a read-only diagnosis and tries a revised fix. It stops at the budget below, or as soon as an attempt fails the same way. Commits still need your approval." }));
+    if (!response.ok || !response.data || !response.data.settings) {
+      section.append(notAvailable("Self-healing settings could not be loaded."));
+      body.append(section);
+      return;
+    }
+    const current = response.data.settings;
+    const enabled = h("input", { type: "checkbox", checked: current.enabled === true, "aria-label": "Self-healing enabled" });
+    const diagnose = h("input", { type: "checkbox", checked: current.diagnose === true, "aria-label": "Diagnose before retrying" });
+    const attempts = h("input", { class: "input", type: "number", min: "0", max: "6", step: "1", value: String(current.max_attempts), "aria-label": "Maximum healing attempts" });
+    const minutes = h("input", { class: "input", type: "number", min: "10", max: "480", step: "5", value: String(current.max_minutes), "aria-label": "Healing time budget in minutes" });
+    section.append(
+      h("label", { class: "brain-project-allow-push" }, [enabled, "Heal failed runs automatically"]),
+      h("div", { class: "brain-role-fields" }, [
+        h("label", { class: "field" }, ["Maximum attempts (0–6)", attempts]),
+        h("label", { class: "field" }, ["Time budget (minutes)", minutes]),
+      ]),
+      h("label", { class: "brain-project-allow-push" }, [diagnose, "Diagnose test or review failures before retrying"]),
+      h("div", { class: "brain-role-actions" }, [U.button("Save self-healing", async function () {
+        const payload = {
+          enabled: enabled.checked === true,
+          diagnose: diagnose.checked === true,
+          max_attempts: Number.parseInt(attempts.value, 10),
+          max_minutes: Number.parseInt(minutes.value, 10),
+        };
+        const saved = await ctx.core.put("/brain/healing", payload);
+        if (!saved.ok) {
+          const code = saved.data && (saved.data.detail || (saved.data.error && saved.data.error.code));
+          U.toast(code === "healing_attempts_invalid" ? "Attempts must be between 0 and 6." : code === "healing_minutes_invalid" ? "The time budget must be 10 to 480 minutes." : "Self-healing settings could not be saved.", "error");
+          return;
+        }
+        U.toast("Self-healing saved.");
+      }, { kind: "primary" })]),
+    );
+    body.append(section);
   }
 
   async function sectionBrainSetup(ctx, host, brainData, rerender) {
@@ -2118,6 +2160,7 @@
       sectionBrainProjects: sectionBrainProjects, sectionBrainUsage: sectionBrainUsage,
       sectionConnections: sectionConnections,
       sectionBrainSetup: sectionBrainSetup,
+      sectionBrainHealing: sectionBrainHealing,
       renderGitHubConnection: renderGitHubConnection,
       renderGitHubProjects: renderGitHubProjects,
     };

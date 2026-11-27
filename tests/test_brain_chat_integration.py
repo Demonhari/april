@@ -54,6 +54,9 @@ def test_enabled_fix_code_phrase_starts_manager_and_streams_run_card(
             self.calls += 1
             return {"run_id": "run-12345678", "state": "committed", "branch": "april/sample-test"}
 
+        def is_active(self, _run_id: str) -> bool:
+            return False
+
     manager = FakeManager()
     monkeypatch.setattr(chat_routes, "_store", lambda _app, _active: FakeStore())
     monkeypatch.setattr(chat_routes, "_paid_authorized", lambda _active: False)

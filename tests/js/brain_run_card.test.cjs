@@ -77,6 +77,47 @@ async function main() {
   assert.equal(approveDespite.disabled, false);
   await approveDespite.attrs.onclick();
   assert.deepEqual(calls[calls.length - 1], ["post", "/brain/runs/run-needsdecision1/approve-despite-failures", { confirm: true }]);
+
+  // Self-healing in progress: banner, attempt counter, Cancel; no decision actions.
+  const healing = cards.renderCard({ id: "brain-run-heal", kind: "brain_run", run: {
+    run_id: "run-healing0001", state: "healing", healing_attempt: 2, healing_max_attempts: 3,
+    healing_reason: "cli_timeout", healing_kind: "transient", healing_next_at: Date.now() / 1000 + 30,
+    healing_attempts: [{ attempt: 1, reason: "cli_timeout" }, { attempt: 2, reason: "cli_failed" }],
+    steps: [{ state: "worktree", at: 1 }, { state: "worktree", at: 2 }, { state: "coding", at: 3 }],
+    active: true,
+  } }, ctx);
+  const healingNodes = walk(healing);
+  const healingText = healingNodes.map((node) => node.textContent || node.attrs.text || "").join(" ");
+  assert.ok(healingText.includes("Self-healing · attempt 2 of 3"));
+  assert.ok(healingText.includes("The coding CLI timed out."));
+  assert.ok(healingText.includes("Self-healing history"));
+  assert.ok(healingNodes.some((node) => node.tag === "button" && node.attrs.text === "Cancel"));
+  assert.equal(healingNodes.filter((node) => String(node.attrs.text || "").startsWith("worktree")).length, 1, "repeated steps collapse");
+
+  // A needs_decision run whose task is still active (healing deciding) shows no decision actions.
+  const deciding = walk(cards.renderCard({ id: "brain-run-deciding", kind: "brain_run", run: Object.assign({}, decisionRun, { run_id: "run-deciding001", active: true }) }, ctx));
+  assert.ok(!deciding.some((node) => node.attrs.text === "Retry with notes"));
+  assert.ok(!deciding.some((node) => node.attrs.text === "Approve despite failures"));
+
+  // Blocked by another open run: plain reason and a confirmed way to free the project.
+  const blocked = walk(cards.renderCard({ id: "brain-run-blocked", kind: "brain_run", run: {
+    run_id: "run-blocked0001", state: "failed", reason: "project_run_active", blocking_run_id: "run-oldopen0001", active: false, retryable: false,
+  } }, ctx));
+  assert.ok(blocked.some((node) => node.attrs["data-run-reason"] === "project_run_active" && node.attrs.text === "Another Fix code run on this project is still open."));
+  await blocked.find((node) => node.attrs.text === "Reject blocking run").attrs.onclick();
+  assert.deepEqual(calls[calls.length - 1], ["post", "/brain/runs/run-oldopen0001/reject", {}]);
+  assert.ok(!blocked.some((node) => node.attrs.text === "Retry from last completed step"));
+
+  // A transient failure after the healing budget: reason, stop text and a retry.
+  const exhausted = walk(cards.renderCard({ id: "brain-run-exhausted", kind: "brain_run", run: {
+    run_id: "run-exhausted01", state: "failed", reason: "cli_failed", healing_attempt: 3, healing_max_attempts: 3,
+    healing_stopped: "healing_budget_exhausted", active: false, retryable: true,
+  } }, ctx));
+  const exhaustedText = exhausted.map((node) => node.textContent || node.attrs.text || "").join(" ");
+  assert.ok(exhaustedText.includes("Self-healing used its budget."));
+  assert.ok(exhaustedText.includes("The coding CLI exited with an error."));
+  await exhausted.find((node) => node.attrs.text === "Retry from last completed step").attrs.onclick();
+  assert.deepEqual(calls[calls.length - 1], ["post", "/brain/runs/run-exhausted01/retry", {}]);
   console.log("APRIL Fix Code run card: PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

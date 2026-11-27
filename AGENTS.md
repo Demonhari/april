@@ -99,6 +99,20 @@ while independently authorized external providers perform all model inference.
   it cannot continue to commit approval automatically. Retry with notes adds
   one bounded coder round. Approve despite failed checks requires an explicit
   Run-card action and confirmation and still enters the locked approval node.
+- **Self-healing (owner decision 2026-11-27):** a failed Fix-code run may be
+  resumed automatically by `services/brain/healing.py`, within an
+  owner-private budget (`data/brain/healing.json`: on/off, 0–6 attempts,
+  10–480 minutes, read-only diagnosis on/off). Only fixed reason codes are
+  classified: transient failures (timeouts, CLI exits, rate limits, worktree
+  hiccups) resume from the failed step after a back-off; `checks_not_approved`
+  gets a read-only coder-lane diagnosis and fresh repair rounds; a repeated
+  failure signature stops with `no_progress`. Owner-level reasons (sign-in,
+  sandbox, permissions, a blocking run, validation, cancel, reject) are never
+  retried, and verify scratch projects never heal. Healing never passes the
+  locked approval node, never commits, pushes or merges, and every attempt is
+  recorded on the run and shown on the Run card. When the budget is spent the
+  run stays in `needs_decision` (or `failed`) for the owner. Diagnosis text is
+  untrusted model output passed to the coder as advisory context only.
 - APRIL's self project may not run installer/updater commands and never
   reinstalls the app. Its Run card tells the owner to merge and run
   `./update.sh` themselves. Projects come from the native folder picker or,

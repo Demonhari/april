@@ -73,9 +73,11 @@ def run_process(
                 process.stdin.close()
             while selector.get_map():
                 if cancel is not None and cancel.is_set():
-                    raise DeveloperError("Task cancelled.")
+                    raise DeveloperError("Task cancelled.", reason="cancelled")
                 if time.monotonic() > deadline:
-                    raise DeveloperError("Command timed out; APRIL did not retry it.")
+                    raise DeveloperError(
+                        "Command timed out; APRIL did not retry it.", reason="cli_timeout"
+                    )
                 for key, _mask in selector.select(0.1):
                     if key.data == "stdin":
                         try:
@@ -97,10 +99,15 @@ def run_process(
                             continue
                         chunks[key.data].extend(block)
                         if sum(map(len, chunks.values())) > output_limit:
-                            raise DeveloperError("Command output exceeded the safety limit.")
+                            raise DeveloperError(
+                                "Command output exceeded the safety limit.",
+                                reason="cli_output_too_large",
+                            )
             while process.poll() is None:
                 if (cancel is not None and cancel.is_set()) or time.monotonic() > deadline:
-                    raise DeveloperError("Command interrupted before it exited.")
+                    raise DeveloperError(
+                        "Command interrupted before it exited.", reason="cli_interrupted"
+                    )
                 time.sleep(0.05)
         assert process.returncode is not None
         return Outcome(

@@ -138,18 +138,81 @@
     return h("article", { class: "card card-done" }, [h("p", { class: "card-status", text: summary })]);
   }
 
+  // Plain-language text for the fixed reason codes a Fix code run can stop with.
+  const RUN_REASON_TEXT = {
+    project_run_active: "Another Fix code run on this project is still open.",
+    cli_not_signed_in: "Codex or Claude Code is not signed in for APRIL. Check Connections.",
+    cli_not_found: "APRIL could not find the Codex or Claude Code CLI.",
+    cli_unsafe: "The coding CLI's file permissions are unsafe.",
+    cli_cannot_sandbox: "The coding CLI could not enforce its sandbox.",
+    cli_timeout: "The coding CLI timed out.",
+    cli_failed: "The coding CLI exited with an error.",
+    cli_output_invalid: "The coding CLI returned an unreadable answer.",
+    cli_output_too_large: "The coding CLI produced too much output.",
+    cli_interrupted: "The coding CLI stopped before finishing.",
+    rate_limited: "The provider rate-limited the request.",
+    timeout: "A step took too long.",
+    provider_unavailable: "A provider was unavailable.",
+    worktree_unavailable: "The run's worktree is missing.",
+    worktree_create_failed: "Git could not create the worktree.",
+    worktree_path_invalid: "The worktree folder is not usable.",
+    branch_exists: "An APRIL branch with the same name already exists.",
+    diff_failed: "APRIL could not read the worktree diff.",
+    validation_failed: "The Fix code workflow is invalid.",
+    project_required: "No project is selected for Fix code.",
+    checks_not_approved: "Tests or review did not pass.",
+    internal_error: "APRIL hit an internal error.",
+    app_restart: "APRIL restarted during the run.",
+  };
+  const HEAL_STOP_TEXT = {
+    no_progress: "Self-healing stopped: the last attempt failed the same way.",
+    healing_budget_exhausted: "Self-healing used its budget.",
+  };
+
+  function runReasonText(code) {
+    return RUN_REASON_TEXT[String(code || "")] || null;
+  }
+
+  function dedupeSteps(steps) {
+    return steps.filter(function (step, index) { return index === 0 || !steps[index - 1] || steps[index - 1].state !== step.state; });
+  }
+
   function renderBrainRun(card, ctx) {
     const run = card.run || {};
     const state = String(run.state || "created");
-    const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", needs_decision: "Needs your decision", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted" };
+    const words = { created: "Queued", worktree: "Worktree ready", coding: "Coding", testing: "Running tests", reviewing: "Reviewing", fixing: "Fixing", needs_decision: "Needs your decision", awaiting_approval: "Waiting for your approval", committing: "Committing", committed: "Committed", rejected: "Rejected", failed: "Stopped safely", cancelled: "Cancelled", interrupted: "Interrupted", healing: "Self-healing" };
     const article = h("article", { class: "card card-brain-run", "data-run-id": run.run_id || "", "data-run-state": state });
     article.append(h("h3", { class: "card-title", text: "Fix code · " + (words[state] || "Running") }));
     if (run.branch) article.append(h("p", { class: "card-status", text: "Branch: " + run.branch }));
-    if (Array.isArray(run.steps)) article.append(h("ol", { class: "brain-run-steps" }, run.steps.map(function (step) {
+    if (Array.isArray(run.steps)) article.append(h("ol", { class: "brain-run-steps" }, dedupeSteps(run.steps).map(function (step) {
       const at = Number(step.at || 0) * 1000;
       const elapsed = at > 0 ? Math.max(0, Math.round((Date.now() - at) / 1000)) + "s ago" : "";
       return h("li", { "data-state": String(step.state || ""), text: String(step.state || "Step").replace(/_/g, " ") + (elapsed ? " · " + elapsed : "") });
     })));
+    const healingAttempt = Number(run.healing_attempt || 0);
+    const healingMax = Number(run.healing_max_attempts || 0);
+    if (state === "healing") {
+      const wait = Math.max(0, Math.round(Number(run.healing_next_at || 0) - Date.now() / 1000));
+      const cause = runReasonText(run.healing_reason) || "The last attempt did not finish.";
+      const next = run.healing_kind === "code" ? "Diagnosing, then trying a revised fix." : (wait > 0 ? "Retrying in " + wait + "s." : "Retrying now.");
+      article.append(h("section", { class: "brain-run-healing", "data-run-healing": "true", "aria-live": "polite" }, [
+        h("strong", { text: "Self-healing · attempt " + healingAttempt + (healingMax ? " of " + healingMax : "") }),
+        h("p", { text: cause + " " + next }),
+      ]));
+    } else if (healingAttempt > 0) {
+      const stopped = HEAL_STOP_TEXT[String(run.healing_stopped || "")];
+      article.append(h("p", { class: "card-status", "data-run-healing": "true", text: (stopped ? stopped + " " : "") + "Self-healing attempts: " + healingAttempt + (healingMax ? " of " + healingMax : "") + "." }));
+    }
+    if (["failed", "interrupted"].includes(state) && run.reason) {
+      article.append(h("p", { class: "card-status brain-run-reason", "data-run-reason": String(run.reason), text: runReasonText(run.reason) || "Stopped with code " + String(run.reason) + "." }));
+    }
+    if (state === "failed" && run.reason === "project_run_active" && run.blocking_run_id) {
+      article.append(h("p", { class: "help", text: "It is waiting for your decision. Reject it to free the project, or open its card from that conversation." }));
+    }
+    if (Array.isArray(run.healing_attempts) && run.healing_attempts.length) article.append(U.disclosure("Self-healing history", h("ol", {}, run.healing_attempts.map(function (item) {
+      return h("li", { text: "Attempt " + String(item.attempt) + " · " + (runReasonText(item.reason) || String(item.reason)) });
+    }))));
+    if (run.healing_plan) article.append(U.disclosure("Self-healing plan", h("pre", { class: "brain-run-plan", text: String(run.healing_plan).slice(0, 2000) })));
     if (run.diff_stats) article.append(h("pre", { class: "brain-run-stats", text: String(run.diff_stats).slice(0, 20000) }));
     const commands = run.test_summary && Array.isArray(run.test_summary.commands) ? run.test_summary.commands : [];
     const failedCommands = commands.filter(function (item) { return item && Number(item.exit_code) !== 0; });
@@ -198,7 +261,8 @@
       ctx.store.dispatch({ type: "CARD_UPSERT", card: { id: card.id, run: result.data, diff: result.data.diff || "", diffLinesShown: 400 } });
     }, { kind: "small" }));
     const actions = [];
-    if (state === "needs_decision") {
+    const settled = run.active !== true;
+    if (state === "needs_decision" && settled) {
       const retryNotes = h("textarea", { class: "input", rows: "2", maxlength: "2000", "aria-label": "Retry notes", placeholder: "Optional notes for one additional coding round" });
       actions.push(retryNotes);
       actions.push(U.button("Retry with notes", async function () {
@@ -221,12 +285,19 @@
         await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/reject", {});
       }, { kind: "quiet" }));
     }
-    if (state === "interrupted") {
+    if ((state === "interrupted" || (state === "failed" && run.retryable === true)) && settled) {
       actions.push(U.button("Retry from last completed step", async function () {
         const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/retry", {});
         if (!result.ok) U.toast("This run cannot be retried with the current workflow or project.", "error");
       }, { kind: "primary" }));
-      actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
+      if (state === "interrupted") actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
+    }
+    if (state === "failed" && run.reason === "project_run_active" && run.blocking_run_id) {
+      actions.push(U.button("Reject blocking run", async function () {
+        if (typeof root.confirm !== "function" || !root.confirm("Reject the open run on this project and remove its worktree? Its uncommitted changes are discarded.")) return;
+        const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.blocking_run_id) + "/reject", {});
+        if (!result.ok) U.toast("The blocking run could not be rejected.", "error"); else U.toast("Blocking run rejected. Send your fix again.");
+      }, { kind: "small" }));
     }
     if (state === "awaiting_review_choice") {
       const choose = function (choice) { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/review-choice", { choice: choice }); };
@@ -238,7 +309,7 @@
       actions.push(U.button("Approve", async function () { if (typeof root.confirm !== "function" || !root.confirm("Approve this reviewed change for a commit on its APRIL branch?")) return; const result = await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/approve", { confirm: true }); if (!result.ok) U.toast("Run could not be approved.", "error"); }, { kind: "primary" }));
       actions.push(U.button("Reject", async function () { if (typeof root.confirm !== "function" || !root.confirm("Reject this run and remove its worktree?")) return; await ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/reject", {}); }, { kind: "quiet" }));
     }
-    if (["created", "worktree", "coding", "testing", "reviewing", "fixing", "awaiting_approval", "awaiting_review_choice"].includes(state)) actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
+    if (["created", "worktree", "coding", "testing", "reviewing", "fixing", "healing", "awaiting_approval", "awaiting_review_choice"].includes(state)) actions.push(U.button("Cancel", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cancel", {}); }, { kind: "small" }));
     if (run.worktree_path) actions.push(U.button("Open worktree in Finder", async function () { const api = root.pywebview && root.pywebview.api; if (!api || !api.open_brain_worktree || !(await api.open_brain_worktree(run.run_id))) U.toast("Worktree could not be opened.", "error"); }, { kind: "small" }));
     if (run.branch) actions.push(U.button("Copy branch name", async function () { try { await root.navigator.clipboard.writeText(String(run.branch)); U.toast("Branch name copied."); } catch (_error) { U.toast("Clipboard is unavailable.", "error"); } }, { kind: "small" }));
     if (run.cleanup_available) actions.push(U.button("Remove worktree", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cleanup", {}); }, { kind: "small" }));

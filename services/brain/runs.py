@@ -18,6 +18,14 @@ from services.brain.dev_runner import DevRunner, DevRunnerError
 from services.brain.engine import WorkflowRunError, run_workflow
 from services.brain.github_catalog import GitHubCatalog, GitHubCatalogError
 from services.brain.graph import validate_workflow
+from services.brain.healing import (
+    DIAGNOSIS_SYSTEM,
+    HealingSettings,
+    HealingStore,
+    backoff_seconds,
+    classify,
+    failure_signature,
+)
 from services.brain.usage import UsageStore
 from services.developer.common import DeveloperError
 from services.developer.providers import Providers
@@ -87,6 +95,32 @@ def _review(answer: object) -> dict[str, object] | None:
     return {"verdict": verdict, "findings": clean}
 
 
+_CLI_REASONS = frozenset(
+    {
+        "cli_timeout",
+        "cli_failed",
+        "cli_not_found",
+        "cli_not_signed_in",
+        "cli_output_invalid",
+        "cli_output_too_large",
+        "cli_interrupted",
+        "cli_unsafe",
+        "worktree_unavailable",
+        "rate_limited",
+    }
+)
+
+
+def _cli_reason(exc: DeveloperError) -> str:
+    """Return a fixed code for a CLI failure; the message itself is never stored."""
+    if str(exc) == "cli_cannot_sandbox":
+        return "cli_cannot_sandbox"
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and reason in _CLI_REASONS:
+        return reason
+    return "cli_failed"
+
+
 class BrainRunManager:
     """Own in-flight approvals and persist run state under owner-private data."""
 
@@ -99,9 +133,16 @@ class BrainRunManager:
         github_context: Callable[[str, str], str] | None = None,
         github_catalog: GitHubCatalog | None = None,
         project_registrar: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        healing: HealingSettings | None = None,
+        healing_backoff: Callable[[str, int], int] | None = None,
     ) -> None:
         self.runner = DevRunner(data_dir, worktrees_dir=worktrees_dir)
         self.usage = UsageStore(data_dir / "brain" / "usage.json")
+        self.healing_store = HealingStore(data_dir / "brain" / "healing.json")
+        # An explicit value pins the policy (tests, verify); otherwise the
+        # owner-private settings file is read at the start of every run.
+        self._healing_override = healing
+        self._healing_backoff = healing_backoff or backoff_seconds
         self.cli = cli
         self.github_context = github_context
         self.github_catalog = github_catalog
@@ -141,14 +182,13 @@ class BrainRunManager:
         )
         self._cancel[run_id] = cancellation
         task_handle = asyncio.create_task(
-            self._execute(
+            self._run_with_healing(
                 run_id,
                 workflow,
                 task,
                 projects=projects,
                 roles=roles,
                 paid_authorized=paid_authorized,
-                cancellation=cancellation,
             )
         )
         self._tasks[run_id] = task_handle
@@ -164,9 +204,15 @@ class BrainRunManager:
         paid_authorized: bool = False,
         notes: str | None = None,
     ) -> bool:
+        if self.is_active(run_id):
+            return False
         state = self.runner.get_run(run_id)
         needs_decision = state.get("state") == "needs_decision"
-        if state.get("state") != "interrupted" and not needs_decision:
+        resumable_failure = (
+            state.get("state") == "failed"
+            and classify("failed", state.get("reason")) == "transient"
+        )
+        if state.get("state") != "interrupted" and not needs_decision and not resumable_failure:
             return False
         task = state.get("task")
         if not isinstance(task, str) or workflow.get("id") != state.get("workflow_id"):
@@ -238,6 +284,8 @@ class BrainRunManager:
                 "paid_authorized": paid_authorized,
                 "state": "created",
                 "reason": None,
+                "needs_decision": False,
+                "healing_stopped": None,
                 "resume_node_id": resume_node_id,
                 "owner_retry_notes": notes[:2000] if isinstance(notes, str) else None,
             }
@@ -257,17 +305,14 @@ class BrainRunManager:
                 if type(max_rounds) is int and isinstance(loop_id, str):
                     state["loop_counts"] = {loop_id: max_rounds}
         self.runner._save(self.runner._run_dir(run_id), state)
-        cancellation = threading.Event()
-        self._cancel[run_id] = cancellation
         self._tasks[run_id] = asyncio.create_task(
-            self._execute(
+            self._run_with_healing(
                 run_id,
                 workflow,
                 task,
                 projects=projects,
                 roles=roles,
                 paid_authorized=paid_authorized,
-                cancellation=cancellation,
                 resume_node_id=resume_node_id,
                 initial_previous=(
                     state.get("resume_previous")
@@ -322,6 +367,254 @@ class BrainRunManager:
             fallback=fallback,
         )
         return result
+
+    def is_active(self, run_id: str) -> bool:
+        """Whether a run (or its self-healing between attempts) is still in flight."""
+        handle = self._tasks.get(run_id)
+        return handle is not None and not handle.done()
+
+    def healing_settings(self) -> HealingSettings:
+        if self._healing_override is not None:
+            return self._healing_override
+        return self.healing_store.load()
+
+    async def _run_with_healing(
+        self,
+        run_id: str,
+        workflow: Mapping[str, Any],
+        task: str,
+        *,
+        projects: list[dict[str, Any]],
+        roles: Mapping[str, Mapping[str, object]],
+        paid_authorized: bool,
+        resume_node_id: str | None = None,
+        initial_previous: str | None = None,
+        allow_healing: bool = True,
+    ) -> None:
+        """Run once, then keep healing within the owner's budget until done.
+
+        Each attempt ends in a recorded state. Transient failures resume from
+        the step that failed after a back-off; check failures get a read-only
+        diagnosis and fresh repair rounds. Owner-level problems, cancel and
+        reject are never retried, and the locked approval is never bypassed.
+        """
+        settings = self.healing_settings() if allow_healing else HealingSettings(enabled=False)
+        started = time.monotonic()
+        attempts = 0
+        last_signature: str | None = None
+        try:
+            while True:
+                # The first attempt keeps the event created by launch(), so a
+                # Cancel that arrives before the task starts is not lost.
+                existing = self._cancel.get(run_id) if attempts == 0 else None
+                cancellation = existing if existing is not None else threading.Event()
+                self._cancel[run_id] = cancellation
+                if cancellation.is_set():
+                    self.runner.update_run(run_id, state="cancelled", reason="cancelled")
+                    return
+                try:
+                    await self._execute(
+                        run_id,
+                        workflow,
+                        task,
+                        projects=projects,
+                        roles=roles,
+                        paid_authorized=paid_authorized,
+                        cancellation=cancellation,
+                        resume_node_id=resume_node_id,
+                        initial_previous=initial_previous,
+                    )
+                finally:
+                    # Stops any Codex / Claude Code child process this attempt
+                    # left behind (e.g. after an engine timeout).
+                    cancellation.set()
+                record = self.runner.get_run(run_id)
+                state = record.get("state")
+                reason = record.get("reason")
+                failure = classify(state, reason)
+                if not settings.enabled or failure == "owner":
+                    return
+                project_row = next(
+                    (row for row in projects if row.get("id") == record.get("project_id")), None
+                )
+                if isinstance(project_row, dict) and project_row.get("is_scratch") is True:
+                    # verify-live scratch projects must stay deterministic.
+                    return
+                elapsed = time.monotonic() - started
+                if attempts >= settings.max_attempts or elapsed >= settings.max_minutes * 60:
+                    self._stop_healing(run_id, "healing_budget_exhausted", attempts)
+                    return
+                if failure == "code":
+                    signature = failure_signature(
+                        record.get("failing_tail")
+                        if isinstance(record.get("failing_tail"), list)
+                        else None,
+                        record.get("review_verdict"),
+                        record.get("review_findings")
+                        if isinstance(record.get("review_findings"), list)
+                        else None,
+                    )
+                    if signature == last_signature:
+                        self._stop_healing(run_id, "no_progress", attempts)
+                        return
+                    last_signature = signature
+                attempts += 1
+                wait = (
+                    0 if failure == "code" else max(0, self._healing_backoff(str(reason), attempts))
+                )
+                if elapsed + wait > settings.max_minutes * 60:
+                    self._stop_healing(run_id, "healing_budget_exhausted", attempts - 1)
+                    return
+                history = record.get("healing_attempts")
+                history = list(history) if isinstance(history, list) else []
+                history.append(
+                    {"attempt": attempts, "reason": reason, "kind": failure, "at": time.time()}
+                )
+                self.runner.update_run(
+                    run_id,
+                    state="healing",
+                    needs_decision=False,
+                    healing_attempt=attempts,
+                    healing_max_attempts=settings.max_attempts,
+                    healing_reason=reason,
+                    healing_kind=failure,
+                    healing_next_at=time.time() + wait,
+                    healing_attempts=history[-20:],
+                    healing_stopped=None,
+                )
+                event("workflow.heal", state="healing", reason=str(reason), attempt=attempts)
+                pause = threading.Event()
+                self._cancel[run_id] = pause
+                if await self._sleep_unless(pause, wait):
+                    self.runner.update_run(run_id, state="cancelled", reason="cancelled")
+                    return
+                plan: str | None = None
+                if failure == "code" and settings.diagnose:
+                    plan = await self._diagnose(run_id, task, record, roles, pause)
+                    if pause.is_set():
+                        self.runner.update_run(run_id, state="cancelled", reason="cancelled")
+                        return
+                resume_node_id = self._healing_resume_node(workflow, record, failure)
+                if resume_node_id is None:
+                    self._stop_healing(run_id, "healing_budget_exhausted", attempts)
+                    return
+                previous_text = record.get("resume_previous")
+                initial_previous = (
+                    previous_text
+                    if failure == "transient" and isinstance(previous_text, str)
+                    else task
+                )
+                fields: dict[str, object] = {
+                    "reason": None,
+                    "resume_node_id": resume_node_id,
+                }
+                if failure == "code":
+                    # Fresh repair rounds on top of the current worktree diff.
+                    fields["loop_counts"] = {}
+                    fields["healing_plan"] = plan
+                self.runner.update_run(run_id, **fields)
+                event("workflow.heal", state="retry", attempt=attempts)
+        except asyncio.CancelledError:
+            with _suppress_all():
+                self.runner.update_run(run_id, state="cancelled", reason="cancelled")
+            raise
+        finally:
+            self._tasks.pop(run_id, None)
+            self._cancel.pop(run_id, None)
+
+    def _stop_healing(self, run_id: str, why: str, attempts: int) -> None:
+        with _suppress_all():
+            self.runner.update_run(run_id, healing_stopped=why, healing_attempt=attempts)
+        event("workflow.heal", state="stopped", reason=why, attempt=attempts)
+
+    @staticmethod
+    async def _sleep_unless(stop: threading.Event, seconds: float) -> bool:
+        """Sleep up to ``seconds``; return True as soon as ``stop`` is set."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if stop.is_set():
+                return True
+            await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+        return stop.is_set()
+
+    @staticmethod
+    def _healing_resume_node(
+        workflow: Mapping[str, Any], record: Mapping[str, Any], failure: str
+    ) -> str | None:
+        nodes = [node for node in workflow.get("nodes", []) if isinstance(node, dict)]
+        if failure == "code":
+            coder = next(
+                (
+                    node
+                    for node in nodes
+                    if node.get("type") == "ai.ask_role"
+                    and isinstance(node.get("config"), dict)
+                    and node["config"].get("role") == "coder"
+                ),
+                None,
+            )
+            return coder.get("id") if isinstance(coder, dict) else None
+        completed = record.get("last_completed_node")
+        port = record.get("last_completed_port")
+        if isinstance(completed, str) and isinstance(port, str):
+            for edge in workflow.get("edges", []):
+                if (
+                    isinstance(edge, dict)
+                    and isinstance(edge.get("from"), dict)
+                    and edge["from"].get("node") == completed
+                    and edge["from"].get("port") == port
+                    and isinstance(edge.get("to"), dict)
+                    and isinstance(edge["to"].get("node"), str)
+                ):
+                    return str(edge["to"]["node"])
+        trigger = next(
+            (node for node in nodes if str(node.get("type", "")).startswith("trigger.")), None
+        )
+        return trigger.get("id") if isinstance(trigger, dict) else None
+
+    async def _diagnose(
+        self,
+        run_id: str,
+        task: str,
+        record: Mapping[str, Any],
+        roles: Mapping[str, Mapping[str, object]],
+        stop: threading.Event,
+    ) -> str | None:
+        """Ask the coder lane, read-only, for a revised plan. Never fatal."""
+        worktree_path = record.get("worktree_path")
+        coder = roles.get("coder", {})
+        if not isinstance(worktree_path, str) or coder.get("provider") != "codex_cli":
+            return None
+        worktree = Path(worktree_path)
+        if not worktree.is_dir():
+            return None
+        tail = record.get("failing_tail")
+        prompt = (
+            DIAGNOSIS_SYSTEM
+            + "\n\nOwner task:\n"
+            + task
+            + "\n\nTest summary:\n"
+            + json.dumps(record.get("test_summary"), separators=(",", ":"))
+            + "\n\nFailing test tail:\n"
+            + "\n".join(
+                line for line in (tail if isinstance(tail, list) else []) if isinstance(line, str)
+            )[-20_000:]
+            + "\n\nReview verdict: "
+            + str(record.get("review_verdict"))
+            + "\nReview findings:\n"
+            + json.dumps(record.get("review_findings") or [], separators=(",", ":"))[:20_000]
+        )
+        try:
+            response = await self._generate_cli(
+                "codex_cli", "coder", prompt, _ANSWER_SCHEMA, stop, cwd=worktree, mode="read_only"
+            )
+        except DeveloperError:
+            return None
+        answer = response.get("answer") if isinstance(response, dict) else None
+        if not isinstance(answer, str) or not answer.strip():
+            return None
+        del run_id
+        return answer.strip()[:2000]
 
     async def _execute(
         self,
@@ -588,6 +881,14 @@ class BrainRunManager:
                             else ""
                         )
                         + (
+                            "\n\nAPRIL self-healing plan from a read-only diagnosis of the "
+                            "previous attempt (advisory; the rules above still apply):\n"
+                            + str(run_state.get("healing_plan"))
+                            if isinstance(run_state.get("healing_plan"), str)
+                            and run_state.get("healing_plan")
+                            else ""
+                        )
+                        + (
                             "\n\nPrevious reviewer findings:\n"
                             + json.dumps(run_state.get("review_findings"), separators=(",", ":"))
                             if run_state.get("review_findings")
@@ -607,14 +908,10 @@ class BrainRunManager:
                     except DeveloperError as exc:
                         if cancellation.is_set():
                             raise WorkflowRunError("cancelled") from None
-                        if str(exc) == "cli_cannot_sandbox":
-                            raise WorkflowRunError("cli_cannot_sandbox") from None
-                        if getattr(exc, "reason", None) == "rate_limited":
-                            raise WorkflowRunError("rate_limited") from None
-                        raise WorkflowRunError("provider_unavailable") from None
+                        raise WorkflowRunError(_cli_reason(exc)) from None
                     answer = response.get("answer") if isinstance(response, dict) else None
                     if not isinstance(answer, str):
-                        raise WorkflowRunError("provider_unavailable")
+                        raise WorkflowRunError("cli_output_invalid")
                     return "Code changes prepared."
                 if role == "reviewer":
                     review: dict[str, object] | None = None
@@ -734,11 +1031,7 @@ class BrainRunManager:
                             except DeveloperError as exc:
                                 if cancellation.is_set():
                                     raise WorkflowRunError("cancelled") from None
-                                if str(exc) == "cli_cannot_sandbox":
-                                    raise WorkflowRunError("cli_cannot_sandbox") from None
-                                if getattr(exc, "reason", None) == "rate_limited":
-                                    raise WorkflowRunError("rate_limited") from None
-                                raise WorkflowRunError("provider_unavailable") from None
+                                raise WorkflowRunError(_cli_reason(exc)) from None
                             answer = response.get("answer") if isinstance(response, dict) else None
                             parsed_review = _review(answer)
                             review = parsed_review
@@ -950,27 +1243,37 @@ class BrainRunManager:
                 self.runner.update_run(run_id, state="cancelled")
             raise
         except (DevRunnerError, WorkflowRunError, DeveloperError) as exc:
-            raw_reason = getattr(exc, "reason", None)
-            if not isinstance(raw_reason, str):
-                raw_reason = {
-                    "cli_cannot_sandbox": "cli_cannot_sandbox",
-                }.get(str(exc), "provider_unavailable")
-            reason = raw_reason
-            with _suppress_all():
-                self.runner.update_run(
-                    run_id,
-                    state=(
-                        "cancelled"
-                        if reason == "cancelled"
-                        else "rejected"
-                        if reason == "rejected"
-                        else "failed"
-                    ),
-                    reason=reason,
-                )
-        finally:
-            self._tasks.pop(run_id, None)
-            self._cancel.pop(run_id, None)
+            if cancellation.is_set():
+                reason = "cancelled"
+            elif isinstance(exc, DeveloperError):
+                reason = _cli_reason(exc)
+            else:
+                reason = str(exc.reason)
+            self._record_failure(run_id, reason)
+        except Exception:
+            # A defect must never leave a run stuck in a working state, where it
+            # would block every later run on the same project.
+            self._record_failure(run_id, "cancelled" if cancellation.is_set() else "internal_error")
+
+    def _record_failure(self, run_id: str, reason: str) -> None:
+        fields: dict[str, object] = {
+            "state": (
+                "cancelled"
+                if reason == "cancelled"
+                else "rejected"
+                if reason == "rejected"
+                else "failed"
+            ),
+            "reason": reason,
+        }
+        with _suppress_all():
+            if reason == "project_run_active":
+                project_id = self.runner.get_run(run_id).get("project_id")
+                blocking = self.runner.active_run_for_project(project_id, exclude=run_id)
+                if blocking is not None:
+                    fields["blocking_run_id"] = blocking
+        with _suppress_all():
+            self.runner.update_run(run_id, **fields)
 
     def _needs_repository_decision(
         self,
@@ -1022,6 +1325,8 @@ class BrainRunManager:
         paid_authorized: bool = False,
     ) -> bool:
         """Resume at the locked approval node after a separate confirmed owner action."""
+        if self.is_active(run_id):
+            return False
         state = self.runner.get_run(run_id)
         if not confirm or state.get("state") != "needs_decision":
             return False
@@ -1056,19 +1361,17 @@ class BrainRunManager:
             }
         )
         self.runner._save(self.runner._run_dir(run_id), state)
-        cancellation = threading.Event()
-        self._cancel[run_id] = cancellation
         self._tasks[run_id] = asyncio.create_task(
-            self._execute(
+            self._run_with_healing(
                 run_id,
                 workflow,
                 task,
                 projects=projects,
                 roles=roles,
                 paid_authorized=paid_authorized,
-                cancellation=cancellation,
                 resume_node_id=approval_id,
                 initial_previous="Owner confirmed approval despite failed checks.",
+                allow_healing=False,
             )
         )
         return True
@@ -1086,7 +1389,7 @@ class BrainRunManager:
 
     def reject(self, run_id: str, projects: list[dict[str, Any]] | None = None) -> bool:
         state = self.runner.get_run(run_id)
-        if state.get("state") == "needs_decision":
+        if state.get("state") == "needs_decision" and not self.is_active(run_id):
             self.runner.update_run(run_id, state="rejected")
             try:
                 self.cleanup(run_id, projects or [])
@@ -1154,6 +1457,15 @@ class BrainRunManager:
                 "loop_counts",
             }
         }
+        active = self.is_active(run_id)
+        result["active"] = active
+        result["retryable"] = not active and (
+            state.get("state") in {"interrupted", "needs_decision"}
+            or (
+                state.get("state") == "failed"
+                and classify("failed", state.get("reason")) == "transient"
+            )
+        )
         if include_diff:
             diff_path = self.runner._run_dir(run_id) / "diff.patch"
             try:

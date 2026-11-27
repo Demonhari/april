@@ -24,6 +24,7 @@ from services.brain.config import (
 )
 from services.brain.github_context import DISABLED_NOTICE, GitHubContext
 from services.brain.graph import NODE_PALETTE, GraphValidationError, planned_path, validate_workflow
+from services.brain.healing import HealingSettingsError
 from services.brain.projects import (
     april_repo_path,
     is_git_repository,
@@ -552,6 +553,23 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
             )
         config["projects"] = [item for item in projects if item.get("id") != project_id]
         return {"version": store.save(config)}
+
+    @app.get("/brain/healing")
+    async def get_brain_healing(active: ApiContainer = Depends(authorized)) -> dict[str, object]:
+        manager = get_brain_run_manager(app, active)
+        return {"settings": manager.healing_store.load().as_dict()}
+
+    @app.put("/brain/healing")
+    async def put_brain_healing(
+        raw: object = Body(...), active: ApiContainer = Depends(authorized)
+    ) -> dict[str, object]:
+        manager = get_brain_run_manager(app, active)
+        try:
+            saved = manager.healing_store.save(raw)
+        except HealingSettingsError as exc:
+            raise HTTPException(422, exc.reason) from None
+        event("brain.save", state="success")
+        return {"settings": saved.as_dict()}
 
     @app.get("/brain/runs")
     async def list_brain_runs(active: ApiContainer = Depends(authorized)) -> dict[str, object]:

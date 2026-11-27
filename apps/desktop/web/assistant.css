@@ -457,6 +457,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brain-usage-values { display: grid; gap: 4px; text-align: right; }
 .brain-usage-values .help { color: var(--mist); overflow-wrap: anywhere; }
 .brain-fix-setup > .btn { justify-self: start; }
+.brain-healing { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--glass); padding: 16px; min-width: 0; container-type: inline-size; }
+.brain-healing h4 { margin: 0; }
+.brain-project-form > .btn-primary { justify-self: start; }
+.brain-run-healing { border: 1px solid rgba(94, 211, 230, 0.4); background: rgba(94, 211, 230, 0.07); color: var(--ice); border-radius: 12px; padding: 10px 14px; margin: 10px 0; }
+.brain-run-healing p { margin: 4px 0 0; color: var(--mist); font-size: 13px; }
+.brain-run-reason { color: var(--amber); }
+.brain-run-plan { white-space: pre-wrap; font: 12px/1.5 var(--code); color: var(--mist); max-height: 240px; overflow: auto; }
 .brain-fix-setup-steps { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .brain-fix-setup-step { color: var(--mist); font-size: 13px; }
 .brain-fix-setup-step[data-state="ok"] { color: var(--leaf); }

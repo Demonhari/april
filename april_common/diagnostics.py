@@ -89,6 +89,7 @@ EVENTS = frozenset(
         "chatgpt.models",
         "brain.save",
         "workflow.run",
+        "workflow.heal",
         "github.sync",
         "github.context",
         "github.materialize",
@@ -154,6 +155,8 @@ ACTIONS = frozenset(
 STATES = frozenset(
     {
         "started",
+        "healing",
+        "retry",
         "ready",
         "stopped",
         "failed",
@@ -209,6 +212,18 @@ STATES = frozenset(
 REASONS = frozenset(
     {
         "none",
+        "cli_timeout",
+        "cli_failed",
+        "cli_not_found",
+        "cli_not_signed_in",
+        "cli_output_invalid",
+        "cli_output_too_large",
+        "cli_interrupted",
+        "cli_unsafe",
+        "worktree_unavailable",
+        "no_progress",
+        "healing_budget_exhausted",
+        "checks_not_approved",
         "not_supported",
         "not_connected",
         "not_selected",

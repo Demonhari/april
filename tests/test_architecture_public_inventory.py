@@ -125,6 +125,8 @@ EXPECTED_API_ROUTES.update(
         ("GET", "/brain/history"),
         ("GET", "/brain/nodes"),
         ("GET", "/brain/projects"),
+        ("GET", "/brain/healing"),
+        ("PUT", "/brain/healing"),
         ("GET", "/brain/runs"),
         ("GET", "/brain/runs/{run_id}"),
         ("GET", "/brain/usage"),

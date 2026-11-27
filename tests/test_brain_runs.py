@@ -15,9 +15,13 @@ from unittest.mock import patch
 import pytest
 
 from services.brain.config import default_config
+from services.brain.healing import HealingSettings
 from services.brain.runs import BrainRunManager
 from services.brain.usage import UsageStore
 from services.developer.common import DeveloperError
+
+# These tests cover the base repair loop; self-healing has its own suite.
+NO_HEALING = HealingSettings(enabled=False)
 
 
 def _repo(path: Path) -> Path:
@@ -236,7 +240,11 @@ async def test_unparseable_reviewer_output_exhausts_rounds_and_requires_a_decisi
 ) -> None:
     repo = _repo(tmp_path / "repo")
     cli = FakeCLI("not json")
-    manager = BrainRunManager(tmp_path / "data", cli)  # type: ignore[arg-type]
+    manager = BrainRunManager(
+        tmp_path / "data",
+        cli,  # type: ignore[arg-type]
+        healing=NO_HEALING,
+    )
     project = {
         "id": "sample",
         "name": "Sample",
@@ -279,12 +287,18 @@ def _failing_test_project(repo: Path) -> dict[str, object]:
     subprocess.run(["/usr/bin/git", "-C", str(repo), "add", "always_fail.py"], check=True)
     subprocess.run(
         ["/usr/bin/git", "-C", str(repo), "commit", "-m", "failure fixture"],
-        check=True, capture_output=True,
+        check=True,
+        capture_output=True,
     )
     return {
-        "id": "sample", "name": "Sample", "repo_path": str(repo), "base_branch": "main",
-        "test_commands": [[sys.executable, "always_fail.py"]], "allow_push": False,
-        "max_parallel_runs": 1, "is_self": False,
+        "id": "sample",
+        "name": "Sample",
+        "repo_path": str(repo),
+        "base_branch": "main",
+        "test_commands": [[sys.executable, "always_fail.py"]],
+        "allow_push": False,
+        "max_parallel_runs": 1,
+        "is_self": False,
     }
 
 
@@ -295,7 +309,11 @@ async def test_failed_tests_loop_then_stop_and_only_confirmed_override_reaches_a
     repo = _repo(tmp_path / "repo")
     project = _failing_test_project(repo)
     cli = FakeCLI()
-    manager = BrainRunManager(tmp_path / "data", cli)  # type: ignore[arg-type]
+    manager = BrainRunManager(
+        tmp_path / "data",
+        cli,  # type: ignore[arg-type]
+        healing=NO_HEALING,
+    )
     workflow = _workflow()
     run_id = manager.launch(workflow, "fix test rounds", projects=[project], roles=_roles())
     run = await _wait_for(manager, run_id, "needs_decision")
@@ -304,12 +322,18 @@ async def test_failed_tests_loop_then_stop_and_only_confirmed_override_reaches_a
     assert cli.coder_calls == 3
     assert not any(call[0] == "claude" for call in cli.calls)
     assert manager.approve(run_id, confirm=True) is False
-    assert manager.approve_despite_failures(
-        run_id, confirm=False, workflow=workflow, projects=[project], roles=_roles()
-    ) is False
-    assert manager.approve_despite_failures(
-        run_id, confirm=True, workflow=workflow, projects=[project], roles=_roles()
-    ) is True
+    assert (
+        manager.approve_despite_failures(
+            run_id, confirm=False, workflow=workflow, projects=[project], roles=_roles()
+        )
+        is False
+    )
+    assert (
+        manager.approve_despite_failures(
+            run_id, confirm=True, workflow=workflow, projects=[project], roles=_roles()
+        )
+        is True
+    )
     assert (await _wait_for(manager, run_id, "committed"))["state"] == "committed"
 
 
@@ -320,7 +344,11 @@ async def test_retry_with_notes_adds_one_coder_round_and_includes_owner_notes(
     repo = _repo(tmp_path / "repo")
     project = _failing_test_project(repo)
     cli = FakeCLI()
-    manager = BrainRunManager(tmp_path / "data", cli)  # type: ignore[arg-type]
+    manager = BrainRunManager(
+        tmp_path / "data",
+        cli,  # type: ignore[arg-type]
+        healing=NO_HEALING,
+    )
     workflow = _workflow()
     run_id = manager.launch(workflow, "fix test rounds", projects=[project], roles=_roles())
     await _wait_for(manager, run_id, "needs_decision")

@@ -91,11 +91,13 @@ def cli_environment() -> dict[str, str]:
 def command_path(name: str, env: dict[str, str]) -> str:
     found = shutil.which(name, path=env["PATH"])
     if not found:
-        raise DeveloperError(f"{name} CLI is not available to the installed APRIL app.")
+        raise DeveloperError(
+            f"{name} CLI is not available to the installed APRIL app.", reason="cli_not_found"
+        )
     path = Path(found).resolve(strict=True)
     info = path.stat()
     if not path.is_file() or info.st_uid not in {os.getuid(), 0} or info.st_mode & 0o022:
-        raise DeveloperError(f"Unsafe permissions for the {name} executable.")
+        raise DeveloperError(f"Unsafe permissions for the {name} executable.", reason="cli_unsafe")
     return str(path)
 
 
@@ -103,7 +105,9 @@ def parse_claude(stdout: str) -> dict[str, Any]:
     try:
         envelope = json.loads(stdout)
         if envelope.get("is_error"):
-            raise DeveloperError("Claude returned an error; no fallback was attempted.")
+            raise DeveloperError(
+                "Claude returned an error; no fallback was attempted.", reason="cli_failed"
+            )
         value = envelope.get("structured_output")
         if value is None:
             value = json.loads(envelope.get("result", ""))
@@ -111,16 +115,20 @@ def parse_claude(stdout: str) -> dict[str, Any]:
             raise ValueError("Claude's structured response is not an object.")
         return value
     except (ValueError, TypeError) as exc:
-        raise DeveloperError("Claude did not return valid structured JSON.") from exc
+        raise DeveloperError(
+            "Claude did not return valid structured JSON.", reason="cli_output_invalid"
+        ) from exc
 
 
 def parse_codex(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise DeveloperError("Codex did not produce valid structured JSON.") from exc
+        raise DeveloperError(
+            "Codex did not produce valid structured JSON.", reason="cli_output_invalid"
+        ) from exc
     if not isinstance(value, dict):
-        raise DeveloperError("Codex response is not an object.")
+        raise DeveloperError("Codex response is not an object.", reason="cli_output_invalid")
     return value
 
 
@@ -327,9 +335,11 @@ class Providers:
             try:
                 workdir = cwd.resolve(strict=True)
             except (OSError, RuntimeError) as exc:
-                raise DeveloperError("CLI worktree is unavailable.") from exc
+                raise DeveloperError(
+                    "CLI worktree is unavailable.", reason="worktree_unavailable"
+                ) from exc
             if not workdir.is_dir():
-                raise DeveloperError("CLI worktree is unavailable.")
+                raise DeveloperError("CLI worktree is unavailable.", reason="worktree_unavailable")
             if mode == "write_worktree" and name != "codex":
                 raise DeveloperError("cli_cannot_sandbox")
         elif mode == "write_worktree":
@@ -350,7 +360,8 @@ class Providers:
                 return payload
         if not self.status(name, allow_bridge=False)["subscription_authenticated"]:
             raise DeveloperError(
-                f"{name} must be signed in with its subscription, not a paid API key."
+                f"{name} must be signed in with its subscription, not a paid API key.",
+                reason="cli_not_signed_in",
             )
         env = cli_environment()
         binary = command_path(name, env)
@@ -422,6 +433,7 @@ class Providers:
                     )
                 raise DeveloperError(
                     f"{name} failed (exit {result.returncode}): "
-                    + redact((result.stderr or "")[-300:])
+                    + redact((result.stderr or "")[-300:]),
+                    reason="cli_failed",
                 )
             return parse_claude(result.stdout) if name == "claude" else parse_codex(output)

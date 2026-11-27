@@ -131,6 +131,25 @@ async function main() {
   assert.ok(nodes.some((node) => node.props && node.props.text === "Codex CLI"));
   assert.ok(nodes.some((node) => node.props && String(node.props.text || "").includes("Reviewer calls 2 / 5 daily")));
 
+  const healingCalls = [];
+  const healingBody = element("div");
+  const healingCtx = { core: {
+    async get(path) { return path === "/brain/healing" ? { ok: true, data: { settings: { enabled: true, max_attempts: 3, max_minutes: 90, diagnose: true } } } : { ok: false }; },
+    async put(path, data) { healingCalls.push([path, data]); return data.max_attempts > 6 ? { ok: false, data: { detail: "healing_attempts_invalid" } } : { ok: true, data: { settings: data } }; },
+  } };
+  await panels._test.sectionBrainHealing(healingCtx, healingBody);
+  let healingNodes = walk(healingBody);
+  assert.ok(healingNodes.some((node) => node.props && node.props.text === "Self-healing for Fix code"));
+  assert.ok(healingNodes.some((node) => node.props && String(node.props.text || "").includes("Commits still need your approval")));
+  healingNodes.find((node) => node.props && node.props["aria-label"] === "Maximum healing attempts").value = "5";
+  healingNodes.find((node) => node.props && node.props["aria-label"] === "Healing time budget in minutes").value = "120";
+  healingNodes.find((node) => node.props && node.props["aria-label"] === "Diagnose before retrying").checked = false;
+  await healingNodes.find((node) => node.props && node.props.text === "Save self-healing").props.onclick();
+  assert.deepEqual(healingCalls[0], ["/brain/healing", { enabled: true, diagnose: false, max_attempts: 5, max_minutes: 120 }]);
+  const unavailableBody = element("div");
+  await panels._test.sectionBrainHealing({ core: { async get() { return { ok: false }; } } }, unavailableBody);
+  assert.ok(walk(unavailableBody).some((node) => node.props && String(node.props.text || "").includes("could not be loaded")));
+
   const layers = element("div");
   global.document = {
     getElementById(id) { return id === "layers" ? layers : null; },

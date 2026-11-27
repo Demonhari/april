@@ -256,6 +256,8 @@ def register_chat_routes(
                             yield sse_event("workflow_run", request_id, {"run": run})
                             previous = run
                         state = run.get("state")
+                        # Self-healing may resume a failed attempt, so a final-looking
+                        # state only ends the stream once the run task has finished.
                         if state in {
                             "committed",
                             "rejected",
@@ -263,7 +265,11 @@ def register_chat_routes(
                             "cancelled",
                             "interrupted",
                             "needs_decision",
-                        }:
+                        } and not manager.is_active(run_id):
+                            run = manager.get(run_id)
+                            if run != previous:
+                                yield sse_event("workflow_run", request_id, {"run": run})
+                            state = run.get("state")
                             break
                         await asyncio.sleep(0.5)
                     branch = run.get("branch")
@@ -283,9 +289,7 @@ def register_chat_routes(
                             "Retry or cancel it from the run card."
                         )
                     else:
-                        message = (
-                            "Fix-code run stopped safely. Check the run card for the failed step."
-                        )
+                        message = _fix_code_stop_message(run)
                     await active.memory.add_message(conversation_id, "assistant", message)
                     yield sse_event("final_answer", request_id, {"message": message})
                     yield sse_event("done", request_id, {"conversation_id": conversation_id})
@@ -334,3 +338,53 @@ def register_chat_routes(
                 await interaction.__aexit__(None, None, None)
 
         return StreamingResponse(events(), media_type="text/event-stream")
+
+
+_FIX_CODE_REASON_TEXT = {
+    "project_run_active": (
+        "another Fix-code run on this project is still open. Finish, reject or cancel it "
+        "from its run card first"
+    ),
+    "cli_not_signed_in": "Codex or Claude Code is not signed in for APRIL",
+    "cli_not_found": "the Codex or Claude Code CLI was not found by the APRIL app",
+    "cli_cannot_sandbox": "the coding CLI could not enforce its sandbox",
+    "cli_timeout": "the coding CLI timed out",
+    "cli_failed": "the coding CLI exited with an error",
+    "cli_output_invalid": "the coding CLI returned an unreadable answer",
+    "rate_limited": "the provider rate-limited the request",
+    "timeout": "a step took too long",
+    "branch_exists": "an APRIL branch with the same name already exists",
+    "worktree_create_failed": "git could not create the worktree",
+    "validation_failed": "the Fix code workflow is invalid",
+    "project_required": "no project is selected for Fix code",
+    "internal_error": "APRIL hit an internal error",
+}
+
+
+def _fix_code_stop_message(run: dict[str, object]) -> str:
+    """Plain final reply for a stopped Fix-code run; fixed codes only."""
+    stopped = run.get("healing_stopped")
+    attempts = run.get("healing_attempt")
+    tries = (
+        f" after {attempts} self-healing attempt{'s' if attempts != 1 else ''}"
+        if type(attempts) is int and attempts > 0
+        else ""
+    )
+    if run.get("state") == "needs_decision":
+        if stopped == "no_progress":
+            return (
+                "Self-healing stopped" + tries + ": the last attempt failed the same way. "
+                "The run needs your decision on its card."
+            )
+        if stopped == "healing_budget_exhausted":
+            return (
+                "Self-healing used its budget"
+                + tries
+                + ". The run needs your decision on its card."
+            )
+        return "Fix-code run needs your decision. Check the run card."
+    reason = run.get("reason")
+    detail = _FIX_CODE_REASON_TEXT.get(str(reason)) if isinstance(reason, str) else None
+    if detail is None:
+        return "Fix-code run stopped safely" + tries + ". Check the run card for the failed step."
+    return "Fix-code run stopped safely" + tries + ": " + detail + "."

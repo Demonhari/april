@@ -21,7 +21,37 @@ _FIXED_OUTPUTS = {
     "tests_failed": "The tests need attention.",
     "needs_decision": "Run stopped: needs your decision",
 }
+# Chat roles answer in seconds. CLI roles run Codex / Claude Code, which are
+# bounded by their own 900 s process limit (reviewer: up to two attempts), so the
+# engine guard sits just above that instead of cutting a coding round short.
+ASK_ROLE_TIMEOUT_SECONDS = 120
+CLI_ROLE_TIMEOUT_SECONDS = 2 * 900 + 60
+CLI_ROLES = frozenset({"coder", "reviewer"})
+_REASON_CODE = re.compile(r"[a-z][a-z0-9_]{1,47}")
 AskRole = Callable[[str, str, str], Awaitable[str]]
+
+
+def ask_role_timeout(role: str) -> int:
+    """Return the engine guard for one ai.ask_role node."""
+    return CLI_ROLE_TIMEOUT_SECONDS if role in CLI_ROLES else ASK_ROLE_TIMEOUT_SECONDS
+
+
+def failure_reason(exc: BaseException) -> str:
+    """Map an exception to a fixed, log-safe reason code.
+
+    Runner and CLI errors carry fixed codes (never output or paths). Anything
+    else is reported generically; the message text is never used.
+    """
+    details = getattr(exc, "details", None)
+    detail_reason = details.get("reason") if isinstance(details, dict) else None
+    if detail_reason in {"provider_unavailable", "rate_limited", "prompt_too_large"}:
+        return str(detail_reason)
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and _REASON_CODE.fullmatch(reason):
+        return reason
+    return "provider_unavailable"
+
+
 Recall = Callable[[str], Awaitable[str]]
 GitHubContext = Callable[[str, str], str]
 
@@ -165,6 +195,7 @@ async def run_workflow(
     if emit:
         emit("workflow.run", state="started", workflow_index=workflow_index)
     steps = 0
+    active_type = ""
     try:
         while current in nodes:
             steps += 1
@@ -172,6 +203,7 @@ async def run_workflow(
                 raise WorkflowRunError("step_limit")
             node = nodes[current]
             node_type = node["type"]
+            active_type = node_type
             config = node["config"]
             begin = time.monotonic()
             if node_type.startswith("trigger."):
@@ -182,7 +214,8 @@ async def run_workflow(
                 else:
                     instruction = _fit_prompt(config["instruction"], text, previous, prompt_limit)
                 result = await asyncio.wait_for(
-                    ask_role(config["role"], instruction, config["output_format"]), timeout=120
+                    ask_role(config["role"], instruction, config["output_format"]),
+                    timeout=ask_role_timeout(str(config["role"])),
                 )
                 previous, outputs[current], port = result, result, "out"
             elif node_type == "logic.if":
@@ -281,30 +314,43 @@ async def run_workflow(
         return previous
     except TimeoutError as exc:
         if emit:
-            emit("workflow.run", state="failed", workflow_index=workflow_index, reason="timeout")
+            emit(
+                "workflow.run",
+                state="failed",
+                workflow_index=workflow_index,
+                reason="timeout",
+                node_type=active_type,
+            )
         raise WorkflowRunError("timeout") from exc
     except asyncio.CancelledError:
         if emit:
-            emit("workflow.run", state="failed", workflow_index=workflow_index, reason="cancelled")
+            emit(
+                "workflow.run",
+                state="failed",
+                workflow_index=workflow_index,
+                reason="cancelled",
+                node_type=active_type,
+            )
         raise
     except WorkflowRunError as exc:
         if emit:
-            emit("workflow.run", state="failed", workflow_index=workflow_index, reason=exc.reason)
+            emit(
+                "workflow.run",
+                state="failed",
+                workflow_index=workflow_index,
+                reason=exc.reason,
+                node_type=active_type,
+            )
         raise
     except Exception as exc:
-        details = getattr(exc, "details", None)
-        detail_reason = details.get("reason") if isinstance(details, dict) else None
-        reason = (
-            detail_reason
-            if detail_reason in {"provider_unavailable", "rate_limited", "prompt_too_large"}
-            else "provider_unavailable"
-        )
+        reason = failure_reason(exc)
         if emit:
             emit(
                 "workflow.run",
                 state="failed",
                 workflow_index=workflow_index,
                 reason=reason,
+                node_type=active_type,
             )
         raise
     finally:
