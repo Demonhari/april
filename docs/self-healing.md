@@ -61,3 +61,24 @@ API: `GET /brain/healing`, `PUT /brain/healing` (422 with
 - A run blocked by another open run records `blocking_run_id`.
 - An unexpected exception marks the run `failed / internal_error` instead of
   leaving it stuck in a working state that blocks the project.
+
+## Self-project auto-land
+
+Owner decision 2026-11-27. When **Land APRIL's own fixes on main
+automatically** is on for the APRIL self project (APRIL Brain → Projects →
+Edit APRIL), a run that passes the owner's tests and gets an explicit
+`approve` from the reviewer does not wait for your tap:
+
+1. The approval node passes automatically (`auto_approved: true` on the run).
+2. APRIL commits on the run's `april/*` branch.
+3. It fetches `origin/main`, checks the run branch already contains it, and
+   runs `git push origin HEAD:refs/heads/main`: a fast-forward with no force,
+   no merge commit and no rebase.
+4. The Run card shows **Landed on main · <sha>**. Install it with `./update.sh`.
+
+If `main` moved during the run (`main_moved`) or the push fails, the commit
+stays on its branch and the card says why. Failing tests, a review that is not
+an explicit `approve`, a skipped review or "approve despite failures" always
+fall back to the normal Run-card approval. Other projects can never auto-land.
+Combined with self-healing, a self-fix keeps going until it lands or the
+healing budget runs out.

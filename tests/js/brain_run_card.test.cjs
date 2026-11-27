@@ -118,6 +118,20 @@ async function main() {
   assert.ok(exhaustedText.includes("The coding CLI exited with an error."));
   await exhausted.find((node) => node.attrs.text === "Retry from last completed step").attrs.onclick();
   assert.deepEqual(calls[calls.length - 1], ["post", "/brain/runs/run-exhausted01/retry", {}]);
+  const landed = walk(cards.renderCard({ id: "brain-run-landed", kind: "brain_run", run: {
+    run_id: "run-landed00001", state: "committed", is_self: true, landed: true, landed_branch: "main",
+    landed_commit: "0123456789abcdef0123456789abcdef01234567", auto_approved: true, active: false,
+  } }, ctx));
+  const landedText = landed.map((node) => node.textContent || node.attrs.text || "").join(" ");
+  assert.ok(landedText.includes("Landed on main · 0123456 · approved automatically"));
+  assert.ok(landedText.includes("Run ./update.sh to install it."));
+  assert.ok(!landedText.includes("Merge, then run ./update.sh yourself."));
+  const notLanded = walk(cards.renderCard({ id: "brain-run-notlanded", kind: "brain_run", run: {
+    run_id: "run-notlanded01", state: "committed", is_self: true, land_failed: "main_moved", active: false,
+  } }, ctx));
+  const notLandedText = notLanded.map((node) => node.textContent || node.attrs.text || "").join(" ");
+  assert.ok(notLandedText.includes("Not landed on main: main moved while the run was working."));
+  assert.ok(notLandedText.includes("Merge, then run ./update.sh yourself."));
   console.log("APRIL Fix Code run card: PASS");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

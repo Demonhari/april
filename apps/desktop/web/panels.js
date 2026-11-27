@@ -883,6 +883,13 @@
       placeholder: '[["make","typecheck"],[".venv/bin/python","-m","pytest","-q"]]',
     });
     const allowPush = h("input", { type: "checkbox", "aria-label": "Allow pushing run branches" });
+    const autoLand = h("input", { type: "checkbox", "aria-label": "Land self-fixes on main automatically" });
+    // Owner decision 2026-11-27: only APRIL's own repo can land fixes on its base branch.
+    const autoLandRow = h("div", { class: "brain-project-auto-land", "data-project-auto-land": "true" }, [
+      h("label", { class: "brain-project-allow-push" }, [autoLand, "Land APRIL's own fixes on main automatically"]),
+      h("p", { class: "help", text: "When tests pass and Claude Code approves, APRIL commits and fast-forwards main without waiting for your tap. It never force-pushes; if main moved, the fix stays on its branch. You still run ./update.sh to install." }),
+    ]);
+    autoLandRow.hidden = true;
     const form = h("section", { class: "brain-project-form", "data-screen": "brain.projects-form" }, [
       h("h4", { text: "Add project", "data-project-title": "true" }),
       h("label", { class: "field", "data-project-field": "name" }, ["Name", name]),
@@ -904,6 +911,7 @@
       h("label", { class: "field", "data-project-field": "base_branch" }, ["Base branch", branch]),
       h("label", { class: "field", "data-project-field": "test_commands" }, ["Test commands (JSON argv arrays)", commands]),
       h("label", { class: "brain-project-allow-push" }, [allowPush, "Allow pushing branches"]),
+      autoLandRow,
       U.button("Save project", async function () {
         form.querySelectorAll(".field-error").forEach(function (item) { item.remove(); });
         form.querySelectorAll("[aria-invalid]").forEach(function (item) { item.removeAttribute("aria-invalid"); });
@@ -923,6 +931,7 @@
           is_self: existing ? existing.is_self === true : false,
         };
         if (existing && existing.is_scratch === true) row.is_scratch = true;
+        if (existing && existing.is_self === true && autoLand.checked) row.auto_land_main = true;
         const result = editing
           ? await ctx.core.put("/brain/projects/" + encodeURIComponent(editing), row)
           : await ctx.core.post("/brain/projects", row);
@@ -972,6 +981,8 @@
         editing = project.id; name.value = project.name; path.value = project.repo_path;
         branch.value = project.base_branch; commands.value = JSON.stringify(project.test_commands || [], null, 2);
         allowPush.checked = project.allow_push === true;
+        autoLandRow.hidden = project.is_self !== true;
+        autoLand.checked = project.is_self === true && project.auto_land_main === true;
         form.querySelector("[data-project-title]").textContent = "Edit project · " + project.name;
         if (projectSaveButton) projectSaveButton.textContent = "Update project";
         name.focus();
@@ -981,7 +992,7 @@
       else if (editButton.dataset) editButton.dataset.projectEdit = project.id;
       const row = h("article", { class: "brain-role-card" }, [
         h("h4", { text: project.name + (project.is_self ? " · APRIL self project" : "") }),
-        h("p", { class: "help", text: project.base_branch + " · " + (Array.isArray(project.test_commands) ? project.test_commands.length : 0) + " test commands" }),
+        h("p", { class: "help", text: project.base_branch + " · " + (Array.isArray(project.test_commands) ? project.test_commands.length : 0) + " test commands" + (project.auto_land_main === true ? " · lands fixes on " + project.base_branch + " automatically" : "") }),
         h("div", { class: "row" }, [
           editButton,
           U.button("Remove", async function () {

@@ -20,6 +20,8 @@ from services.brain.github_safety import _BLOCKED_COMMIT_PARTS
 MAX_OUTPUT_BYTES = 8_000_000
 TEST_BUDGET_SECONDS = 900
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+_BRANCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 
@@ -643,6 +645,59 @@ class DevRunner:
         state["steps"] = steps
         self._save(self._run_dir(run_id), state)
         return {"branch": branch, "pushed": state.get("allow_push") is True}
+
+    def land(self, worktree: Path, run_id: str) -> dict[str, object]:
+        """Fast-forward the project's base branch on origin to this run's commit.
+
+        Owner decision 2026-11-27, APRIL self project only. Never forces,
+        merges or rebases: if the base branch moved since the run started,
+        this stops with ``main_moved`` and the commit stays on the run branch.
+        """
+        state = self._read(run_id)
+        branch, base = state.get("branch"), state.get("base_branch")
+        if (
+            state.get("auto_land_main") is not True
+            or state.get("is_self") is not True
+            or state.get("state") != "committed"
+            or not isinstance(branch, str)
+            or not branch.startswith("april/")
+            or not isinstance(base, str)
+            or not _BRANCH_NAME.fullmatch(base)
+            or base.startswith("april/")
+        ):
+            raise DevRunnerError("land_not_allowed")
+        git_project = {"source": state.get("source")}
+        current = self._run(self._git_argv(["branch", "--show-current"], git_project), worktree, 10)
+        if current.returncode or current.stdout.decode("utf-8", "replace").strip() != branch:
+            raise DevRunnerError("commit_branch_mismatch")
+        if self._run(
+            self._git_argv(["fetch", "origin", base], git_project), worktree, 60
+        ).returncode:
+            raise DevRunnerError("land_fetch_failed")
+        contained = self._run(
+            self._git_argv(["merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], git_project),
+            worktree,
+            30,
+        )
+        if contained.returncode:
+            raise DevRunnerError("main_moved")
+        pushed = self._run(
+            self._git_argv(["push", "origin", f"HEAD:refs/heads/{base}"], git_project),
+            worktree,
+            120,
+        )
+        if pushed.returncode:
+            raise DevRunnerError("land_push_failed")
+        head = self._run(self._git_argv(["rev-parse", "HEAD"], git_project), worktree, 10)
+        commit = head.stdout.decode("utf-8", "replace").strip() if not head.returncode else ""
+        landed = self.update_run(
+            run_id,
+            landed=True,
+            landed_branch=base,
+            landed_commit=commit[:40] if _COMMIT_SHA.fullmatch(commit[:40]) else None,
+            land_failed=None,
+        )
+        return {"branch": base, "commit": landed.get("landed_commit")}
 
     def cleanup(self, run_id: str, project: Mapping[str, Any]) -> None:
         state = self._read(run_id)

@@ -313,7 +313,14 @@
     if (run.worktree_path) actions.push(U.button("Open worktree in Finder", async function () { const api = root.pywebview && root.pywebview.api; if (!api || !api.open_brain_worktree || !(await api.open_brain_worktree(run.run_id))) U.toast("Worktree could not be opened.", "error"); }, { kind: "small" }));
     if (run.branch) actions.push(U.button("Copy branch name", async function () { try { await root.navigator.clipboard.writeText(String(run.branch)); U.toast("Branch name copied."); } catch (_error) { U.toast("Clipboard is unavailable.", "error"); } }, { kind: "small" }));
     if (run.cleanup_available) actions.push(U.button("Remove worktree", function () { return ctx.core.post("/brain/runs/" + encodeURIComponent(run.run_id) + "/cleanup", {}); }, { kind: "small" }));
-    if (run.is_self) article.append(h("p", { class: "card-status", text: "Merge, then run ./update.sh yourself." }));
+    const LAND_FAILED_TEXT = { main_moved: "main moved while the run was working", land_push_failed: "git could not push to main", land_fetch_failed: "git could not fetch main", land_not_allowed: "landing is not allowed for this run" };
+    if (run.landed === true) {
+      const sha = typeof run.landed_commit === "string" && run.landed_commit ? " · " + run.landed_commit.slice(0, 7) : "";
+      article.append(h("p", { class: "card-status brain-run-landed", "data-run-landed": "true", text: "Landed on " + String(run.landed_branch || "main") + sha + (run.auto_approved ? " · approved automatically (tests passed, Claude Code approved)" : "") }));
+    } else if (run.land_failed) {
+      article.append(h("p", { class: "card-status brain-run-reason", "data-run-land-failed": String(run.land_failed), text: "Not landed on main: " + (LAND_FAILED_TEXT[String(run.land_failed)] || String(run.land_failed)) + ". Merge the branch yourself." }));
+    }
+    if (run.is_self) article.append(h("p", { class: "card-status", text: run.landed === true ? "Run ./update.sh to install it." : "Merge, then run ./update.sh yourself." }));
     if (actions.length) article.append(h("div", { class: "card-actions" }, actions));
     return article;
   }

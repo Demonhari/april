@@ -522,6 +522,20 @@ class BrainRunManager:
             self._tasks.pop(run_id, None)
             self._cancel.pop(run_id, None)
 
+    def _auto_land_ready(self, run_id: str) -> bool:
+        """Whether this run may pass the approval node without a tap."""
+        state = self.runner.get_run(run_id)
+        summary = state.get("test_summary")
+        return (
+            state.get("auto_land_main") is True
+            and state.get("is_self") is True
+            and state.get("approve_despite_failures_confirmed") is not True
+            and isinstance(summary, dict)
+            and summary.get("passed") is True
+            and state.get("review_verdict") == "approve"
+            and state.get("review_skipped") is not True
+        )
+
     def _stop_healing(self, run_id: str, why: str, attempts: int) -> None:
         with _suppress_all():
             self.runner.update_run(run_id, healing_stopped=why, healing_attempt=attempts)
@@ -835,6 +849,11 @@ class BrainRunManager:
                 "review_findings": prior_state.get("review_findings", []),
                 "allow_push": project.get("allow_push") is True,
                 "is_self": project.get("is_self") is True,
+                "auto_land_main": (
+                    project.get("auto_land_main") is True
+                    and project.get("is_self") is True
+                    and project.get("is_scratch") is not True
+                ),
                 "steps": prior_state.get("steps", [{"state": "created", "at": time.time()}]),
             }
             self.runner._save(run_dir, record)
@@ -998,8 +1017,10 @@ class BrainRunManager:
                     raw_diff_lines = diff_result.get("diff_lines")
                     if type(raw_diff_lines) is not int:
                         raise WorkflowRunError("diff_failed")
+                    review_skipped = False
                     if type(threshold) is int and threshold > 0 and raw_diff_lines < threshold:
                         review = {"verdict": "approve", "findings": []}
+                        review_skipped = True
                     else:
                         base_path = worktree / "AGENTS.md"
                         prompt = (
@@ -1051,6 +1072,7 @@ class BrainRunManager:
                             review_findings=raw_findings if isinstance(raw_findings, list) else [],
                             review_provider=reviewer_lane,
                             review_fallback_used=used_reviewer_fallback,
+                            review_skipped=review_skipped,
                             diff_stats=str(raw_stats)[:20_000],
                             diff_lines=raw_diff_lines,
                         )
@@ -1139,12 +1161,31 @@ class BrainRunManager:
                     run_state.update(
                         self.runner.update_run(run_id, state="committed", branch=result["branch"])
                     )
+                    if run_state.get("auto_land_main") is True and run_state.get("auto_approved"):
+                        try:
+                            landed = await asyncio.to_thread(self.runner.land, worktree, run_id)
+                        except DevRunnerError as exc:
+                            # The commit stays on its run branch; the owner merges it.
+                            run_state.update(self.runner.update_run(run_id, land_failed=exc.reason))
+                            event("workflow.land", state="failed", reason=exc.reason)
+                            return "Committed on " + str(result["branch"]) + "; not landed"
+                        run_state.update(self.runner.get_run(run_id))
+                        event("workflow.land", state="success")
+                        return "Landed on " + str(landed["branch"])
                     return "Committed on " + str(result["branch"])
                 raise WorkflowRunError("not_runnable_until_b4")
 
             async def owner_approval() -> bool:
                 if run_state.get("approve_despite_failures_confirmed") is True:
                     self.runner.update_run(run_id, state="committing")
+                    return True
+                if self._auto_land_ready(run_id):
+                    # Owner decision 2026-11-27: APRIL's own repo, opted in, with
+                    # passing tests and an explicit reviewer approval.
+                    run_state.update(
+                        self.runner.update_run(run_id, state="committing", auto_approved=True)
+                    )
+                    event("workflow.land", state="started")
                     return True
                 self.runner.update_run(run_id, state="awaiting_approval")
                 loop = asyncio.get_running_loop()

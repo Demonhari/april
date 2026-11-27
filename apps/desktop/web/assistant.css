@@ -463,6 +463,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brain-run-healing { border: 1px solid rgba(94, 211, 230, 0.4); background: rgba(94, 211, 230, 0.07); color: var(--ice); border-radius: 12px; padding: 10px 14px; margin: 10px 0; }
 .brain-run-healing p { margin: 4px 0 0; color: var(--mist); font-size: 13px; }
 .brain-run-reason { color: var(--amber); }
+.brain-run-landed { color: var(--leaf); }
+.brain-project-auto-land { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid rgba(240, 180, 94, 0.35); border-radius: var(--r-control); }
+.brain-project-auto-land .help { margin: 0; }
 .brain-run-plan { white-space: pre-wrap; font: 12px/1.5 var(--code); color: var(--mist); max-height: 240px; overflow: auto; }
 .brain-fix-setup-steps { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .brain-fix-setup-step { color: var(--mist); font-size: 13px; }

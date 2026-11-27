@@ -86,7 +86,7 @@ def validate_project(
         "max_parallel_runs",
         "is_self",
     }
-    optional = ({"is_scratch"} if allow_scratch else set()) | {"source"}
+    optional = ({"is_scratch"} if allow_scratch else set()) | {"source", "auto_land_main"}
     errors: list[ProjectProblem] = [
         ProjectProblem("unknown_field", str(key)[:64])
         for key in raw
@@ -174,6 +174,13 @@ def validate_project(
         errors.append(ProjectProblem("parallel_runs_invalid", "max_parallel_runs"))
     if type(raw.get("is_self")) is not bool:
         errors.append(ProjectProblem("is_self_invalid", "is_self"))
+    if "auto_land_main" in raw and (
+        type(raw.get("auto_land_main")) is not bool
+        or (raw.get("auto_land_main") is True and raw.get("is_self") is not True)
+        or (raw.get("auto_land_main") is True and raw.get("is_scratch") is True)
+    ):
+        # Owner decision 2026-11-27: only APRIL's own repo may land on its base branch.
+        errors.append(ProjectProblem("auto_land_self_only", "auto_land_main"))
     if "is_scratch" in raw and (not allow_scratch or type(raw.get("is_scratch")) is not bool):
         errors.append(ProjectProblem("scratch_project_invalid", "is_scratch"))
     source = raw.get("source")
@@ -209,6 +216,8 @@ def validate_project(
     }
     if allow_scratch and raw.get("is_scratch") is True:
         project["is_scratch"] = True
+    if is_self and raw.get("auto_land_main") is True:
+        project["auto_land_main"] = True
     if isinstance(source, dict) and not any(problem.field == "source" for problem in errors):
         project["source"] = dict(source)
     return ProjectValidation(

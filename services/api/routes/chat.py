@@ -274,11 +274,7 @@ def register_chat_routes(
                         await asyncio.sleep(0.5)
                     branch = run.get("branch")
                     if state == "committed":
-                        message = (
-                            "Fix-code run committed on "
-                            + str(branch or "its APRIL branch")
-                            + ". Review the branch before merging."
-                        )
+                        message = _fix_code_committed_message(run, branch)
                     elif state == "rejected":
                         message = "Fix-code run rejected. The worktree is ready for cleanup."
                     elif state == "cancelled":
@@ -359,6 +355,38 @@ _FIX_CODE_REASON_TEXT = {
     "project_required": "no project is selected for Fix code",
     "internal_error": "APRIL hit an internal error",
 }
+
+
+_LAND_FAILED_TEXT = {
+    "main_moved": "main moved while the run was working",
+    "land_push_failed": "git could not push to main",
+    "land_fetch_failed": "git could not fetch main",
+}
+
+
+def _fix_code_committed_message(run: dict[str, object], branch: object) -> str:
+    """Final reply for a committed run, including auto-land on main."""
+    if run.get("landed") is True:
+        landed_branch = str(run.get("landed_branch") or "main")
+        commit = run.get("landed_commit")
+        short = f" ({str(commit)[:7]})" if isinstance(commit, str) and commit else ""
+        return (
+            f"APRIL fixed itself and landed the change on {landed_branch}{short}. "
+            "Run ./update.sh to install it."
+        )
+    failed = run.get("land_failed")
+    if isinstance(failed, str):
+        detail = _LAND_FAILED_TEXT.get(failed, "landing on main failed")
+        return (
+            "Fix-code run committed on "
+            + str(branch or "its APRIL branch")
+            + f", but it was not landed on main: {detail}. Merge the branch yourself."
+        )
+    return (
+        "Fix-code run committed on "
+        + str(branch or "its APRIL branch")
+        + ". Review the branch before merging."
+    )
 
 
 def _fix_code_stop_message(run: dict[str, object]) -> str:

@@ -56,7 +56,8 @@ while independently authorized external providers perform all model inference.
   `services/tri_triag` and `choose_connection()`.
 - Locked workflow rules: no paid API without explicit consent and spend caps;
   voice never uses CLI lanes; code changes run only in a branch worktree; owner
-  approval is required before any commit; APRIL never reinstalls itself; the
+  approval is required before any commit (sole exception: opted-in self-project
+  auto-land, below); APRIL never reinstalls itself; the
   permission engine overrides workflows; and APRIL never silently switches to
   a provider the owner did not choose.
 - **GitHub access (owner decision 2026-11-17):** when enabled by the owner,
@@ -69,7 +70,8 @@ while independently authorized external providers perform all model inference.
   Write access remains limited to APRIL-created `april/*` worktrees, the
   Run-card approval plus second confirmation before commits, and pushes only
   when `allow_push` is enabled for that project and only to its run branch.
-  APRIL never merges, rebases or force-pushes.
+  APRIL never merges, rebases or force-pushes. The only push to a base branch
+  is the opted-in self-project auto-land fast-forward described below.
 - Workflows are free-form graphs. Core validates locked rules at save time and
   immediately before every run; graphs cannot grant permissions or bypass the
   L0–L5 permission engine. A workflow invalidated by a role change is disabled
@@ -94,6 +96,17 @@ while independently authorized external providers perform all model inference.
   card and a second confirmation. A typed or spoken reply cannot approve. A
   push is allowed only when the owner enabled it for that project, and only
   for the run branch; APRIL never merges, rebases or force-pushes.
+- **Self-project auto-land (owner decision 2026-11-27):** for the APRIL self
+  project only (`is_self`, never scratch or other projects), the owner may set
+  `auto_land_main`. Then a Fix-code run whose owner-configured tests passed and
+  whose reviewer returned an explicit `approve` (not skipped, not a small-diff
+  skip, not "approve despite failures") passes the approval node without a tap
+  (`auto_approved`), commits on its `april/*` branch and fast-forwards the
+  project's base branch on `origin` with `git push origin HEAD:<base>`: never
+  `--force`, never a merge commit, never a rebase. If the base branch moved
+  since the run started (`main_moved`) or the push fails, the commit stays on
+  its run branch and the owner merges it. Any other outcome still waits for the
+  Run card. APRIL still never reinstalls itself: the owner runs `./update.sh`.
 - Fix-code tests and review findings both re-enter the bounded repair loop.
   After the configured rounds are exhausted, the run enters `needs_decision`;
   it cannot continue to commit approval automatically. Retry with notes adds

@@ -38,7 +38,7 @@ LOCKED_RULES = (
     "No paid API without owner consent and configured spend caps.",
     "Voice never uses CLI provider lanes.",
     "Code changes run in a worktree on a branch.",
-    "Owner approval is required before any commit.",
+    "Owner approval is required before any commit, unless APRIL's own repo opts into auto-land.",
     "APRIL never reinstalls itself.",
     "The permission engine overrides every workflow.",
     "APRIL never silently switches to a provider the owner did not choose.",

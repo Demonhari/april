@@ -198,7 +198,7 @@
     }, "btn btn-small btn-primary");
     action(saveGroup, "Close", function () { const app = document.getElementById("app"); closeFullEditor(app, host, onClose); }, "btn btn-small btn-quiet");
 
-    const rules = el("details", { class: "workflow-locked-banner" }, [el("summary", { text: "🔒 7 locked rules always apply · Show" }), el("p", { text: "Paid APIs need consent and spend caps; voice never uses CLI lanes; code changes stay in a branch worktree; owner approval is required before commits; APRIL never reinstalls itself; the permission engine overrides workflows; providers never change silently." })]);
+    const rules = el("details", { class: "workflow-locked-banner" }, [el("summary", { text: "🔒 7 locked rules always apply · Show" }), el("p", { text: "Paid APIs need consent and spend caps; voice never uses CLI lanes; code changes stay in a branch worktree; owner approval is required before commits (unless APRIL's own repo is opted into auto-land); APRIL never reinstalls itself; the permission engine overrides workflows; providers never change silently." })]);
     const layout = el("div", { class: "workflow-editor-layout" });
     const palette = buildPalette(function (item) { addNode(item); onRerender(); });
     const stage = el("section", { class: "workflow-stage", "aria-label": "Workflow canvas area" });

@@ -131,6 +131,30 @@ async function main() {
   assert.ok(nodes.some((node) => node.props && node.props.text === "Codex CLI"));
   assert.ok(nodes.some((node) => node.props && String(node.props.text || "").includes("Reviewer calls 2 / 5 daily")));
 
+  // Auto-land is offered only for the APRIL self project and saved as an explicit field.
+  const selfProject = { id: "april", name: "APRIL", repo_path: "/tmp/april", base_branch: "main", test_commands: [["make", "desktop-js"]], allow_push: false, max_parallel_runs: 1, is_self: true };
+  const landCalls = [];
+  const landCtx = { core: {
+    async get(path) { return path === "/brain/projects" ? { ok: true, data: { projects: [selfProject, existing] } } : { ok: true, data: {} }; },
+    async post() { return { ok: true, data: {} }; },
+    async put(path, data) { landCalls.push([path, data]); return { ok: true, data: {} }; },
+    async del() { return { ok: true, data: {} }; },
+  } };
+  const landBody = element("div");
+  await panels._test.sectionBrainProjects(landCtx, landBody, brainData, () => {});
+  let landNodes = walk(landBody);
+  const autoLandRow = landNodes.find((node) => node.props && node.props["data-project-auto-land"] === "true");
+  assert.equal(autoLandRow.hidden, true, "hidden until the self project is edited");
+  await landNodes.find((node) => node.props && node.props["data-project-edit"] === "sample").props.onclick();
+  assert.equal(autoLandRow.hidden, true, "never offered for other projects");
+  await landNodes.find((node) => node.props && node.props["data-project-edit"] === "april").props.onclick();
+  assert.equal(autoLandRow.hidden, false);
+  landNodes.find((node) => node.props && node.props["aria-label"] === "Land self-fixes on main automatically").checked = true;
+  await landNodes.find((node) => node.props && node.props.text === "Save project").props.onclick();
+  const landSave = landCalls.find((call) => call[0] === "/brain/projects/april");
+  assert.equal(landSave[1].auto_land_main, true);
+  assert.equal(landSave[1].is_self, true);
+
   const healingCalls = [];
   const healingBody = element("div");
   const healingCtx = { core: {
