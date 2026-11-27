@@ -199,6 +199,92 @@ def _workflow_preview_reason(
     return None
 
 
+class SelfProjectError(RuntimeError):
+    """The APRIL checkout cannot be registered as the self project."""
+
+    def __init__(self, reason: str, errors: list[dict[str, str]] | None = None) -> None:
+        self.reason = reason
+        self.errors = errors or []
+        super().__init__(reason)
+
+
+def default_self_test_commands(repo: Path) -> list[list[str]]:
+    """Fast checks for an APRIL self-fix: desktop JS plus the Brain suites."""
+    commands = [["make", "desktop-js"]]
+    python = repo / ".venv" / "bin" / "python"
+    if python.is_file():
+        commands.append(
+            [
+                str(python),
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_brain_graph.py",
+                "tests/test_web_assets_manifest.py",
+                "tests/test_brain_api.py",
+            ]
+        )
+    return commands
+
+
+def register_april_self_project(
+    store: BrainConfigStore,
+    active: ApiContainer,
+    *,
+    test_commands: list[list[str]] | None = None,
+    point_fix_code: bool = True,
+) -> dict[str, object]:
+    """Add the APRIL checkout as the self project and point Fix code at it.
+
+    Called only on an explicit owner request: the Projects button, or a chat
+    message in which the owner asks APRIL to fix itself.
+    """
+    project_path = april_repo_path()
+    if not project_path.is_dir() or not is_git_repository(project_path):
+        raise SelfProjectError("project_not_git")
+    project = {
+        "id": "april-self",
+        "name": "APRIL",
+        "repo_path": str(project_path.resolve()),
+        "base_branch": "main",
+        "test_commands": list(test_commands or []),
+        "allow_push": False,
+        "max_parallel_runs": 1,
+        "is_self": True,
+    }
+    config = store.load().as_dict()
+    projects_raw = config.get("projects")
+    projects = list(projects_raw) if isinstance(projects_raw, list) else []
+    if any(item.get("id") == "april-self" for item in projects):
+        return {"version": config["version"], "project": project, "existing": True}
+    validation = validate_project(
+        project,
+        data_dir=active.settings.home / "data",
+        installed_bundle=Path("/Applications/APRIL.app"),
+    )
+    if validation.errors:
+        raise SelfProjectError("project_invalid", project_error_dicts(validation))
+    assert validation.project is not None
+    projects.append(validation.project)
+    config["projects"] = projects
+    workflows = config["workflows"]
+    if isinstance(workflows, list):
+        for workflow in workflows:
+            if not isinstance(workflow, dict) or workflow.get("id") != "fix-code":
+                continue
+            nodes = workflow.get("nodes")
+            if isinstance(nodes, list):
+                for node in nodes:
+                    if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
+                        current = node.get("config")
+                        selected = current.get("project_id") if isinstance(current, dict) else None
+                        # From chat, keep an owner-chosen Fix code project; fill an empty one.
+                        if point_fix_code or not selected:
+                            node["config"] = {"project_id": "april-self"}
+    version = store.save(config)
+    return {"version": version, "project": validation.project, "existing": False}
+
+
 def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
     def current_config(active: ApiContainer) -> tuple[BrainConfigStore, Any]:
         store = _store(app, active)
@@ -431,49 +517,13 @@ def register_brain_routes(app: FastAPI, authorized: Callable[..., Any]) -> None:
 
     @app.post("/brain/projects/april")
     async def add_april_project(active: ApiContainer = Depends(authorized)) -> object:
-        project_path = april_repo_path()
-        if not project_path.is_dir() or not is_git_repository(project_path):
-            raise HTTPException(404, "project_not_git")
-        project = {
-            "id": "april-self",
-            "name": "APRIL",
-            "repo_path": str(project_path.resolve()),
-            "base_branch": "main",
-            "test_commands": [],
-            "allow_push": False,
-            "max_parallel_runs": 1,
-            "is_self": True,
-        }
-        store = _store(app, active)
-        config = store.load().as_dict()
-        projects_raw = config.get("projects")
-        projects = list(projects_raw) if isinstance(projects_raw, list) else []
-        if any(item.get("id") == "april-self" for item in projects):
-            return {"version": config["version"], "project": project, "existing": True}
-        validation = validate_project(
-            project,
-            data_dir=active.settings.home / "data",
-            installed_bundle=Path("/Applications/APRIL.app"),
-        )
-        if validation.errors:
-            return JSONResponse(
-                status_code=422, content={"errors": project_error_dicts(validation)}
-            )
-        assert validation.project is not None
-        projects.append(validation.project)
-        config["projects"] = projects
-        workflows = config["workflows"]
-        if isinstance(workflows, list):
-            for workflow in workflows:
-                if not isinstance(workflow, dict) or workflow.get("id") != "fix-code":
-                    continue
-                nodes = workflow.get("nodes")
-                if isinstance(nodes, list):
-                    for node in nodes:
-                        if isinstance(node, dict) and node.get("type") == "dev.worktree_create":
-                            node["config"] = {"project_id": "april-self"}
-        version = store.save(config)
-        return {"version": version, "project": validation.project, "existing": False}
+        try:
+            result = register_april_self_project(_store(app, active), active)
+        except SelfProjectError as exc:
+            if exc.errors:
+                return JSONResponse(status_code=422, content={"errors": exc.errors})
+            raise HTTPException(404, exc.reason) from None
+        return result
 
     @app.put("/brain/projects/{project_id}")
     async def update_brain_project(

@@ -532,6 +532,9 @@ class BrainRunManager:
             and state.get("approve_despite_failures_confirmed") is not True
             and isinstance(summary, dict)
             and summary.get("passed") is True
+            # An empty test list "passes" without running anything; never land on that.
+            and isinstance(summary.get("commands"), list)
+            and len(summary["commands"]) > 0
             and state.get("review_verdict") == "approve"
             and state.get("review_skipped") is not True
         )

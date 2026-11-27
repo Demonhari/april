@@ -82,3 +82,25 @@ an explicit `approve`, a skipped review or "approve despite failures" always
 fall back to the normal Run-card approval. Other projects can never auto-land.
 Combined with self-healing, a self-fix keeps going until it lands or the
 healing budget runs out.
+
+## Asking in plain language
+
+Fix code no longer needs messages to start with `fix:`. A text message such as
+"there's an issue when starting a new chat, let's use april to fix april" is
+recognised by fixed rules in `services/brain/fix_intent.py` (no model call)
+and starts a Fix code run on the APRIL project:
+
+- References to APRIL's code ("april git repo", "april's code", "your code",
+  "fix yourself", "let april fix …") plus a problem word ("issue", "bug",
+  "broken", "error", "fix", …) select the APRIL self project for that run.
+- A registered project named together with an action ("fix", "look into",
+  "debug") and a code noun ("repo", "code", "app") selects that project.
+- "in April" and other uses of the month or the name never count.
+
+If the APRIL project is not registered yet, the request itself registers it,
+using `~/Documents/my_git/april`, default tests (`make desktop-js` plus the
+Brain pytest suites when `.venv` exists), and a note in the reply. If that
+checkout does not exist, APRIL says so and opens APRIL Brain settings. Voice
+turns never start Fix code.
+
+Auto-land also requires at least one test command that ran and passed.

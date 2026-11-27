@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ def _git(cwd: Path, *args: str) -> str:
 
 def _origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
     seed = _repo(tmp_path / "seed")
+    (seed / "checks_pass.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    _git(seed, "add", "checks_pass.py")
+    _git(seed, "commit", "-q", "-m", "passing check")
     origin = tmp_path / "origin.git"
     subprocess.run(
         ["/usr/bin/git", "init", "--bare", "--initial-branch=main", str(origin)],
@@ -51,7 +55,7 @@ def _self_project(clone: Path, *, auto_land: bool = True, **extra: object) -> di
         "name": "APRIL",
         "repo_path": str(clone),
         "base_branch": "main",
-        "test_commands": [],
+        "test_commands": [[sys.executable, "checks_pass.py"]],
         "allow_push": False,
         "max_parallel_runs": 1,
         "is_self": True,
@@ -173,6 +177,28 @@ async def test_without_opt_in_or_without_approval_nothing_lands(tmp_path: Path) 
     run = await _settle(rejecting, run_id, "needs_decision")
     assert run["state"] == "needs_decision", "a reviewer that did not approve blocks landing"
     assert _git(origin, "rev-parse", "main") == before
+
+
+@pytest.mark.asyncio
+async def test_a_self_project_without_tests_never_lands(tmp_path: Path) -> None:
+    origin, clone = _origin_and_clone(tmp_path)
+    before = _git(origin, "rev-parse", "main")
+    manager = BrainRunManager(
+        tmp_path / "data",
+        FakeCLI(),  # type: ignore[arg-type]
+        healing=NO_HEALING,
+    )
+    run_id = manager.launch(
+        _workflow_for("april"),
+        "fix self",
+        projects=[_self_project(clone, test_commands=[])],
+        roles=_roles(),
+    )
+    run = await _settle(manager, run_id, "awaiting_approval", "committed")
+    assert run["state"] == "awaiting_approval", "no tests ran, so the owner must approve"
+    assert _git(origin, "rev-parse", "main") == before
+    manager.cancel(run_id)
+    await _settle(manager, run_id, "cancelled", "rejected")
 
 
 def test_auto_land_is_valid_only_for_the_april_self_project(

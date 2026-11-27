@@ -131,7 +131,15 @@ while independently authorized external providers perform all model inference.
   `./update.sh` themselves. Projects come from the native folder picker or,
   when the owner has enabled the GitHub connection, are materialized on demand
   from the GitHub catalog. The APRIL checkout is offered explicitly and never
-  added silently as `is_self`.
+  added silently as `is_self`. A text chat message in which the owner asks
+  APRIL to fix itself (owner decision 2026-11-27, `services/brain/fix_intent.py`)
+  is that explicit request: Core registers the checkout with non-empty default
+  test commands, says so in the reply, and does not re-point an owner-chosen
+  Fix code project. Plain-language fix requests are recognised by fixed,
+  deterministic rules (no model call) and only from text turns; a bare
+  "April" or "in April" never counts as a reference to APRIL's code.
+- Auto-land additionally requires at least one executed, passing test command;
+  an empty test list never lands.
 - Run records and per-provider Usage counters are owner-private. Diagnostics
   contain only workflow/node codes, state, bounded durations and exit codes;
   prompts, diffs, paths, provider output and transcripts never enter live logs.

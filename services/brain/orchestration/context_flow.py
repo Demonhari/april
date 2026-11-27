@@ -349,8 +349,9 @@ class ContextFlow:
                 model_id=model_id,
                 messages=[],
                 final_message=(
-                    "This request needs a selected local project. Add one with "
-                    "`april project add PATH`, then pass its project ID or repo path."
+                    "This needs a project, and none is selected. To have me change code, "
+                    "say what to fix and where, e.g. \"fix the chat history bug in april's "
+                    'code". Projects live under APRIL Brain → Projects.'
                 ),
                 warnings=[
                     *prepared_context.warnings,
@@ -420,7 +421,10 @@ class ContextFlow:
         approval_tool = planned_calls[0].tool if planned_calls else None
         if approval_tool in {"approve_action", "reject_action"}:
             approval_id = str(planned_calls[0].args["approval_id"])
-            if approval_tool == "approve_action" and active_request_context.origin in {"voice", "wake"}:
+            if approval_tool == "approve_action" and active_request_context.origin in {
+                "voice",
+                "wake",
+            }:
                 final_message = (
                     "Voice and wake commands cannot approve actions. "
                     "Use the exact Approve button on the pending approval card."
