@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-PYTHON="${APRIL_PYTHON:-python3}"
-if [ -x .venv-chat/bin/python ]; then PYTHON=.venv-chat/bin/python; fi
+source ./python.sh
+april_select_python
 "$PYTHON" -m unittest discover -s tests -v

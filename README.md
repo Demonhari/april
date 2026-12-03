@@ -6,7 +6,9 @@ on archive/april-legacy (b994cb03b3402e49474ecfe4b7e51ecbab60e4bf).
 
 ## Run on your Mac
 
-Use macOS and Python 3.11–3.13 (including Intel Macs). From the repository:
+Use macOS and Python 3.11–3.13 (including Intel Macs). The launcher finds a
+compatible interpreter even when Conda's base environment uses a different
+version. Set APRIL_PYTHON to a specific interpreter if needed. From the repository:
 
     git switch main
     git pull --ff-only origin main

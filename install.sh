@@ -2,9 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ "$(uname -s)" != Darwin ]; then echo "Build APRIL on macOS."; exit 1; fi
-PYTHON="${APRIL_PYTHON:-python3}"
-"$PYTHON" -c 'import sys; assert (3,11) <= sys.version_info[:2] <= (3,13), "Python 3.11–3.13 required"'
-if [ ! -x .venv-chat/bin/python ]; then "$PYTHON" -m venv .venv-chat; fi
+source ./python.sh
+april_prepare_venv
 .venv-chat/bin/python -m pip install -r requirements.txt 'pyinstaller>=6.11,<7'
 .venv-chat/bin/python -m PyInstaller --noconfirm --clean --windowed --onedir \
   --name APRIL --osx-bundle-identifier local.april.chat \
