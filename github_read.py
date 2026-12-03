@@ -168,3 +168,54 @@ async def execute_github(call):
         return {"error": str(exc)}
     except (ValueError, TypeError, httpx.HTTPError):
         return {"error": "GitHub read failed. No repository data was retrieved."}
+
+
+def requested_repository(prompt):
+    """Recognize explicit inspection of a named repo, not mentions of the month."""
+    if not prompt or not isinstance(prompt[-1], dict) or prompt[-1].get("role") != "user":
+        return None
+    text = prompt[-1].get("content")
+    if not isinstance(text, str) or len(text) > 8000:
+        return None
+    # Do not prefetch for a request that explicitly forbids access.
+    if re.search(r"\b(?:do not|don't|dont|never|without)\b", text, re.I):
+        return None
+    if not re.search(r"\b(?:look\s+in\s*to|look\s+at|inspect|check|review|read|examine|explore|analyse|analyze|summari[sz]e|show)\b", text, re.I):
+        return None
+    match = re.search(r"\bhttps://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?=$|[\s/#?.,;])", text, re.I)
+    if not match:
+        match = re.search(r"\b([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)\s+(?:git\s+|github\s+)?repo(?:sitory)?\b", text, re.I)
+    if match:
+        repo = match.group(1).removesuffix(".git").rstrip(".")
+        if _REPO.fullmatch(repo):
+            return repo
+    if re.search(r"\bapril(?:['’]s)?\s+(?:(?:git|github)\s+)?(?:repo(?:sitory)?|source\s+code|codebase)\b", text, re.I):
+        return "Demonhari/april"
+    return None
+
+
+async def repository_context(repo, execute, on_activity=None):
+    """Read the root and a real README at one pinned commit, no model decision needed."""
+    if on_activity:
+        on_activity("Reading GitHub repository…")
+    async def read(path, ref):
+        return await execute({"name": "read_repository", "namespace": "github",
+            "arguments": json.dumps({"repository": repo, "path": path, "ref": ref})})
+    root = await read("", "")
+    if not isinstance(root, dict) or "error" in root:
+        return {"error": root.get("error", "GitHub lookup failed.") if isinstance(root, dict)
+                else "GitHub lookup failed."}
+    head = root.get("commit")
+    if not isinstance(head, str) or not _SHA.fullmatch(head) or not isinstance(root.get("entries"), list):
+        return {"error": "GitHub did not return a valid repository snapshot."}
+    evidence = {"root": root, "files": []}
+    readme = next((item["name"] for item in root["entries"] if isinstance(item, dict)
+                   and item.get("type") == "file" and isinstance(item.get("name"), str)
+                   and item["name"].lower() in ("readme.md", "readme.rst", "readme.txt", "readme")), None)
+    if readme:
+        result = await read(readme, head)
+        if isinstance(result, dict) and result.get("commit") == head and isinstance(result.get("content"), str):
+            evidence["files"].append(result)
+        else:
+            evidence["readme_unavailable"] = True
+    return evidence

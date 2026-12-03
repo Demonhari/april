@@ -6,7 +6,7 @@ from unittest.mock import patch
 import httpx
 
 from chat import ChatError, chat_with_tools
-from github_read import read_repository, GitHubReadError, execute_github
+from github_read import read_repository, GitHubReadError, execute_github, requested_repository
 
 SHA = "a" * 40
 
@@ -109,7 +109,7 @@ class ToolChatTests(unittest.IsolatedAsyncioTestCase):
             return {"entries":[{"name":"README.md"}]}
         parts, activity = [], []
         await chat_with_tools(FakeAccount(),"model",
-                              [{"role":"user","content":"look into april repo"}],
+                              [{"role":"user","content":"inspect the repository we discussed"}],
                               parts.append,httpx.MockTransport(handler),execute,activity.append)
         self.assertEqual(parts,["APRIL has a README.md."])
         self.assertEqual(len(requests),2)
@@ -124,3 +124,68 @@ class ToolChatTests(unittest.IsolatedAsyncioTestCase):
             return {"error":"test"}
         with self.assertRaisesRegex(ChatError,"invalid tool call ID"):
             await chat_with_tools(FakeAccount(),"model",[],lambda _:None,transport,execute)
+
+
+class ExplicitRepositoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_reported_request_fetches_evidence_before_inference(self):
+        calls = []
+        requests = []
+        async def execute(item):
+            args = json.loads(item["arguments"])
+            calls.append(args)
+            if args["path"] == "":
+                return {"repository":"Demonhari/april","commit":SHA,
+                        "url":"https://github.com/Demonhari/april/tree/"+SHA,
+                        "commit_url":"https://github.com/Demonhari/april/commit/"+SHA,
+                        "entries":[{"name":"README.md","type":"file"}],
+                        "recent_commits":[{"message":"Current implementation"}]}
+            self.assertEqual(args["ref"],SHA)
+            return {"commit":SHA,"content":"APRIL is a minimal desktop chat app.",
+                    "url":"https://github.com/Demonhari/april/blob/"+SHA+"/README.md"}
+        def handler(request):
+            requests.append(json.loads(request.content))
+            self.assertEqual(len(calls),2)
+            payload = requests[-1]
+            self.assertNotIn("tools",payload)
+            self.assertNotIn("include",payload)
+            self.assertFalse(payload["store"])
+            self.assertTrue(payload["stream"])
+            self.assertEqual(payload["input"][-1]["role"],"user")
+            self.assertIn("APRIL is a minimal desktop chat app.",payload["input"][-1]["content"])
+            self.assertIn("hey can you look in to april repo",payload["input"][-1]["content"])
+            self.assertIn(SHA,payload["input"][-1]["content"])
+            return sse({"type":"response.output_text.delta","delta":"I inspected the current APRIL implementation."},
+                       {"type":"response.completed"})
+        prompt = [{"role":"user","content":"hey can you look in to april repo"}]
+        parts, activity = [], []
+        await chat_with_tools(FakeAccount(),"model",prompt,parts.append,
+                              httpx.MockTransport(handler),execute,activity.append)
+        self.assertEqual(prompt,[{"role":"user","content":"hey can you look in to april repo"}])
+        self.assertEqual(len(requests),1)
+        self.assertEqual(calls[0],{"repository":"Demonhari/april","path":"","ref":""})
+        self.assertIn("Reading GitHub repository…",activity)
+        self.assertIn("Sources checked:", "".join(parts))
+        self.assertIn(SHA[:12], "".join(parts))
+
+    async def test_unavailable_repository_does_not_invent_inspection(self):
+        async def execute(item):
+            return {"error":"GitHub public access is rate-limited or unavailable."}
+        with self.assertRaisesRegex(ChatError,"Unable to inspect Demonhari/april"):
+            await chat_with_tools(FakeAccount(),"model",
+                [{"role":"user","content":"look into april repo"}],lambda _:self.fail("unexpected answer"),
+                httpx.MockTransport(lambda _:self.fail("unexpected inference")),execute)
+
+    def test_narrow_detection(self):
+        cases = {
+            "hey can you look in to april repo": "Demonhari/april",
+            "review APRIL's Git repository": "Demonhari/april",
+            "inspect https://github.com/Demonhari/april": "Demonhari/april",
+            "check owner/project repo": "owner/project",
+            "look at April weather": None,
+            "don't look into april repo": None,
+            "what is a repository?": None,
+            "hi APRIL": None,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(requested_repository([{"role":"user","content":text}]),expected)

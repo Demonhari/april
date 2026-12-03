@@ -36,7 +36,10 @@ release, use run.sh to test the source before building the app.
   own repository. The model can list directories, read UTF-8 committed files
   and inspect recent commits through GitHub's anonymous public API. No private
   repos, Git credentials, shell execution or writes. Public file excerpts are
-  sent to the selected model when it calls this tool; GitHub rate limits apply.
+  sent to the selected model when it calls this tool or you explicitly ask to
+  inspect a named repository. Explicit inspection reads the public root and
+  README at a pinned commit before inference, with actual source URLs appended.
+  GitHub rate limits apply; no repository data is read for ordinary chat.
 - No API-key fallback, CLI fallback, model downloads or paid API key billing. Your ChatGPT plan and its limits govern eligible requests.
 
 Sign in requires an eligible ChatGPT account and grant of plan usage. This
