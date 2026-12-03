@@ -1,1 +1,0 @@
-"""APRIL local memory service."""

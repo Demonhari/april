@@ -1,1 +1,0 @@
-"""Global APRIL launcher package."""

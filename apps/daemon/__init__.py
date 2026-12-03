@@ -1,1 +1,0 @@
-"""APRIL resident daemon package."""

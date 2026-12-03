@@ -1,1 +1,0 @@
-# openvurp Core — moduli strutturati
