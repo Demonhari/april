@@ -195,7 +195,7 @@ def requested_repository(prompt):
 
 
 async def repository_context(repo, execute, on_activity=None):
-    """Read the root and a real README at one pinned commit, no model decision needed."""
+    """Read the root and bounded source-file excerpts at one pinned commit."""
     if on_activity:
         on_activity("Reading GitHub repository…")
     async def read(path, ref):
@@ -208,14 +208,36 @@ async def repository_context(repo, execute, on_activity=None):
     head = root.get("commit")
     if not isinstance(head, str) or not _SHA.fullmatch(head) or not isinstance(root.get("entries"), list):
         return {"error": "GitHub did not return a valid repository snapshot."}
-    evidence = {"root": root, "files": []}
-    readme = next((item["name"] for item in root["entries"] if isinstance(item, dict)
-                   and item.get("type") == "file" and isinstance(item.get("name"), str)
-                   and item["name"].lower() in ("readme.md", "readme.rst", "readme.txt", "readme")), None)
-    if readme:
-        result = await read(readme, head)
-        if isinstance(result, dict) and result.get("commit") == head and isinstance(result.get("content"), str):
-            evidence["files"].append(result)
+    evidence = {"root": root, "files": [], "unavailable": []}
+    names = [item["name"] for item in root["entries"] if isinstance(item, dict)
+             and item.get("type") == "file" and isinstance(item.get("name"), str)]
+    lookup = {name.lower(): name for name in names}
+    preferred = ("readme.md", "readme.rst", "readme.txt", "readme")
+    readme = next((lookup[name] for name in preferred if name in lookup), None)
+    selected = [readme] if readme else []
+    # Read the actual entry points and dependency manifests, not just marketing
+    # descriptions. Bound the file count and excerpts; do not traverse blindly.
+    if repo.lower() == "demonhari/april":
+        candidates = ("app.py", "chat.py", "github_read.py", "april.html", "requirements.txt")
+    else:
+        candidates = ("pyproject.toml", "package.json", "go.mod", "cargo.toml",
+                      "app.py", "main.py", "index.js", "index.ts", "server.js",
+                      "main.go", "requirements.txt")
+    for name in candidates:
+        if name in lookup and lookup[name] not in selected:
+            selected.append(lookup[name])
+        if len(selected) >= 5:
+            break
+    if on_activity and selected:
+        on_activity("Reading repository files…")
+    import asyncio
+    results = await asyncio.gather(*(read(path, head) for path in selected))
+    for path, result in zip(selected, results):
+        if (isinstance(result, dict) and result.get("commit") == head
+                and isinstance(result.get("content"), str)):
+            content = result["content"]
+            evidence["files"].append({**result, "path": path, "content": content[:14000],
+                                      "truncated": bool(result.get("truncated")) or len(content) > 14000})
         else:
-            evidence["readme_unavailable"] = True
+            evidence["unavailable"].append(path)
     return evidence

@@ -38,7 +38,10 @@ release, use run.sh to test the source before building the app.
   repos, Git credentials, shell execution or writes. Public file excerpts are
   sent to the selected model when it calls this tool or you explicitly ask to
   inspect a named repository. Explicit inspection reads the public root and
-  README at a pinned commit before inference, with actual source URLs appended.
+  README and a bounded set of source files at a pinned commit before inference.
+  Replies use natural conversational guidance and compact clickable sources.
+  Markdown is rendered while streaming; HTTPS links open in the system browser
+  only after a click, not inside the privileged WebView.
   GitHub rate limits apply; no repository data is read for ordinary chat.
 - No API-key fallback, CLI fallback, model downloads or paid API key billing. Your ChatGPT plan and its limits govern eligible requests.
 

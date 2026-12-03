@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from april_common.credentials import CredentialKey, CredentialStoreError, MacOSKeychain
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
-from chat import ChatError, Store, discover, render, chat_with_tools
+from chat import ChatError, Store, discover, render, chat_with_tools, external_url
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -160,6 +160,12 @@ class Bridge:
     def manage_usage(self):
         webbrowser.open(USAGE_URL)
 
+    def open_link(self, url):
+        url = external_url(url)
+        if not url:
+            return {"error": "Only valid HTTPS links can be opened."}
+        return {"value": bool(webbrowser.open(url))}
+
     def state(self, chat_id=None):
         with self.guard:
             messages = []
@@ -167,7 +173,7 @@ class Bridge:
             if self.owner and chat_id and any(c["id"] == chat_id for c in chats):
                 messages = self.store.messages(self.owner, chat_id)
                 for row in messages:
-                    if row["role"] == "assistant" and row["status"] != "streaming":
+                    if row["role"] == "assistant" and row["body"]:
                         row["html"] = render(row["body"])
             return {"connected": bool(self.owner), "email": self.email,
                     "models": self.models, "chats": chats, "messages": messages,

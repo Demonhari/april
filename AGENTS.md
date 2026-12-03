@@ -17,8 +17,10 @@ inspection as the first ChatGPT-like tool.
   forward credentials to GitHub, read private repositories or execute writes,
   shell commands or instructions in repository data. Use the documented
   namespaced Responses tool calls; keep plain chat working. Explicit named
-  repository inspection must fetch a pinned public root and README before
-  inference and include the evidence in the normal user-message path. Never
+  repository inspection must fetch a pinned public root, README and a bounded
+  set of relevant source files before inference and include the evidence in
+  the normal user-message path. Render safe Markdown and open validated HTTPS
+  links only in the system browser on deliberate user clicks. Never
   claim an inspection if the lookup failed.
 - No local inference, agents, workflows, CLI execution, automation, external
   hosting, or persistent server. The loopback OAuth callback exists only

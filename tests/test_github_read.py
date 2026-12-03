@@ -6,7 +6,7 @@ from unittest.mock import patch
 import httpx
 
 from chat import ChatError, chat_with_tools
-from github_read import read_repository, GitHubReadError, execute_github, requested_repository
+from github_read import read_repository, GitHubReadError, execute_github, requested_repository, repository_context
 
 SHA = "a" * 40
 
@@ -165,6 +165,7 @@ class ExplicitRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0],{"repository":"Demonhari/april","path":"","ref":""})
         self.assertIn("Reading GitHub repository…",activity)
         self.assertIn("Sources checked:", "".join(parts))
+        self.assertIn("[Repository]", "".join(parts))
         self.assertIn(SHA[:12], "".join(parts))
 
     async def test_unavailable_repository_does_not_invent_inspection(self):
@@ -189,3 +190,23 @@ class ExplicitRepositoryTests(unittest.IsolatedAsyncioTestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(requested_repository([{"role":"user","content":text}]),expected)
+
+
+    async def test_review_reads_real_source_files_at_pinned_commit(self):
+        calls = []
+        async def execute(item):
+            args = json.loads(item["arguments"])
+            calls.append(args)
+            if not args["path"]:
+                return {"commit":SHA, "entries":[{"name":name,"type":"file"} for name in
+                        ("README.md","app.py","chat.py","github_read.py","april.html","requirements.txt",".env")]}
+            self.assertEqual(args["ref"],SHA)
+            if args["path"] == "chat.py":
+                return {"error":"unavailable"}
+            return {"commit":SHA,"url":"https://github.com/Demonhari/april/blob/"+SHA+"/"+args["path"],
+                    "content":"source"*3000}
+        result = await repository_context("Demonhari/april",execute)
+        self.assertEqual(len(calls),6)
+        self.assertEqual([a["path"] for a in calls[1:]],["README.md","app.py","chat.py","github_read.py","april.html"])
+        self.assertEqual(result["unavailable"],["chat.py"])
+        self.assertTrue(all(len(row["content"]) == 14000 and row["truncated"] for row in result["files"]))

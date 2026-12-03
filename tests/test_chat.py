@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from chat import ChatError, Store, discover, render, stream
+from chat import ChatError, Store, discover, render, stream, external_url, guided_prompt
 
 class FakeAccount:
     async def access_token(self):
@@ -53,7 +53,30 @@ class HistoryTests(unittest.TestCase):
         self.assertNotIn("<script>",output)
         self.assertNotIn("<img",output)
         self.assertNotIn("<a ",output)
+        self.assertIn('data-external-url="https://example.com"',output)
+        self.assertNotIn("href=",output)
         self.assertIn("<strong>bold</strong>",output)
+
+    def test_safe_markdown_links_and_formatting(self):
+        output = render("## Heading\n\n~~old~~ **new** [Source](https://github.com/Demonhari/april)\n\n[bad](javascript:alert%281%29) [local](https://127.0.0.1/) [file](file:///etc/passwd)")
+        self.assertIn("<h2>Heading</h2>", output)
+        self.assertIn("<s>old</s>", output)
+        self.assertIn('data-external-url="https://github.com/Demonhari/april"', output)
+        self.assertNotIn('data-external-url="javascript:', output)
+        self.assertNotIn('data-external-url="https://127.0.0.1/', output)
+        self.assertNotIn('data-external-url="file:', output)
+        self.assertNotIn("<a ", output)
+        for value in ("https://user:pass@github.com/", "https://localhost/", "http://github.com/", "https://github.com:8080/", "https://github.com\\@example.com/", "https://github.com/\n"):
+            self.assertIsNone(external_url(value))
+        self.assertEqual(external_url("https://github.com/Demonhari/april"), "https://github.com/Demonhari/april")
+
+    def test_guidance_preserves_local_prompt(self):
+        original = [{"role":"user","content":"Hello"},{"role":"assistant","content":"Hi"},{"role":"user","content":"Explain this"}]
+        outbound = guided_prompt(original)
+        self.assertEqual(outbound[:2],original[:2])
+        self.assertEqual(original[-1]["content"],"Explain this")
+        self.assertIn("Respond like a capable conversational assistant",outbound[-1]["content"])
+        self.assertTrue(outbound[-1]["content"].endswith("Explain this"))
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery(self):
