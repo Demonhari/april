@@ -57,14 +57,14 @@ function paintHistory(){
  }
 }
 function paintMessages(){
- const next=JSON.stringify(state.messages);
+ const next=JSON.stringify([state.messages,state.activity]);
  if(next===snapshot){return;}snapshot=next;
  const scroll=$("scroll"),nearBottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<160;
  $("messages").replaceChildren();$("empty").hidden=state.messages.length>0;
  for(const m of state.messages){
   const turn=el("article","turn "+m.role),body=el("div","body");
   if(m.role==="assistant"&&m.status!=="streaming"){body.innerHTML=m.html||"";}
-  else{body.textContent=m.body||(m.role==="assistant"?"Thinking…":"");if(m.status==="streaming")body.classList.add("streaming");}
+  else{body.textContent=m.body||(m.role==="assistant"&&m.status==="streaming"?(state.activity||"Thinking…"):"");if(m.status==="streaming")body.classList.add("streaming");}
   turn.append(body);
   if(m.role==="assistant"&&m.status!=="streaming"){
    const tools=el("div","tools"),copy=el("button","","Copy");copy.onclick=()=>{const t=el("textarea","",m.body);t.style.position="fixed";t.style.opacity="0";document.body.append(t);t.select();document.execCommand("copy");t.remove();copy.textContent="Copied";setTimeout(()=>copy.textContent="Copy",1200);};tools.append(copy);

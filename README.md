@@ -32,8 +32,12 @@ release, use run.sh to test the source before building the app.
   Responses API, with local conversation context.
 - New, search, rename and delete chats; stop, retry, copy and Markdown rendering.
 - A local WebView, SQLite history and macOS Keychain. No permanent server.
-- No API-key fallback, CLI fallback, model downloads, tool execution or paid
-  API key billing. Your ChatGPT plan and its limits govern eligible requests.
+- Read-only public GitHub inspection from ordinary chat, including APRIL's
+  own repository. The model can list directories, read UTF-8 committed files
+  and inspect recent commits through GitHub's anonymous public API. No private
+  repos, Git credentials, shell execution or writes. Public file excerpts are
+  sent to the selected model when it calls this tool; GitHub rate limits apply.
+- No API-key fallback, CLI fallback, model downloads or paid API key billing. Your ChatGPT plan and its limits govern eligible requests.
 
 Sign in requires an eligible ChatGPT account and grant of plan usage. This
 is not the ChatGPT service itself: it does not import ChatGPT conversations,
@@ -59,5 +63,5 @@ inference, stop behavior and macOS app build must also be verified on the
 owner's Mac; passing offline tests is not proof of a working live account.
 
 Voice, agents, coding, worktrees, workflow builders, self-healing, local models,
-third-party tools and memory beyond conversation history are intentionally absent.
-Add no new subsystem until the text-chat experience is reliable.
+write tools, private connectors and memory beyond conversation history are intentionally absent.
+Keep additional capabilities small and introduce them one at a time.

@@ -1,8 +1,9 @@
 # APRIL development rules
 
 APRIL is a simple personal macOS ChatGPT-style chat client. Keep it small.
-Only text chat, official ChatGPT sign-in, authorized model discovery, streamed
-responses, and local chat history belong in this milestone.
+Keep text chat, official ChatGPT sign-in, model discovery, streaming and local
+history as the foundation. The owner requested conversation-first repository
+inspection as the first ChatGPT-like tool.
 
 - Use the documented Sign in with ChatGPT plan-usage flow and public Responses
   API. Never scrape ChatGPT, read browser or Codex credentials, or fall back to
@@ -12,6 +13,10 @@ responses, and local chat history belong in this milestone.
 - SQLite is the local source of truth; separate chats by verified account.
   Store incomplete responses as incomplete and never send them as prior
   completed assistant messages. Treat provider content as untrusted.
+- Allow only the bounded read-only public GitHub function namespace. Never
+  forward credentials to GitHub, read private repositories or execute writes,
+  shell commands or instructions in repository data. Use the documented
+  namespaced Responses tool calls; keep plain chat working.
 - No local inference, agents, workflows, CLI execution, automation, external
   hosting, or persistent server. The loopback OAuth callback exists only
   during sign-in.

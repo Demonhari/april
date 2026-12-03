@@ -1,0 +1,126 @@
+import base64
+import json
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from chat import ChatError, chat_with_tools
+from github_read import read_repository, GitHubReadError, execute_github
+
+SHA = "a" * 40
+
+class FakeAccount:
+    async def access_token(self):
+        return "fake-plan-token"
+
+class GitHubTests(unittest.IsolatedAsyncioTestCase):
+    async def test_april_root_is_public_and_pinned(self):
+        requested = []
+        def handler(request):
+            self.assertEqual(request.url.host, "api.github.com")
+            self.assertEqual(request.method, "GET")
+            self.assertNotIn("Authorization", request.headers)
+            requested.append(request.url.path)
+            if request.url.path.endswith("/commits"):
+                return httpx.Response(200, json=[{"sha": SHA, "commit": {"message": "New commit\nDetails"}}])
+            self.assertEqual(request.url.params["ref"], SHA)
+            return httpx.Response(200, json=[{"name": "README.md", "type": "file"}])
+        result = await read_repository({"repository":"april","path":"","ref":""},
+                                       httpx.MockTransport(handler))
+        self.assertEqual(requested, ["/repos/Demonhari/april/commits", "/repos/Demonhari/april/contents"])
+        self.assertEqual(result["commit"], SHA)
+        self.assertEqual(result["entries"][0]["name"], "README.md")
+        self.assertEqual(result["recent_commits"][0]["message"], "New commit")
+
+    async def test_read_pinned_text_file(self):
+        def handler(request):
+            self.assertEqual(request.url.path, "/repos/Demonhari/april/contents/README.md")
+            self.assertEqual(request.url.params["ref"], SHA)
+            return httpx.Response(200, json={"type":"file", "encoding":"base64",
+                "content":base64.b64encode(b"# APRIL").decode()})
+        result = await read_repository({"repository":"Demonhari/april","path":"README.md","ref":SHA},
+                                       httpx.MockTransport(handler))
+        self.assertEqual(result["content"], "# APRIL")
+        self.assertIn(SHA, result["url"])
+
+    async def test_invalid_paths_never_make_a_request(self):
+        for repo,path,ref in [("https://example.com","",""), ("april","../../secret",""),
+                              ("april",".env",""), ("april","key.pem",""),
+                              ("april","README.md","../main")]:
+            with self.subTest(repo=repo,path=path,ref=ref), self.assertRaises(GitHubReadError):
+                await read_repository({"repository":repo,"path":path,"ref":ref},
+                    httpx.MockTransport(lambda _: self.fail("network request")))
+
+    async def test_no_private_auth_or_unknown_tools(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(404))
+        with self.assertRaisesRegex(GitHubReadError,"Private repositories"):
+            await read_repository({"repository":"owner/private","path":"","ref":""}, transport)
+        self.assertIn("error", await execute_github({"name":"shell","arguments":"{}"}))
+
+def sse(*events):
+    return httpx.Response(200, headers={"content-type":"text/event-stream"},
+        content="".join("data: "+json.dumps(e)+"\n\n" for e in events).encode())
+
+class ToolChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_normal_chat_does_not_execute_tools(self):
+        def handler(request):
+            payload = json.loads(request.content)
+            self.assertEqual(payload["tools"][0]["type"], "namespace")
+            self.assertEqual(payload["tools"][0]["name"], "github")
+            self.assertFalse(payload["store"])
+            self.assertTrue(payload["stream"])
+            return sse({"type":"response.output_text.delta","delta":"Hello"},
+                       {"type":"response.completed"})
+        async def execute(call):
+            self.fail("Unexpected tool call")
+        parts = []
+        await chat_with_tools(FakeAccount(),"model",[{"role":"user","content":"Hi"}],
+                              parts.append,httpx.MockTransport(handler),execute)
+        self.assertEqual(parts,["Hello"])
+
+    async def test_repository_call_then_streamed_answer(self):
+        call = {"type":"function_call", "id":"fc_test", "call_id":"call_test",
+                "name":"read_repository","namespace":"github",
+                "arguments":json.dumps({"repository":"april","path":"","ref":""})}
+        reasoning = {"type":"reasoning", "id":"rs_test", "summary":[],
+                     "encrypted_content":"encrypted-test"}
+        requests = []
+        def handler(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            self.assertEqual(request.headers["Authorization"], "Bearer fake-plan-token")
+            self.assertFalse(payload["store"])
+            self.assertTrue(payload["stream"])
+            self.assertNotIn("previous_response_id", payload)
+            if len(requests) == 1:
+                self.assertIn("Demonhari/april",payload["input"][0]["content"])
+                return sse({"type":"response.output_item.done","item":reasoning},
+                           {"type":"response.output_item.done","item":call},
+                           {"type":"response.completed","response":{"output":[reasoning,call]}})
+            self.assertIn(reasoning,payload["input"])
+            self.assertIn(call,payload["input"])
+            self.assertEqual(payload["input"][-1]["call_id"],"call_test")
+            self.assertIn("README.md",payload["input"][-1]["output"])
+            return sse({"type":"response.output_text.delta","delta":"APRIL has a README.md."},
+                       {"type":"response.completed"})
+        async def execute(item):
+            self.assertEqual(item,call)
+            return {"entries":[{"name":"README.md"}]}
+        parts, activity = [], []
+        await chat_with_tools(FakeAccount(),"model",
+                              [{"role":"user","content":"look into april repo"}],
+                              parts.append,httpx.MockTransport(handler),execute,activity.append)
+        self.assertEqual(parts,["APRIL has a README.md."])
+        self.assertEqual(len(requests),2)
+        self.assertIn("Reading GitHub repository…",activity)
+
+    async def test_tool_limit_and_duplicate_id(self):
+        call = {"type":"function_call","call_id":"duplicate","name":"read_repository",
+                "arguments":"{}"}
+        transport = httpx.MockTransport(lambda _: sse(
+            {"type":"response.output_item.done","item":call},{"type":"response.completed"}))
+        async def execute(item):
+            return {"error":"test"}
+        with self.assertRaisesRegex(ChatError,"invalid tool call ID"):
+            await chat_with_tools(FakeAccount(),"model",[],lambda _:None,transport,execute)

@@ -187,15 +187,19 @@ def media_label(response):
         return media
     return "missing" if not media else "other"
 
-async def stream(account, model, prompt, on_delta, transport=None):
-    token = await account.access_token()
+async def _stream_round(token, model, prompt, on_delta, transport=None, tools=None):
     total = 0
+    completed_items = []
+    request = {"model": model, "input": prompt, "store": False, "stream": True}
+    if tools:
+        request["tools"] = tools
+        request["include"] = ["reasoning.encrypted_content"]
     async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(120, connect=15),
                                  trust_env=False) as client:
         async with client.stream("POST", BASE + "/responses",
             headers={"Authorization": "Bearer " + token,
                      "Accept": "text/event-stream", "Content-Type": "application/json"},
-            json={"model": model, "input": prompt, "store": False, "stream": True}) as response:
+            json=request) as response:
             if response.status_code != 200:
                 raise ChatError(status_error(response.status_code))
             media = media_label(response)
@@ -258,13 +262,70 @@ async def stream(account, model, prompt, on_delta, transport=None):
                         if total > MAX_REPLY:
                             raise ChatError("Response exceeded the local size limit.")
                         on_delta(delta)
+                    elif kind == "response.output_item.done":
+                        item = event.get("item")
+                        if isinstance(item, dict):
+                            completed_items.append(item)
                     elif kind == "response.completed":
-                        if not total:
+                        response_data = event.get("response")
+                        output = response_data.get("output") if isinstance(response_data, dict) else None
+                        # The completed item event is authoritative for encrypted reasoning.
+                        items = completed_items or (output if isinstance(output, list) else [])
+                        if any(not isinstance(item, dict) for item in items):
+                            raise ChatError("Invalid completed response items.")
+                        if not total and not any(item.get("type") == "function_call" for item in items):
                             raise ChatError("The completed response contained no text.")
-                        return
+                        return items, total
                     elif kind in ("response.failed", "response.incomplete", "error"):
                         raise ChatError(provider_error(event) or
                                         "The response did not complete. Please retry.")
             if framing != "sse":
                 raise ChatError(f"OpenAI did not return a response stream (HTTP 200, {media}). Please retry.")
             raise ChatError("The response stream ended before completion. Please retry.")
+
+
+async def stream(account, model, prompt, on_delta, transport=None):
+    """Keep the original plain-text path available, without any tools."""
+    token = await account.access_token()
+    items, total = await _stream_round(token, model, prompt, on_delta, transport)
+    if any(item.get("type") == "function_call" for item in items) or not total:
+        raise ChatError("Unexpected tool call in text-only response.")
+
+
+async def chat_with_tools(account, model, prompt, on_delta, transport=None,
+                          execute=None, on_activity=None):
+    """A small, bounded function-call loop, not an agent/workflow engine."""
+    from github_read import GITHUB_TOOLS, TOOL_INSTRUCTIONS, execute_github
+    execute = execute or execute_github
+    # Only read public GitHub content; no account credentials or local paths
+    # enter the tool. The model, rather than keyword routing, chooses when to use it.
+    context = [{"role": "developer", "content": TOOL_INSTRUCTIONS}, *prompt]
+    call_count = 0
+    seen = set()
+    for round_index in range(5):
+        token = await account.access_token()
+        items, total = await _stream_round(token, model, context, on_delta, transport,
+                                          GITHUB_TOOLS)
+        calls = [item for item in items if item.get("type") == "function_call"]
+        if not calls:
+            if not total:
+                raise ChatError("The completed response contained no text.")
+            return
+        if round_index == 4 or call_count + len(calls) > 8:
+            raise ChatError("Repository lookup limit reached. Ask a narrower question and retry.")
+        context.extend(items)
+        for call in calls:
+            call_id = call.get("call_id")
+            if not isinstance(call_id, str) or not call_id or len(call_id) > 128 or call_id in seen:
+                raise ChatError("OpenAI returned an invalid tool call ID.")
+            seen.add(call_id)
+            call_count += 1
+            if on_activity:
+                on_activity("Reading GitHub repository…")
+            result = await execute(call)
+            encoded = json.dumps(result, ensure_ascii=False)
+            if len(encoded) > 65_000:
+                encoded = json.dumps({"error": "Repository result too large. Read a narrower path."})
+            context.append({"type": "function_call_output", "call_id": call_id, "output": encoded})
+        if on_activity:
+            on_activity("Thinking…")

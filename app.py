@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from april_common.credentials import CredentialKey, CredentialStoreError, MacOSKeychain
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
-from chat import ChatError, Store, discover, render, stream
+from chat import ChatError, Store, discover, render, chat_with_tools
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -82,6 +82,7 @@ class Bridge:
         self.models = []
         self.busy = False
         self.error = ""
+        self.activity = ""
         self.loop = None
         self.task = None
         self.cancel = False
@@ -170,7 +171,7 @@ class Bridge:
                         row["html"] = render(row["body"])
             return {"connected": bool(self.owner), "email": self.email,
                     "models": self.models, "chats": chats, "messages": messages,
-                    "busy": self.busy, "error": self.error}
+                    "busy": self.busy, "error": self.error, "activity": self.activity}
 
     def new_chat(self):
         return self._action(lambda: self.store.create(self._require()))
@@ -198,6 +199,7 @@ class Bridge:
                     raise ChatError("Choose an available model.")
                 mid, prompt = self.store.start(owner, chat_id, text)
                 self.busy, self.cancel = True, False
+                self.activity = "Thinking…"
                 threading.Thread(target=self._worker,
                     args=(owner, chat_id, mid, model, prompt), daemon=True).start()
                 return {"value": True}
@@ -219,7 +221,10 @@ class Bridge:
             def delta(value):
                 pieces.append(value)
                 self.store.save(owner, chat_id, mid, "".join(pieces), "streaming")
-            await stream(self.account, model, prompt, delta)
+            def activity(value):
+                with self.guard:
+                    self.activity = value
+            await chat_with_tools(self.account, model, prompt, delta, on_activity=activity)
         try:
             asyncio.run(work())
             status = "complete"
@@ -234,6 +239,7 @@ class Bridge:
                 except Exception as exc:
                     error = safe_error(exc)
                 self.loop = self.task = None
+                self.activity = ""
                 self.busy = False
                 self.error = error
 
