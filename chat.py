@@ -158,32 +158,98 @@ async def discover(account, transport=None):
             raise ChatError("No models are available to this ChatGPT account.")
         return result
 
+# Do not display arbitrary provider error messages: they can include private data.
+def provider_error(payload):
+    if not isinstance(payload, dict):
+        return None
+    response = payload.get("response")
+    detail = response if isinstance(response, dict) else payload
+    error = detail.get("error")
+    if not isinstance(error, dict):
+        error = detail
+    code = error.get("code")
+    if code in ("subscription_sharing_usage_limit_exceeded",
+                "subscription_sharing_usage_unavailable"):
+        return "ChatGPT usage limit reached or unavailable. Check Manage usage."
+    if code in ("invalid_token", "token_expired", "invalid_grant", "invalid_api_key"):
+        return "ChatGPT authorization expired. Reconnect and try again."
+    if code in ("model_not_found", "model_not_permitted", "model_not_available"):
+        return "This model is not available to your account. Refresh models and try again."
+    if code in ("insufficient_scope", "permission_denied"):
+        return "Your ChatGPT plan or authorization does not allow this request."
+    return None
+
+def media_label(response):
+    media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    # Only fixed categories; never expose arbitrary header/body contents.
+    if media in ("text/event-stream", "application/json", "text/plain",
+                 "application/octet-stream", "text/html", "application/x-ndjson"):
+        return media
+    return "missing" if not media else "other"
+
 async def stream(account, model, prompt, on_delta, transport=None):
     token = await account.access_token()
     total = 0
     async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(120, connect=15),
                                  trust_env=False) as client:
         async with client.stream("POST", BASE + "/responses",
-            headers={"Authorization": "Bearer " + token},
-            json={"model": model, "input": prompt, "store": False, "stream": True,
-                  "instructions": "You are APRIL, a helpful personal AI assistant."}) as response:
+            headers={"Authorization": "Bearer " + token,
+                     "Accept": "text/event-stream", "Content-Type": "application/json"},
+            json={"model": model, "input": prompt, "store": False, "stream": True}) as response:
             if response.status_code != 200:
                 raise ChatError(status_error(response.status_code))
-            if "text/event-stream" not in response.headers.get("content-type", ""):
-                raise ChatError("OpenAI did not return a response stream.")
+            media = media_label(response)
+            # A successful HTTP status alone is not a successful inference.
+            # Recognize SSE by its framing, including gateways that mislabel it.
+            # A plain JSON error envelope is never accepted as a completed stream.
             data = []
+            data_size = 0
+            json_lines = []
+            json_size = 0
+            framing = None
             async for line in response.aiter_lines():
+                if framing is None:
+                    line = line.removeprefix("\ufeff")
+                    if not line.strip():
+                        continue
+                    if line.startswith(("data:", "event:", ":", "id:", "retry:")):
+                        framing = "sse"
+                    elif line.lstrip().startswith(("{", "[")):
+                        framing = "json"
+                    else:
+                        raise ChatError(f"OpenAI returned an unexpected response (HTTP 200, {media}). Please retry.")
+                if framing == "json":
+                    json_size += len(line) + 1
+                    if json_size > 64_000:
+                        raise ChatError(f"OpenAI returned an unexpected non-stream response (HTTP 200, {media}).")
+                    json_lines.append(line)
+                    try:
+                        payload = json.loads("\n".join(json_lines))
+                    except ValueError:
+                        continue
+                    raise ChatError(provider_error(payload) or
+                        f"OpenAI returned JSON instead of a response stream (HTTP 200, {media}). Please retry.")
                 if line.startswith("data:"):
-                    data.append(line[5:].lstrip(" "))
-                    if sum(map(len, data)) > 2_000_000:
+                    value = line[5:]
+                    if value.startswith(" "):
+                        value = value[1:]
+                    data_size += len(value) + 1
+                    if data_size > 2_000_000:
                         raise ChatError("Response event is too large.")
+                    data.append(value)
                 elif line == "" and data:
                     payload = "\n".join(data)
                     data = []
+                    data_size = 0
                     if payload == "[DONE]":
                         break
-                    event = json.loads(payload)
-                    kind = event.get("type")
+                    try:
+                        event = json.loads(payload)
+                    except ValueError:
+                        raise ChatError("OpenAI returned a malformed stream event.") from None
+                    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                        raise ChatError(provider_error(event) or "OpenAI returned an invalid stream event.")
+                    kind = event["type"]
                     if kind in ("response.output_text.delta", "response.refusal.delta"):
                         delta = event.get("delta")
                         if not isinstance(delta, str):
@@ -197,10 +263,8 @@ async def stream(account, model, prompt, on_delta, transport=None):
                             raise ChatError("The completed response contained no text.")
                         return
                     elif kind in ("response.failed", "response.incomplete", "error"):
-                        detail = event.get("response") or event
-                        error = detail.get("error") or detail
-                        if error.get("code") in ("subscription_sharing_usage_limit_exceeded",
-                                                  "subscription_sharing_usage_unavailable"):
-                            raise ChatError("ChatGPT usage limit reached or unavailable. Check Manage usage.")
-                        raise ChatError("The response did not complete. Please retry.")
+                        raise ChatError(provider_error(event) or
+                                        "The response did not complete. Please retry.")
+            if framing != "sse":
+                raise ChatError(f"OpenAI did not return a response stream (HTTP 200, {media}). Please retry.")
             raise ChatError("The response stream ended before completion. Please retry.")

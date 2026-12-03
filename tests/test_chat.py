@@ -70,6 +70,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["model"],"visible")
             self.assertIs(payload["store"],False)
             self.assertIs(payload["stream"],True)
+            self.assertEqual(request.headers["Accept"], "text/event-stream")
+            self.assertEqual(set(payload), {"model", "input", "store", "stream"})
             return httpx.Response(200,headers={"content-type":"text/event-stream"},text='data: {"type":"response.output_text.delta","delta":"Hello"}\n\ndata: {"type":"response.completed"}\n\n')
         parts=[]
         await stream(FakeAccount(),"visible",[{"role":"user","content":"Hi"}],parts.append,httpx.MockTransport(handler))
@@ -84,6 +86,43 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         transport=httpx.MockTransport(lambda _:httpx.Response(200,headers={"content-type":"text/event-stream"},text='data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}\n\n'))
         with self.assertRaisesRegex(ChatError,"usage limit"):
             await stream(FakeAccount(),"visible",[],lambda _:None,transport)
+
+    async def test_stream_with_mislabeled_or_missing_content_type(self):
+        sse = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Hello"}\n\ndata: {"type":"response.completed"}\n\n'
+        for headers in ({}, {"content-type":"application/octet-stream"},
+                        {"content-type":"application/json"}, {"content-type":"text/plain"}):
+            with self.subTest(headers=headers):
+                transport = httpx.MockTransport(lambda _: httpx.Response(200, headers=headers, content=sse.encode()))
+                parts = []
+                await stream(FakeAccount(), "visible", [], parts.append, transport)
+                self.assertEqual(parts, ["Hello"])
+
+    async def test_http_200_json_usage_error(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={
+            "error": {"code": "subscription_sharing_usage_limit_exceeded",
+                      "message": "private prompt must not be displayed"}}))
+        with self.assertRaisesRegex(ChatError, "usage limit") as caught:
+            await stream(FakeAccount(), "visible", [], lambda _: self.fail("unexpected delta"), transport)
+        self.assertNotIn("private prompt", str(caught.exception))
+
+    async def test_http_200_json_never_marks_inference_complete(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={
+            "status": "completed", "output_text": "not a streamed reply"}))
+        with self.assertRaisesRegex(ChatError, "JSON instead of a response stream"):
+            await stream(FakeAccount(), "visible", [], lambda _: self.fail("unexpected delta"), transport)
+
+    async def test_html_is_rejected_without_leaking_body(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200,
+            headers={"content-type":"text/html"}, text="<html>private body</html>"))
+        with self.assertRaisesRegex(ChatError, "HTTP 200, text/html") as caught:
+            await stream(FakeAccount(), "visible", [], lambda _: self.fail("unexpected delta"), transport)
+        self.assertNotIn("private body", str(caught.exception))
+
+    async def test_done_without_completed_is_failure(self):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200,
+            content=b'data: {"type":"response.output_text.delta","delta":"Hi"}\n\ndata: [DONE]\n\n'))
+        with self.assertRaisesRegex(ChatError, "before completion"):
+            await stream(FakeAccount(), "visible", [], lambda _: None, transport)
 
 if __name__=="__main__":
     unittest.main()
