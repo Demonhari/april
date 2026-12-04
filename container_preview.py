@@ -313,13 +313,30 @@ def _validate_input(action):
 def _verify_browser_sandbox(browser):
     """Inspect Chromium's trusted built-in status before generated code exists."""
     context = browser.new_context(offline=True, accept_downloads=False, permissions=[])
+    status_text = ""
     try:
         page = context.new_page()
         page.goto("chrome://sandbox", wait_until="domcontentloaded", timeout=5000)
+        # The trusted WebUI populates its table on DOMContentLoaded. Await the
+        # exact row before inspecting values instead of accepting an empty UI.
+        try:
+            page.get_by_text("Seccomp-BPF sandbox", exact=True).wait_for(state="visible", timeout=5000)
+        except Exception:
+            status_text = " ".join(page.locator("body").inner_text(timeout=1000).split())
+            raise PreviewError("Chromium's sandbox status did not become available. No HTML was loaded.") from None
         status_text = " ".join(page.locator("body").inner_text(timeout=5000).split())
-        if not all(re.search(name + r"\s+Yes\b", status_text, re.I)
-                   for name in (r"Namespace sandbox", r"Seccomp-BPF sandbox")):
+        # Current Chromium names its first layer explicitly. Older versions
+        # report the same namespace mechanism as a Yes/No row.
+        # chromium/chromium: chrome/browser/resources/sandbox_internals/sandbox_internals.ts
+        namespace = re.search(r"(?:Namespace sandbox\s+Yes\b|Layer 1 Sandbox\s+Namespace\b)", status_text, re.I)
+        seccomp = re.search(r"Seccomp-BPF sandbox\s+Yes\b", status_text, re.I)
+        if not namespace or not seccomp:
             raise PreviewError("Chromium's namespace and seccomp sandbox could not be verified. No HTML was loaded.")
+    except Exception:
+        # This is Chromium's own status page, before any generated source is
+        # loaded. Bounded diagnostics contain no account or document content.
+        print("Protected preview sandbox status: " + status_text[:1200], file=sys.stderr)
+        raise
     finally:
         context.close()
 

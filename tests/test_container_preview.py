@@ -176,6 +176,10 @@ class ContainerLaunchPolicyTests(unittest.TestCase):
 
     def test_positive_browser_sandbox_evidence_is_required_before_html(self):
         for status,accepted in (("Namespace sandbox\nYes\nSeccomp-BPF sandbox\nYes",True),
+                                ("Layer 1 Sandbox\nNamespace\nPID namespaces Yes Seccomp-BPF sandbox Yes",True),
+                                ("Layer 1 Sandbox None Seccomp-BPF sandbox Yes",False),
+                                ("Layer 1 Sandbox SUID Seccomp-BPF sandbox Yes",False),
+                                ("Layer 1 Sandbox Namespace Seccomp-BPF sandbox No",False),
                                 ("Namespace sandbox No Seccomp-BPF sandbox Yes",False),
                                 ("Namespace sandbox Yes Seccomp-BPF sandbox No",False),
                                 ("Unknown status",False)):

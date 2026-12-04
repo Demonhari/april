@@ -82,7 +82,7 @@
   }
   function controlState(){
     const disabled=!session||pendingInput;
-    if(session&&pendingInput&&panel.contains(document.activeElement))stage.focus();
+    if(session&&pendingInput&&panel.contains(document.activeElement))stage.focus({preventScroll:true});
     for(const element of [insert,keyChoice,keySend,up,down,text])element.disabled=disabled;
     insert.disabled=disabled||!text.value;
   }
@@ -99,14 +99,15 @@
   }
   image.onclick=event=>{
     if(image.hidden)return;
-    stage.focus();const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
     const x=Math.min(width-1,Math.max(0,Math.floor((event.clientX-rect.left)*width/rect.width)));
     const y=Math.min(height-1,Math.max(0,Math.floor((event.clientY-rect.top)*height/rect.height)));
+    stage.focus({preventScroll:true});
     send({kind:"click",x,y});
   };
   image.addEventListener("wheel",event=>{
     if(image.hidden||!session)return;
-    event.preventDefault();stage.focus();const scale=event.deltaMode===1?16:event.deltaMode===2?height:1;
+    event.preventDefault();stage.focus({preventScroll:true});const scale=event.deltaMode===1?16:event.deltaMode===2?height:1;
     const bounded=value=>Math.max(-2000,Math.min(2000,Math.round(value*scale)));
     send({kind:"wheel",dx:bounded(event.deltaX),dy:bounded(event.deltaY)});
   },{passive:false});

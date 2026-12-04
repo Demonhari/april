@@ -1,5 +1,6 @@
 """Real-browser raster overlay controls and late-response isolation."""
 import json
+import math
 import unittest
 
 from tests.test_raster_preview import raster
@@ -36,18 +37,37 @@ class RasterPreviewBrowserTests(BrowserHarness):
 
     def open_preview(self):
         self.page.locator(".interactive-preview-open").click()
-        self.page.wait_for_function("document.getElementById('interactive-preview-dialog').open && !!document.getElementById('interactive-preview-image').getAttribute('src')")
+        self.page.wait_for_function("""() => {
+          const image=document.getElementById('interactive-preview-image');
+          return document.getElementById('interactive-preview-dialog').open && image.complete &&
+            image.naturalWidth===1100 && image.naturalHeight===760;
+        }""")
 
     def test_click_explicit_typing_keys_scroll_and_close_use_only_scoped_controls(self):
         page=self.page;self.open_preview()
         self.assertEqual(page.locator("#interactive-preview-dialog iframe, #interactive-preview-dialog script").count(),0)
         self.assertEqual(page.locator("#untrusted-preview-button").count(),0)
         self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='open_interactive_preview').args"),["chat1",21,0])
-        page.locator("#interactive-preview-image").evaluate("image=>{const r=image.getBoundingClientRect();image.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width/4,clientY:r.top+r.height/2}));}")
+        image=page.locator("#interactive-preview-image")
+        image.evaluate("""image=>image.addEventListener('click',event=>{
+          const rect=image.getBoundingClientRect();
+          window.previewClickMeasurement={clientX:event.clientX,clientY:event.clientY,
+            left:rect.left,top:rect.top,width:rect.width,height:rect.height};
+        },{capture:true,once:true})""")
+        rect=image.bounding_box();self.assertIsNotNone(rect)
+        page.mouse.click(rect["x"]+rect["width"]/4,rect["y"]+rect["height"]/2)
         page.wait_for_function("uiCalls.some(c=>c.name==='preview_input') && !document.getElementById('interactive-preview-text').disabled")
         args=page.evaluate("uiCalls.find(c=>c.name==='preview_input').args")
         self.assertEqual(args[0],"preview-session-1");self.assertEqual(args[1]["kind"],"click")
-        self.assertLessEqual(abs(args[1]["x"]-275),1);self.assertLessEqual(abs(args[1]["y"]-380),1)
+        point=page.evaluate("previewClickMeasurement")
+        normalized_x=(point["clientX"]-point["left"])/point["width"]
+        normalized_y=(point["clientY"]-point["top"])/point["height"]
+        # Browsers quantize pointer coordinates in CSS pixels. Assert the
+        # actual measured click maps exactly into the fixed 1100×760 raster.
+        self.assertAlmostEqual(normalized_x,0.25,delta=1.01/point["width"])
+        self.assertAlmostEqual(normalized_y,0.5,delta=1.01/point["height"])
+        self.assertEqual(args[1]["x"],math.floor((point["clientX"]-point["left"])*1100/point["width"]))
+        self.assertEqual(args[1]["y"],math.floor((point["clientY"]-point["top"])*760/point["height"]))
         value="<img src=x onerror=evil()>\nA name"
         page.locator("#interactive-preview-text").fill(value)
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='preview_input'&&c.args[1].kind==='text')"))
