@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 from chat import ChatError
 
@@ -40,6 +41,9 @@ NETWORK_PROFILE = '''(version 1)
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
        "img-src data:; font-src data:; connect-src 'none'; object-src 'none'; "
        "frame-src 'none'; worker-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'")
+OUTER_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+             "img-src data:; font-src data:; frame-src about:; object-src 'none'; "
+             "base-uri 'none'; form-action 'none'")
 
 
 class PreviewError(ChatError):
@@ -57,7 +61,7 @@ def preview_document(source):
     validate_html(source)
     inner='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+escape(CSP,quote=True)+'">'+source
     return ('<!doctype html><html><head><meta charset="utf-8"><title>APRIL · Offline preview</title>'
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; frame-src about:; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+            '<meta http-equiv="Content-Security-Policy" content="'+escape(OUTER_CSP,quote=True)+'">'
             '<style>html,body{height:100%;margin:0;background:#fff;color:#17211f;font:14px system-ui}header{height:40px;box-sizing:border-box;padding:10px 16px;background:#eef3f0}iframe{display:block;width:100%;height:calc(100% - 40px);border:0}</style>'
             '</head><body><header>Offline preview · no network, saved website data or APRIL account access</header>'
             '<iframe title="Generated HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="'+
@@ -187,9 +191,28 @@ def configure_context(browser):
     """Install restrictions before any page or untrusted code exists."""
     context=browser.new_context(java_script_enabled=True,offline=True,service_workers="block",
         accept_downloads=False,permissions=[],viewport={"width":1100,"height":760})
+    bootstrap={"page":None,"url":None,"document":None,"used":False}
+    context._april_preview_bootstrap=bootstrap
     try:
         context.clear_permissions()
-        context.route("**/*",lambda route:route.abort("blockedbyclient"))
+        def requested(route):
+            request=route.request
+            # No request reaches the network. Only the one trusted main-frame
+            # document navigation is fulfilled locally, without redirects.
+            if (bootstrap["url"] is not None and not bootstrap["used"]
+                    and request.url==bootstrap["url"] and request.method=="GET"
+                    and request.is_navigation_request() and request.resource_type=="document"
+                    and request.redirected_from is None
+                    and request.frame is bootstrap["page"].main_frame
+                    and isinstance(bootstrap["document"],str)):
+                bootstrap["used"]=True
+                document=bootstrap["document"];bootstrap["document"]=None
+                route.fulfill(status=200,content_type="text/html; charset=utf-8",body=document,
+                    headers={"Content-Security-Policy":OUTER_CSP,"Cache-Control":"no-store",
+                             "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"})
+            else:
+                route.abort("blockedbyclient")
+        context.route("**/*",requested)
         if not hasattr(context,"route_web_socket"):
             raise PreviewError("Update Playwright to a version with WebSocket interception before running a preview.")
         context.route_web_socket("**/*",lambda route:route.close())
@@ -206,11 +229,17 @@ def configure_context(browser):
                 page.close()
                 return
             pages.append(page)
+            bootstrap["page"]=page
             page.on("dialog",lambda dialog:dialog.dismiss())
             page.on("filechooser",lambda chooser:chooser.set_files([]))
             page.on("download",lambda download:download.cancel())
             def navigated(frame):
-                if frame.url not in {"about:blank","about:srcdoc"} and not frame.url.startswith("about:srcdoc#"):
+                if frame is page.main_frame:
+                    allowed=(frame.url=="about:blank" and not bootstrap["used"]) or (
+                        bootstrap["used"] and frame.url==bootstrap["url"])
+                else:
+                    allowed=frame.url in {"about:blank","about:srcdoc"} or frame.url.startswith("about:srcdoc#")
+                if not allowed:
                     page.close()
             page.on("framenavigated",navigated)
         context.on("page",opened)
@@ -218,6 +247,30 @@ def configure_context(browser):
     except Exception:
         context.close()
         raise
+
+
+def load_preview_page(page,source):
+    """Load one in-memory document into an already restricted context.
+
+    Giving the outer document a site before creating its opaque srcdoc child
+    avoids Chromium's SiteInstance assertion on initial about:blank documents.
+    The random .invalid URL is an internal address: its exact GET is fulfilled
+    by the context route, never continued or served by a local/network server.
+    """
+    document=preview_document(source)
+    bootstrap=getattr(page.context,"_april_preview_bootstrap",None)
+    if (not isinstance(bootstrap,dict) or bootstrap.get("page") is not page
+            or bootstrap.get("url") is not None or page.is_closed()):
+        raise PreviewError("Use a fresh restricted preview window to load this document.")
+    bootstrap["url"]="https://april-preview.invalid/"+uuid.uuid4().hex
+    bootstrap["document"]=document
+    try:
+        page.goto(bootstrap["url"],wait_until="domcontentloaded",timeout=5000)
+        if not bootstrap["used"]:
+            raise PreviewError("The preview document was not loaded by its isolated local route.")
+    finally:
+        bootstrap["document"]=None
+    return page
 
 
 class InteractivePreview:
@@ -254,7 +307,7 @@ class InteractivePreview:
                 try:
                     context=configure_context(browser)
                     page=context.new_page()
-                    page.set_content(preview_document(source),wait_until="domcontentloaded",timeout=5000)
+                    load_preview_page(page,source)
                     self._active=True;self._ready.set();started=time.monotonic()
                     while not self._stop.is_set() and time.monotonic()-started<MAX_LIFETIME and browser.is_connected() and not page.is_closed():
                         page.wait_for_timeout(200)

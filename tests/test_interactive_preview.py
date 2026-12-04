@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from chat import ChatError
 from interactive_preview import (CSP, NETWORK_PROFILE, configure_context, preview_document,
-                                 preview_support, sandbox_launcher, probe_network_denial)
+                                 preview_support, sandbox_launcher, probe_network_denial, load_preview_page)
 from preview_capabilities import PreviewCapabilitiesMixin, html_blocks
 from workspace import WorkspaceStore
 from tests import test_ui_workspace as ui
@@ -60,6 +60,46 @@ class PreviewPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ChatError,"WebSocket"):
             configure_context(SimpleNamespace(new_context=lambda **_:old))
         old.close.assert_called_once()
+
+    def test_only_one_exact_main_document_get_is_fulfilled_locally(self):
+        context=Mock();configure_context(Mock(new_context=Mock(return_value=context)))
+        handler=context.route.call_args.args[1]
+        page=Mock(context=context);page.is_closed.return_value=False
+        page.main_frame=SimpleNamespace(url="about:blank")
+        context.on.call_args.args[1](page)
+        requests=[]
+        def route_for(url,**overrides):
+            request=SimpleNamespace(url=url,method="GET",resource_type="document",
+                redirected_from=None,frame=page.main_frame,is_navigation_request=lambda:True)
+            for name,value in overrides.items():setattr(request,name,value)
+            route=Mock(request=request);handler(route);requests.append(route)
+            return route
+        def navigate(url,**kwargs):
+            self.assertRegex(url,r"^https://april-preview\.invalid/[a-f0-9]{32}$")
+            blocked=[route_for("https://example.invalid/external"),route_for(url,method="POST"),
+                route_for(url,frame=SimpleNamespace()),route_for(url,redirected_from=object()),
+                route_for(url,resource_type="script")]
+            for route in blocked:
+                route.abort.assert_called_once_with("blockedbyclient");route.fulfill.assert_not_called()
+            accepted=route_for(url);accepted.abort.assert_not_called();accepted.fulfill.assert_called_once()
+            fulfilled=accepted.fulfill.call_args.kwargs
+            self.assertEqual(fulfilled["status"],200)
+            self.assertEqual(fulfilled["headers"]["Cache-Control"],"no-store")
+            self.assertIn("Generated HTML preview",fulfilled["body"])
+            repeated=route_for(url);repeated.abort.assert_called_once_with("blockedbyclient")
+            repeated.fulfill.assert_not_called()
+            page.main_frame.url=url
+            events={call.args[0]:call.args[1] for call in page.on.call_args_list}
+            events["framenavigated"](page.main_frame);page.close.assert_not_called()
+        page.goto.side_effect=navigate
+        self.assertIs(load_preview_page(page,"<button>Local only</button>"),page)
+        self.assertIsNone(context._april_preview_bootstrap["document"])
+        with self.assertRaisesRegex(ChatError,"fresh restricted"):
+            load_preview_page(page,"<button>Second load</button>")
+        for route in requests:route.continue_.assert_not_called()
+        events={call.args[0]:call.args[1] for call in page.on.call_args_list}
+        page.main_frame.url="https://example.invalid/escape"
+        events["framenavigated"](page.main_frame);page.close.assert_called_once()
 
     def test_network_sandbox_is_required_and_tested_before_launcher_creation(self):
         with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.IPC_PARENT",folder),patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True):
@@ -235,7 +275,7 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
           try{top.location='https://example.invalid/escape';result.navigation=true;}catch(e){result.navigation=false;}
         </script>'''
         try:
-            self.page.set_content(preview_document(source),wait_until="domcontentloaded")
+            load_preview_page(self.page,source)
         except Exception as exc:
             self.fail("Preview initialization failed: "+str(exc)+"; browser events="+json.dumps(self.preview_events[-20:]))
         frame=self.page.frame_locator("iframe")
@@ -246,7 +286,8 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
         self.assertFalse(result["storage"]);self.assertFalse(result["bridge"])
         self.assertFalse(result["navigation"]);self.assertFalse(result["network"])
         self.assertEqual((result["rtc"],result["ws"],result["worker"]),("undefined",)*3)
-        self.assertEqual(self.page.url,"about:blank")
+        self.assertRegex(self.page.url,r"^https://april-preview\.invalid/[a-f0-9]{32}$")
+        self.assertEqual(inner.evaluate("self.origin"),"null")
         self.assertEqual(self.context.cookies(),[])
 
 

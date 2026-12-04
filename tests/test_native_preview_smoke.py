@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from interactive_preview import configure_context, preview_document, sandbox_launcher
+from interactive_preview import configure_context, load_preview_page, sandbox_launcher
 
 
 class NativePreviewSmokeTests(unittest.TestCase):
@@ -27,17 +27,18 @@ class NativePreviewSmokeTests(unittest.TestCase):
             context = configure_context(browser)
             try:
                 page = context.new_page()
-                page.set_content(preview_document('''<button id="counter" onclick="this.textContent='Clicked'">Start</button>
+                load_preview_page(page,'''<button id="counter" onclick="this.textContent='Clicked'">Start</button>
                 <script>
                   try { parent.document.body.dataset.escaped = 'yes'; } catch (_) { window.parentBlocked = true; }
                   try { localStorage.setItem('secret', 'value'); } catch (_) { window.storageBlocked = true; }
                   fetch('https://example.com/april-preview-test').then(() => window.networkBlocked = false).catch(() => window.networkBlocked = true);
-                </script>'''), wait_until="domcontentloaded")
+                </script>''')
                 frame = page.frames[1]
                 frame.locator("#counter").click()
                 self.assertEqual(frame.locator("#counter").inner_text(), "Clicked")
                 frame.wait_for_function("window.networkBlocked === true")
                 self.assertTrue(frame.evaluate("window.parentBlocked && window.storageBlocked"))
+                self.assertEqual(frame.evaluate("self.origin"),"null")
                 self.assertIsNone(page.locator("body").get_attribute("data-escaped"))
                 self.assertEqual(len(context.pages), 1)
             finally:
