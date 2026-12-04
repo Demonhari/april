@@ -16,6 +16,9 @@ Pillow>=11,<14
 playwright>=1.52,<2
 jsonschema>=4.23,<5
 cryptography>=44,<51
+# Also cap the core: framework minimums otherwise admit 13.x transitive wheels,
+# whose CoreMedia Swift linkage fails on macOS 15 Intel.
+pyobjc-core>=12.2.2,<13; sys_platform == "darwin"
 pyobjc-framework-Speech>=10,<13; sys_platform == "darwin"
 pyobjc-framework-AVFoundation>=10,<13; sys_platform == "darwin"
 pyobjc-framework-NaturalLanguage>=10,<13; sys_platform == "darwin"
