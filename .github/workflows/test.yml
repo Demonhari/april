@@ -18,7 +18,11 @@ jobs:
         env:
           APRIL_REQUIRE_UI_BROWSER: "1"
   macos-build:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

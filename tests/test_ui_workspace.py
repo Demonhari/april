@@ -43,6 +43,7 @@ class UIContractTests(unittest.TestCase):
 
 MOCK=r'''
 window.uiCalls=[];
+window.uiHoldActions=[];window.uiPendingActions={};
 window.uiDocs={doc1:{id:"doc1",chat_id:"chat1",title:"Plan",body:"Original paragraph",revision:1,created:1,updated:1}};
 window.uiHistory={doc1:[{revision:1,title:"Plan",body:"Original paragraph",characters:18,created:1}]};
 window.uiState={connected:true,email:"owner@example.invalid",models:[{slug:"model1",label:"Example model"}],
@@ -53,6 +54,10 @@ window.uiState={connected:true,email:"owner@example.invalid",models:[{slug:"mode
 window.uiLinks=[];
 window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
  uiCalls.push({name,args});
+ if(uiHoldActions.includes(name)){
+  const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];
+  if(result&&(result.error||result.value===false))return result;
+ }
  if(name==="state")return structuredClone({...uiState,current_valid:!!args[0],messages:args[0]?uiState.messages:[],capabilities:{...uiState.capabilities,documents:args[0]?Object.values(uiDocs).map(d=>({...d,characters:d.body.length})):[]}});
  if(name==="enable_execution"){uiState.capabilities.execution.enabled=true;uiState.capabilities.execution.workspace="/selected/project";return {value:true};}
  if(name==="disable_execution"){uiState.capabilities.execution.enabled=false;return {value:true};}
@@ -189,12 +194,40 @@ class WorkspaceBrowserTests(unittest.TestCase):
         page.get_by_label("Link report.pdf to this project").check()
         page.wait_for_function("uiLinks.length===1 && !localBusy")
         page.locator("#project-retrieval").check();page.wait_for_function("state.projects[0].retrieval_enabled===1 && !localBusy")
+        page.locator("#project-retrieval").uncheck();page.wait_for_function("state.projects[0].retrieval_enabled===0 && !localBusy")
+        page.get_by_label("Link report.pdf to this project").uncheck()
+        page.wait_for_function("uiLinks.length===0 && !localBusy && pendingProjectFile===null")
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='set_project_retrieval').map(c=>c.args)"),[["Work",True],["Work",False]])
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='link_project_file').map(c=>c.args)"),[["Work","file1",True],["Work","file1",False]])
         page.locator('[data-close="project-files-dialog"]').click();page.locator("#schedules").click()
         page.get_by_text("Schedule a new task",exact=True).click()
         page.locator("#schedule-title").fill("Daily research");page.locator("#schedule-prompt").fill("Summarize the project")
         page.locator("#schedule-when").fill("2027-01-01T09:00");page.locator("#schedule-add").click()
         page.wait_for_function("state.capabilities.schedules.length===1 && !localBusy")
         page.get_by_role("button",name="Pause",exact=True).click();page.wait_for_function("state.capabilities.schedules[0].state==='paused' && !localBusy")
+
+    def test_project_choices_stay_visible_during_review_and_revert_on_failure(self):
+        page=self.page;page.locator("#project-knowledge").click()
+        page.wait_for_function("knowledgeLoaded==='Work' && !localBusy")
+        page.evaluate("uiHoldActions=['set_project_retrieval','link_project_file']")
+        retrieval=page.locator("#project-retrieval")
+        retrieval.check();page.wait_for_function("!!uiPendingActions.set_project_retrieval")
+        page.evaluate("refreshState()")
+        self.assertTrue(retrieval.is_checked());self.assertTrue(retrieval.is_disabled())
+        self.assertTrue(page.locator("#knowledge-project").is_disabled())
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='set_project_retrieval').args"),["Work",True])
+        page.evaluate("uiPendingActions.set_project_retrieval({value:false})")
+        page.wait_for_function("pendingProjectRetrieval===null && !localBusy")
+        self.assertFalse(retrieval.is_checked());self.assertFalse(retrieval.is_disabled())
+        self.assertEqual(page.evaluate("uiState.projects[0].retrieval_enabled"),0)
+        link=page.get_by_label("Link report.pdf to this project")
+        link.check();page.wait_for_function("!!uiPendingActions.link_project_file")
+        page.evaluate("refreshState()")
+        self.assertTrue(link.is_checked());self.assertTrue(link.is_disabled())
+        page.evaluate("uiPendingActions.link_project_file({error:'Unable to link file.'})")
+        page.wait_for_function("pendingProjectFile===null && !localBusy")
+        self.assertFalse(link.is_checked());self.assertFalse(link.is_disabled())
+        self.assertEqual(page.evaluate("uiLinks"),[])
 
     def test_responsive_dialogs_and_sync_error(self):
         page=self.page

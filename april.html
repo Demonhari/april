@@ -624,7 +624,7 @@ $("document-revise").onclick=async()=>{
 $("file-edit-save").onclick=async()=>{const result=await action(()=>api().save_file_edit());if(result)$("file-edit-dialog").close();};
 
 // Project knowledge and ordinary imported files remain explicitly scoped.
-let linkedProjectFiles=[],knowledgeLoaded="";
+let linkedProjectFiles=[],knowledgeLoaded="",pendingProjectRetrieval=null,pendingProjectFile=null;
 function preferredProject(){return (state.chats||[]).find(c=>c.id===current)?.project||$("project-filter").value||"";}
 async function loadProjectFiles(){
  const project=$("knowledge-project").value;knowledgeLoaded="";linkedProjectFiles=[];paintProjectFiles();if(!project)return;
@@ -633,17 +633,28 @@ async function loadProjectFiles(){
 function paintProjectFiles(){
  choices($("knowledge-project"),(state.projects||[]).map(p=>[p.name,p.name]),preferredProject());
  const project=$("knowledge-project").value,info=(state.projects||[]).find(p=>p.name===project),busy=localBusy||state.busy;
- $("project-retrieval").checked=!!info?.retrieval_enabled;$("project-retrieval").disabled=busy||!project;
+ $("knowledge-project").disabled=busy;
+ $("project-retrieval").checked=pendingProjectRetrieval?.project===project?pendingProjectRetrieval.enabled:!!info?.retrieval_enabled;$("project-retrieval").disabled=busy||!project;
  $("knowledge-import").disabled=busy;
- const links=new Set(knowledgeLoaded===project?linkedProjectFiles.map(f=>f.id):[]),root=$("project-file-list"),key=JSON.stringify([project,state.library,Array.from(links),busy,knowledgeLoaded]);
+ const links=new Set(knowledgeLoaded===project?linkedProjectFiles.map(f=>f.id):[]);
+ if(pendingProjectFile?.project===project){if(pendingProjectFile.enabled)links.add(pendingProjectFile.fileId);else links.delete(pendingProjectFile.fileId);}
+ const root=$("project-file-list"),key=JSON.stringify([project,state.library,Array.from(links),busy,knowledgeLoaded]);
  if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
  if(!project){root.append(el("p","help-empty","Create a project to link files and enable project recall."));return;}
- for(const file of state.library||[]){const row=el("label","project-file-row"),check=el("input"),info=el("div","grow");check.type="checkbox";check.checked=links.has(file.id);check.disabled=busy||knowledgeLoaded!==project;check.setAttribute("aria-label","Link "+file.name+" to this project");info.append(el("strong","",file.name),el("div","caption",file.index_status||"Text index has not been prepared yet."));check.onchange=async()=>{const result=await action(()=>api().link_project_file(project,file.id,check.checked));if(result)await loadProjectFiles();else paintProjectFiles();};row.append(check,info);root.append(row);}
+ for(const file of state.library||[]){const row=el("label","project-file-row"),check=el("input"),info=el("div","grow");check.type="checkbox";check.checked=links.has(file.id);check.disabled=busy||knowledgeLoaded!==project;check.setAttribute("aria-label","Link "+file.name+" to this project");info.append(el("strong","",file.name),el("div","caption",file.index_status||"Text index has not been prepared yet."));check.onchange=async()=>{
+  const pending={project,fileId:file.id,enabled:check.checked};pendingProjectFile=pending;
+  try{const result=await action(()=>api().link_project_file(pending.project,pending.fileId,pending.enabled));if(result)await loadProjectFiles();}
+  finally{if(pendingProjectFile===pending)pendingProjectFile=null;paintProjectFiles();}
+ };row.append(check,info);root.append(row);}
  if(!(state.library||[]).length)root.append(el("p","help-empty","Import files to choose the knowledge for this project."));
 }
 $("project-knowledge").onclick=async()=>{paintProjectFiles();$("project-files-dialog").showModal();await loadProjectFiles();};
 $("knowledge-project").onchange=loadProjectFiles;
-$("project-retrieval").onchange=async()=>{await action(()=>api().set_project_retrieval($("knowledge-project").value,$("project-retrieval").checked));paintProjectFiles();};
+$("project-retrieval").onchange=async()=>{
+ const pending={project:$("knowledge-project").value,enabled:$("project-retrieval").checked};pendingProjectRetrieval=pending;
+ try{await action(()=>api().set_project_retrieval(pending.project,pending.enabled));}
+ finally{if(pendingProjectRetrieval===pending)pendingProjectRetrieval=null;paintProjectFiles();}
+};
 $("knowledge-import").onclick=async()=>{await action(()=>api().import_library());await loadProjectFiles();};
 
 // Evidence is read-only and stays inspectable while a task runs.
