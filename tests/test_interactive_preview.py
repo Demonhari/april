@@ -82,6 +82,7 @@ class PreviewPolicyTests(unittest.TestCase):
                     self.assertEqual(ipc.parent,Path(folder).resolve())
                     self.assertEqual(ipc.stat().st_mode & 0o777,0o700)
                     self.assertEqual(probe.call_args.kwargs["env"]["TMPDIR"],str(ipc))
+                    self.assertEqual(probe.call_args.kwargs["env"]["MAC_CHROMIUM_TMPDIR"],str(ipc))
                     self.assertEqual(probe.call_args.kwargs["env"]["APRIL_PREVIEW_IPC_DIR"],str(ipc))
                     launched=shlex.split(script.split("\nexec ",1)[1])
                     self.assertEqual(launched[:5],args[:5])
@@ -118,8 +119,9 @@ class PreviewPolicyTests(unittest.TestCase):
             with sandbox_launcher("/installed/Chromium",folder) as launcher:
                 script=Path(launcher).read_text()
                 assigned=dict(shlex.split(line)[1].split("=",1) for line in script.splitlines() if line.startswith("export "))
-                self.assertEqual(set(assigned),{"TMPDIR","APRIL_PREVIEW_IPC_DIR"})
+                self.assertEqual(set(assigned),{"TMPDIR","MAC_CHROMIUM_TMPDIR","APRIL_PREVIEW_IPC_DIR"})
                 self.assertEqual(assigned["TMPDIR"],assigned["APRIL_PREVIEW_IPC_DIR"])
+                self.assertEqual(assigned["TMPDIR"],assigned["MAC_CHROMIUM_TMPDIR"])
                 self.assertEqual(assigned["TMPDIR"],probe.call_args.kwargs["env"]["TMPDIR"])
                 self.assertIn("'",assigned["TMPDIR"])
 
@@ -198,6 +200,13 @@ class PreviewScopeTests(unittest.TestCase):
 
 class PreviewBrowserIsolationTests(ui.BrowserHarness):
     """CI exercises browser isolation; macOS Seatbelt still needs native testing."""
+    @classmethod
+    def setUpClass(cls):
+        # This class loads only fixed offline fixtures, so browser stderr is
+        # safe to expose and explains process loss before navigation events.
+        with patch.dict(os.environ,{"DEBUG":"pw:browser"}):
+            super().setUpClass()
+
     def setUp(self):
         self.context=configure_context(self.browser);self.page=self.context.new_page();self.errors=[]
         self.preview_events=[]

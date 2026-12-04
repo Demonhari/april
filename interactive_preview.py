@@ -155,7 +155,11 @@ def sandbox_launcher(browser_path,directory):
         ipc=Path(private).resolve()
         os.chmod(ipc,0o700)
         sandbox_args=[SANDBOX,"-D","PREVIEW_IPC="+str(ipc),"-p",NETWORK_PROFILE]
-        environment={**os.environ,"TMPDIR":str(ipc),"APRIL_PREVIEW_IPC_DIR":str(ipc)}
+        # Chromium's macOS GetTempDir intentionally uses MAC_CHROMIUM_TMPDIR
+        # before NSTemporaryDirectory, not TMPDIR. Set both for Chromium and
+        # other subprocesses to use the same private location.
+        # https://chromium.googlesource.com/chromium/src/+/main/base/files/file_util_apple.mm
+        environment={**os.environ,"TMPDIR":str(ipc),"MAC_CHROMIUM_TMPDIR":str(ipc),"APRIL_PREVIEW_IPC_DIR":str(ipc)}
         # A bundled APRIL executable is not a Python interpreter. Its entry
         # point handles this private flag before constructing the application.
         probe_command=([sys.executable,"--april-preview-network-probe"] if getattr(sys,"frozen",False) else
@@ -170,7 +174,7 @@ def sandbox_launcher(browser_path,directory):
         launcher=Path(directory)/"offline-browser"
         # All shell words are fixed application values or quoted installed
         # paths. No user/model text or shell command input enters this script.
-        launcher.write_text("#!/bin/sh\nexport TMPDIR="+shlex.quote(str(ipc))+"\nexport APRIL_PREVIEW_IPC_DIR="+shlex.quote(str(ipc))+"\nexec "+
+        launcher.write_text("#!/bin/sh\nexport TMPDIR="+shlex.quote(str(ipc))+"\nexport MAC_CHROMIUM_TMPDIR="+shlex.quote(str(ipc))+"\nexport APRIL_PREVIEW_IPC_DIR="+shlex.quote(str(ipc))+"\nexec "+
             " ".join(shlex.quote(arg) for arg in (*sandbox_args,str(browser_path)))+' "$@"\n',encoding="utf-8")
         os.chmod(launcher,0o700)
         try:
