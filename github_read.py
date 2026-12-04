@@ -239,7 +239,8 @@ def requested_repository(prompt):
     """Recognize explicit inspection of a named repo, not mentions of the month."""
     if not prompt or not isinstance(prompt[-1], dict) or prompt[-1].get("role") != "user":
         return None
-    text = prompt[-1].get("content")
+    from attachments import message_text
+    text = message_text(prompt[-1])
     if not isinstance(text, str) or len(text) > 8000:
         return None
     # Do not prefetch for a request that explicitly forbids access.

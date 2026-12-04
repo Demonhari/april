@@ -25,6 +25,11 @@ inspection as the first ChatGPT-like tool.
   report real public branch/commit/CI evidence, never infer access or test
   success. Use native write-only clipboard for explicit copy actions and keep
   diagrams static, bounded, and free of untrusted HTML or executable code.
+- Keep chat search, preferences, explicit memory, project grouping and temporary
+  chats local and account scoped. Attachments only from a native file picker.
+  Send files to the authorized model only when the user submits a turn; no
+  Files API or credential forwarding. Web search and reasoning effort are
+  optional and subject to the signed-in account/model's policy.
 - No local inference, agents, workflows, CLI execution, automation, external
   hosting, or persistent server. The loopback OAuth callback exists only
   during sign-in.

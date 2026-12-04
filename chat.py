@@ -54,6 +54,7 @@ MARKDOWN.renderer.rules["link_open"] = _link_open
 MARKDOWN.renderer.rules["link_close"] = _link_close
 
 from diagram import flowchart_svg
+from attachments import message_text, replace_text
 _default_fence = MARKDOWN.renderer.rules["fence"]
 
 def _fence(tokens, index, options, env):
@@ -88,12 +89,12 @@ def guided_prompt(prompt):
     if not prompt or not isinstance(prompt[-1], dict) or prompt[-1].get("role") != "user":
         return list(prompt)
     latest = prompt[-1]
-    if not isinstance(latest.get("content"), str):
+    if not isinstance(latest.get("content"), (str,list)):
         return list(prompt)
     # The account inference path accepts user messages; keep this guidance
     # in the outbound copy only, never in local user history.
-    return [*prompt[:-1], {**latest, "content": RESPONSE_GUIDANCE +
-            "\n\nUser's request:\n" + latest["content"]}]
+    return [*prompt[:-1], replace_text(latest, RESPONSE_GUIDANCE +
+            "\n\nUser's request:\n" + message_text(latest))]
 
 class ChatError(RuntimeError):
     pass
@@ -262,13 +263,22 @@ def media_label(response):
         return media
     return "missing" if not media else "other"
 
-async def _stream_round(token, model, prompt, on_delta, transport=None, tools=None):
+async def _stream_round(token, model, prompt, on_delta, transport=None, tools=None,
+                        options=None, on_activity=None):
     total = 0
     completed_items = []
     request = {"model": model, "input": prompt, "store": False, "stream": True}
-    if tools:
-        request["tools"] = tools
-        request["include"] = ["reasoning.encrypted_content"]
+    options = options or {}
+    effort = options.get("effort","auto")
+    if effort in ("low","medium","high","xhigh"):
+        request["reasoning"] = {"effort":effort}
+    if tools or options.get("web"):
+        request["tools"] = [*(tools or []), *([{"type":"web_search"}] if options.get("web") else [])]
+        include = ["reasoning.encrypted_content"] if tools else []
+        if options.get("web"):
+            include.append("web_search_call.action.sources")
+        if include:
+            request["include"] = include
     async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(120, connect=15),
                                  trust_env=False) as client:
         async with client.stream("POST", BASE + "/responses",
@@ -329,6 +339,8 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                     if not isinstance(event, dict) or not isinstance(event.get("type"), str):
                         raise ChatError(provider_error(event) or "OpenAI returned an invalid stream event.")
                     kind = event["type"]
+                    if kind.startswith("response.web_search_call.") and on_activity:
+                        on_activity("Searching the web…")
                     if kind in ("response.output_text.delta", "response.refusal.delta"):
                         delta = event.get("delta")
                         if not isinstance(delta, str):
@@ -359,12 +371,33 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
             raise ChatError("The response stream ended before completion. Please retry.")
 
 
-async def stream(account, model, prompt, on_delta, transport=None):
+
+def append_web_sources(items,on_delta):
+    """Use only actual provider URL annotations, not model-invented URLs."""
+    sources={}
+    for item in items:
+        if item.get("type")!="message":
+            continue
+        for content in item.get("content",[]):
+            if not isinstance(content,dict):
+                continue
+            for ann in content.get("annotations",[]):
+                if isinstance(ann,dict) and ann.get("type")=="url_citation" and external_url(ann.get("url")):
+                    sources[ann["url"]]=str(ann.get("title") or ann["url"])[:150]
+    if sources:
+        on_delta("\n\n**Web sources:** " + " · ".join(_link(label,url) for url,label in list(sources.items())[:20]))
+    elif any(item.get("type")=="web_search_call" for item in items):
+        on_delta("\n\nWeb search ran, but the provider returned no usable citation annotations.")
+
+async def stream(account, model, prompt, on_delta, transport=None, options=None, on_activity=None):
     """Keep the original plain-text path available, without any tools."""
     token = await account.access_token()
-    items, total = await _stream_round(token, model, prompt, on_delta, transport)
+    items, total = await _stream_round(token, model, prompt, on_delta, transport,
+                                       options=options, on_activity=on_activity)
     if any(item.get("type") == "function_call" for item in items) or not total:
         raise ChatError("Unexpected tool call in text-only response.")
+    if options and options.get("web"):
+        append_web_sources(items,on_delta)
 
 
 
@@ -450,11 +483,19 @@ def repository_overview(repo, root):
 
 
 async def chat_with_tools(account, model, prompt, on_delta, transport=None,
-                          execute=None, on_activity=None):
+                          execute=None, on_activity=None, options=None):
     """A small, bounded function-call loop, not an agent/workflow engine."""
     from github_read import (GITHUB_TOOLS, TOOL_INSTRUCTIONS, execute_github,
                              requested_repository, repository_context, is_overview_request)
     execute = execute or execute_github
+    options=options or {}
+    personalization=options.get("personalization","")
+    if options.get("context_trimmed"):
+        personalization+="\nSome older conversation context was omitted to fit the request budget. Do not assume it is available."
+    def personalize(items):
+        if not personalization or not items:
+            return items
+        return [*items[:-1],replace_text(items[-1],personalization+"\n\n"+message_text(items[-1]))]
     # The official user-message inference path works even if the selected
     # subscription model ignores custom tools or developer messages.
     repo = requested_repository(prompt)
@@ -466,7 +507,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             on_activity("Summarizing repository…")
         # Only this outbound copy of the latest user turn is augmented.
         # The user's saved message remains exactly what they typed.
-        original = prompt[-1]["content"]
+        original = message_text(prompt[-1])
         root = evidence["root"]
         overview = is_overview_request(original)
         prefix, suffix = repository_overview(repo, root) if overview else ("", "")
@@ -504,8 +545,8 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                 if prefix:
                     on_delta(prefix)
             on_delta(delta)
-        await stream(account, model, [*prompt[:-1], {"role": "user", "content": grounded}],
-                     emit, transport)
+        await stream(account, model, personalize([*prompt[:-1], replace_text(prompt[-1],grounded)]),
+                     emit, transport, options, on_activity)
         if suffix:
             on_delta(suffix)
         # Deterministic source receipt, only after a successful completion.
@@ -520,17 +561,19 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         return
     # Only read public GitHub content; no account credentials or local paths
     # enter the tool. Other requests may use the model-selected tool.
-    context = [{"role": "developer", "content": TOOL_INSTRUCTIONS}, *guided_prompt(prompt)]
+    context = [{"role": "developer", "content": TOOL_INSTRUCTIONS}, *personalize(guided_prompt(prompt))]
     call_count = 0
     seen = set()
     for round_index in range(5):
         token = await account.access_token()
         items, total = await _stream_round(token, model, context, on_delta, transport,
-                                          GITHUB_TOOLS)
+                                          GITHUB_TOOLS, options, on_activity)
         calls = [item for item in items if item.get("type") == "function_call"]
         if not calls:
             if not total:
                 raise ChatError("The completed response contained no text.")
+            if options.get("web"):
+                append_web_sources(items,on_delta)
             return
         if round_index == 4 or call_count + len(calls) > 8:
             raise ChatError("Repository lookup limit reached. Ask a narrower question and retry.")

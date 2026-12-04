@@ -67,6 +67,23 @@ you submit a turn; the app uses store=false. Local SQLite is owner-private,
 not independently encrypted. Sign out removes the local connection, not chats.
 Manage or revoke the external grant and usage in ChatGPT settings.
 
+## Conversation workspace (1.1)
+
+Full message-content search, archive/restore, conversation branching and
+edit-as-branch, named projects with instructions, account-private custom
+instructions and memory notes, opt-in lexical recall of previous user messages,
+system/light/dark themes and temporary in-memory chats are available.
+Older turns are bounded for long conversations; this is not semantic compaction.
+
+Use the plus button to select images, PDFs, Office documents, spreadsheets,
+text/code files and ZIP archives. Images and supported documents are sent
+inline to the authorized Responses endpoint; text and ZIP excerpts are bounded.
+ZIPs are never extracted. Attachments are stored locally with ordinary chats;
+temporary attachments are held in memory. Model support is required.
+The Web search checkbox requests the hosted web-search tool only when selected;
+model/account policy may reject it. Thinking effort is optional. No paid fallback.
+Provider-returned web citation URLs are displayed in a source list.
+
 ## Development
 
     ./verify.sh

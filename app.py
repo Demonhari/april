@@ -15,6 +15,8 @@ from april_common.credentials import CredentialKey, CredentialStoreError, MacOSK
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from chat import ChatError, Store, discover, render, chat_with_tools, external_url
 from clipboard import copy_text
+from workspace import WorkspaceStore
+from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -67,14 +69,17 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
 class Bridge:
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
-        self.store = Store(directory / "chats.sqlite3")
+        self.store = WorkspaceStore(directory / "chats.sqlite3")
+        self.temporary = WorkspaceStore(":memory:")
+        self.pending_files = []
+        self._window = None
         self.keys = MacOSKeychain()
         self.account = ChatGPTAccount(directory / "auth", credential_store=self.keys)
         self.guard = threading.RLock()
@@ -90,6 +95,10 @@ class Bridge:
         self._identity()
 
     def _identity(self):
+        self.pending_files = []
+        if hasattr(self,"temporary"):
+            self.temporary.db.close()
+            self.temporary = WorkspaceStore(":memory:")
         self.owner = self.email = None
         self.models = []
         try:
@@ -170,55 +179,149 @@ class Bridge:
             return {"error": "Only valid HTTPS links can be opened."}
         return {"value": bool(webbrowser.open(url))}
 
-    def state(self, chat_id=None):
-        with self.guard:
-            messages = []
-            chats = self.store.list(self.owner) if self.owner else []
-            if self.owner and chat_id and any(c["id"] == chat_id for c in chats):
-                messages = self.store.messages(self.owner, chat_id)
-                for row in messages:
-                    if row["role"] == "assistant" and row["body"]:
-                        row["html"] = render(row["body"])
-            return {"connected": bool(self.owner), "email": self.email,
-                    "models": self.models, "chats": chats, "messages": messages,
-                    "busy": self.busy, "error": self.error, "activity": self.activity}
+    def _chat_store(self,owner,chat_id):
+        try:
+            self.temporary._require(owner,chat_id)
+            return self.temporary
+        except ChatError:
+            self.store._require(owner,chat_id)
+            return self.store
 
-    def new_chat(self):
-        return self._action(lambda: self.store.create(self._require()))
+    def state(self, chat_id=None, query=""):
+        with self.guard:
+            messages=[]
+            chats=self.store.list(self.owner,query) if self.owner else []
+            temporary=False
+            valid=False
+            if self.owner and chat_id:
+                try:
+                    selected=self._chat_store(self.owner,chat_id)
+                    temporary=selected is self.temporary
+                    messages=selected.display_messages(self.owner,chat_id)
+                    valid=True
+                    for row in messages:
+                        if row["role"]=="assistant" and row["body"]:
+                            row["html"]=render(row["body"])
+                except ChatError:
+                    pass
+            return {"connected":bool(self.owner),"email":self.email,"models":self.models,
+                    "chats":chats,"messages":messages,"busy":self.busy,"error":self.error,
+                    "activity":self.activity,"current_valid":valid,"temporary":temporary,
+                    "pending_files":metadata(self.pending_files),
+                    "projects":self.store.projects(self.owner) if self.owner else [],
+                    "settings":self.store.settings(self.owner) if self.owner else None}
+
+    def new_chat(self, temporary=False, project=""):
+        def action():
+            owner=self._require()
+            if not isinstance(temporary,bool):
+                raise ChatError("Invalid chat type.")
+            return (self.temporary if temporary else self.store).create(owner,"" if temporary else project)
+        return self._action(action)
 
     def rename_chat(self, chat_id, title):
-        return self._action(lambda: self.store.rename(self._require(), chat_id, title))
+        return self._action(lambda:self._chat_store(self._require(),chat_id).rename(self.owner,chat_id,title))
 
     def delete_chat(self, chat_id):
-        return self._action(lambda: self.store.delete(self._require(), chat_id))
+        return self._action(lambda:self._chat_store(self._require(),chat_id).delete(self.owner,chat_id))
 
-    def send(self, chat_id, text, model):
-        return self._start(chat_id, text, model)
+    def archive_chat(self,chat_id,archived):
+        return self._action(lambda:self.store.archive(self._require(),chat_id,archived))
 
-    def retry(self, chat_id, model):
-        return self._start(chat_id, None, model)
+    def fork_chat(self,chat_id,message_id):
+        return self._action(lambda:self._chat_store(self._require(),chat_id).fork(self.owner,chat_id,message_id))
 
-    def _start(self, chat_id, text, model):
+    def save_project(self,name,instructions):
+        return self._action(lambda:self.store.save_project(self._require(),name,instructions))
+
+    def move_chat(self,chat_id,name):
+        return self._action(lambda:self.store.set_project(self._require(),chat_id,name))
+
+    def save_preferences(self,settings):
+        return self._action(lambda:self.store.save_settings(self._require(),settings))
+
+    def choose_files(self):
+        def action():
+            self._require()
+            import webview
+            enum=getattr(webview,"FileDialog",None)
+            mode=enum.OPEN if enum else webview.OPEN_DIALOG
+            selected=self._window.create_file_dialog(mode,allow_multiple=True)
+            if not selected:
+                return metadata(self.pending_files)
+            if len(selected)+len(self.pending_files)>MAX_FILES:
+                raise AttachmentError("Choose at most five files per message.")
+            files=[prepare_file(path) for path in selected]
+            combined=self.pending_files+files
+            if attachment_size(combined)>MAX_REQUEST_BYTES:
+                raise AttachmentError("Combined attachment request is too large.")
+            self.pending_files=combined
+            return metadata(combined)
+        return self._action(action)
+
+    def remove_file(self,index):
+        def action():
+            self._require()
+            if type(index) is not int or not 0<=index<len(self.pending_files):
+                raise ChatError("Attachment not found.")
+            self.pending_files.pop(index)
+        return self._action(action)
+
+    def send(self, chat_id, text, model, options=None):
+        return self._start(chat_id,text,model,options)
+
+    def retry(self, chat_id, model, options=None):
+        return self._start(chat_id,None,model,options)
+
+    def edit_message(self,chat_id,message_id,text,model,options=None):
         with self.guard:
             if self.busy:
-                return {"error": "A response is already running."}
+                return {"error":"Wait for the current response."}
             try:
-                self.error = ""
-                owner = self._require()
+                owner=self._require()
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
-                mid, prompt = self.store.start(owner, chat_id, text)
-                self.busy, self.cancel = True, False
-                self.activity = "Thinking…"
-                threading.Thread(target=self._worker,
-                    args=(owner, chat_id, mid, model, prompt), daemon=True).start()
-                return {"value": True}
+                branch=self._chat_store(owner,chat_id).fork(owner,chat_id,message_id,text)
+                result=self._start(branch,None,model,options,continue_user=True)
+                if result.get("error"):
+                    return {**result,"branch":branch}
+                return {"value":branch}
             except Exception as exc:
-                self.busy = False
-                self.error = safe_error(exc)
-                return {"error": self.error}
+                return {"error":safe_error(exc)}
 
-    def _worker(self, owner, chat_id, mid, model, prompt):
+    def _start(self,chat_id,text,model,options=None,continue_user=False):
+        with self.guard:
+            if self.busy:
+                return {"error":"A response is already running."}
+            try:
+                self.error=""
+                owner=self._require()
+                if model not in {m["slug"] for m in self.models}:
+                    raise ChatError("Choose an available model.")
+                options=options or {}
+                if (not isinstance(options,dict) or set(options)-{"web","effort"} or
+                        not isinstance(options.get("web",False),bool) or
+                        options.get("effort","auto") not in ("auto","low","medium","high","xhigh")):
+                    raise ChatError("Invalid generation settings.")
+                options=dict(options)
+                selected=self._chat_store(owner,chat_id)
+                mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
+                    self.pending_files if text is not None else [],continue_user)
+                if text is not None:
+                    self.pending_files=[]
+                options["context_trimmed"]=dropped
+                if selected is self.store:
+                    options["personalization"]=selected.personalization(owner,chat_id,message_text(prompt[-1]) if prompt else "")
+                self.busy,self.cancel=True,False
+                self.activity="Thinking…"
+                threading.Thread(target=self._worker,args=(selected,owner,chat_id,mid,model,prompt,options),daemon=True).start()
+                return {"value":True}
+            except Exception as exc:
+                self.busy=False
+                self.error=safe_error(exc)
+                return {"error":self.error}
+
+    def _worker(self, selected, owner, chat_id, mid, model, prompt, options):
         pieces = []
         status = "failed"
         error = ""
@@ -230,11 +333,11 @@ class Bridge:
                     raise asyncio.CancelledError()
             def delta(value):
                 pieces.append(value)
-                self.store.save(owner, chat_id, mid, "".join(pieces), "streaming")
+                selected.save(owner, chat_id, mid, "".join(pieces), "streaming")
             def activity(value):
                 with self.guard:
                     self.activity = value
-            await chat_with_tools(self.account, model, prompt, delta, on_activity=activity)
+            await chat_with_tools(self.account, model, prompt, delta, on_activity=activity, options=options)
         try:
             asyncio.run(work())
             status = "complete"
@@ -245,7 +348,7 @@ class Bridge:
         finally:
             with self.guard:
                 try:
-                    self.store.save(owner, chat_id, mid, "".join(pieces), status)
+                    selected.save(owner, chat_id, mid, "".join(pieces), status)
                 except Exception as exc:
                     error = safe_error(exc)
                 self.loop = self.task = None
@@ -280,6 +383,7 @@ def main():
         html = (Path(__file__).resolve().parent / "april.html").read_text(encoding="utf-8")
         window = webview.create_window("APRIL", html=html, js_api=bridge,
                                        width=1100, height=760, min_size=(720, 480), text_select=True)
+        bridge._window=window
         window.events.closing += lambda: bridge.stop() and True
         webview.start(gui="cocoa", debug=False, http_server=False)
 
