@@ -1,0 +1,182 @@
+"""Run one explicitly scheduled, account-scoped read-only task. No automatic writes."""
+import asyncio
+import threading
+import time
+
+from chat import chat_with_tools
+from connections import SCHEMAS, dispatch_many
+from github_read import GITHUB_READ_NAMES
+from local_tools import LOCAL_TOOLS
+from schedules import ScheduleError, notify_finished
+from work_engine import proposal_status
+
+
+MAX_RUN_SECONDS = 15*60
+_LOCAL_READS = frozenset(tool["name"] for group in LOCAL_TOOLS for tool in group["tools"])
+
+
+def _read_authorized(call, providers):
+    """Only the fixed read/computation schemas can reach the shared dispatcher."""
+    if not isinstance(call, dict):
+        return False
+    name, namespace = call.get("name"), call.get("namespace")
+    if not isinstance(name, str) or not name or namespace is not None and not isinstance(namespace, str):
+        return False
+    if "." in name:
+        prefix, name = name.split(".", 1)
+        if namespace is not None and namespace != prefix:
+            return False
+        namespace = prefix
+    if namespace in (None, "github") and name in GITHUB_READ_NAMES:
+        return True
+    if namespace in (None, "april") and name in _LOCAL_READS:
+        return True
+    if namespace == "connected" and len(providers) == 1:
+        provider = providers[0]
+    elif isinstance(namespace, str) and namespace.startswith("connected_"):
+        provider = namespace.removeprefix("connected_")
+    else:
+        return False
+    return provider in providers and name in {row["name"] for row in SCHEMAS.get(provider, ())}
+
+
+def _clear_busy(bridge, error):
+    with bridge.guard:
+        bridge.busy = False
+        bridge.loop = bridge.task = None
+        bridge.activity = ""
+        bridge.error = error
+
+
+def run_job(bridge, job):
+    from app import safe_error
+    owner, ident = job["owner"], job["id"]
+    chat_id = None
+    run_id = None
+    mid = None
+    chunks = []
+    error = ""
+    status = "failed"
+    account, store, ledger, schedules = bridge.account, bridge.store, bridge.ledger, bridge.schedules
+    providers = tuple(job["providers"])
+
+    def current_owner():
+        with bridge.guard:
+            if bridge.owner != owner:
+                raise ScheduleError("The scheduled account changed. Review the task before enabling it again.")
+            if bridge.cancel:
+                raise asyncio.CancelledError()
+
+    class ScopedAccount:
+        async def access_token(self):
+            current_owner()
+            token = await account.access_token()
+            current_owner()
+            return token
+
+    try:
+        current_owner()
+        chat_id = store.create(owner)
+        store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
+        schedules.attach_result(owner, ident, chat_id)
+        mid, prompt, _ = store.begin_turn(owner, chat_id, job["prompt"])
+        run_id = ledger.begin(owner, chat_id)
+        options = {"mode": "research" if job["web"] else "work", "web": bool(job["web"]),
+                   "providers": providers, "write_providers": (),
+                   "personalization": "This is explicitly scheduled read-only work. Report evidence and uncertainties. No external actions, code execution, browser, images or extension calls are authorized. Do not promise future work beyond this run."}
+        def delta(value):
+            current_owner()
+            chunks.append(value)
+            store.save(owner, chat_id, mid, "".join(chunks), "streaming")
+        def activity(value):
+            current_owner()
+            with bridge.guard:
+                bridge.activity = "Scheduled · "+str(value)[:200]
+        async def token(provider):
+            current_owner()
+            if provider not in providers:
+                raise ScheduleError("This app was not authorized for the scheduled task.")
+            value = await asyncio.to_thread(bridge.connections.token, owner, provider)
+            current_owner()
+            return value
+        async def execute(call):
+            current_owner()
+            if not _read_authorized(call, providers):
+                return {"error": "This scheduled task can only use its selected read-only tools."}
+            return await dispatch_many(call, providers, token)
+        def tool_result(call, result):
+            ledger.step(owner, run_id, str(call.get("name", "tool")), result,
+                               "failed" if isinstance(result, dict) and "error" in result else "complete")
+        options["_on_tool_result"] = tool_result
+        async def work():
+            with bridge.guard:
+                bridge.loop = asyncio.get_running_loop()
+                bridge.task = asyncio.current_task()
+                current_owner()
+            try:
+                await asyncio.wait_for(chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
+                    execute=execute, on_activity=activity, options=options), MAX_RUN_SECONDS)
+            except TimeoutError:
+                raise ScheduleError("The scheduled run reached its 15-minute limit. Review its result before enabling it again.") from None
+        asyncio.run(work())
+        current_owner()
+        status = "complete"
+    except asyncio.CancelledError:
+        status, error = "stopped", "Scheduled run stopped. Review its result before enabling it again."
+    except Exception as exc:
+        error = safe_error(exc)
+    finally:
+        # Persistence errors must not strand the UI or silently requeue paid work.
+        try:
+            if chat_id and mid:
+                try:
+                    store.save(owner, chat_id, mid, "".join(chunks), status)
+                except Exception:
+                    status = "failed"
+                    error = "Could not save the scheduled result. Review the conversation before retrying."
+            if run_id:
+                try:
+                    ledger.finish(owner, run_id, proposal_status("".join(chunks)) if status == "complete" else status)
+                except Exception:
+                    error = error or "Could not save the scheduled work record. Review its chat before enabling it again."
+            try:
+                schedules.finish(owner, ident, chat_id, error)
+            except Exception:
+                error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
+        finally:
+            _clear_busy(bridge, error)
+        if not error:
+            notify_finished(job["title"])
+
+
+def tick(bridge, immediate=False):
+    with bridge.guard:
+        now = time.monotonic()
+        if (not bridge.owner or bridge.busy or bridge._voice_context or
+                not immediate and now-bridge._last_schedule_check < 30):
+            return False
+        bridge._last_schedule_check = now
+        try:
+            job = bridge.schedules.claim(bridge.owner)
+        except Exception:
+            bridge.error = "Could not read scheduled work. No scheduled request was started."
+            return False
+        if not job:
+            return False
+        bridge.busy, bridge.cancel = True, False
+        bridge.activity = "Scheduled · "+job["title"]
+    if immediate:
+        run_job(bridge, job)
+    else:
+        try:
+            threading.Thread(target=run_job, args=(bridge, job), daemon=True, name="april-scheduled-work").start()
+        except Exception:
+            error = "The scheduled worker could not start. Review the task before enabling it again."
+            try:
+                bridge.schedules.finish(job["owner"], job["id"], None, error)
+            except Exception:
+                error += " Reopen APRIL to recover its paused state."
+            finally:
+                _clear_busy(bridge, error)
+            return False
+    return True

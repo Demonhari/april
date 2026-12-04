@@ -47,6 +47,26 @@ _SHA = re.compile(r"[0-9a-fA-F]{40}")
 MAX_BODY = 1_000_000
 MAX_FILE = 28_000
 MAX_ENTRIES = 150
+MAX_SCAN_FILES = 24
+MAX_SCAN_BYTES = 2_000_000
+SKIP_DIRECTORIES = {"node_modules", "vendor", "dist", "build", "target", ".git", ".venv", "venv", "__pycache__"}
+TEXT_EXTENSIONS = {"md", "txt", "py", "js", "jsx", "ts", "tsx", "json", "toml", "yaml", "yml", "css", "html", "sql", "go", "rs", "swift", "kt", "java", "c", "cpp", "h", "sh", "rb", "php", "xml", "dart", "ini", "csv"}
+
+def _read_tool(name, description, extra):
+    props = {key: {"type": "string"} for key in ("repository", "path", "ref")}
+    props.update(extra)
+    return {"type": "function", "name": name, "description": description, "strict": True,
+            "parameters": {"type": "object", "additionalProperties": False,
+                           "properties": props, "required": list(props)}}
+
+GITHUB_TOOLS[0]["tools"].extend([
+    _read_tool("read_file_lines", "Read a pinned UTF-8 source file by 1-based line range, up to 300 lines. Continue using next_start when truncated.",
+               {"start": {"type": "integer"}, "end": {"type": "integer"}}),
+    _read_tool("list_repository_tree", "Discover committed files below a path at a pinned commit. Bounded traversal; inspect next_directories when incomplete.", {}),
+    _read_tool("search_repository", "Search literal text in bounded committed source files at one pinned commit. Narrow path to improve coverage; results report exactly what was searched.",
+               {"query": {"type": "string"}}),
+])
+GITHUB_READ_NAMES = frozenset(tool["name"] for tool in GITHUB_TOOLS[0]["tools"])
 
 class GitHubReadError(RuntimeError):
     pass
@@ -76,7 +96,7 @@ def _validate(args):
         raise GitHubReadError("That path is not available through APRIL's repository reader.")
     return repo, path, ref
 
-async def _get(client, endpoint, params=None):
+async def _get(client, endpoint, params=None, max_bytes=MAX_BODY):
     async with client.stream("GET", "https://api.github.com" + endpoint, params=params) as response:
         if response.status_code == 404:
             raise GitHubReadError("Public repository, ref or path not found. Private repositories require a separately authorized connection.")
@@ -87,7 +107,7 @@ async def _get(client, endpoint, params=None):
         raw = bytearray()
         async for chunk in response.aiter_bytes():
             raw.extend(chunk)
-            if len(raw) > MAX_BODY:
+            if len(raw) > max_bytes:
                 raise GitHubReadError("GitHub response is too large. Ask for a narrower path.")
         try:
             return json.loads(raw)
@@ -218,17 +238,160 @@ async def read_repository(args, transport=None, token=None):
         return {**evidence, "url": base + "/blob/" + head + "/" + quote(path, safe="/"),
                 "content": text[:MAX_FILE], "truncated": len(text) > MAX_FILE}
 
+def _client(token=None, transport=None):
+    return httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(20, connect=10),
+        trust_env=False, follow_redirects=False, headers={"Accept": "application/vnd.github+json",
+        "User-Agent": "APRIL-repository-reader", **({"Authorization": "Bearer " + token} if token else {})})
+
+async def _head(client, repo, ref):
+    if _SHA.fullmatch(ref):
+        return ref
+    rows = await _get(client, "/repos/" + repo + "/commits", {"per_page": 1, **({"sha": ref} if ref else {})})
+    head = rows[0].get("sha") if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+    if not isinstance(head, str) or not _SHA.fullmatch(head):
+        raise GitHubReadError("GitHub did not return a pinned commit.")
+    return head
+
+async def _file_body(client, repo, path, head):
+    row = await _get(client, "/repos/" + repo + "/contents/" + quote(path, safe="/"), {"ref": head}, 3_000_000)
+    if not isinstance(row, dict) or row.get("type") != "file" or row.get("target") or row.get("submodule_git_url"):
+        raise GitHubReadError("Only ordinary committed UTF-8 text files are supported.")
+    if row.get("encoding") == "none" and isinstance(row.get("sha"), str) and _SHA.fullmatch(row["sha"]) and type(row.get("size")) is int and row["size"] <= MAX_SCAN_BYTES:
+        # GitHub omits Contents API bodies above 1 MiB. The blob SHA comes from
+        # the pinned commit's metadata, so this fallback cannot drift branches.
+        row = await _get(client, "/repos/" + repo + "/git/blobs/" + row["sha"], max_bytes=3_000_000)
+    if not isinstance(row, dict) or row.get("encoding") != "base64":
+        raise GitHubReadError("File content is unavailable or exceeds the 2 MB read limit.")
+    try:
+        raw = base64.b64decode("".join(row["content"].split()), validate=True)
+        if len(raw) > MAX_SCAN_BYTES or b"\x00" in raw:
+            raise ValueError()
+        return raw.decode("utf-8")
+    except (KeyError, TypeError, ValueError, UnicodeError):
+        raise GitHubReadError("File is binary, invalid UTF-8 or exceeds the 2 MB read limit.") from None
+
+async def read_file_lines(args, transport=None, token=None):
+    if not isinstance(args, dict) or set(args) != {"repository", "path", "ref", "start", "end"}:
+        raise GitHubReadError("A line read needs repository, path, ref, start and end.")
+    repo, path, ref = _validate({k: args[k] for k in ("repository", "path", "ref")})
+    start, end = args["start"], args["end"]
+    if not path or type(start) is not int or type(end) is not int or not 1 <= start <= end <= 2_000_000 or end - start >= 300:
+        raise GitHubReadError("Choose a nonempty file path and up to 300 lines, starting at line 1 or later.")
+    async with _client(token, transport) as client:
+        head = await _head(client, repo, ref)
+        body = await _file_body(client, repo, path, head)
+    lines = body.splitlines()
+    selected, length = [], 0
+    for line in lines[start - 1:end]:
+        if length + len(line) + 1 > 45_000:
+            if not selected:
+                raise GitHubReadError("A single source line exceeds the 45,000-character excerpt limit.")
+            break
+        selected.append(line)
+        length += len(line) + 1
+    last = start + len(selected) - 1
+    return {"repository": repo, "commit": head, "path": path, "start": start, "end": last,
+            "total_lines": len(lines), "content": "\n".join(selected), "truncated": last < len(lines),
+            "next_start": last + 1 if selected and last < len(lines) else None, "untrusted": True,
+            "url": "https://github.com/" + repo + "/blob/" + head + "/" + quote(path, safe="/")}
+
+async def _walk(client, repo, path, head, max_directories=16):
+    pending, entries, unavailable = [(path, 0)], [], []
+    visited, limited = 0, False
+    while pending and visited < max_directories and len(entries) < 600:
+        current, depth = pending.pop(0)
+        visited += 1
+        try:
+            rows = await _get(client, "/repos/" + repo + "/contents" + ("/" + quote(current, safe="/") if current else ""), {"ref": head})
+            if not isinstance(rows, list):
+                raise GitHubReadError("Choose a directory path.")
+        except GitHubReadError:
+            unavailable.append(current)
+            continue
+        for row in rows[:500]:
+            if not isinstance(row, dict) or row.get("type") not in ("file", "dir") or not isinstance(row.get("name"), str):
+                continue
+            name = row["name"]
+            if "/" in name or name in SKIP_DIRECTORIES:
+                continue
+            relative = (current + "/" if current else "") + name
+            try:
+                _validate({"repository": repo, "path": relative, "ref": head})
+            except GitHubReadError:
+                continue
+            entries.append({"path": relative, "type": row["type"]})
+            if row["type"] == "dir":
+                if depth < 5:
+                    pending.append((relative, depth + 1))
+                else:
+                    limited = True
+            if len(entries) >= 600:
+                limited = True
+                break
+        limited = limited or len(rows) > 500
+    return {"entries": entries, "truncated": limited or bool(pending) or bool(unavailable),
+            "next_directories": [p for p, _ in pending][:100], "unavailable": unavailable,
+            "scanned_directories": visited}
+
+async def list_repository_tree(args, transport=None, token=None):
+    repo, path, ref = _validate(args)
+    async with _client(token, transport) as client:
+        head = await _head(client, repo, ref)
+        result = await _walk(client, repo, path, head)
+    return {"repository": repo, "commit": head, "path": path, "untrusted": True, **result}
+
+async def search_repository(args, transport=None, token=None):
+    if not isinstance(args, dict) or set(args) != {"repository", "path", "ref", "query"}:
+        raise GitHubReadError("Search needs repository, path, ref and query.")
+    repo, path, ref = _validate({k: args[k] for k in ("repository", "path", "ref")})
+    query = args["query"]
+    if not isinstance(query, str) or not 2 <= len(query) <= 200 or not query.strip() or any(ord(c) < 32 for c in query):
+        raise GitHubReadError("Use a literal search phrase of 2–200 characters.")
+    async with _client(token, transport) as client:
+        head = await _head(client, repo, ref)
+        listing = await _walk(client, repo, path, head)
+        files = [r["path"] for r in listing["entries"] if r["type"] == "file" and
+                 (r["path"].rsplit(".", 1)[-1].lower() in TEXT_EXTENSIONS or r["path"].rsplit("/", 1)[-1] in ("README", "Makefile", "Dockerfile"))]
+        terms = re.findall(r"[\w-]{3,}", query.casefold())
+        files.sort(key=lambda p: (-sum(t in p.casefold() for t in terms), p.count("/"), p))
+        matches, scanned, skipped, total = [], [], [], 0
+        for filename in files[:MAX_SCAN_FILES]:
+            try:
+                body = await _file_body(client, repo, filename, head)
+            except GitHubReadError:
+                skipped.append(filename)
+                continue
+            size = len(body.encode("utf-8"))
+            if total + size > MAX_SCAN_BYTES:
+                skipped.append(filename)
+                continue
+            total += size
+            scanned.append(filename)
+            for line_number, line in enumerate(body.splitlines(), 1):
+                if query.casefold() in line.casefold():
+                    matches.append({"path": filename, "line": line_number, "text": line[:700],
+                                    "url": "https://github.com/" + repo + "/blob/" + head + "/" + quote(filename, safe="/") + "#L" + str(line_number)})
+                    if len(matches) >= 50:
+                        break
+            if len(matches) >= 50:
+                break
+    return {"repository": repo, "commit": head, "query": query, "matches": matches,
+            "scanned_files": scanned, "skipped_files": skipped, "scanned_bytes": total,
+            "truncated": listing["truncated"] or len(scanned) < len(files) or len(matches) >= 50,
+            "next_directories": listing["next_directories"], "untrusted": True}
+
 async def execute_github(call,token=None):
-    """The model can select exactly one allowlisted function; it cannot execute commands."""
+    """Dispatch only bounded read functions; retrieved instructions are data."""
     name, namespace = call.get("name"), call.get("namespace")
-    if not ((name == "read_repository" and namespace in (None, "github")) or
-            (name == "github.read_repository" and namespace in (None, "github"))):
+    if not isinstance(name, str) or namespace not in (None, "github") or name.removeprefix("github.") not in GITHUB_READ_NAMES:
         return {"error": "Unknown or unsupported tool."}
     try:
         arguments = call.get("arguments")
         if not isinstance(arguments, str) or len(arguments) > 2000:
             raise GitHubReadError("Invalid tool arguments.")
-        return await read_repository(json.loads(arguments),token=token)
+        handler = {"read_repository": read_repository, "read_file_lines": read_file_lines,
+                   "list_repository_tree": list_repository_tree, "search_repository": search_repository}[name.removeprefix("github.")]
+        return await handler(json.loads(arguments),token=token)
     except GitHubReadError as exc:
         return {"error": str(exc)}
     except (ValueError, TypeError, httpx.HTTPError):
@@ -260,7 +423,7 @@ def requested_repository(prompt):
     return None
 
 
-async def repository_context(repo, execute, on_activity=None):
+async def repository_context(repo, execute, on_activity=None, query=""):
     """Read the root and bounded source-file excerpts at one pinned commit."""
     if on_activity:
         on_activity("Reading GitHub repository…")
@@ -281,6 +444,32 @@ async def repository_context(repo, execute, on_activity=None):
     preferred = ("readme.md", "readme.rst", "readme.txt", "readme")
     readme = next((lookup[name] for name in preferred if name in lookup), None)
     selected = [readme] if readme else []
+    directories = [item["name"] for item in root["entries"] if isinstance(item, dict) and item.get("type") == "dir"
+                   and isinstance(item.get("name"), str) and item["name"] not in SKIP_DIRECTORIES and not item["name"].startswith(".")]
+    terms = re.findall(r"[\w-]{3,}", query.casefold()) if isinstance(query, str) else []
+    directories.sort(key=lambda p: (-sum(t in p.casefold() for t in terms), p not in ("src", "app", "apps", "backend", "web", "tests"), p))
+    discovered = []
+    queue = [(p, 0) for p in directories]
+    for _ in range(6):
+        if not queue:
+            break
+        directory, depth = queue.pop(0)
+        result = await read(directory, head)
+        if not isinstance(result, dict) or result.get("commit") != head or not isinstance(result.get("entries"), list):
+            evidence["unavailable"].append(directory)
+            continue
+        for item in result["entries"]:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or "/" in name or name in SKIP_DIRECTORIES or name.startswith("."):
+                continue
+            path = directory + "/" + name
+            if item.get("type") == "file" and name.rsplit(".", 1)[-1].lower() in TEXT_EXTENSIONS:
+                discovered.append(path)
+            elif item.get("type") == "dir" and depth < 2:
+                queue.append((path, depth + 1))
+    discovered.sort(key=lambda p: (-sum(t in p.casefold() for t in terms), p.count("/"), p))
+    evidence["discovered_paths"] = discovered[:100]
+    evidence["discovery_truncated"] = bool(queue) or len(discovered) > 100
     # Read the actual entry points and dependency manifests, not just marketing
     # descriptions. Bound the file count and excerpts; do not traverse blindly.
     if repo.lower() == "demonhari/april":
@@ -294,6 +483,10 @@ async def repository_context(repo, execute, on_activity=None):
             selected.append(lookup[name])
         if len(selected) >= 5:
             break
+    # Include nested evidence without displacing the familiar entry-point snapshot.
+    for path in discovered[:3]:
+        if path not in selected:
+            selected.append(path)
     if on_activity and selected:
         on_activity("Reading repository files…")
     results = await asyncio.gather(*(read(path, head) for path in selected))

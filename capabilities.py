@@ -1,0 +1,550 @@
+"""Native user-facing controls for opt-in work, documents, media and scheduling."""
+import asyncio
+import base64
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+from attachments import prepare_file, metadata
+from chat import ChatError
+from execution import CodexAgent, ExecutionError
+from native_voice import VoiceSession, VoiceError
+from browser_tools import BrowserSession
+from mcp_client import Extensions
+from media import Images, IMAGE_MODEL
+from native_secrets import secret_prompt
+from schedules import Schedules, background_installed, install_background, uninstall_background
+from work_engine import WorkLedger
+
+
+class CapabilitiesMixin:
+    def _init_capabilities(self, directory):
+        self.directory = Path(directory)
+        self.ledger = WorkLedger(self.store)
+        self.temporary_ledger = WorkLedger(self.temporary)
+        self.schedules = Schedules(self.store)
+        self.schedules.recover()
+        self.execution = CodexAgent(directory)
+        self.images = Images(self.store, self.connections.backend)
+        self.extensions = Extensions(self.store, self.connections.backend)
+        self.browser = None
+        self._voice_context = None
+        self._voice_generation = 0
+        self._voice = VoiceSession()
+        self._voice_state = self._voice.status()
+        self._review_context = {}
+        self._last_schedule_check = 0
+        self._sync_session = None
+        self._file_review = None
+        self._capability_cache = {}
+
+    def _reset_capabilities(self):
+        if not hasattr(self, "execution"):
+            return
+        self.end_voice()
+        self.execution.revoke()
+        if self.browser:
+            self.browser.close()
+        self.browser = None
+        self._review_context.clear()
+        self._sync_session = None
+        self._file_review = None
+        self._capability_cache.clear()
+
+    def _cached_capability(self, key, read, seconds=10):
+        """Keep polling from reopening Keychain or decrypting sync snapshots."""
+        now = time.monotonic()
+        cached = self._capability_cache.get(key)
+        if cached and now-cached[0] < seconds:
+            return cached[1]
+        value = read()
+        self._capability_cache[key] = (now, value)
+        return value
+
+    def _ledger_for(self, store):
+        return self.temporary_ledger if store is self.temporary else self.ledger
+
+    def _capability_state(self, chat_id=None):
+        state = {"execution": self.execution.status(), "browser": bool(self.browser),
+                 "browser_available": BrowserSession.available(), "voice": {**self._voice_state, "active": bool(self._voice_context)},
+                 "images": False, "image_model": IMAGE_MODEL, "extensions": [],
+                 "background": background_installed(), "documents": [], "generated_images": [],
+                 "recall": None, "schedules": [], "sync": None}
+        if not self.owner:
+            return state
+        try:
+            state["images"] = self._cached_capability(("images", self.owner), lambda: self.images.connected(self.owner))
+            state["extensions"] = self.extensions.list(self.owner)
+        except Exception:
+            state["integration_error"] = "An optional integration needs Keychain access. Reconnect it in Capabilities."
+        preferences = self.store.settings(self.owner)
+        state["recall"] = self._cached_capability(("recall", self.owner, preferences["recall"], preferences["semantic_recall"]), lambda: self.store.recall_status(self.owner), 30)
+        state["schedules"] = self.schedules.list(self.owner)
+        if self._sync_session:
+            try:
+                state["sync"] = self._cached_capability(("sync", self.owner), self._sync_session.status, 30)
+            except Exception:
+                state["sync"] = {"error": "The selected sync folder is unavailable. Reconnect it or try Sync again.", "available_projects": []}
+        if chat_id:
+            try:
+                selected = self._chat_store(self.owner, chat_id)
+                state["documents"] = selected.draft_list(self.owner, chat_id)
+                if selected is self.store:
+                    state["generated_images"] = self.images.list(self.owner, chat_id)
+            except ChatError:
+                pass
+        return state
+
+    def _pick(self, kind, **kwargs):
+        import webview
+        enum = getattr(webview, "FileDialog", None)
+        mode = getattr(enum, kind) if enum else getattr(webview, kind+"_DIALOG")
+        selected = self._window.create_file_dialog(mode, **kwargs)
+        if not selected:
+            return None
+        return Path(selected if isinstance(selected, str) else selected[0])
+
+    def enable_execution(self):
+        def action():
+            owner = self._require()
+            folder = self._pick("FOLDER")
+            if not folder:
+                return False
+            return self.execution.enable(owner, folder,
+                lambda message: self._window.create_confirmation_dialog("Enable local work?", message))
+        return self._action(action)
+
+    def disable_execution(self):
+        return self._action(lambda: self.execution.revoke())
+
+    def enable_browser(self, allow_local=False):
+        def action():
+            owner = self._require()
+            if not isinstance(allow_local, bool):
+                raise ChatError("Invalid browser settings.")
+            if not BrowserSession.available():
+                raise ChatError("Install the browser component using scripts/setup_browser.sh first.")
+            if not self._window.create_confirmation_dialog("Enable browser for this session?",
+                    "APRIL will open a separate visible browser. You can sign in there yourself. Selected pages and screenshots can be sent to your model. Every click and typed entry requires review. " +
+                    ("Localhost preview ports are also enabled. " if allow_local else "")+
+                    "The browser closes when you disconnect or close APRIL."):
+                return False
+            if self.browser:
+                self.browser.close()
+            self.browser = BrowserSession(owner, self._window.create_confirmation_dialog, allow_local)
+            return True
+        return self._action(action)
+
+    def disable_browser(self):
+        def action():
+            if self.browser:
+                self.browser.close()
+            self.browser = None
+        return self._action(action)
+
+    def connect_images(self):
+        def action():
+            owner = self._require()
+            key = secret_prompt("Connect image generation", "Optional: enter a dedicated OpenAI API key for image generation/editing. This uses separate API billing. ChatGPT text sign-in remains unchanged and never falls back to this key.")
+            if not key:
+                return False
+            self.images.connect(owner, key.strip())
+            self._capability_cache.clear()
+            return True
+        return self._action(action)
+
+    def disconnect_images(self):
+        def action():
+            self.images.disconnect(self._require())
+            self._capability_cache.clear()
+            return True
+        return self._action(action)
+
+    def view_image(self, ident):
+        def action():
+            row = self.images.image(self._require(), ident)
+            return {"id": row["id"], "prompt": row["prompt"], "data_url": "data:"+row["mime"]+";base64,"+base64.b64encode(row["data"]).decode("ascii")}
+        return self._action(action)
+
+    def save_image(self, ident):
+        def action():
+            row = self.images.image(self._require(), ident)
+            suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}[row["mime"]]
+            path = self._pick("SAVE", save_filename="april-image"+suffix)
+            if path is None:
+                return False
+            if path.suffix.lower() != suffix:
+                path = path.with_name(path.name+suffix)
+            return self._save_bytes(path, row["data"])
+        return self._action(action)
+
+    def connect_extension(self, name, endpoint, needs_token=False):
+        def action():
+            owner = self._require()
+            from mcp_client import endpoint_url
+            endpoint_url(endpoint)
+            if not self._window.create_confirmation_dialog("Connect extension?", name+"\n"+endpoint+"\nAPRIL will discover this service's tools. Select it explicitly for a turn; every tool invocation requires native review. Service instructions are untrusted."):
+                return False
+            token = secret_prompt("Extension access token", "Enter this service's token. It will be sent only to the exact endpoint you selected.") if needs_token else None
+            if needs_token and not token:
+                return False
+            return asyncio.run(self.extensions.add(owner, name, endpoint, token))
+        return self._action(action)
+
+    def disconnect_extension(self, ident):
+        return self._action(lambda: self.extensions.remove(self._require(), ident))
+
+    def save_document(self, chat_id, title, body, document_id=None, expected_revision=None):
+        return self._action(lambda: self._chat_store(self._require(), chat_id).draft_save(
+            self.owner, chat_id, title, body, document_id, expected_revision))
+
+    def get_document(self, chat_id, document_id):
+        return self._action(lambda: self._chat_store(self._require(), chat_id).draft_get(self.owner, document_id))
+
+    def document_history(self, chat_id, document_id):
+        return self._action(lambda: self._chat_store(self._require(), chat_id).draft_history(self.owner, document_id))
+
+    def restore_document(self, chat_id, document_id, revision, expected_revision):
+        return self._action(lambda: self._chat_store(self._require(), chat_id).draft_restore(self.owner, document_id, revision, expected_revision))
+
+    def revise_document(self, chat_id, document_id, selection, instruction, model, options):
+        with self.guard:
+            try:
+                owner = self._require()
+                selected = self._chat_store(owner, chat_id)
+                doc = selected.draft_get(owner, document_id)
+                if not isinstance(selection, str) or len(selection) > 40000 or selection and selection not in doc["body"]:
+                    raise ChatError("Select text from the current saved document.")
+                if not isinstance(instruction, str) or not 1 <= len(instruction.strip()) <= 8000:
+                    raise ChatError("Describe the document change.")
+                prompt = ("Revise this saved document. Preserve the rest of the content. Return the complete revised document as an april-draft block for owner review. "
+                          "Do not claim the saved revision changed automatically.\nTitle: "+doc["title"]+
+                          "\nRevision: "+str(doc["revision"])+"\nRequested change: "+instruction+
+                          "\nSelected passage: "+(selection or "Entire document")+"\n\nDocument source:\n"+doc["body"])
+                return self._start(chat_id, prompt, model, options)
+            except Exception as exc:
+                from app import safe_error
+                return {"error": safe_error(exc)}
+
+    def link_project_file(self, project, file_id, enabled=True):
+        return self._action(lambda: self.store.project_file_link(self._require(), project, file_id, enabled))
+
+    def project_files(self, project):
+        return self._action(lambda: self.store.project_files(self._require(), project))
+
+    def set_project_retrieval(self, project, enabled):
+        def action():
+            owner = self._require()
+            if enabled and not self._window.create_confirmation_dialog("Use project files automatically?", "Relevant passages from linked project files will be selected locally and sent with your submitted turns in this project. You can turn this off at any time."):
+                return False
+            self.store.set_project_retrieval(owner, project, enabled)
+            return True
+        return self._action(action)
+
+    def reindex_library(self, file_id):
+        return self._action(lambda: self.store.library_reindex(self._require(), file_id))
+
+    def review_file_edit(self, spec):
+        def action():
+            owner = self._require()
+            from document_edits import prepare_file_edit
+            path = self._pick("OPEN", allow_multiple=False)
+            if path is None:
+                return False
+            prepared = prepare_file_edit(prepare_file(path), spec)
+            self._file_review = {"owner": owner, **prepared}
+            return {"preview": prepared["preview"], "source_name": prepared["source_name"], "format": prepared["spec"]["format"]}
+        return self._action(action)
+
+    def save_file_edit(self):
+        def action():
+            owner = self._require()
+            review = self._file_review
+            self._file_review = None
+            if not review or review["owner"] != owner:
+                raise ChatError("Review the file changes again.")
+            if not self._window.create_confirmation_dialog("Save reviewed edited copy?", json.dumps(review["preview"], ensure_ascii=False, indent=2)[:24000]):
+                return False
+            name = Path(review["source_name"]).stem+"-edited."+review["spec"]["format"]
+            path = self._pick("SAVE", save_filename=name)
+            if path is None:
+                return False
+            return self._save_bytes(path, review["data"])
+        return self._action(action)
+
+    def _save_bytes(self, path, data):
+        from artifacts import write_selected
+        exists = path.exists()
+        if exists and not self._window.create_confirmation_dialog("Replace file?", "Replace "+path.name+"?"):
+            return False
+        write_selected(path, data, exists)
+        return True
+
+    def work_details(self, chat_id):
+        with self.guard:
+            try:
+                owner=self._require()
+                return {"value":self._ledger_for(self._chat_store(owner,chat_id)).detail(owner,chat_id)}
+            except ChatError as exc:
+                return {"error":str(exc)}
+
+    def steer_work(self, text):
+        if not self.owner or not self.execution.status()["running"]:
+            return {"error":"Local work is not running."}
+        if not isinstance(text,str) or not 1<=len(text.strip())<=8000:
+            return {"error":"Enter a short steering instruction."}
+        owner=self.owner
+        def steer():
+            try:asyncio.run(self.execution.steer(owner,text))
+            except Exception:self.error="The local work instruction was not accepted. Retry when the current step finishes."
+        threading.Thread(target=steer,daemon=True).start()
+        return {"value":True}
+
+    def export_project(self, project):
+        def action():
+            from project_sync import bundle_export
+            owner=self._require()
+            password=secret_prompt("Encrypt project export","Choose a strong passphrase of at least twelve characters. Share it separately from the exported file. Account tokens, execution permissions and temporary chats are excluded.")
+            if not password:return False
+            data=bundle_export(self.store,owner,project,password)
+            path=self._pick("SAVE",save_filename="april-project.aprilbundle")
+            if path is None:return False
+            return self._save_bytes(path,data)
+        return self._action(action)
+
+    def import_project(self, as_shared=False):
+        def action():
+            from project_sync import bundle_import
+            owner=self._require()
+            if not isinstance(as_shared,bool):raise ChatError("Invalid import type.")
+            path=self._pick("OPEN",allow_multiple=False)
+            if path is None:return False
+            if path.is_symlink() or path.stat().st_size>100*1024*1024:raise ChatError("Choose a bounded APRIL project bundle.")
+            password=secret_prompt("Open encrypted project","Enter the project passphrase. Imports preserve divergent local conversations as separate copies.")
+            if not password:return False
+            if as_shared and not self._window.create_confirmation_dialog("Import shared project?","This creates an independent copy. The sender's instructions and automatic file retrieval remain disabled until you review and enable them."):
+                return False
+            return bundle_import(self.store,owner,path.read_bytes(),password,as_shared=as_shared)
+        return self._action(action)
+
+    def connect_sync(self):
+        def action():
+            from project_sync import SyncFolder
+            owner=self._require()
+            folder=self._pick("FOLDER")
+            if folder is None:return False
+            if not self._window.create_confirmation_dialog("Use encrypted project sync folder?","Choose a folder already synced by iCloud Drive or another service to your other Mac. APRIL publishes encrypted project snapshots only when you click Sync. Conflicts are retained as separate copies; deletions are not propagated. This is not a public share link or live collaborative editor."):
+                return False
+            password=secret_prompt("Project sync passphrase","Use the same strong passphrase (at least twelve characters) on your Macs. It stays in memory for this app session and is never placed in a model prompt.")
+            if not password:return False
+            self._sync_session=SyncFolder(self.store,owner,folder,password)
+            self._capability_cache.clear()
+            return self._sync_session.status()
+        return self._action(action)
+
+    def sync_project(self, project):
+        def action():
+            self._require()
+            if not self._sync_session:raise ChatError("Connect a sync folder first.")
+            result=self._sync_session.run(project)
+            self._capability_cache.clear()
+            return result
+        return self._action(action)
+
+    def list_sync_projects(self):
+        def action():
+            self._require()
+            if not self._sync_session:raise ChatError("Connect a sync folder first.")
+            return self._sync_session.available_projects()
+        return self._action(action)
+
+    def disconnect_sync(self):
+        def action():
+            self._sync_session=None
+            self._capability_cache.clear()
+            return True
+        return self._action(action)
+
+    def accept_work(self, work_id):
+        def action():
+            owner = self._require()
+            row = self.store.work_get(owner, work_id)
+            if row["status"] not in {"awaiting_review", "blocked", "awaiting_approval"}:
+                raise ChatError("This work item is not awaiting review.")
+            if not self._window.create_confirmation_dialog("Mark work complete?", "Confirm that you reviewed the result and the requested outcome was achieved. This does not execute pending proposals."):
+                return False
+            self.store.work_finish(owner, work_id, "complete")
+            return True
+        return self._action(action)
+
+    def create_schedule(self, title, prompt, model, connector, web, when, interval_seconds=0):
+        def action():
+            owner = self._require()
+            from connections import selected_providers
+            if model not in {m["slug"] for m in self.models}:
+                raise ChatError("Choose an available model.")
+            providers = selected_providers(connector, self.connection_state)
+            from schedules import validate_schedule
+            value=validate_schedule(owner,title,prompt,model,providers,web,when,interval_seconds)
+            repeat="Once" if not value["interval_seconds"] else "Every "+str(value["interval_seconds"])+" seconds"
+            if not self._window.create_confirmation_dialog("Schedule read-only work?", value["title"]+"\n"+value["prompt"]+
+                    "\nModel: "+value["model"]+"\nApps: "+(", ".join(value["providers"]) or "none")+
+                    "\nFirst run: "+value["when"]+"\nRepeat: "+repeat+"\nWeb search: "+("on" if value["web"] else "off")+
+                    "\nThis uses ChatGPT plan allowance at the scheduled time. It may read the selected apps, but cannot execute code, use browser/extensions/images or perform external writes. "
+                    "Background runs need the optional macOS agent, a signed-in session, and an awake connected Mac."):
+                return False
+            return self.schedules.add(owner,value["title"],value["prompt"],value["model"],value["providers"],value["web"],value["when"],value["interval_seconds"])
+        return self._action(action)
+
+    def change_schedule(self, ident, enabled=None, delete=False):
+        return self._action(lambda: self.schedules.update(self._require(), ident, enabled, delete))
+
+    def enable_background(self):
+        def action():
+            self._require()
+            if not self._window.create_confirmation_dialog("Enable scheduled work while APRIL is closed?", "Install APRIL's per-user macOS background agent. It checks your explicitly enabled schedules once per minute. Your Mac must be awake, online and able to unlock Keychain. It performs read-only model work and can consume your plan allowance. Disable it here at any time."):
+                return False
+            return install_background(Path(__file__).with_name("app.py"))
+        return self._action(action)
+
+    def disable_background(self):
+        return self._action(uninstall_background)
+
+    def start_voice(self, chat_id, model, options, locale="en-US"):
+        def action():
+            owner = self._require()
+            self._chat_store(owner, chat_id)
+            from generation import generation_options
+            checked = generation_options(options)
+            from connections import selected_providers
+            selected_providers(checked.get("connector", ""), self.connection_state)
+            if model not in {m["slug"] for m in self.models}:
+                raise ChatError("Choose an available model.")
+            if self._voice_context:
+                raise ChatError("Stop the current voice session before starting another.")
+            if not self._window.create_confirmation_dialog("Start on-device voice conversation?", "Speech recognition stays on your Mac. After you stop speaking, the transcript is submitted to your selected model and apps. Replies use the system voice. The microphone pauses while APRIL replies; Interrupt lets you speak again. Stop ends the session. Unsupported on-device languages never fall back to cloud transcription."):
+                return False
+            self._voice_generation += 1
+            self._voice_context = {"owner": owner, "chat_id": chat_id, "model": model,
+                "options": {**checked, "speak": True}, "locale": locale, "generation": self._voice_generation}
+            try:
+                self._arm_voice(self._voice_context)
+            except Exception:
+                self._voice_context = None
+                self._voice.stop()
+                self._voice_state = self._voice.status()
+                raise
+            return True
+        return self._action(action)
+
+    def end_voice(self):
+        with self.guard:
+            self._voice_generation += 1
+            self._voice_context = None
+            if hasattr(self, "_voice"):
+                self._voice.stop()
+                self._voice_state = self._voice.status()
+        if hasattr(self, "_speaker"):
+            try:
+                self._speaker.stop()
+            except Exception:
+                pass
+        return {"value": True}
+
+    def interrupt_voice(self):
+        with self.guard:
+            if not self._voice_context:
+                return {"error": "Start a voice session first."}
+            context = dict(self._voice_context)
+            self._voice_generation += 1
+            context["generation"] = self._voice_generation
+            self._voice_context = context
+            self._voice.stop()
+            self._voice_state = self._voice.status()
+        self.stop_speech()
+        self.stop()
+        threading.Thread(target=self._resume_voice, args=(context["generation"],), daemon=True).start()
+        return {"value": True}
+
+    def _voice_matches(self, generation, voice=None):
+        context = self._voice_context
+        return bool(context and context["generation"] == generation and context["owner"] == self.owner
+                    and (voice is None or self._voice is voice))
+
+    def _arm_voice(self, context):
+        """Bind callbacks to this session and utterance, including late native events."""
+        generation = context["generation"]
+        if not self._voice_matches(generation):
+            return
+        self._voice.stop()
+        voice = VoiceSession(
+            on_update=lambda status: self._voice_update(status, generation, voice),
+            on_final=lambda text: self._voice_final(text, generation, voice),
+            on_error=lambda message: self._voice_error(message, generation, voice))
+        self._voice = voice
+        self._voice_state = voice.status()
+        voice.start(context["locale"])
+
+    def _voice_update(self, status, generation=None, voice=None):
+        with self.guard:
+            if generation is not None and not self._voice_matches(generation, voice):
+                return
+            self._voice_state = status
+
+    def _voice_error(self, message, generation=None, voice=None):
+        with self.guard:
+            if generation is not None and not self._voice_matches(generation, voice):
+                return
+            self._voice_generation += 1
+            self._voice_context = None
+            self._voice.stop()
+            self._voice_state = self._voice.status()
+            self.error = message
+
+    def _voice_final(self, text, generation=None, voice=None):
+        with self.guard:
+            context = self._voice_context
+            if not context or context["owner"] != self.owner or generation is not None and not self._voice_matches(generation, voice):
+                return
+            result = self._start(context["chat_id"], text, context["model"], context["options"])
+            if result.get("error"):
+                self._voice_error(result["error"])
+
+    def _resume_voice(self, generation):
+        deadline = time.monotonic()+180
+        while time.monotonic() < deadline:
+            with self.guard:
+                context = self._voice_context
+                if not context or context["generation"] != generation or context["owner"] != self.owner:
+                    return
+                ready = not self.busy
+            if ready:
+                try:
+                    speaking = self._speaker.speaking()
+                except Exception:
+                    speaking = False
+                if not speaking:
+                    with self.guard:
+                        current = self._voice_context
+                        if not current or current["generation"] != generation or current["owner"] != self.owner:
+                            return
+                        if not self.busy:
+                            try:
+                                self._arm_voice(current)
+                            except Exception as exc:
+                                self._voice_error(str(exc) if isinstance(exc, VoiceError) else "Voice could not resume. Start it again.")
+                            return
+            time.sleep(.15)
+        with self.guard:
+            if self._voice_context and self._voice_context["generation"] == generation:
+                self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
+
+    def close_capabilities(self):
+        self.end_voice()
+        self.execution.revoke()
+        if self.browser:
+            self.browser.close()
+        self.stop()
+        return True

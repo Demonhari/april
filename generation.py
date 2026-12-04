@@ -1,0 +1,41 @@
+"""Validate only user-set generation choices; internal callbacks never come from UI."""
+import re
+from chat import ChatError
+
+
+def generation_options(value):
+    if value is None:
+        value = {}
+    allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
+               "extensions", "parallel", "research_domains", "research_plan"}
+    if not isinstance(value, dict) or set(value)-allowed:
+        raise ChatError("Invalid generation settings.")
+    for name in ("web", "speak", "execute", "browser", "images", "parallel"):
+        if not isinstance(value.get(name, False), bool):
+            raise ChatError("Invalid generation setting: "+name)
+    effort = value.get("effort", "auto")
+    if not isinstance(effort, str) or effort not in {"auto", "low", "medium", "high", "xhigh"}:
+        raise ChatError("Invalid thinking effort.")
+    mode = value.get("mode", "chat")
+    if not isinstance(mode, str) or mode not in {"chat", "work", "code", "research"}:
+        raise ChatError("Invalid experience.")
+    from connections import PROVIDERS
+    connector = value.get("connector", "")
+    if not isinstance(connector, str) or connector not in {"", "all", *PROVIDERS}:
+        raise ChatError("Invalid connected-app selection.")
+    extensions = value.get("extensions", [])
+    if (not isinstance(extensions, list) or len(extensions) > 12
+            or any(not isinstance(e, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", e) for e in extensions)):
+        raise ChatError("Select at most twelve extensions.")
+    domains = value.get("research_domains", [])
+    if not isinstance(domains, list) or len(domains) > 20:
+        raise ChatError("Use at most twenty research domains.")
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if any(not isinstance(d, str) or len(d) > 253
+            or not re.fullmatch(r"(?:"+label+r"\.)+[a-zA-Z]{2,63}", d) for d in domains):
+        raise ChatError("Use website domains without a scheme, path or wildcard.")
+    plan = value.get("research_plan", "")
+    if not isinstance(plan, str) or len(plan) > 8000:
+        raise ChatError("Keep the research plan under 8,000 characters.")
+    return {**value, "extensions": list(dict.fromkeys(extensions)),
+            "research_domains": list(dict.fromkeys(d.lower() for d in domains)), "research_plan": plan}

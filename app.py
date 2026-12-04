@@ -1,7 +1,8 @@
-"""APRIL desktop shell. No server except a temporary OAuth callback."""
+"""APRIL desktop shell with account-scoped, explicitly enabled capabilities."""
 import asyncio
 import fcntl
 import hmac
+import json
 import os
 import subprocess
 import tempfile
@@ -19,13 +20,24 @@ from chat import ChatError, Store, discover, render, chat_with_tools, external_u
 from clipboard import copy_text
 from workspace import WorkspaceStore
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
-from local_tools import calculate, ToolError
+from local_tools import calculate, ToolError, _function
 from speech import Speaker
 from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch_many, selected_providers
 from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
 from reviewed_actions import validate_action, execute_action, ActionQueue, ActionError, action_label
 from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
+from capabilities import CapabilitiesMixin
+from execution import ExecutionError
+from native_voice import VoiceError
+from browser_tools import BrowserError, BROWSER_TOOLS
+from mcp_client import ExtensionError, EXTENSION_TOOLS
+from media import MediaError, IMAGE_TOOLS
+from schedules import ScheduleError, notify_finished
+from work_engine import WORK_TOOLS, proposal_status, WorkLedger
+from generation import generation_options
+from project_sync import SyncError
+from native_bridge import NativeAPI
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -78,11 +90,11 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError, ActionError, WorkspaceError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError, ActionError, WorkspaceError, ExecutionError, VoiceError, BrowserError, ExtensionError, MediaError, ScheduleError, SyncError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge:
+class Bridge(CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -108,9 +120,11 @@ class Bridge:
         self.loop = None
         self.task = None
         self.cancel = False
+        self._init_capabilities(directory)
         self._identity()
 
     def _identity(self):
+        self._reset_capabilities()
         self.pending_files = []
         self.reviews.clear()
         self.action_reviews.clear()
@@ -119,6 +133,7 @@ class Bridge:
         if hasattr(self,"temporary"):
             self.temporary.db.close()
             self.temporary = WorkspaceStore(":memory:")
+            self.temporary_ledger = WorkLedger(self.temporary)
         self.owner = self.email = None
         self.connection_state={name:False for name in PROVIDERS}
         self.models = []
@@ -196,12 +211,18 @@ class Bridge:
     def copy_text(self, text):
         return copy_text(text)
 
-    def export_file(self,spec):
+    def export_file(self,spec,chat_id=None,message_id=None):
         def action():
             self._require()
             import webview
             spec_checked=validate(spec)
-            data=file_bytes(spec_checked)
+            assets=list(self.pending_files)
+            if chat_id:
+                selected=self._chat_store(self.owner,chat_id)
+                rows=selected.messages(self.owner,chat_id)
+                candidates=[r for r in rows if r["role"]=="user" and (message_id is None or r["id"]<message_id)]
+                if candidates:assets=selected._files(candidates[-1]["id"])
+            data=file_bytes(spec_checked,assets=assets)
             enum=getattr(webview,"FileDialog",None)
             mode=enum.SAVE if enum else webview.SAVE_DIALOG
             selected=self._window.create_file_dialog(mode,save_filename=suggested_name(spec_checked))
@@ -275,36 +296,58 @@ class Bridge:
             return True
         return self._action(action)
 
-    def prepare_external_action(self,spec):
+    def prepare_external_action(self,spec,chat_id=None):
         def action():
             owner=self._require()
             checked=validate_action(spec)
             if not self.write_state.get(checked["provider"]):
                 raise ActionError("Enable reviewed actions in Connected apps first.")
-            return self.action_reviews.add(owner,checked)
+            selected=self._chat_store(owner,chat_id) if chat_id else None
+            if selected is self.temporary:
+                raise ChatError("Use a saved conversation for reviewed external actions.")
+            review=self.action_reviews.add(owner,checked)
+            self._review_context[review["id"]]={"owner":owner,"chat_id":chat_id,"spec":checked}
+            return review
         return self._action(action)
 
     def approve_external_action(self,ident):
         def action():
             owner=self._require()
             spec=self.action_reviews.take(owner,ident)
+            context=self._review_context.pop(ident,None)
             provider=spec["provider"]
             if not self.write_state.get(provider):
                 raise ActionError("Reviewed actions are not enabled for this app.")
             if not self._window.create_confirmation_dialog("Execute reviewed action?",
                     action_label(spec)+" via "+PROVIDERS[provider]+". This sends the reviewed payload to the provider. No automatic retries."):
                 return False
-            return asyncio.run(execute_action(spec,self.connections.token(owner,provider)))
+            receipt_id=None
+            if context and context["owner"]==owner and context["chat_id"]:
+                receipt_id=self.ledger.receipt(owner,context["chat_id"],provider,spec["action"],"pending",spec,{"note":"Approved; awaiting the provider response."},ident)
+            try:
+                result=asyncio.run(execute_action(spec,self.connections.token(owner,provider)))
+            except Exception:
+                if receipt_id:
+                    self.ledger.receipt_update(owner,receipt_id,"uncertain",{"note":"No confirmed result. Verify provider state before repeating this action."})
+                raise
+            if receipt_id:
+                self.ledger.receipt_update(owner,receipt_id,"succeeded",result)
+            return result
         return self._action(action)
 
-    def prepare_git_change(self,spec):
+    def prepare_git_change(self,spec,chat_id=None):
         def action():
             owner=self._require()
             if not self.connection_state.get("github"):
                 raise ChangeError("Connect GitHub with a fine-grained token first.")
             token=self.connections.token(owner,"github")
             proposal=asyncio.run(prepare_change(spec,token))
-            return self.reviews.add(owner,proposal)
+            selected=self._chat_store(owner,chat_id) if chat_id else None
+            if selected is self.temporary:
+                raise ChatError("Use a saved conversation for reviewed repository changes.")
+            review=self.reviews.add(owner,proposal)
+            self._review_context[review["id"]]={"owner":owner,"chat_id":chat_id}
+            return review
         return self._action(action)
 
     def approve_git_change(self,proposal_id):
@@ -313,12 +356,24 @@ class Bridge:
             if not self.connection_state.get("github"):
                 raise ChangeError("Connect GitHub first.")
             proposal=self.reviews.take(owner,proposal_id)
+            context=self._review_context.pop(proposal_id,None)
             if not self._window.create_confirmation_dialog("Publish reviewed branch?",
                 "Publish "+proposal["new_branch"]+" in "+proposal["repository"]+
                 " from "+proposal["base_sha"][:12]+"? This creates a commit on a new branch; it does not merge or run tests."):
                 return False
             token=self.connections.token(owner,"github")
-            return asyncio.run(apply_change(proposal,token))
+            receipt_id=None
+            if context and context["owner"]==owner and context["chat_id"]:
+                receipt_id=self.ledger.receipt(owner,context["chat_id"],"github","publish_branch","pending",{"repository":proposal["repository"],"branch":proposal["new_branch"]},{"note":"Approved; awaiting GitHub's response."},proposal_id)
+            try:
+                result=asyncio.run(apply_change(proposal,token))
+            except Exception:
+                if receipt_id:
+                    self.ledger.receipt_update(owner,receipt_id,"uncertain",{"note":"Verify the branch on GitHub before another publication."})
+                raise
+            if receipt_id:
+                self.ledger.receipt_update(owner,receipt_id,"succeeded",result)
+            return result
         return self._action(action)
 
     def add_reminder(self,title,when,repeat_days=0):
@@ -351,6 +406,8 @@ class Bridge:
             return self.store
 
     def state(self, chat_id=None, query=""):
+        from background import tick
+        tick(self)
         with self.guard:
             messages=[]
             chats=self.store.list(self.owner,query) if self.owner else []
@@ -378,7 +435,8 @@ class Bridge:
                     "pending_workspace":snapshot_metadata(self.pending_workspace),
                     "reminders":self.store.reminders(self.owner) if self.owner else [],
                     "library":self.store.library_list(self.owner) if self.owner else [],
-                    "work_items":self.store.work_list(self.owner) if self.owner else []}
+                    "work_items":self.store.work_list(self.owner) if self.owner else [],
+                    "capabilities":self._capability_state(chat_id if valid else None)}
 
     def new_chat(self, temporary=False, project=""):
         def action():
@@ -500,7 +558,7 @@ class Bridge:
                 if not self._window.create_confirmation_dialog("Run task?",
                     row["title"]+" will use your selected model and apps. It runs only while APRIL is open."):
                     return {"value":False}
-                resuming=row["status"] in ("stopped","failed") and bool(row["chat_id"])
+                resuming=row["status"] in ("stopped","failed","blocked","awaiting_approval","awaiting_review") and bool(row["chat_id"])
                 chat_id=row["chat_id"] if resuming else self.store.create(owner)
                 text=row["prompt"] if not resuming else "Resume the following task using verified previous context only. Do not claim interrupted actions completed.\n\n"+row["prompt"]
                 self.store.work_begin(owner,ident,chat_id)
@@ -599,25 +657,29 @@ class Bridge:
         with self.guard:
             if self.busy:
                 return {"error":"A response is already running."}
+            selected=mid=run_id=None
             try:
                 self.error=""
                 owner=self._require()
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
-                options=options or {}
-                if (not isinstance(options,dict) or set(options)-{"web","effort","connector","mode","speak"} or
-                        not isinstance(options.get("web",False),bool) or
-                        options.get("effort","auto") not in ("auto","low","medium","high","xhigh")
-                        or options.get("mode","chat") not in ("chat","work","code","research")
-                        or not isinstance(options.get("speak",False),bool)):
-                    raise ChatError("Invalid generation settings.")
-                options=dict(options)
+                options=generation_options(options)
                 options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
                 options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))
                 if text is not None and self.pending_workspace:
                     options["workspace_snapshot"]=self.pending_workspace
                 if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
+                if options.get("execute") and not self.execution.status()["enabled"]:
+                    raise ChatError("Choose a local work folder in Capabilities first.")
+                if options.get("browser") and (not self.browser or self.browser.owner!=owner):
+                    raise ChatError("Enable Browser in Capabilities first.")
+                if options.get("images") and (selected is self.temporary or not self.images.connected(owner)):
+                    raise ChatError("Use a saved conversation and connect Images separately first.")
+                installed={e["id"] for e in self.extensions.list(owner)}
+                if set(options.get("extensions",[]))-installed:
+                    raise ChatError("Select an extension connected to this account.")
+                options["_turn_files"]=list(self.pending_files) if text is not None else []
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
                 if text is not None:
@@ -627,12 +689,25 @@ class Bridge:
                 if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
                     options["personalization"]=selected.personalization(owner,chat_id,message_text(prompt[-1]) if prompt else "")
+                ledger=self._ledger_for(selected)
+                options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
+                run_id=ledger.begin(owner,chat_id,work_id)
+                options["_run_id"]=run_id
+                if self._voice_context:
+                    options["_voice_generation"]=self._voice_context["generation"]
                 self.busy,self.cancel=True,False
                 self.activity="Thinking…"
                 threading.Thread(target=self._worker,args=(selected,owner,chat_id,mid,model,prompt,options),daemon=True).start()
                 return {"value":True}
             except Exception as exc:
+                if selected is not None and mid is not None:
+                    try:selected.save(owner,chat_id,mid,"","failed")
+                    except Exception:pass
+                if run_id:
+                    try:ledger.finish(owner,run_id,"failed")
+                    except Exception:pass
                 self.busy=False
+                self.activity=""
                 self.error=safe_error(exc)
                 return {"error":self.error}
 
@@ -640,6 +715,10 @@ class Bridge:
         pieces = []
         status = "failed"
         error = ""
+        ledger=self._ledger_for(selected)
+        run_id=options["_run_id"]
+        task_checkpoint={}
+        delegated_count=0
         async def work():
             with self.guard:
                 self.loop = asyncio.get_running_loop()
@@ -655,7 +734,137 @@ class Bridge:
             providers=options.get("providers",())
             async def token_supplier(provider):
                 return await asyncio.to_thread(self.connections.token,owner,provider)
+            extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
+            if options.get("browser"):extra_tools+=BROWSER_TOOLS
+            if options.get("images"):extra_tools+=IMAGE_TOOLS
+            if options.get("extensions"):extra_tools+=EXTENSION_TOOLS
+            if options.get("execute"):
+                extra_tools.append({"type":"namespace","name":"execution","description":"Owner-enabled restricted local workspace for editing, building, testing and data analysis. No network or external writes.","tools":[
+                    _function("run","Carry out a coding or analysis task in the approved local folder. Permitted edits and commands can proceed; runtime approval requests are reviewed natively and evidence is recorded.",{"task":{"type":"string"}})]})
+            if options.get("parallel"):
+                extra_tools.append({"type":"namespace","name":"research","description":"Independent read-only research workers using the same selected account and apps.","tools":[
+                    _function("delegate","Run up to three independent research questions concurrently; at most six delegated questions per turn.",{"tasks":{"type":"array","items":{"type":"string"}}})]})
+            options["_extra_tools"]=extra_tools
+            def record_tool(call,result):
+                label=(str(call.get("namespace") or "")+"."+str(call.get("name") or "")).strip(".")
+                ledger.step(owner,run_id,label,result,"failed" if isinstance(result,dict) and "error" in result else "complete")
+            options["_on_tool_result"]=record_tool
+            async def optional_request(invoke,provider,operation,payload):
+                receipt_id=None
+                active_task=asyncio.current_task()
+                def approve(title,message):
+                    nonlocal receipt_id
+                    approved=self._window.create_confirmation_dialog(title,message)
+                    with self.guard:
+                        if self.task is not active_task or self.cancel or self.owner!=owner:
+                            return False
+                        if approved is True:
+                            receipt_id=ledger.receipt(owner,chat_id,provider,operation,"pending",payload,
+                                {"note":"Approved; awaiting the service response."})
+                    return approved
+                try:
+                    result=await invoke(approve)
+                except (Exception,asyncio.CancelledError) as exc:
+                    uncertain=getattr(exc,"outcome",None)=="uncertain"
+                    if receipt_id:
+                        ledger.receipt_update(owner,receipt_id,"uncertain" if uncertain else "cancelled" if isinstance(exc,asyncio.CancelledError) else "failed",
+                            {"note":"The request may have completed. Check the service before repeating it; no automatic retry was made." if uncertain else "The operation did not succeed. Review the reported error before trying again."})
+                    elif uncertain:
+                        ledger.receipt(owner,chat_id,provider,operation,"uncertain",payload,
+                            {"note":"The request may have completed. Check the service before repeating it; no automatic retry was made."})
+                    raise
+                if receipt_id:
+                    outcome="cancelled" if result.get("cancelled") else result.get("status") or ("failed" if result.get("isError") or result.get("error") else "succeeded")
+                    ledger.receipt_update(owner,receipt_id,outcome,result)
+                return result
             async def execute(call):
+                nonlocal task_checkpoint,delegated_count
+                namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
+                name=str(call.get("name","")).split(".")[-1]
+                if namespace in {"work","execution","browser","images","extensions","research"}:
+                    try:
+                        raw=call.get("arguments", "{}")
+                        if not isinstance(raw,str) or len(raw)>100000:raise ChatError("Tool arguments exceed the limit.")
+                        args=json.loads(raw)
+                        if not isinstance(args,dict):raise ChatError("Invalid tool arguments.")
+                        if namespace=="work" and name=="checkpoint" and options.get("mode") in {"work","research","code"}:
+                            result=ledger.checkpoint(owner,run_id,args)
+                            task_checkpoint=args
+                            return result
+                        if namespace=="browser" and options.get("browser") and self.browser:
+                            return await self.browser.run(owner,call)
+                        if namespace=="images" and name=="generate" and options.get("images"):
+                            if set(args)!={"prompt","model","reference_indexes"}:raise ChatError("Invalid image request.")
+                            image_files=[f for f in options.get("_turn_files",[]) if f.get("part",{}).get("type")=="input_image"]
+                            indices=args["reference_indexes"]
+                            if not isinstance(indices,list) or len(indices)>4 or any(type(i) is not int or not 0<=i<len(image_files) for i in indices):
+                                raise ChatError("Use image indices from this turn's attachments.")
+                            result=await optional_request(lambda approve:self.images.generate(owner,chat_id,args["prompt"],args["model"],[image_files[i] for i in indices],approve),"images","generate",{"model":args["model"]})
+                            return result
+                        if namespace=="extensions" and options.get("extensions"):
+                            if name=="list_tools" and not args:
+                                return {"extensions":self.extensions.descriptions(owner,options["extensions"])}
+                            if name=="call" and set(args)=={"server","tool","input_json"}:
+                                if not isinstance(args["input_json"],str) or len(args["input_json"])>16000:raise ChatError("Extension input exceeds the limit.")
+                                result=await optional_request(lambda approve:self.extensions.call(owner,options["extensions"],args["server"],args["tool"],json.loads(args["input_json"]),approve),"extension",args["tool"],{"server":args["server"]})
+                                return result
+                        if namespace=="execution" and name=="run" and options.get("execute") and set(args)=={"task"}:
+                            if not isinstance(args["task"],str) or not 1<=len(args["task"])<=40000:raise ChatError("Local work task is too large.")
+                            staged=self.execution.stage_attachments(owner,options.get("_turn_files",[]))
+                            task=args["task"]+"\n\nSelected turn attachments copied into the workspace:\n"+"\n".join(staged)
+                            child_text=[]
+                            def event(value):
+                                kind=value.get("kind","")
+                                if kind=="thread" and value.get("thread_id"):
+                                    ledger.finish(owner,run_id,"running",value["thread_id"])
+                                if kind in {"tool","plan","diff","agent"}:
+                                    item=value.get("item") if isinstance(value.get("item"),dict) else {}
+                                    failed=item.get("status") in {"failed","declined"} or item.get("exitCode") not in (None,0)
+                                    step_status="failed" if failed else "running" if value.get("phase")=="started" else "complete"
+                                    ledger.step(owner,run_id,"Local work · "+kind,value,status=step_status,kind="execution")
+                                activity("Local work · "+(str(value.get("label") or value.get("kind") or "running")[:150]))
+                            async def approval(value):
+                                review=json.dumps(value,ensure_ascii=False,indent=2)
+                                if len(review)>24000:
+                                    ledger.step(owner,run_id,"Approval needs a smaller change",{"note":"The runtime approval was too large to review completely. Split it into smaller operations."},status="blocked",kind="execution")
+                                    return False
+                                return await asyncio.to_thread(self._window.create_confirmation_dialog,"Review local work action",review)
+                            result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
+                                thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("effort") in (None,"auto") else options["effort"],ephemeral=selected is self.temporary)
+                            if result.get("thread_id"):ledger.finish(owner,run_id,"running",result["thread_id"])
+                            return {**result,"text":str(result.get("text") or "".join(child_text))[-40000:],"note":"Use actual command results to judge verification; local work cannot publish remotely."}
+                        if namespace=="research" and name=="delegate" and options.get("parallel") and set(args)=={"tasks"}:
+                            tasks=args["tasks"]
+                            if not isinstance(tasks,list) or not 1<=len(tasks)<=3 or any(not isinstance(t,str) or not 1<=len(t)<=4000 for t in tasks) or delegated_count+len(tasks)>6:
+                                raise ChatError("Delegate one to three questions at a time, up to six per turn.")
+                            delegated_count+=len(tasks)
+                            async def child(question):
+                                chunks=[]
+                                async def read_only(call):
+                                    ns=call.get("namespace") or str(call.get("name","")).split(".")[0]
+                                    if ns in {"work","execution","browser","images","extensions","research"}:return {"error":"Child workers can only read selected sources."}
+                                    if workspace_call(call):return dispatch_workspace(options.get("workspace_snapshot"),call)
+                                    return await dispatch_many(call,providers,token_supplier)
+                                child_options={"mode":"research" if options.get("web") else "work","web":options.get("web",False),
+                                    "providers":providers,"connector":options.get("connector",""),"write_providers":(),
+                                    "workspace_snapshot":options.get("workspace_snapshot"),"research_domains":options.get("research_domains",[]),
+                                    "_delegation_child":True,"effort":options.get("effort","auto")}
+                                ledger.step(owner,run_id,"Research worker",{"question":question},status="running",kind="agent")
+                                try:
+                                    await chat_with_tools(self.account,model,[{"role":"user","content":"Investigate this independent question using the selected read-only sources. Report evidence, source links and uncertainties. Do not perform external actions.\n"+question}],chunks.append,
+                                        execute=read_only,on_activity=lambda v:activity("Research workers · "+v),options=child_options)
+                                    answer="".join(chunks)[-20000:]
+                                    ledger.step(owner,run_id,"Research worker",{"question":question,"answer":answer},kind="agent")
+                                    return {"question":question,"answer":answer}
+                                except Exception as exc:
+                                    ledger.step(owner,run_id,"Research worker",{"question":question,"error":safe_error(exc)},status="failed",kind="agent")
+                                    return {"question":question,"error":safe_error(exc)}
+                            return {"workers":await asyncio.gather(*(child(q) for q in tasks))}
+                        return {"error":"This capability was not enabled for the current turn."}
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        return {"error":safe_error(exc)}
                 if workspace_call(call):
                     return dispatch_workspace(options.get("workspace_snapshot"),call)
                 return await dispatch_many(call,providers,token_supplier)
@@ -665,7 +874,11 @@ class Bridge:
             asyncio.run(work())
             status = "complete"
             if options.get("speak"):
-                try:self._speaker.speak("".join(pieces)[:12000])
+                def can_start():
+                    with self.guard:
+                        generation=options.get("_voice_generation")
+                        return self.owner==owner and not self.cancel and (generation is None or self._voice_matches(generation))
+                try:self._speaker.speak("".join(pieces)[:12000],can_start=can_start)
                 except Exception:pass
         except asyncio.CancelledError:
             status = "stopped"
@@ -679,16 +892,21 @@ class Bridge:
                     status="failed"
                     error = safe_error(exc)
                 if options.get("work_id"):
-                    try:self.store.work_finish(owner,options["work_id"],status)
+                    try:self.store.work_finish(owner,options["work_id"],proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                     except Exception as exc:error=safe_error(exc)
+                try:ledger.finish(owner,run_id,proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
+                except Exception as exc:error=safe_error(exc)
                 self.loop = self.task = None
                 self.activity = ""
                 self.busy = False
                 self.error = error
+            if options.get("_voice_generation") and status=="complete":
+                threading.Thread(target=self._resume_voice,args=(options["_voice_generation"],),daemon=True).start()
 
     def stop(self):
         with self.guard:
             self.cancel = True
+            if hasattr(self,"execution"):self.execution.cancel()
             if self.loop is not None and self.task is not None:
                 try:
                     self.loop.call_soon_threadsafe(self.task.cancel)
@@ -710,11 +928,15 @@ def main():
         except BlockingIOError:
             raise SystemExit("APRIL Chat is already running.")
         bridge = Bridge(directory)
+        if "--background-once" in sys.argv[1:]:
+            from background import tick
+            tick(bridge,immediate=True)
+            return
         html = (Path(__file__).resolve().parent / "april.html").read_text(encoding="utf-8")
-        window = webview.create_window("APRIL", html=html, js_api=bridge,
+        window = webview.create_window("APRIL", html=html, js_api=NativeAPI(bridge),
                                        width=1100, height=760, min_size=(720, 480), text_select=True)
         bridge._window=window
-        window.events.closing += lambda: bridge.stop() and True
+        window.events.closing += bridge.close_capabilities
         webview.start(gui="cocoa", debug=False, http_server=False)
 
 if __name__ == "__main__":

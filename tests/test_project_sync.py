@@ -1,0 +1,206 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from project_sync import (bundle_export, bundle_import, SyncFolder, SyncError, SyncConflict,
+                          _open, _seal, _export_payload)
+from workspace import WorkspaceStore
+
+
+PASSWORD = "correct-project-password"
+
+
+class ProjectSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+        self.a = WorkspaceStore(self.folder / "a.db")
+        self.b = WorkspaceStore(self.folder / "b.db")
+
+    def tearDown(self):
+        self.a.db.close()
+        self.b.db.close()
+        self.temp.cleanup()
+
+    def project(self, store, owner="owner"):
+        store.save_project(owner, "Swico", "Use this project's verified requirements.")
+        chat = store.create(owner, "Swico")
+        self.turn(store, owner, chat, "Initial requirement", "Initial response")
+        return chat
+
+    def turn(self, store, owner, chat, user, assistant):
+        mid, _, _ = store.begin_turn(owner, chat, user)
+        store.save(owner, chat, mid, assistant, "complete")
+
+    def test_round_trip_preserves_documents_files_and_excludes_global_settings(self):
+        chat = self.project(self.a)
+        self.a.save_settings("owner", {"instructions": "GLOBAL-SECRET", "memory": "PRIVATE-MEMORY", "recall": True, "theme": "dark"})
+        doc = self.a.draft_save("owner", chat, "Plan", "First")
+        self.a.draft_save("owner", chat, "Plan", "Second", doc["id"], 1)
+        row = {"name": "notes.txt", "size": 5, "part": {"type": "input_text", "text": "Notes"},
+               "index": {"text": "Notes", "status": "ready", "truncated": False, "units": 1}}
+        fid = self.a.library_add("owner", [row])[0]
+        self.a.project_file_link("owner", "Swico", fid)
+        bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        self.assertNotIn(b"Initial requirement", bundle)
+        decoded = _open(bundle, PASSWORD)
+        self.assertNotIn("GLOBAL-SECRET", json.dumps(decoded))
+        self.assertNotIn("PRIVATE-MEMORY", json.dumps(decoded))
+        result = bundle_import(self.b, "owner", bundle, PASSWORD)
+        self.assertEqual(result["chats_added"], 1)
+        self.assertEqual(result["documents_added"], 1)
+        self.assertEqual(result["files_added"], 1)
+        imported = self.b.list("owner")[0]["id"]
+        self.assertEqual(self.b.messages("owner", imported)[1]["body"], "Initial response")
+        document = self.b.draft_list("owner")[0]
+        self.assertEqual(document["revision"], 2)
+        self.assertEqual(self.b.draft_get("owner", document["id"])["body"], "Second")
+        self.assertEqual(len(self.b.project_files("owner", "Swico")), 1)
+        self.assertEqual(self.b.settings("owner")["memory"], "")
+
+    def test_wrong_password_tampering_and_remote_urls_never_import(self):
+        self.project(self.a)
+        bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        for changed, password in ((bundle, "wrong-long-password"), (bundle[:-1] + bytes([bundle[-1] ^ 1]), PASSWORD)):
+            with self.assertRaises(SyncError):
+                bundle_import(self.b, "owner", changed, password)
+        payload = _open(bundle, PASSWORD)
+        payload["chats"][0]["messages"][0]["files"] = [{"name": "photo.png", "size": 4,
+            "part": {"type": "input_image", "image_url": "https://external.example/private.png"}}]
+        with self.assertRaisesRegex(SyncError, "media|External"):
+            bundle_import(self.b, "owner", _seal(payload, PASSWORD), PASSWORD)
+        self.assertEqual(self.b.list("owner"), [])
+
+    def test_cross_account_import_requires_shared_copy_and_does_not_activate_instructions(self):
+        self.project(self.a)
+        self.a.set_project_retrieval("owner", "Swico", True)
+        bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        with self.assertRaisesRegex(SyncError, "another account"):
+            bundle_import(self.b, "different", bundle, PASSWORD)
+        result = bundle_import(self.b, "different", bundle, PASSWORD, as_shared=True)
+        self.assertTrue(result["shared_copy"])
+        self.assertEqual(self.b.list("owner"), [])
+        project = self.b.projects("different")[0]
+        self.assertEqual(project["instructions"], "")
+        self.assertFalse(project["retrieval_enabled"])
+        self.assertTrue(result["incoming_instructions"])
+
+    def test_append_only_continuation_and_document_revision_sync(self):
+        chat = self.project(self.a)
+        doc = self.a.draft_save("owner", chat, "Plan", "Initial")
+        bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.turn(self.a, "owner", chat, "More requirements", "Verified update")
+        self.a.draft_save("owner", chat, "Plan", "Revised", doc["id"], 1)
+        result = bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.assertEqual(result["chats_extended"], 1)
+        self.assertEqual(result["documents_updated"], 1)
+        self.assertEqual(len(self.b.list("owner")), 1)
+        self.assertEqual(self.b.messages("owner", chat)[-1]["body"], "Verified update")
+        self.assertEqual(self.b.draft_get("owner", doc["id"])["body"], "Revised")
+
+    def test_divergence_preserves_both_branches_and_reimport_is_idempotent(self):
+        chat = self.project(self.a)
+        bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.turn(self.a, "owner", chat, "Remote direction", "Remote answer")
+        self.turn(self.b, "owner", chat, "Local direction", "Local answer")
+        bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        result = bundle_import(self.b, "owner", bundle, PASSWORD)
+        self.assertEqual(result["conflicts"][0]["kind"], "chat")
+        self.assertEqual(self.b.messages("owner", chat)[-1]["body"], "Local answer")
+        copy_id = result["conflicts"][0]["copy_id"]
+        self.assertEqual(self.b.messages("owner", copy_id)[-1]["body"], "Remote answer")
+        repeated = bundle_import(self.b, "owner", bundle, PASSWORD)
+        self.assertEqual(repeated["chats_added"], 0)
+        self.assertEqual(len(self.b.list("owner")), 2)
+
+    def test_document_divergence_preserves_local_revision(self):
+        chat = self.project(self.a)
+        doc = self.a.draft_save("owner", chat, "Plan", "Original")
+        bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.a.draft_save("owner", chat, "Plan", "Remote edit", doc["id"], 1)
+        self.b.draft_save("owner", chat, "Plan", "Local edit", doc["id"], 1)
+        result = bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.assertEqual(self.b.draft_get("owner", doc["id"])["body"], "Local edit")
+        self.assertEqual(result["conflicts"][0]["kind"], "document")
+        self.assertEqual(len(self.b.draft_list("owner")), 2)
+
+    def test_project_instruction_updates_keep_divergent_local_instructions(self):
+        self.project(self.a)
+        first = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        bundle_import(self.b, "owner", first, PASSWORD)
+        self.a.save_project("owner", "Swico", "New requirements")
+        newer = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        result = bundle_import(self.b, "owner", newer, PASSWORD)
+        self.assertTrue(result["instructions_updated"])
+        bundle_import(self.b, "owner", first, PASSWORD)
+        self.assertEqual(self.b.projects("owner")[0]["instructions"], "New requirements")
+        self.a.save_project("owner", "Swico", "Remote next")
+        self.b.save_project("owner", "Swico", "Local next")
+        result = bundle_import(self.b, "owner", bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        self.assertTrue(result["instructions_preserved_locally"])
+        self.assertEqual(self.b.projects("owner")[0]["instructions"], "Local next")
+
+    def test_active_response_and_malformed_bundle_are_rejected_atomically(self):
+        chat = self.project(self.a)
+        self.a.begin_turn("owner", chat, "Still working")
+        with self.assertRaisesRegex(SyncError, "active response"):
+            bundle_export(self.a, "owner", "Swico", PASSWORD)
+        self.a.db.execute("UPDATE messages SET status='stopped' WHERE status='streaming'")
+        self.a.db.commit()
+        payload = _export_payload(self.a, "owner", "Swico")
+        payload["chats"][0]["messages"][0]["role"] = "system"
+        with self.assertRaises(SyncError):
+            bundle_import(self.b, "owner", _seal(payload, PASSWORD), PASSWORD)
+        self.assertEqual(self.b.projects("owner"), [])
+
+    def test_two_device_folder_sync_and_optimistic_publication(self):
+        chat = self.project(self.a)
+        shared = self.folder / "chosen"
+        shared.mkdir()
+        a = SyncFolder(self.a, "owner", shared, PASSWORD)
+        b = SyncFolder(self.b, "owner", shared, PASSWORD)
+        self.assertTrue(a.status("Swico")["local_changes"])
+        first = a.run("Swico")
+        self.assertTrue(first["encrypted"])
+        self.assertFalse(a.status("Swico")["local_changes"])
+        self.assertFalse(a.run("Swico")["published"])
+        self.assertEqual(b.available_projects(), ["Swico"])
+        self.assertEqual(b.status("Swico")["changed_snapshots"], 1)
+        b.run("Swico")
+        self.turn(self.b, "owner", chat, "From second Mac", "Continued")
+        b.run("Swico")
+        result = a.run("Swico")
+        self.assertEqual(result["chats_extended"], 1)
+        self.assertEqual(self.a.messages("owner", chat)[-1]["body"], "Continued")
+        self.assertEqual(len(list(shared.glob("*.aprilproject"))), 2)
+        original = a._read
+        count = 0
+        def change(fd, name):
+            nonlocal count
+            value = original(fd, name)
+            if name.endswith(a.device + ".aprilproject"):
+                count += 1
+                if count == 2:
+                    return b"changed concurrently"
+            return value
+        with patch.object(a, "_read", side_effect=change), self.assertRaises(SyncConflict):
+            a.run("Swico")
+
+    def test_symlink_folder_and_snapshot_are_not_followed(self):
+        self.project(self.a)
+        shared = self.folder / "chosen"
+        shared.mkdir()
+        link = self.folder / "link"
+        link.symlink_to(shared, target_is_directory=True)
+        with self.assertRaises(SyncError):
+            SyncFolder(self.a, "owner", link, PASSWORD).run("Swico")
+        sync = SyncFolder(self.a, "owner", shared, PASSWORD)
+        target = self.folder / "outside"
+        target.write_bytes(b"private file")
+        (shared / (sync._prefix("Swico") + "other.aprilproject")).symlink_to(target)
+        with self.assertRaises(SyncError):
+            sync.run("Swico")
+        self.assertEqual(target.read_bytes(), b"private file")

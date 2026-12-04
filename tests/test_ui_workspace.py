@@ -1,0 +1,215 @@
+"""Offline UI contract and browser interaction checks, without native/provider access."""
+import ast
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+HTML=ROOT.joinpath("april.html").read_text()
+SCRIPT=re.search(r"<script>([\s\S]*?)</script>",HTML).group(1)
+
+
+class IdParser(HTMLParser):
+    def __init__(self):
+        super().__init__();self.ids=[]
+    def handle_starttag(self,tag,attrs):
+        self.ids.extend(value for key,value in attrs if key=="id")
+
+
+class UIContractTests(unittest.TestCase):
+    def test_dom_and_bridge_contracts(self):
+        parser=IdParser();parser.feed(HTML)
+        self.assertEqual(len(parser.ids),len(set(parser.ids)),"Duplicate DOM IDs")
+        self.assertFalse(set(re.findall(r'\$\("([^"\n]+)"\)',SCRIPT))-set(parser.ids))
+        methods=set()
+        for name in ("app.py","capabilities.py"):
+            methods.update(node.name for node in ast.walk(ast.parse(ROOT.joinpath(name).read_text()))
+                           if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)))
+        self.assertFalse(set(re.findall(r"api\(\)\.([A-Za-z_]\w*)",SCRIPT))-methods)
+        self.assertIn("img-src data:",HTML)
+        self.assertNotIn("img-src *",HTML)
+
+    @unittest.skipUnless(shutil.which("node"),"Node is not installed")
+    def test_script_parses(self):
+        result=subprocess.run([shutil.which("node"),"--check"],input=SCRIPT,text=True,capture_output=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+
+MOCK=r'''
+window.uiCalls=[];
+window.uiDocs={doc1:{id:"doc1",chat_id:"chat1",title:"Plan",body:"Original paragraph",revision:1,created:1,updated:1}};
+window.uiHistory={doc1:[{revision:1,title:"Plan",body:"Original paragraph",characters:18,created:1}]};
+window.uiState={connected:true,email:"owner@example.invalid",models:[{slug:"model1",label:"Example model"}],
+ chats:[{id:"chat1",title:"Example chat",project:"Work",archived:0}],messages:[],busy:false,error:"",activity:"",current_valid:true,temporary:false,pending_files:[],pending_workspace:null,
+ projects:[{name:"Work",instructions:"",retrieval_enabled:0}],settings:{instructions:"",memory:"",recall:false,semantic_recall:false,theme:"light"},connections:{github:true},write_connections:{github:true},reminders:[],
+ library:[{id:"file1",name:"report.pdf",size:2000,added:1,index_status:"Indexed text excerpt"}],work_items:[{id:"work1",title:"Review results",mode:"work",status:"awaiting_review",chat_id:"chat1"}],
+ capabilities:{execution:{available:true,enabled:false,workspace:null,running:false},browser:false,browser_available:true,images:false,image_model:"image-model",extensions:[],background:false,voice:{available:true,active:false,state:"idle",text:"",locale:"en-US"},documents:[],generated_images:[],recall:{mode:"off",available:false,reason:"Recall is off."},schedules:[],sync:null}};
+window.uiLinks=[];
+window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
+ uiCalls.push({name,args});
+ if(name==="state")return structuredClone({...uiState,current_valid:!!args[0],messages:args[0]?uiState.messages:[],capabilities:{...uiState.capabilities,documents:args[0]?Object.values(uiDocs).map(d=>({...d,characters:d.body.length})):[]}});
+ if(name==="enable_execution"){uiState.capabilities.execution.enabled=true;uiState.capabilities.execution.workspace="/selected/project";return {value:true};}
+ if(name==="disable_execution"){uiState.capabilities.execution.enabled=false;return {value:true};}
+ if(name==="enable_browser"||name==="disable_browser"){uiState.capabilities.browser=name==="enable_browser";return {value:true};}
+ if(name==="connect_images"||name==="disconnect_images"){uiState.capabilities.images=name==="connect_images";return {value:true};}
+ if(name==="connect_extension"){uiState.capabilities.extensions.push({id:"ext1",name:args[0],url:args[1],tools:2});return {value:true};}
+ if(name==="disconnect_extension"){uiState.capabilities.extensions=[];return {value:true};}
+ if(name==="send"){uiState.messages.push({id:1,role:"user",body:args[1],status:"complete",attachments:[]});return {value:true};}
+ if(name==="new_chat")return {value:"chat1"};
+ if(name==="get_document")return {value:structuredClone(uiDocs[args[1]])};
+ if(name==="document_history")return {value:structuredClone(uiHistory[args[1]]||[])};
+ if(name==="save_document"){
+  const [chat,title,body,id,expected]=args,old=id?uiDocs[id]:null;
+  if(old&&old.revision!==expected)return {error:"Document changed. Reload."};
+  const ident=id||"doc2",revision=old?(old.body===body&&old.title===title?old.revision:old.revision+1):1;
+  const row={id:ident,chat_id:chat,title,body,revision,created:1,updated:revision};uiDocs[ident]=row;
+  if(!uiHistory[ident])uiHistory[ident]=[];if(!uiHistory[ident].some(r=>r.revision===revision))uiHistory[ident].unshift({...row,characters:body.length});
+  return {value:structuredClone(row)};
+ }
+ if(name==="restore_document"){
+  const old=uiHistory[args[1]].find(r=>r.revision===args[2]),current=uiDocs[args[1]];
+  if(current.revision!==args[3])return {error:"Document changed."};
+  const row={...current,title:old.title,body:old.body,revision:current.revision+1};uiDocs[args[1]]=row;uiHistory[args[1]].unshift({...row,characters:row.body.length});return {value:structuredClone(row)};
+ }
+ if(name==="revise_document"){
+  uiState.messages.push({id:10,role:"assistant",body:"Reviewed draft",status:"complete",attachments:[],html:'<section class="rich-card draft-block"><strong>Plan</strong><textarea class="draft-text">Revised paragraph</textarea><div class="rich-actions"><button class="draft-copy">Copy draft</button><button class="draft-save">Save DOCX</button></div></section>'});return {value:true};
+ }
+ if(name==="project_files")return {value:uiLinks.map(id=>({id}))};
+ if(name==="link_project_file"){uiLinks=args[2]?[args[1]]:[];return {value:true};}
+ if(name==="set_project_retrieval"){uiState.projects[0].retrieval_enabled=Number(args[1]);return {value:true};}
+ if(name==="start_voice"){uiState.capabilities.voice={available:true,active:true,state:"listening",text:"Hello APRIL",locale:args[3]};return {value:true};}
+ if(name==="end_voice"){uiState.capabilities.voice.active=false;return {value:true};}
+ if(name==="work_details")return {value:{runs:[{status:"running",started:1,checkpoint:{summary:"Inspecting the project"},steps:[{status:"complete",label:"Read repository",evidence:{commit:"verified"}}]}],receipts:[{provider:"GitHub",action:"Publish branch",status:"succeeded",created:1,payload:{branch:"review"},result:{commit:"verified"}}]}};
+ if(name==="accept_work"){uiState.work_items[0].status="complete";return {value:true};}
+ if(name==="create_schedule"){uiState.capabilities.schedules.push({id:"schedule1",title:args[0],prompt:args[1],state:"queued",enabled:true,next_due:Date.now()/1000+3600,interval_seconds:args[7],last_error:""});return {value:"schedule1"};}
+ if(name==="change_schedule"){if(args[2])uiState.capabilities.schedules=[];else {uiState.capabilities.schedules[0].enabled=args[1];uiState.capabilities.schedules[0].state=args[1]?"queued":"paused";}return {value:true};}
+ if(name==="enable_background"||name==="disable_background"){uiState.capabilities.background=name==="enable_background";return {value:true};}
+ if(name==="connect_sync"){uiState.capabilities.sync={snapshots:1,changed_snapshots:1,available_projects:["Work","Remote"]};return {value:true};}
+ if(name==="disconnect_sync"){uiState.capabilities.sync=null;return {value:true};}
+ if(name==="list_sync_projects")return {value:["Work","Remote"]};
+ return {value:true};
+}})};
+'''
+
+
+@unittest.skipUnless(importlib.util.find_spec("playwright") or os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1","Local offline browser driver is unavailable")
+class WorkspaceBrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+        cls.playwright=sync_playwright().start()
+        managed=cls.playwright.chromium.executable_path
+        executable=managed if Path(managed).exists() else shutil.which("chromium")
+        if not executable:
+            cls.playwright.stop()
+            if os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1":
+                raise RuntimeError("APRIL_REQUIRE_UI_BROWSER requires an installed Chromium browser")
+            raise unittest.SkipTest("An offline Chromium browser is not installed")
+        try:
+            cls.browser=cls.playwright.chromium.launch(executable_path=executable,headless=True)
+        except Exception as exc:
+            cls.playwright.stop()
+            if os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1":
+                raise RuntimeError("APRIL_REQUIRE_UI_BROWSER requires a runnable Chromium browser") from exc
+            raise unittest.SkipTest("The installed Chromium browser cannot run in this environment")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close();cls.playwright.stop()
+
+    def setUp(self):
+        self.context=self.browser.new_context(viewport={"width":1100,"height":760})
+        self.page=self.context.new_page();self.errors=[]
+        self.page.on("pageerror",lambda error:self.errors.append(str(error)))
+        self.page.route("http://**/*",lambda route:route.abort())
+        self.page.route("https://**/*",lambda route:route.abort())
+        self.page.add_init_script(MOCK)
+        self.page.goto(ROOT.joinpath("april.html").as_uri())
+        self.page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        self.page.wait_for_function("state.connected && !localBusy")
+        self.page.get_by_role("button",name="Example chat",exact=True).click()
+        self.page.wait_for_function("current==='chat1' && state.current_valid")
+
+    def tearDown(self):
+        self.context.close()
+        self.assertEqual(self.errors,[])
+
+    def test_turn_permissions_reset_after_send(self):
+        page=self.page
+        page.locator("#capabilities").click();page.locator("#execution-toggle").click()
+        page.wait_for_function("state.capabilities.execution.enabled && !localBusy")
+        page.locator('[data-close="capabilities-dialog"]').click()
+        page.locator("#turn-options").click();page.locator("#tool-execute").check();page.locator("#connector").select_option("github")
+        page.locator('[data-close="turn-options-dialog"]').click()
+        page.locator("#input").fill("Inspect the project");page.locator("#send").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='send') && !localBusy")
+        options=page.evaluate("uiCalls.find(c=>c.name==='send').args[3]")
+        self.assertTrue(options["execute"]);self.assertEqual(options["connector"],"github")
+        self.assertFalse(page.locator("#tool-execute").is_checked())
+        self.assertEqual(page.locator("#connector").input_value(),"")
+
+    def test_document_save_restore_and_ai_revision(self):
+        page=self.page;page.locator("#documents").click();page.get_by_role("button",name=re.compile("Plan.*Revision 1")).click()
+        page.wait_for_function("editor.id==='doc1' && !localBusy")
+        page.locator("#document-body").fill("Changed paragraph");page.locator("#document-save").click()
+        page.wait_for_function("editor.revision===2 && !localBusy")
+        page.locator("#document-history").select_option("1");page.locator("#document-restore").click()
+        page.wait_for_function("editor.revision===3 && !localBusy")
+        self.assertEqual(page.locator("#document-body").input_value(),"Original paragraph")
+        page.get_by_text("Revise with APRIL",exact=True).click();page.locator("#document-instruction").fill("Make it clearer")
+        page.locator("#document-revise").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='revise_document') && !localBusy")
+        page.get_by_role("button",name="Save to workspace",exact=True).click()
+        page.wait_for_function("uiDocs.doc1.revision===4 && !localBusy")
+        self.assertEqual(page.evaluate("uiDocs.doc1.body"),"Revised paragraph")
+
+    def test_voice_and_evidence_remain_available_while_busy(self):
+        page=self.page;page.locator("#voice-open").click();page.locator("#voice-start").click()
+        page.wait_for_function("state.capabilities.voice.active && !localBusy")
+        self.assertIn("Hello APRIL",page.locator("#voice-transcript").inner_text())
+        page.evaluate("uiState.busy=true;uiState.capabilities.execution.running=true;refreshState()")
+        page.wait_for_function("state.busy")
+        self.assertFalse(page.locator("#voice-end").is_disabled())
+        page.locator("#voice-end").click();page.wait_for_function("!state.capabilities.voice.active")
+        page.locator('[data-close="voice-dialog"]').click();page.locator("#activity-open").click()
+        page.wait_for_function("document.getElementById('activity-ledger').textContent.includes('Read repository')")
+        self.assertIn("Publish branch",page.locator("#activity-ledger").inner_text())
+        page.locator("#steer-text").fill("Check the failing test first");page.locator("#steer-send").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='steer_work')")
+
+    def test_project_files_and_schedule_controls(self):
+        page=self.page;page.locator("#project-knowledge").click()
+        page.wait_for_function("knowledgeLoaded==='Work' && !localBusy")
+        page.get_by_label("Link report.pdf to this project").check()
+        page.wait_for_function("uiLinks.length===1 && !localBusy")
+        page.locator("#project-retrieval").check();page.wait_for_function("state.projects[0].retrieval_enabled===1 && !localBusy")
+        page.locator('[data-close="project-files-dialog"]').click();page.locator("#schedules").click()
+        page.get_by_text("Schedule a new task",exact=True).click()
+        page.locator("#schedule-title").fill("Daily research");page.locator("#schedule-prompt").fill("Summarize the project")
+        page.locator("#schedule-when").fill("2027-01-01T09:00");page.locator("#schedule-add").click()
+        page.wait_for_function("state.capabilities.schedules.length===1 && !localBusy")
+        page.get_by_role("button",name="Pause",exact=True).click();page.wait_for_function("state.capabilities.schedules[0].state==='paused' && !localBusy")
+
+    def test_responsive_dialogs_and_sync_error(self):
+        page=self.page
+        for width,height in ((1100,760),(720,480)):
+            page.set_viewport_size({"width":width,"height":height})
+            page.locator("#capabilities").click()
+            box=page.locator("#capabilities-dialog").bounding_box()
+            self.assertGreaterEqual(box["x"],0);self.assertLessEqual(box["x"]+box["width"],width+1)
+            page.locator('[data-close="capabilities-dialog"]').click()
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),width+1)
+        page.locator("#project-sharing").click()
+        page.evaluate("uiState.capabilities.sync={error:'Selected sync folder is unavailable.',available_projects:[]};refreshState()")
+        page.wait_for_function("document.getElementById('sync-status').textContent.includes('unavailable')")
+        self.assertNotIn("undefined",page.locator("#sync-status").inner_text())
+
+
+if __name__=="__main__":
+    unittest.main()

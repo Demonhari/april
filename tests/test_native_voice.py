@@ -1,0 +1,271 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from native_voice import VoiceSession, VoiceError
+
+
+class FakeSpeech:
+    def __init__(self):
+        self.finished = self.stopped = 0
+
+    def start(self, locale, result, error, ready):
+        self.locale, self.result, self.error, self.ready = locale, result, error, ready
+        ready()
+
+    def finish(self):
+        self.finished += 1
+
+    def stop(self):
+        self.stopped += 1
+
+
+class VoiceTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.adapter = FakeSpeech()
+        self.updates, self.finals, self.errors = [], [], []
+        self.session = VoiceSession(self.updates.append, self.finals.append, self.errors.append,
+            adapter=self.adapter, clock=lambda: self.now)
+
+    def tearDown(self):
+        self.session.stop()
+
+    def test_silence_ends_audio_then_final_transcript_submits_once(self):
+        self.session.start("en-IN")
+        generation = self.session._generation
+        self.adapter.result("Hello there", False)
+        self.now = 1.7
+        self.session._tick(generation)
+        self.assertEqual(self.adapter.finished, 1)
+        self.assertEqual(self.session.status()["state"], "finalizing")
+        self.adapter.result("Hello there.", True)
+        self.assertEqual(self.finals, ["Hello there."])
+        self.adapter.result("Duplicate", True)
+        self.session._tick(generation)
+        self.assertEqual(self.finals, ["Hello there."])
+        self.assertEqual(self.session.status()["state"], "idle")
+
+    def test_final_timeout_uses_latest_partial_without_recording_forever(self):
+        self.session.start()
+        generation = self.session._generation
+        self.adapter.result("Latest words", False)
+        self.now = 2
+        self.session._tick(generation)
+        self.now = 4
+        self.session._tick(generation)
+        self.assertEqual(self.finals, ["Latest words"])
+        self.assertGreater(self.adapter.stopped, 0)
+
+    def test_stop_and_late_callbacks_never_submit(self):
+        self.session.start()
+        old_result = self.adapter.result
+        self.adapter.result("Do not send", False)
+        self.session.stop()
+        old_result("Do not send", True)
+        self.assertEqual(self.finals, [])
+        self.session.start()
+        old_result("Old session", True)
+        self.assertEqual(self.finals, [])
+        self.assertEqual(self.session.status()["state"], "listening")
+
+    def test_no_speech_and_interruption_stop_microphone(self):
+        self.session.start()
+        self.now = 13
+        self.session._tick(self.session._generation)
+        self.assertEqual(self.session.status()["state"], "idle")
+        self.assertIn("No speech", self.errors[0])
+        self.session.start()
+        self.adapter.error("Device removed")
+        self.assertEqual(self.session.status()["state"], "idle")
+        self.assertEqual(self.errors[-1], "Device removed")
+        self.assertEqual(self.finals, [])
+
+    def test_ongoing_speech_updates_endpoint_and_long_turn_is_bounded(self):
+        self.session.start()
+        generation = self.session._generation
+        self.adapter.result("One", False)
+        self.now = 1
+        self.adapter.result("One two", False)
+        self.now = 2
+        self.session._tick(generation)
+        self.assertEqual(self.session.status()["state"], "listening")
+        self.now = 51
+        self.adapter.result("One two three", False)
+        self.session._tick(generation)
+        self.assertEqual(self.session.status()["state"], "finalizing")
+
+    def test_locale_validation_and_duplicate_start(self):
+        with self.assertRaises(VoiceError):
+            self.session.start("../../locale")
+        self.session.start()
+        with self.assertRaises(VoiceError):
+            self.session.start()
+
+
+class AppleAdapterTests(unittest.TestCase):
+    def modules(self, *, supported=False, pending=False):
+        self.required_flags = []
+        self.authorization = []
+        self.microphone_checks = []
+        flags, authorization, microphone_checks = self.required_flags, self.authorization, self.microphone_checks
+        class Recognizer:
+            @classmethod
+            def authorizationStatus(cls):
+                return 0 if pending else 3
+            @classmethod
+            def requestAuthorization_(cls, callback):
+                authorization.append(callback)
+            @classmethod
+            def alloc(cls):
+                return cls()
+            def initWithLocale_(self, _locale):
+                return self
+            def supportsOnDeviceRecognition(self):
+                return supported
+            def isAvailable(self):
+                return True
+        class Request:
+            @classmethod
+            def alloc(cls):
+                return cls()
+            def init(self):
+                return self
+            def setRequiresOnDeviceRecognition_(self, value):
+                flags.append(value)
+            def setShouldReportPartialResults_(self, _value):
+                pass
+            def endAudio(self):
+                pass
+        class Capture:
+            @classmethod
+            def authorizationStatusForMediaType_(cls, _media):
+                microphone_checks.append(True)
+                return 3
+        return {
+            "Speech": SimpleNamespace(SFSpeechRecognizer=Recognizer,
+                SFSpeechAudioBufferRecognitionRequest=Request,
+                SFSpeechRecognizerAuthorizationStatusAuthorized=3,
+                SFSpeechRecognizerAuthorizationStatusNotDetermined=0),
+            "AVFoundation": SimpleNamespace(AVCaptureDevice=Capture, AVMediaTypeAudio="audio",
+                AVAuthorizationStatusAuthorized=3, AVAuthorizationStatusNotDetermined=0),
+            "Foundation": SimpleNamespace(NSLocale=SimpleNamespace(localeWithLocaleIdentifier_=lambda value: value),
+                NSNotificationCenter=object, NSOperationQueue=object),
+            "PyObjCTools": SimpleNamespace(AppHelper=SimpleNamespace(callAfter=lambda fn, *args: fn(*args)))
+        }
+
+    def test_unavailable_on_device_recognition_fails_without_network_fallback(self):
+        from native_voice import _AppleSpeech
+        errors = []
+        with patch.dict("sys.modules", self.modules()):
+            adapter = _AppleSpeech()
+            adapter.start("en-US", lambda *_: self.fail("No audio should be recognized"), errors.append,
+                lambda: self.fail("Microphone must not start"))
+        self.assertIn("On-device speech is unavailable", errors[0])
+        self.assertEqual(self.required_flags, [])
+
+    def test_supported_recognizer_sets_requires_on_device_before_audio_engine(self):
+        from native_voice import _AppleSpeech
+        errors = []
+        with patch.dict("sys.modules", self.modules(supported=True)):
+            adapter = _AppleSpeech()
+            # The fake deliberately has no audio engine. The mandatory offline
+            # flag must already be set before any microphone can be started.
+            adapter.start("en-US", lambda *_: None, errors.append, lambda: None)
+        self.assertEqual(self.required_flags, [True])
+        self.assertEqual(len(errors), 1)
+
+    def test_cancelled_permission_prompt_cannot_later_start_microphone(self):
+        from native_voice import _AppleSpeech
+        with patch.dict("sys.modules", self.modules(pending=True)):
+            adapter = _AppleSpeech()
+            adapter.start("en-US", lambda *_: self.fail("stale result"), lambda _: None, lambda: self.fail("stale ready"))
+            adapter.stop()
+            self.authorization[0](3)
+        self.assertEqual(self.microphone_checks, [])
+
+
+class QueuedSpeechTests(unittest.TestCase):
+    def setUp(self):
+        from speech import Speaker
+        self.queued = []
+        self.spoken = []
+        self.playing = False
+        owner = self
+        class Synthesizer:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def init(self):
+                return self
+
+            def stopSpeaking(self):
+                owner.playing = False
+
+            def startSpeakingString_(self, text):
+                owner.spoken.append(text)
+                owner.playing = True
+                return True
+
+        modules = patch.dict("sys.modules", {"AppKit": SimpleNamespace(NSSpeechSynthesizer=Synthesizer)})
+        modules.start()
+        self.addCleanup(modules.stop)
+        self.speaker = Speaker()
+        # AppKit can drain these callbacks after the caller has ended voice.
+        self.speaker._run = lambda callback: self.queued.append(callback) or True
+
+    def test_stop_invalidates_speech_before_native_queue_drains(self):
+        self.speaker.speak("Do not play after End voice")
+        self.speaker.stop()
+        self.assertFalse(self.queued[0]())
+        self.assertTrue(self.queued[1]())
+        self.assertEqual(self.spoken, [])
+        self.assertIsNone(self.speaker._synth)
+
+    def test_new_explicit_speech_supersedes_old_start_and_stop(self):
+        self.speaker.speak("Old utterance")
+        self.speaker.stop()
+        self.speaker.speak("New explicit utterance")
+        self.assertFalse(self.queued[0]())
+        self.assertTrue(self.queued[2]())
+        self.assertFalse(self.queued[1]())
+        self.assertEqual(self.spoken, ["New explicit utterance"])
+        self.assertTrue(self.playing)
+
+    def test_stop_ends_active_playback_and_rejects_queued_replacement(self):
+        self.speaker.speak("Playing now")
+        self.assertTrue(self.queued[0]())
+        self.assertTrue(self.playing)
+        self.speaker.speak("Queued replacement")
+        self.speaker.stop()
+        self.assertFalse(self.queued[1]())
+        self.assertTrue(self.queued[2]())
+        self.assertEqual(self.spoken, ["Playing now"])
+        self.assertFalse(self.playing)
+
+    def test_host_permission_is_checked_when_native_start_runs(self):
+        active = [True]
+        self.speaker.speak("Voice session ended", can_start=lambda: active[0])
+        active[0] = False
+        self.assertFalse(self.queued[0]())
+        self.assertEqual(self.spoken, [])
+
+    def test_stop_during_host_predicate_invalidates_start(self):
+        def permitted():
+            self.speaker.stop()
+            return True
+        self.speaker.speak("Cancelled while checking", can_start=permitted)
+        self.assertFalse(self.queued[0]())
+        self.assertEqual(self.spoken, [])
+
+    def test_host_predicate_failure_never_starts_playback(self):
+        def unavailable():
+            raise RuntimeError("Host session is unavailable")
+        self.speaker.speak("Do not play", can_start=unavailable)
+        self.assertFalse(self.queued[0]())
+        self.assertEqual(self.spoken, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

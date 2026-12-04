@@ -1,0 +1,354 @@
+"""Explicit-session Apple Speech input. Audio stays on the Mac.
+
+Apple's requiresOnDeviceRecognition flag is only effective when the recognizer
+also reports supportsOnDeviceRecognition. Both are checked; unavailable locales
+fail without a network fallback. The controller is adapter-testable off macOS.
+"""
+from __future__ import annotations
+
+import re
+import sys
+import threading
+import time
+
+
+class VoiceError(Exception):
+    pass
+
+
+class VoiceSession:
+    """Recognize one utterance, finalizing after silence or Apple's final result.
+
+    start must be called only after the owner opts into the current voice session.
+    on_update receives {state, text, locale}; on_final receives a final transcript.
+    Explicit stop, errors and stale permission callbacks never submit a transcript.
+    The host owns conversational re-arming after its reply and read-aloud finish.
+    """
+    def __init__(self, on_update=None, on_final=None, on_error=None, *, adapter=None,
+                 silence_seconds=1.6, initial_timeout=12, max_seconds=50,
+                 finalize_seconds=1.5, clock=time.monotonic):
+        self._adapter = adapter
+        self._on_update = on_update
+        self._on_final = on_final
+        self._on_error = on_error
+        self._silence = float(silence_seconds)
+        self._initial_timeout = float(initial_timeout)
+        self._max_seconds = float(max_seconds)
+        self._finalize = float(finalize_seconds)
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._state = "idle"
+        self._text = ""
+        self._locale = "en-US"
+        self._generation = 0
+        self._started = self._last_speech = self._ending = 0
+        self._wake = threading.Event()
+
+    def status(self):
+        with self._lock:
+            return {"available": sys.platform == "darwin" or self._adapter is not None,
+                "state": self._state, "text": self._text, "locale": self._locale}
+
+    def _notify(self):
+        if self._on_update:
+            self._on_update(self.status())
+
+    def start(self, locale="en-US"):
+        if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", locale):
+            raise VoiceError("Choose a supported speech language.")
+        if self._adapter is None:
+            if sys.platform != "darwin":
+                raise VoiceError("On-device voice is available in the macOS app.")
+            self._adapter = _AppleSpeech()
+        with self._lock:
+            if self._state != "idle":
+                raise VoiceError("Voice is already listening. Stop it before starting again.")
+            self._generation += 1
+            generation = self._generation
+            self._state = "authorizing"
+            self._text = ""
+            self._locale = locale
+            self._started = self._last_speech = self._clock()
+            self._ending = 0
+            self._wake.clear()
+        self._notify()
+        try:
+            self._adapter.start(locale,
+                lambda text, final: self._result(generation, text, final),
+                lambda message: self._error(generation, message),
+                lambda: self._ready(generation))
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, VoiceError) else "Could not start on-device speech recognition."
+            self._error(generation, message)
+            raise VoiceError(message) from None
+        threading.Thread(target=self._watch, args=(generation,), daemon=True,
+            name="april-voice-endpoint").start()
+        return self.status()
+
+    def _ready(self, generation):
+        with self._lock:
+            if generation != self._generation or self._state != "authorizing":
+                return
+            self._state = "listening"
+            self._started = self._last_speech = self._clock()
+        self._notify()
+
+    def _result(self, generation, text, final):
+        if not isinstance(text, str) or len(text) > 100_000:
+            self._error(generation, "The voice transcript exceeded the supported length.")
+            return
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
+            self._text = text.strip()
+            self._last_speech = self._clock()
+        self._notify()
+        if final:
+            self._complete(generation)
+
+    def _complete(self, generation):
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
+            text = self._text
+            self._generation += 1
+            self._state = "idle"
+            self._wake.set()
+        self._adapter.stop()
+        self._notify()
+        if text and self._on_final:
+            self._on_final(text)
+
+    def _error(self, generation, message):
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
+        self.stop()
+        if self._on_error:
+            self._on_error(message)
+
+    def _tick(self, generation):
+        """One endpointing step, exposed privately for deterministic tests."""
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return False
+            now, state, text = self._clock(), self._state, self._text
+            if state == "authorizing":
+                action = "permission_timeout" if now - self._started > 90 else None
+            elif state == "finalizing":
+                action = "complete" if now - self._ending >= self._finalize else None
+            elif not text and now - self._started >= self._initial_timeout:
+                action = "no_speech"
+            elif text and (now - self._last_speech >= self._silence or now - self._started >= self._max_seconds):
+                self._state = "finalizing"
+                self._ending = now
+                action = "finish_audio"
+            else:
+                action = None
+        if action == "finish_audio":
+            self._adapter.finish()
+            self._notify()
+        elif action == "complete":
+            self._complete(generation)
+        elif action == "no_speech":
+            self._error(generation, "No speech was detected. Check your microphone and try again.")
+        elif action == "permission_timeout":
+            self._error(generation, "Voice permission was not completed. Enable Microphone and Speech Recognition for APRIL in System Settings.")
+        return action not in ("complete", "no_speech", "permission_timeout")
+
+    def _watch(self, generation):
+        while not self._wake.wait(.1):
+            if not self._tick(generation):
+                break
+
+    def stop(self):
+        with self._lock:
+            self._generation += 1
+            self._state = "idle"
+            self._text = ""
+            self._wake.set()
+        if self._adapter is not None:
+            self._adapter.stop()
+        self._notify()
+        return self.status()
+
+    close = stop
+
+
+class _AppleSpeech:
+    """AVAudioEngine and Speech objects are created/cleaned on the AppKit thread."""
+    def __init__(self):
+        try:
+            import Speech
+            import AVFoundation
+            from Foundation import NSLocale, NSNotificationCenter, NSOperationQueue
+            from PyObjCTools import AppHelper
+        except ImportError:
+            raise VoiceError("Rebuild APRIL with the Apple Speech and AVFoundation dependencies to use voice.") from None
+        self.speech, self.audio = Speech, AVFoundation
+        self.locale_class, self.center, self.queue = NSLocale, NSNotificationCenter, NSOperationQueue
+        self.dispatch = AppHelper.callAfter
+        self.engine = self.request = self.task = self.recognizer = self.observer = None
+        self.tap_installed = False
+        self.audio_ended = False
+        self._generation = 0
+        self._active = False
+
+    def start(self, locale, on_result, on_error, on_ready):
+        self._generation += 1
+        generation = self._generation
+        self._active = True
+
+        def valid():
+            return self._active and generation == self._generation
+
+        def fail(message):
+            if valid():
+                self._active = False
+                self._cleanup()
+                on_error(message)
+
+        def begin():
+            if not valid():
+                return
+            try:
+                recognizer = self.speech.SFSpeechRecognizer.alloc().initWithLocale_(
+                    self.locale_class.localeWithLocaleIdentifier_(locale))
+                if recognizer is None or not recognizer.supportsOnDeviceRecognition():
+                    raise VoiceError("On-device speech is unavailable for this language on this Mac. Enable its dictation language in System Settings or choose another language.")
+                if not recognizer.isAvailable():
+                    raise VoiceError("Apple's on-device speech recognizer is currently unavailable. Try again shortly.")
+                self.recognizer = recognizer
+                request = self.speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
+                request.setRequiresOnDeviceRecognition_(True)
+                request.setShouldReportPartialResults_(True)
+                self.request = request
+                self.audio_ended = False
+                self.engine = self.audio.AVAudioEngine.alloc().init()
+                node = self.engine.inputNode()
+                audio_format = node.outputFormatForBus_(0)
+                if audio_format.sampleRate() <= 0 or audio_format.channelCount() <= 0:
+                    raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
+
+                def result_handler(result, error):
+                    if not valid():
+                        return
+                    if result is not None:
+                        text = str(result.bestTranscription().formattedString())
+                        on_result(text, bool(result.isFinal()))
+                    if error is not None and valid():
+                        # Never echo NSError.userInfo, audio or transcript into logs.
+                        self.dispatch(fail, "On-device speech was interrupted. Check your microphone and try again.")
+
+                self.task = recognizer.recognitionTaskWithRequest_resultHandler_(request, result_handler)
+
+                def receive(buffer, _when):
+                    if valid() and self.request is not None:
+                        try:
+                            request.appendAudioPCMBuffer_(buffer)
+                        except Exception:
+                            self.dispatch(fail, "The microphone stream was interrupted. Start voice again.")
+
+                node.installTapOnBus_bufferSize_format_block_(0, 1024, audio_format, receive)
+                self.tap_installed = True
+                self.engine.prepare()
+                started = self.engine.startAndReturnError_(None)
+                success = started[0] if isinstance(started, tuple) else started
+                if not success:
+                    raise VoiceError("APRIL could not start the microphone. Check its permission and audio input.")
+                self.observer = self.center.defaultCenter().addObserverForName_object_queue_usingBlock_(
+                    self.audio.AVAudioEngineConfigurationChangeNotification, self.engine,
+                    self.queue.mainQueue(), lambda _note: fail("Your audio device changed. Start voice again."))
+                on_ready()
+            except Exception as exc:
+                fail(str(exc) if isinstance(exc, VoiceError) else "Could not start on-device speech. Check microphone and speech permissions.")
+
+        def microphone_authorized(allowed):
+            if not valid():
+                return
+            if allowed:
+                begin()
+            else:
+                fail("Microphone permission is required. Enable APRIL in System Settings > Privacy & Security > Microphone.")
+
+        def speech_authorized(status):
+            if not valid():
+                return
+            if status != self.speech.SFSpeechRecognizerAuthorizationStatusAuthorized:
+                fail("Speech Recognition permission is required. Enable APRIL in System Settings > Privacy & Security > Speech Recognition.")
+                return
+            capture = self.audio.AVCaptureDevice
+            status = capture.authorizationStatusForMediaType_(self.audio.AVMediaTypeAudio)
+            if status == self.audio.AVAuthorizationStatusNotDetermined:
+                capture.requestAccessForMediaType_completionHandler_(self.audio.AVMediaTypeAudio,
+                    lambda allowed: self.dispatch(microphone_authorized, bool(allowed)))
+            else:
+                microphone_authorized(status == self.audio.AVAuthorizationStatusAuthorized)
+
+        def authorize():
+            if not valid():
+                return
+            status = self.speech.SFSpeechRecognizer.authorizationStatus()
+            if status == self.speech.SFSpeechRecognizerAuthorizationStatusNotDetermined:
+                self.speech.SFSpeechRecognizer.requestAuthorization_(
+                    lambda value: self.dispatch(speech_authorized, value))
+            else:
+                speech_authorized(status)
+        self.dispatch(authorize)
+
+    def _stop_audio(self):
+        if self.engine is not None:
+            try:
+                self.engine.stop()
+            except Exception:
+                pass
+            if self.tap_installed:
+                self.tap_installed = False
+                try:
+                    self.engine.inputNode().removeTapOnBus_(0)
+                except Exception:
+                    pass
+        if self.request is not None and not self.audio_ended:
+            self.audio_ended = True
+            try:
+                self.request.endAudio()
+            except Exception:
+                pass
+
+    def finish(self):
+        generation = self._generation
+        def finish_audio():
+            if generation != self._generation or not self._active:
+                return
+            self._stop_audio()
+            if self.task is not None:
+                try:
+                    self.task.finish()
+                except Exception:
+                    # VoiceSession's finalization deadline still completes and
+                    # cancels this task even if the audio device disappeared.
+                    pass
+        self.dispatch(finish_audio)
+
+    def _cleanup(self):
+        if self.observer is not None:
+            try:
+                self.center.defaultCenter().removeObserver_(self.observer)
+            except Exception:
+                pass
+            self.observer = None
+        try:
+            self._stop_audio()
+        finally:
+            if self.task is not None:
+                try:
+                    self.task.cancel()
+                except Exception:
+                    pass
+            self.engine = self.request = self.task = self.recognizer = None
+
+    def stop(self):
+        # Invalidate callbacks immediately, even if the main queue is occupied.
+        self._active = False
+        self._generation += 1
+        self.dispatch(self._cleanup)

@@ -1,5 +1,6 @@
 """Exact-diff, owner-approved GitHub edits. Writes only new APRIL branches."""
 import base64
+import copy
 import difflib
 import json
 import re
@@ -28,23 +29,34 @@ def validate_change(spec):
     seen=set()
     total=0
     for row in files:
-        if not isinstance(row,dict) or set(row) not in ({"path","body"},{"path","body","operation"}) or row.get("operation","replace") not in ("replace","create"):
-            raise ChangeError("Each file needs a path and full replacement body.")
-        path,body=row["path"],row["body"]
-        try:
-            checked_repo,checked_path,_=_validate({"repository":repo,"path":path,"ref":sha})
-        except GitHubReadError as exc:
-            raise ChangeError(str(exc)) from None
-        if not path or any(p.startswith(".") for p in path.split("/")) or path in seen:
-            raise ChangeError("Hidden, duplicate and sensitive paths are not supported.")
-        if not isinstance(body,str) or not body.strip() or "\x00" in body or len(body)>64000 or body.count("\n")>3000:
-            raise ChangeError("Replacement must be nonempty UTF-8 text within 64,000 characters and 3,000 lines.")
-        try:total+=len(body.encode("utf-8"))
-        except UnicodeError:raise ChangeError("Replacement contains invalid Unicode.") from None
-        if total>120000:
-            raise ChangeError("Combined replacement content exceeds 120 KB.")
-        seen.add(path)
-        result.append({"path":checked_path,"body":body,**({"operation":"create"} if row.get("operation")=="create" else {})})
+        if not isinstance(row,dict):raise ChangeError("Invalid file operation.")
+        operation=row.get("operation","replace")
+        allowed={"replace":({"path","body"},{"path","body","operation"}),
+                 "create":({"path","body","operation"},),
+                 "delete":({"path","operation"},),
+                 "rename":({"path","new_path","operation"},{"path","new_path","operation","body"})}
+        if not isinstance(operation,str) or operation not in allowed or set(row) not in allowed[operation]:
+            raise ChangeError("Use replace/create with full body, delete with path, or rename with path and new_path.")
+        normalized={"operation":operation}
+        for key in ("path","new_path") if operation=="rename" else ("path",):
+            path=row[key]
+            try:
+                checked_repo,checked_path,_=_validate({"repository":repo,"path":path,"ref":sha})
+            except GitHubReadError as exc:
+                raise ChangeError(str(exc)) from None
+            if not path or any(p.startswith(".") for p in path.split("/")) or path in seen:
+                raise ChangeError("Hidden, duplicate and sensitive paths are not supported.")
+            seen.add(path)
+            normalized[key]=checked_path
+        if "body" in row:
+            body=row["body"]
+            if not isinstance(body,str) or "\x00" in body or len(body)>64000 or body.count("\n")>3000:
+                raise ChangeError("Replacement must be UTF-8 text within 64,000 characters and 3,000 lines.")
+            try:total+=len(body.encode("utf-8"))
+            except UnicodeError:raise ChangeError("Replacement contains invalid Unicode.") from None
+            normalized["body"]=body
+        if total>120000:raise ChangeError("Combined replacement content exceeds 120 KB.")
+        result.append(normalized)
     return {"repository":checked_repo,"branch":branch,"base_sha":sha,"message":msg.strip(),"files":result}
 
 class GitClient:
@@ -122,18 +134,26 @@ async def prepare_change(spec,token,transport=None):
         files=[]
         diffs=[]
         for row in spec["files"]:
-            create=row.get("operation")=="create"
+            operation=row.get("operation","replace")
+            create=operation=="create"
             found=await api.existing(tree,row["path"],allow_missing=create)
             if create and found is not None:
                 raise ChangeError("A create proposal cannot overwrite an existing file.")
             old,mode=found if found is not None else ("","100644")
-            if old==row["body"]:
+            if operation=="rename" and await api.existing(tree,row["new_path"],allow_missing=True) is not None:
+                raise ChangeError("A rename cannot overwrite an existing destination.")
+            body="" if operation=="delete" else row.get("body",old)
+            if operation=="replace" and old==body:
                 continue
-            diff="".join(difflib.unified_diff(old.splitlines(keepends=True),row["body"].splitlines(keepends=True),
-                fromfile="/dev/null" if create else "a/"+row["path"],tofile="b/"+row["path"]))
+            destination=row.get("new_path",row["path"])
+            diff="".join(difflib.unified_diff(old.splitlines(keepends=True),body.splitlines(keepends=True),
+                fromfile="/dev/null" if create else "a/"+row["path"],tofile="/dev/null" if operation=="delete" else "b/"+destination))
+            if operation=="rename":diff="rename from "+row["path"]+"\nrename to "+destination+"\n"+diff
+            if operation=="delete":diff="deleted file mode "+mode+"\npath "+row["path"]+"\n"+diff
+            if create:diff="new file mode "+mode+"\npath "+row["path"]+"\n"+diff
             if not diff:
                 raise ChangeError("No reviewable diff.")
-            files.append({**row,"mode":mode})
+            files.append({**row,"body":body,"mode":mode})
             diffs.append(diff)
         if not files:
             raise ChangeError("No changes to review.")
@@ -157,9 +177,13 @@ async def apply_change(prepared,token,transport=None):
             raise ChangeError("Reviewed tree no longer matches.")
         entries=[]
         for row in prepared["files"]:
+            operation=row.get("operation","replace")
+            if operation in ("delete","rename"):
+                entries.append({"path":row["path"],"mode":row["mode"],"type":"blob","sha":None})
+            if operation=="delete":continue
             blob=_sha(await api.request("POST","/git/blobs",
                 {"content":base64.b64encode(row["body"].encode("utf-8")).decode("ascii"),"encoding":"base64"}))
-            entries.append({"path":row["path"],"mode":row["mode"],"type":"blob","sha":blob})
+            entries.append({"path":row.get("new_path",row["path"]),"mode":row["mode"],"type":"blob","sha":blob})
         tree=_sha(await api.request("POST","/git/trees",{"base_tree":prepared["tree"],"tree":entries}))
         commit=_sha(await api.request("POST","/git/commits",{"message":prepared["message"],"tree":tree,"parents":[prepared["base_sha"]]}))
         if await api.head(prepared["branch"])!=prepared["base_sha"]:
@@ -168,7 +192,8 @@ async def apply_change(prepared,token,transport=None):
         published=await api.request("POST","/git/refs",{"ref":ref,"sha":commit})
         if published.get("ref")!=ref or published.get("object",{}).get("sha")!=commit:
             raise ChangeError("GitHub did not confirm publication. Check the branch list.")
-        return {"branch":prepared["new_branch"],"commit":commit,
+        return {"branch":prepared["new_branch"],"commit":commit,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
+            "verified":True,"operation":"publish_reviewed_branch","tests_run":False,
             "url":"https://github.com/"+prepared["repository"]+"/tree/"+prepared["new_branch"]}
 
 class ReviewQueue:
@@ -181,7 +206,7 @@ class ReviewQueue:
         if len(self.pending)>=8:
             self.pending.pop(next(iter(self.pending)))
         key=secrets.token_urlsafe(24)
-        self.pending[key]=(owner,time.monotonic()+600,proposal)
+        self.pending[key]=(owner,time.monotonic()+600,copy.deepcopy(proposal))
         return {"id":key,"repository":proposal["repository"],"base_sha":proposal["base_sha"],
                 "branch":proposal["new_branch"],"diff":proposal["diff"],"message":proposal["message"]}
     def take(self,owner,key):

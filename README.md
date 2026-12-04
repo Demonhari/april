@@ -1,245 +1,305 @@
-# APRIL — fresh start
+# APRIL — personal macOS work assistant
 
-A small, personal, Mac-native ChatGPT-style text chat app. This replaces the old
-assistant architecture on main. The complete previous implementation remains
-on archive/april-legacy (b994cb03b3402e49474ecfe4b7e51ecbab60e4bf).
+APRIL combines ChatGPT sign-in and local conversation history with repository
+investigation, connected apps, persistent writing, research, and explicitly
+enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
+the local source of truth; credentials stay in macOS Keychain.
 
-## Run on your Mac
+This update adds the missing work layers without changing the text sign-in
+route. Some capabilities need an optional runtime, a macOS permission, or a
+separate service connection. APRIL does not inherit every hosted ChatGPT feature
+or import ChatGPT conversations, memory, projects, or entitlements.
 
-Use macOS and Python 3.11–3.13 (including Intel Macs). The launcher finds a
-compatible interpreter even when Conda's base environment uses a different
-version. Set APRIL_PYTHON to a specific interpreter if needed. From the repository:
+## Run or update on your Mac
+
+Use macOS with Python 3.11–3.13. The launcher locates a compatible interpreter,
+including when Conda's default Python differs. Set APRIL_PYTHON to select one.
 
     git switch main
     git pull --ff-only origin main
     ./run.sh
 
-To build a standalone macOS application:
+To build a local standalone application:
 
     ./install.sh
     open .april-build/dist/APRIL.app
 
-./update.sh rebuilds the app from the current checkout. Quit the app first.
-The build is unsigned and built locally for your Mac architecture. It does not
-replace an existing installed APRIL.app or touch its data. For the initial
-release, use run.sh to test the source before building the app.
+Quit APRIL before running ./update.sh to rebuild an existing checkout. Builds
+are local and ad-hoc signed, not notarized. They do not overwrite a separately
+installed APRIL.app or migrate/delete its data. The archived previous
+architecture remains on archive/april-legacy.
 
-## What is here
+## What changed
 
-- Continue with ChatGPT: official browser OAuth authorization with PKCE,
-  verified identity and explicit plan-usage consent.
-- Account-specific model discovery and streamed text through OpenAI's public
-  Responses API, with local conversation context.
-- New, search, rename and delete chats; stop, retry, copy and Markdown rendering.
-- A local WebView, SQLite history and macOS Keychain. No permanent server.
-- Read-only public GitHub inspection from ordinary chat, including APRIL's
-  own repository. The model can list directories, read UTF-8 committed files
-  and inspect recent commits through GitHub's anonymous public API. No private
-  repos, Git credentials, shell execution or writes. Public file excerpts are
-  sent to the selected model when it calls this tool or you explicitly ask to
-  inspect a named repository. Explicit inspection reads the public root and
-  README and a bounded set of source files at a pinned commit before inference.
-  Broad repository overviews include verified default branch, up to six recent
-  commits, branch listing and reported GitHub Actions status when available.
-  Replies use natural conversational guidance and compact clickable sources.
-  Unavailable metadata is labeled rather than guessed; anonymous access is
-  read-only, even if the owner has write access in other apps.
-  Markdown is rendered while streaming; HTTPS links open in the system browser
-  only after a click, not inside the privileged WebView. Tables scroll without
-  crushing short filename columns. Safe, limited Mermaid TD/TB flowcharts
-  render as static diagrams; unsupported syntax stays a code block.
-- Native macOS clipboard: select text and press Cmd+C, use Copy for a reply,
-  or Copy code for an individual code block. Clipboard contents are never read.
-  GitHub rate limits apply; no repository data is read for ordinary chat.
-- No API-key fallback, CLI fallback, model downloads or paid API key billing. Your ChatGPT plan and its limits govern eligible requests.
+| Area | Current implementation |
+| --- | --- |
+| Repository investigation | Pinned nested traversal, literal source search, continuing file ranges, issues, PR conversations/reviews, changed-file patches, branches and CI evidence |
+| Work and research | Adaptive tool rounds, independent read-only research workers, source/domain controls, saved checkpoints, execution evidence and action receipts |
+| Local execution | Optional official Codex app-server in an explicitly selected folder, with command/change review, thread resume, cancellation and steering |
+| Writing | Saved drafts, revision history, conflict checks, selected-passage revision and restore |
+| File creation/editing | DOCX/PDF tables and selected images, multiple XLSX worksheets and charts, varied PPTX layouts and notes, reviewed edits to existing Office files |
+| Knowledge | Local PDF/Office text indexing, image OCR when Apple Vision is available, opt-in project-file retrieval and optional on-device semantic recall |
+| Voice | Explicit on-device speech sessions, silence endpointing, system-voice replies, interrupt and stop |
+| Browser | Optional isolated visible Chromium session, page/screenshot evidence, reviewed control interaction and approved localhost previews |
+| Images | Optional separately connected Images API generation/editing, with native billing approval for each request |
+| Extensions | Explicit Streamable HTTP MCP endpoints, per-turn selection and native approval for each tool invocation |
+| Scheduled work | Durable read-only schedules while open; optional per-user macOS background agent while closed |
+| Sharing and sync | Encrypted project bundles and manually synchronized encrypted snapshots in a chosen folder, with preserved conflicts |
 
-Sign in requires an eligible ChatGPT account and grant of plan usage. This
-is not the ChatGPT service itself: it does not import ChatGPT conversations,
-memory, projects, tools or model entitlements. It has no account sync.
-See https://developers.openai.com/siwc/quickstart and
-https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference.
+Open **Capabilities** to configure optional services. **Turn options** chooses
+which configured capabilities a particular request can use. Settings and stored
+connections do not give every turn blanket access.
 
-Data is kept separately under ~/Library/Application Support/APRIL Chat.
-The new Keychain service is local.april.chat.oauth; legacy data, Keychain
-entries and installed apps are not migrated or deleted. Local chat history
-is separated by verified account subject. Chat text is sent to OpenAI when
-you submit a turn; the app uses store=false. Local SQLite is owner-private,
-not independently encrypted. Sign out removes the local connection, not chats.
-Manage or revoke the external grant and usage in ChatGPT settings.
+## Chat and account isolation
 
-## Conversation workspace (1.1)
+Continue with ChatGPT uses the documented browser OAuth flow with PKCE, verified
+identity and explicit plan-usage consent. Text inference uses the public
+Responses API with store=false and the models available to the signed-in
+account. It does not scrape ChatGPT, reuse browser/Codex credentials, or fall
+back to a paid text API key.
 
-Full message-content search, archive/restore, conversation branching and
-edit-as-branch, named projects with instructions, account-private custom
-instructions and memory notes, opt-in lexical recall of previous user messages,
-system/light/dark themes and temporary in-memory chats are available.
-Older turns are bounded for long conversations; this is not semantic compaction.
+Conversation controls include search, archive/restore, rename, branching,
+edit-as-branch, stop, retry, local export, project instructions, editable memory
+notes and temporary conversations. Incomplete model responses remain incomplete
+and are excluded from completed assistant history on retry.
 
-Use the plus button to select images, PDFs, Office documents, spreadsheets,
-text/code files and ZIP archives. Images and supported documents are sent
-inline to the authorized Responses endpoint; text and ZIP excerpts are bounded.
-ZIPs are never extracted. Attachments are stored locally with ordinary chats;
-temporary attachments are held in memory. Model support is required.
-The Web search checkbox requests the hosted web-search tool only when selected;
-model/account policy may reject it. Thinking effort is optional. No paid fallback.
-Provider-returned web citation URLs are displayed in a source list.
+Data lives under ~/Library/Application Support/APRIL Chat. Ordinary chats and
+file copies are account scoped, but the local SQLite database is not separately
+encrypted. Temporary conversations and their documents/evidence stay in memory.
+Explicitly exported files and changes made in a user-selected execution folder
+remain on disk even when a conversation is temporary.
 
-## Rich answers and file creation
+OAuth credentials use local.april.chat.oauth. Other providers, optional image
+credentials and extension credentials use separate, account-scoped Keychain
+entries. Tokens do not enter the WebView or model prompts. Sign out disconnects
+the account without deleting history. Provider grants can be revoked through
+each provider's settings.
 
-APRIL supports syntax-highlighted code, bounded MathML, static diagrams,
-data charts with a view-data toggle, summary cards, editable drafts and
-structured file proposals. Save reply exports plain text, Markdown, DOCX or
-PDF; requested structured artifacts can create XLSX and PPTX too. Every write
-uses the native Save dialog and explicit overwrite confirmation. Spreadsheets store ordinary strings as literal values; typed same-sheet aggregate formulas referring only to earlier rows are supported. These are basic local file
-formats, not an arbitrary code interpreter. The model may use the bounded
-calculator and descriptive-statistics tools without shell access. Read aloud
-uses the Mac system voice; system dictation can be used in the composer.
-There is no live voice conversation or microphone recording. A per-session Speak replies toggle reads completed answers with the Mac system voice.
+## Work, Code and Research
 
-## Connected apps (1.2)
+Ordinary repository questions retrieve a pinned initial snapshot and can then
+request more evidence. GitHub line reads, directory discovery and source search
+report bounded coverage and truncation; the app does not claim to have inspected
+an entire repository when only selected files were read. Public inspection needs
+no GitHub token. Selected private access uses only the authorized GitHub token.
 
-Open Connected apps to authorize GitHub (fine-grained PAT) or Render (API key)
-using a native secure field. Gmail, Google Drive and Google Calendar use
-a separately registered Google Desktop OAuth client JSON; enable each Google API,
-configure consent/test users, and select the file when connecting. Tokens and
-refresh credentials are stored in a separate Keychain service keyed by APRIL's
-verified account subject. Disconnect removes local credentials; revoke provider
-grants in provider settings if desired.
+Chat allows up to 8 tool rounds and 18 function calls. Work, Code and Research
+allow up to 20 rounds and 48 calls. Parallel research permits up to three
+independent questions per delegation and six per turn; each child is restricted
+to selected read sources, with its own smaller limit. Research supports optional
+web-search domain filters and an owner-written plan. Account/model support and
+plan limits still apply.
 
-Select one connected app or all connected apps in the toolbar for the turn. The selected GPT model can
-request its bounded read-only tools. Retrieved private data goes to the model
-and answers may be saved in local history; do not select a connector unless
-you want that. GitHub can list authorized repositories and inspect private ones
-if scoped permission exists. Render can list services, events and recent logs;
-log redaction is best effort. Gmail supports search and individual plain-text
-message reads, Drive filename search and text/Docs/first-sheet CSV reads, and
-Calendar primary-calendar event reads. None of the read tools sends email,
-deploys services or changes calendars. GitHub edits use a separate review flow. Provider quotas
-and model function-tool selection still apply. Live credentials are not included.
+Activity shows saved steps, source evidence, checkpoints and provider receipts.
+Run/resume uses those records as context. A completed model response puts a work
+item into review; proposals needing external approval remain awaiting approval.
+Blocked, failed and interrupted work are distinguished. Mark complete records
+the owner's review; it does not execute a pending proposal or invent test proof.
+Provider write receipts distinguish a created deployment from a successful
+running deployment, and uncertain outcomes must be checked before retrying.
 
-## Reviewed changes and local reminders (1.3)
+### Optional local execution
 
-With a fine-grained GitHub token granting Contents write on the chosen repo,
-APRIL can propose replacement content or explicitly marked new ordinary text files, up to ten files per review. Review exact diff reads the real base branch and files and computes the
-diff locally. The owner must approve the immutable, one-time proposal and a
-native confirmation. Publication creates a fresh april/review-* branch with a
-commit; it never updates main, merges, force-pushes, deletes files, executes
-code or claims tests passed. The base must still match the reviewed commit.
-Use repository CI and merge the branch yourself if appropriate.
+Install a current official Codex CLI from the
+[Codex installation documentation](https://developers.openai.com/codex/cli/).
+In APRIL, open Capabilities → Local work, choose the intended project folder,
+and approve its scope. Enable local work in Turn options for the task.
 
-Share exports or copies the current conversation locally, not to a public URL.
-Reminders are owner-scoped and appear due while APRIL is open or when reopened;
-there is no always-on scheduler. Calculator blocks evaluate bounded arithmetic.
-No live voice, external-write tools (except reviewed GitHub branch creation),
-arbitrary code execution, native computer use or hosted image generation.
+APRIL starts an isolated app-server using the current APRIL ChatGPT token. It
+does not read an existing Codex login, inherit API keys or load the owner's
+Codex configuration, plugins, hooks or connected apps. The selected folder is
+the writable workspace, with restricted reads and network access disabled.
+Dependencies must already be available locally. Publication uses separately
+reviewed provider actions, not shell access to remote services.
 
-## Local work and reusable context (1.4)
+The runtime supports editing, builds/tests and local data analysis, streams
+actual tool evidence, preserves an execution thread per conversation, accepts
+steering while running, and stops when requested. Edits and permitted commands
+can proceed inside the explicitly approved workspace. Approval requests emitted
+by the runtime use one-use native review; broader/network grants are rejected.
+Selected turn attachments are copied into a bounded .april-inputs subdirectory
+inside the approved workspace.
 
-- Chat, Work, Code and Research experiences: extended modes allow up to 24 bounded
-  local tool calls over 12 rounds. Research requests hosted web search explicitly;
-  availability depends on the selected account/model. Work and Code are not
-  general-purpose agents or execution sandboxes.
-- Work items persist locally with queued/running/complete/failed/stopped states,
-  a linked conversation and explicit Run/Resume. An interrupted task becomes
-  stopped on restart; no job runs while APRIL is closed. Running uses the selected
-  model and explicitly selected connectors.
-- Account-private file library: import prepared copies using the native file
-  picker, attach them again deliberately, or remove library copies without
-  touching source files or prior messages. Maximum 100 copies / 64 MiB per
-  account; attachment limits still apply. Text and ZIP imports store bounded
-  excerpts rather than complete original bytes.
-- Remember saves an exact user-selected short message to editable local memory
-  notes with native confirmation. Opt-in same-project recall uses weighted
-  keyword matching, not embeddings; long conversations retain bounded exact
-  excerpts instead of silently dropping all older text.
-- Daily/weekly reminders advance by fixed 24-hour/7-day intervals when marked
-  done; they are shown only while the app is open or upon reopening.
-- Interactive native macOS region capture attaches a PNG only after explicit
-  confirmation and user selection. It requires system permission and image
-  model support; no continuous screen capture, computer control or upload until
-  the user submits a turn.
-- Safe local paired-series comparison, interactive session-local checklists,
-  typed aggregate XLSX formulas, and reviewed new-file proposals. Existing
-  string cells never become formulas; GitHub publishes only fresh review branches.
+APRIL probes the installed app-server schema before inference. A runtime lacking
+the required restricted-read sandbox field is rejected with an update message;
+ignoring an unsupported field is not treated as isolation. This update was
+verified with mocked protocol traffic, not authenticated Codex inference or a
+live macOS sandbox run. The runtime available in the development environment
+was older than this required protocol.
 
-Official Sign in with ChatGPT does not provide all ChatGPT product features:
-https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.
-Live audio, hosted image generation/editing, arbitrary Python or shell
-execution, computer/browser control, hosted file search/MCP, always-on
-automation and cloud sharing are not implemented. No alternate API billing
-or credential scraping has been introduced.
+## Documents, artifacts and project knowledge
 
-## Development
+Save a draft into Documents to keep a revision history. Save and restore check
+the expected revision, so a stale editor cannot silently replace a newer draft.
+Select a passage and request a revision; the model returns a proposal for review
+before it becomes the next saved revision.
+
+Structured exports support:
+
+- DOCX and PDF headings, paragraphs, bullet lists, tables and selected image
+  attachments.
+- XLSX workbooks with up to ten worksheets, typed number formats, bounded
+  aggregate formulas, and bar/line/pie/scatter charts. Ordinary string cells stay
+  literal. Formula references are restricted to previously supplied content.
+- PPTX title, section, bullet, two-column, table, chart and image layouts, with
+  optional speaker notes and light/dark themes.
+- Reviewed DOCX/PPTX exact text replacement with occurrence checks, and explicit
+  XLSX cell edits with optional expected-value checks. The owner selects the
+  original and saves a separate edited copy.
+
+Every export uses a native destination picker and overwrite confirmation.
+Complex Office files can contain features the document libraries do not fully
+preserve; keep the original and inspect the edited copy in the target app.
+These editors do not execute macros or model-authored HTML.
+
+The local file library indexes bounded text from PDFs and Office files. PDF text
+extraction is not scanned-PDF OCR. Selected ordinary images can use Apple Vision
+OCR locally when available. Unsafe archives and malformed/oversized content are
+rejected or reported as unavailable instead of being treated as indexed.
+
+Link selected library files to a project and enable project retrieval to send
+relevant passages with that project's submitted turns. This is opt-in and
+account/project scoped. Conversation recall can include prior user messages and
+assistant findings, with role and message provenance; prior assistant text is
+explicitly unverified historical context. Optional semantic reranking uses
+installed macOS Natural Language sentence embeddings. Unsupported languages or
+frameworks fall back visibly to keyword retrieval; no embedding model is
+silently downloaded.
+
+## Voice and browser
+
+Start Voice to authorize an on-device speech session. The Mac must support
+on-device recognition for the selected locale. Audio is not sent for cloud
+transcription. After a pause, the transcript is submitted to the selected model
+and apps, the microphone pauses, and the reply uses the system voice. Interrupt
+stops the response/playback and returns to listening; Stop ends the session.
+Permission denial and unavailable on-device languages are reported without a
+cloud fallback. Native microphone and speech permissions must be tested on the
+owner's Mac; the local app bundle contains the required usage descriptions.
+
+To install the optional browser binary:
+
+    ./scripts/setup_browser.sh
+
+Then enable Browser in Capabilities and select it in Turn options. APRIL opens a
+separate visible, session-only Chromium context; sign into sites there yourself.
+It can read bounded page text, capture a viewport and interact with current
+control IDs after native review. Password, OTP, card and token fields are
+excluded. New sites require approval; every click and typed entry is separately
+reviewed. Browser content remains untrusted model input.
+
+Optional local previews require approval for the exact loopback origin and a
+port above 1023, with an already-running development server. Network requests,
+redirects and subresources are guarded; service workers, WebSockets and
+unsolicited popups are blocked. Public pages cannot access local resources.
+These restrictions may prevent some sites from working. This is browser
+interaction, not general macOS desktop control.
+
+## Images and MCP extensions
+
+Images use an optional dedicated OpenAI API key entered into a native secure
+field, stored in a separate account-scoped Keychain service. **Image requests
+use separate API billing.** They are not supplied by ChatGPT text sign-in and
+are never a text-inference fallback. Each generation/edit shows the prompt,
+model and selected references for native approval before submission. Generated
+images are saved with the account's ordinary conversation and can be previewed
+or exported. Temporary chats cannot create billed image requests.
+
+Extensions connect only to an explicitly entered Streamable HTTP MCP endpoint.
+Tool discovery is shown before use; select the desired connections for a turn.
+Each tool call shows its exact arguments for one-use native review, regardless
+of the service's own safety annotations. Endpoint credentials stay separate;
+HTTP redirects are not followed, and mutations are never automatically retried.
+Bearer authentication is supported through the native secure field. Automatic
+MCP OAuth, stdio servers, arbitrary command launching, hosted tool search and
+unsolicited server sampling/elicitation are not provided.
+
+## Connected apps and reviewed actions
+
+Connected apps supports GitHub, Render, Gmail, Drive/Sheets and Calendar.
+GitHub/Render credentials are entered in a native secure field. Google requires
+a separately registered Desktop OAuth client with the relevant APIs enabled;
+choose its client JSON in the native picker. Select one app or all desired
+connected apps for the current request.
+
+Reads include pinned repository source, issues and PR evidence; Render services,
+logs and deployment status; Gmail search, whole threads and selected bounded
+text attachments; Drive filename/content search and Docs text; named Sheets
+metadata/ranges; and accessible/selected calendars. Binary Gmail attachments
+return metadata through the text reader. Provider limits still apply.
+
+Enable reviewed actions separately for each provider. The model produces a
+validated data proposal, never a direct mutation function. Review it and confirm
+natively to execute once. Supported operations include:
+
+- Gmail send and verified-thread replies.
+- Primary or explicitly selected calendar events, with invitations only for an
+  explicit reviewed attendee list.
+- New Google Docs from text.
+- Pinned Render deployments, followed by separate status verification.
+- GitHub issue creation/comments, exact-head PR reviews, PR creation/merge, and
+  reviewed text creates/replacements/deletes/renames on a fresh review branch.
+
+Calendar connections created before this update must reconnect to grant the
+new calendar.events write scope when selected-calendar actions are desired.
+GitHub edit publication still creates a fresh april/review-* branch. It does not
+force-push a base branch or claim tests ran. Provider permissions and branch
+rules remain effective. A timeout can leave an uncertain outcome; inspect the
+recorded receipt and provider state before repeating the action.
+
+## Scheduling, sharing and sync
+
+Schedules store an explicit prompt, model, read-only apps, web-search choice,
+first-run time and optional interval. They execute while APRIL is open when it
+is idle, with a 15-minute limit per run. Failed/interrupted jobs pause for review rather than automatically
+retrying uncertain work. Results appear as saved conversations.
+
+Enable the optional per-user macOS background agent to check schedules once a
+minute while APRIL is closed. It runs the same app in a one-shot background
+mode. The Mac must be awake, online and able to use Keychain; the agent does not
+wake a sleeping Mac or provide a hosted service. It cannot use execution,
+browser, images, extensions or external writes. Scheduled inference consumes
+the signed-in account's plan allowance. Disable the agent from Schedules.
+
+Export Project creates an AES-GCM encrypted bundle using a native-entered
+passphrase. Bundles contain project conversations, linked files and document
+revisions, excluding credentials, approvals, temporary chats and execution
+grants. Ordinary import checks account scope. Shared import creates independent
+IDs and leaves the sender's instructions and automatic retrieval inactive for
+review. Share the passphrase separately from the file.
+
+For multiple Macs, choose a folder already synchronized by iCloud Drive or
+another service and use the same passphrase. **Sync runs when you click Sync.**
+APRIL exchanges encrypted project snapshots, appends compatible history and
+preserves divergent conversations/documents/instructions as conflicts rather
+than overwriting them. Unchanged snapshots are not republished. This does not
+provide public share URLs, live coediting, automatic deletion propagation or
+closed-app synchronization. The passphrase remains only in memory for the
+current app session.
+
+## Verification and limits
 
     ./verify.sh
 
-The offline tests exercise history isolation, safe Markdown, model discovery,
-stream completion/failure and OAuth state/consent. A real browser sign-in,
-inference, stop behavior and macOS app build must also be verified on the
-owner's Mac; passing offline tests is not proof of a working live account.
+The offline suite covers account isolation, OAuth consent/state, stream failure,
+repository evidence, connector routing, immutable reviews, documents, indexing,
+artifacts, execution protocol/permissions, speech interruption, browser guards,
+MCP/image transport, work receipts, schedules, sync and bridge integration.
+Tests use controlled fake credentials/transports and do not incur provider
+billing. CI runs Python compilation, shell syntax checks and the suite.
 
-Keep future capabilities modular, bounded and explicit about provider support.
-Live authenticated inference, the macOS native UI and system permission flows
-must be verified on the owner's Mac.
+A real Mac must still verify browser sign-in, authenticated inference, Keychain
+prompts, microphone/embedding/OCR availability, sandbox enforcement, optional
+browser operation, LaunchAgent execution and a locally built app. Passing
+mocked tests is not proof of live provider or macOS compatibility. No hosted
+ChatGPT feature parity, universal Office round-trip fidelity, native desktop
+control or always-on cloud worker is claimed.
 
+Official service boundaries:
 
-## APRIL 1.5 — reviewed actions, local workspace and data analysis
-
-- **Folder** captures a bounded read-only snapshot of a selected folder (up to
-  100 supported text files, 1.5 MB, bounded depth and entries). The model can
-  list, search and read relative paths and line intervals on the next submitted
-  turn, including Work and Code. The snapshot is not persisted or reopened
-  automatically. Hidden paths, symlinks and common credential filenames are
-  excluded; this is not a complete secret scanner. Choose only folders safe
-  to share with your selected model. No filesystem writes or command execution.
-- **Connected apps → Enable reviewed actions** requests separate Google write
-  scopes or explicit local authorization for GitHub/Render. Existing
-  connections stay read-only for these actions until reauthorized. The model
-  can propose a data-only action for a selected app. Review exact JSON, approve
-  and confirm natively. Supported actions: plain-text Gmail send; personal
-  primary-calendar event creation without invitations; create a Google Doc
-  from text; deploy a pinned Render commit; create a GitHub pull request with
-  checked head/base refs; merge an open PR with the reviewed head SHA.
-  Provider permissions and branch rules still apply. The one-use, account-bound
-  review expires; writes are never automatically retried. A deployment receipt
-  confirms creation, not success. Check the provider before repeating an action
-  whose outcome could not be verified.
-- Local tools analyze bounded CSV columns, count missing/nonnumeric cells,
-  and fit least-squares regression with explicit prediction positions.
-  Opt-in project recall now ranks Unicode tokens, titles and exact phrases.
-- GitHub edit proposals still publish only fresh review branches. PR creation
-  and merge are separate reviewed actions; APRIL never force-pushes. Hosted image
-  generation, Code Interpreter, audio input and other unsupported tools are not
-  supplied by ChatGPT plan usage. Live voice, unrestricted computer/browser use,
-  Codex execution, always-on scheduling, cloud sharing and sync remain separate
-  work. No alternative billing, credential scraping or arbitrary commands.
-
-Run ./verify.sh before building with ./update.sh. Test native dialogs and
-reconnect each desired provider with the required scopes on the owner's Mac.
-
-## APRIL 1.6 — stronger local retrieval and bounded work
-
-- Opt-in same-project recall ranks overlapping passages by normalized terms,
-  rarity and title evidence, returning matching excerpts even near the end of
-  long messages. This remains lexical retrieval, not semantic embeddings or
-  automatic memory formation. Other accounts, archived chats, temporary chats
-  and other projects remain excluded.
-- File library search matches filenames and stored plain-text excerpts locally;
-  search does not transmit file contents or attach files automatically.
-- Reusable assistant starting templates for software engineering, research,
-  writing and data analysis are editable project instructions, not hosted GPTs.
-- Work and Research include explicit verification guidance, per-round progress,
-  and per-turn reuse of identical successful read-only tool results. This is
-  still a bounded tool loop, not a general-purpose execution agent.
-- The grouped CSV tool returns per-group counts, totals, medians and quartiles.
-  Structured Excel exports optionally add a native bar or line chart with
-  validated category and numeric value columns.
-- Hosted image generation/editing, audio/transcription, Code Interpreter,
-  cloud sync/sharing, MCP, native computer control, Codex app-server and
-  always-on automation are **not** implemented. The documented Sign in with
-  ChatGPT route does not grant the hosted tools. The existing no-arbitrary-
-  execution and explicit-review restrictions are unchanged. No paid API key
-  or alternate credential source was introduced.
-
-Run `./verify.sh` before `./update.sh`. Test native UI and live authorized
-inference on the owner's Mac; offline CI is not live verification.
+- [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)
+- [Supported models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+- [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+- [Codex app-server](https://developers.openai.com/codex/app-server/)
+- [Images API](https://developers.openai.com/api/docs/guides/image-generation)
+- [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)

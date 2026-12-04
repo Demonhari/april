@@ -11,3 +11,12 @@ openpyxl>=3.1,<4
 python-pptx>=1,<2
 reportlab>=4.2,<5
 google-auth-oauthlib>=1.2,<2
+pypdf>=6.1,<7
+Pillow>=11,<14
+playwright>=1.52,<2
+jsonschema>=4.23,<5
+cryptography>=44,<51
+pyobjc-framework-Speech>=10,<13; sys_platform == "darwin"
+pyobjc-framework-AVFoundation>=10,<13; sys_platform == "darwin"
+pyobjc-framework-NaturalLanguage>=10,<13; sys_platform == "darwin"
+pyobjc-framework-Vision>=10,<13; sys_platform == "darwin"

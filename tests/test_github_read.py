@@ -166,8 +166,10 @@ class ExplicitRepositoryTests(unittest.IsolatedAsyncioTestCase):
             requests.append(json.loads(request.content))
             self.assertEqual(len(calls),2)
             payload = requests[-1]
-            self.assertNotIn("tools",payload)
-            self.assertNotIn("include",payload)
+            github = next(tool for tool in payload["tools"] if tool.get("name") == "github")
+            self.assertIn("read_file_lines", {tool["name"] for tool in github["tools"]})
+            self.assertIn("search_repository", {tool["name"] for tool in github["tools"]})
+            self.assertIn("reasoning.encrypted_content", payload["include"])
             self.assertFalse(payload["store"])
             self.assertTrue(payload["stream"])
             self.assertEqual(payload["input"][-1]["role"],"user")

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>APRIL</title>
 <style>
 :root{color-scheme:light dark;--bg:#fff;--side:#f7f7f8;--ink:#202123;--muted:#686b72;--line:#dedee1;--bubble:#f0f0f1;--btn:#25272a;--btnink:#fff}
@@ -29,35 +29,89 @@
 
 .history-controls{display:flex;gap:4px;align-items:center}.history-controls button{font-size:12px;padding:6px}.history-controls select{min-width:0;flex:1;font-size:12px}.search-toggle{font-size:12px;color:var(--muted);white-space:nowrap;display:flex;align-items:center;gap:4px}#chat-mode{font-size:12px;color:var(--muted);margin-left:auto}header{flex-wrap:wrap}.attachment-list{display:flex;gap:7px;flex-wrap:wrap;max-width:760px;margin:0 auto 8px}.file-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;max-width:100%;overflow-wrap:anywhere}.file-chip button{padding:2px 6px}.user{flex-direction:column;align-items:flex-end}.user .tools{justify-content:flex-end}.user .attachment-list{margin:6px 0}.composer #attach{background:transparent;color:var(--ink);font-size:21px}.settings-form{display:flex;flex-direction:column;gap:12px;min-width:300px;max-width:600px}.settings-form label{display:flex;flex-direction:column;gap:5px}.settings-form textarea{width:100%;min-height:90px;resize:vertical}.settings-form .note{font-size:12px;color:var(--muted)}#settings-dialog,#project-dialog,#edit-dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px;width:min(600px,85vw)}#settings-dialog::backdrop,#project-dialog::backdrop,#edit-dialog::backdrop{background:#0005}body[data-theme=light]{color-scheme:light;--bg:#fff;--side:#f7f7f8;--ink:#202123;--muted:#686b72;--line:#dedee1;--bubble:#f0f0f1;--btn:#25272a;--btnink:#fff}body[data-theme=dark]{color-scheme:dark;--bg:#212121;--side:#171717;--ink:#ececec;--muted:#aaa;--line:#404040;--bubble:#303030;--btn:#f0f0f0;--btnink:#222}
 
-.rich-card{border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;display:flex;flex-direction:column;gap:9px;overflow:hidden}.rich-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.rich-row span{color:var(--muted)}.rich-row strong{text-align:right}.rich-chart{display:block;width:100%;max-width:660px;color:var(--muted);margin:8px auto}.rich-chart text{fill:currentColor;font-size:10px}.chart-mark{fill:#2385b4}.chart-mark:hover{opacity:.7}.chart-line{fill:none;stroke:#2385b4;stroke-width:2}.rich-card details{font-size:13px}.rich-card summary{cursor:pointer;color:var(--muted)}.draft-text{width:100%;min-height:160px;resize:vertical;line-height:1.55}.rich-actions{display:flex;gap:8px;justify-content:flex-end}.math.block{overflow-x:auto;text-align:center;margin:12px 0}.math.inline{display:inline-block}.hl-k,.hl-kd,.hl-kn,.hl-kr,.hl-kc{color:#8b5cc6}.hl-s,.hl-s1,.hl-s2,.hl-sa,.hl-sb,.hl-sd,.hl-se{color:#328157}.hl-c,.hl-c1,.hl-cm{color:#828282;font-style:italic}.hl-nf,.hl-nc{color:#2571bb}.hl-mi,.hl-mf,.hl-m{color:#b76a21}body[data-theme=dark] .hl-k,body[data-theme=dark] .hl-kd{color:#c5a5f2}@media(prefers-color-scheme:dark){.hl-k,.hl-kd,.hl-kn,.hl-kr{color:#c5a5f2}.hl-s,.hl-s1,.hl-s2{color:#9fd3a8}.hl-nf,.hl-nc{color:#93bdf7}.hl-mi,.hl-mf{color:#e6b67c}}
+.rich-card{border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;display:flex;flex-direction:column;gap:9px;overflow:hidden}.rich-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.rich-row span{color:var(--muted)}.rich-row strong{text-align:right}.rich-chart{display:block;width:100%;max-width:660px;color:var(--muted);margin:8px auto}.rich-chart text{fill:currentColor;font-size:10px}.chart-mark{fill:#2385b4}.chart-mark:hover{opacity:.7}.chart-line{fill:none;stroke:#2385b4;stroke-width:2}.rich-card details{font-size:13px}.rich-card summary{cursor:pointer;color:var(--muted)}.draft-text{width:100%;min-height:160px;resize:vertical;line-height:1.55}.rich-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.math.block{overflow-x:auto;text-align:center;margin:12px 0}.math.inline{display:inline-block}.hl-k,.hl-kd,.hl-kn,.hl-kr,.hl-kc{color:#8b5cc6}.hl-s,.hl-s1,.hl-s2,.hl-sa,.hl-sb,.hl-sd,.hl-se{color:#328157}.hl-c,.hl-c1,.hl-cm{color:#828282;font-style:italic}.hl-nf,.hl-nc{color:#2571bb}.hl-mi,.hl-mf,.hl-m{color:#b76a21}body[data-theme=dark] .hl-k,body[data-theme=dark] .hl-kd{color:#c5a5f2}@media(prefers-color-scheme:dark){.hl-k,.hl-kd,.hl-kn,.hl-kr{color:#c5a5f2}.hl-s,.hl-s1,.hl-s2{color:#9fd3a8}.hl-nf,.hl-nc{color:#93bdf7}.hl-mi,.hl-mf{color:#e6b67c}}
 
 #connections-dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px;width:min(560px,85vw)}#connections-dialog::backdrop{background:#0005}.connection-row{display:flex;gap:10px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:12px 0}#connector{max-width:170px;font-size:12px}
 
 #external-review-dialog,#review-dialog,#reminders-dialog,#library-dialog,#work-dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px;width:min(850px,90vw)}#review-dialog .settings-form{max-width:none}#review-diff{max-height:55vh;overflow:auto;white-space:pre;font:12px ui-monospace,monospace;background:var(--side);padding:14px;border-radius:8px;user-select:text}#review-dialog::backdrop,#reminders-dialog::backdrop,#library-dialog::backdrop,#work-dialog::backdrop{background:#0005}#due-reminders{max-width:760px;margin:0 auto;color:var(--muted);font-size:13px}#due-reminders button{text-decoration:underline}.calculator-block output{font-weight:600;font-size:18px}
+
+/* Workspace controls remain secondary to the conversation. */
+body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:70px}header{flex-wrap:wrap;gap:7px;padding:12px 20px;border-bottom:1px solid var(--line)}header select{max-width:230px}.header-spacer{flex:1}header button{font-size:13px}.workspace-nav{display:grid;grid-template-columns:1fr 1fr;gap:3px}.workspace-nav button{text-align:left;font-size:12px;border:1px solid var(--line);padding:8px}#side{gap:9px}#account-actions button{padding:6px 7px}#chat-mode{font-size:12px;color:var(--muted)}
+.workspace-dialog{border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--ink);padding:0;width:min(900px,94vw);max-height:90vh;overflow:auto}.workspace-dialog::backdrop{background:#0006}.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}.dialog-head h2{font-size:19px;margin:0}.dialog-body{padding:20px 22px;display:flex;flex-direction:column;gap:18px}.section-card{border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:11px}.section-card h3{font-size:15px;margin:0}.section-card p{margin:0}.section-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.section-row>.grow,.grow{flex:1;min-width:180px}.section-row label{display:flex;align-items:center;gap:6px}.check-label{display:flex!important;align-items:flex-start;gap:9px;line-height:1.5}.check-label input{margin-top:4px;flex-shrink:0}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field-grid label,.stack-field{display:flex;flex-direction:column;gap:6px;font-size:13px}.stack-field textarea{min-height:90px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.status-label{font-size:12px;color:var(--muted)}.muted-text{color:var(--muted)}.pill{font-size:11px;padding:4px 8px;border-radius:20px;background:var(--bubble);display:inline-block}.option-help{margin-left:25px;font-size:12px;color:var(--muted)}#turn-options-dialog{width:min(650px,94vw)}#turn-summary{max-width:760px;margin:0 auto 8px;text-align:left}.extension-choice{display:flex;align-items:center;gap:8px;padding:7px 0}.extension-choice span{flex:1}.extension-choice small{color:var(--muted)}
+#documents-dialog{width:min(1100px,96vw)}.document-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px}.document-sidebar{border-right:1px solid var(--line);padding-right:14px}.document-list{display:flex;flex-direction:column;gap:6px;max-height:56vh;overflow:auto;margin-top:12px}.document-item{display:flex;flex-direction:column;gap:4px;text-align:left;border:1px solid var(--line);padding:10px}.document-item.active{background:var(--bubble)}.document-editor{display:flex;flex-direction:column;gap:10px;min-width:0}#document-body{width:100%;min-height:38vh;resize:vertical;line-height:1.6;font:15px -apple-system,BlinkMacSystemFont,sans-serif}.document-meta{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:12px}.document-revisions{display:flex;align-items:center;gap:8px}.document-revisions select{flex:1;min-width:0}.evidence-details{border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-top:8px}.evidence-details summary{cursor:pointer;font-size:13px;line-height:1.6}.evidence-json{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;padding:12px;border-radius:8px;background:var(--side);font:12px ui-monospace,SFMono-Regular,monospace}.activity-run{padding:15px 0;border-bottom:1px solid var(--line)}.activity-run h3{font-size:15px;margin:0 0 7px}.activity-step{margin:8px 0}.activity-step .pill{margin-right:8px}.receipt{border-left:3px solid var(--line);padding:9px 12px;margin:9px 0}.voice-transcript{min-height:90px;padding:15px;border:1px solid var(--line);border-radius:12px;background:var(--side);white-space:pre-wrap;line-height:1.6}.status-dot{width:8px;height:8px;border-radius:50%;background:#30a582;flex-shrink:0}#voice-banner{max-width:760px;margin:0 auto 10px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;display:flex;gap:8px;align-items:center;font-size:12px}#voice-banner-transcript{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}#voice-banner button{padding:5px}#generated-images{max-width:800px;margin:0 auto;padding:0 24px 24px}#generated-images h2{font-size:17px}.image-card{border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0;display:flex;align-items:center;gap:12px}.image-card .image-info{flex:1;min-width:0}.image-card p{margin:0 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.image-preview{display:block;width:auto;max-width:100%;max-height:65vh;margin:0 auto;border-radius:8px}.project-file-row{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.project-file-row .grow{min-width:0}.project-file-row input{margin-top:5px}.project-file-row button{font-size:12px}.help-empty{padding:24px 10px;text-align:center;color:var(--muted);line-height:1.6}.inline-error{color:#b34d46;font-size:13px;white-space:pre-wrap}.connection-row{flex-wrap:wrap}.connection-row>div:first-child{min-width:180px}
+@media(max-width:1000px){#side{width:220px}header select{max-width:190px}.document-layout{grid-template-columns:180px minmax(0,1fr)}}@media(max-width:760px){#side{width:185px;padding:12px 8px}.header-spacer{display:none}header{padding:10px}header>strong{display:none}header select{max-width:145px}.workspace-nav{grid-template-columns:1fr 1fr}.field-grid{grid-template-columns:1fr}.document-layout{grid-template-columns:1fr}.document-sidebar{border-right:0;border-bottom:1px solid var(--line);padding:0 0 12px}.document-list{max-height:140px}.footer{padding:0 12px 10px}.dialog-body{padding:16px}.composer{gap:4px}.composer #workspace-folder{width:auto;font-size:12px;padding:0 4px}}
 </style></head>
 <body>
-<aside id="side"><div class="brand">APRIL <span class="caption">1.6.0</span></div><button id="new" class="primary" disabled>＋ New chat</button><input id="search" placeholder="Search chats and messages" aria-label="Search chats"><div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div><div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project">＋</button></div><div class="caption">Recent chats</div><div id="history"></div><div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="account-actions" hidden><button id="usage">Manage usage</button><button id="reconnect">Reconnect</button><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="reminders">Reminders</button><button id="library">File library</button><button id="work-board">Work items</button><button id="disconnect">Sign out</button></div></div></aside>
-<main id="main"><header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><button id="stop-speech" title="Stop read aloud">Mute</button><select id="effort" aria-label="Thinking effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select><select id="experience" aria-label="Experience"><option value="chat">Chat</option><option value="work">Work · extended tools</option><option value="code">Code · reviewed changes</option><option value="research">Research · web enabled</option></select><label class="search-toggle"><input id="speak-auto" type="checkbox"> Speak replies</label><label class="search-toggle"><input id="web" type="checkbox"> Web search</label><select id="connector" aria-label="Connected app for this message" title="Retrieved private data is sent to the selected ChatGPT model only when this app is selected for the message"><option value="">No connected app</option></select><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header><div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div></div><div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Attach files" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div></main>
+<aside id="side">
+ <div class="brand">APRIL <span class="caption">Workspace</span></div>
+ <button id="new" class="primary" disabled>＋ New chat</button>
+ <input id="search" placeholder="Search chats and messages" aria-label="Search chats">
+ <div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div>
+ <div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project" aria-label="Create or edit project">＋</button><button id="project-knowledge" title="Project files" aria-label="Project files">Files</button></div>
+ <nav class="workspace-nav" aria-label="Workspace"><button id="documents">Documents</button><button id="library">File library</button><button id="work-board">Work items</button><button id="schedules">Schedules</button></nav>
+ <div class="caption">Recent chats</div><div id="history"></div>
+ <div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="account-actions" hidden><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="capabilities">Capabilities</button><button id="project-sharing">Project sharing</button><button id="reminders">Reminders</button><button id="usage">Manage usage</button><button id="reconnect">Reconnect</button><button id="disconnect">Sign out</button></div></div>
+</aside>
+<main id="main">
+ <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
+ <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
+ <div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Attach files" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div>
+</main>
 <dialog id="modal"><form method="dialog"><h3 id="modal-title"></h3><p id="modal-note"></p><input id="modal-input" maxlength="160"><div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary" id="modal-confirm">Confirm</button></div></form></dialog>
-<dialog id="settings-dialog"><form method="dialog" class="settings-form"><strong>Personalization</strong><label>Custom instructions<textarea id="pref-instructions" maxlength="8000"></textarea></label><label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label><label style="display:block"><input id="pref-recall" type="checkbox"> Recall relevant previous user messages (same project)</label><div class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</div><label>Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
+<dialog id="settings-dialog"><form method="dialog" class="settings-form"><strong>Personalization</strong><label>Custom instructions<textarea id="pref-instructions" maxlength="8000"></textarea></label><label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label><label style="display:block"><input id="pref-recall" type="checkbox"> Recall relevant previous messages in this project</label><label class="check-label"><input id="pref-semantic" type="checkbox"> Use on-device semantic recall when available</label><div id="recall-status" class="note"></div><div class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</div><label>Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
 <dialog id="project-dialog"><form method="dialog" class="settings-form"><strong>Project</strong><label>Name<input id="project-name" maxlength="100"></label><label>Assistant starting template<select id="project-template"><option value="">Custom instructions</option><option value="coding">Software engineering</option><option value="research">Evidence-based research</option><option value="writing">Writing and editing</option><option value="analysis">Data analysis</option></select></label><label>Project instructions<textarea id="project-instructions" maxlength="8000"></textarea></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save project</button></div></form></dialog>
 <dialog id="edit-dialog"><form method="dialog" class="settings-form"><strong>Edit message</strong><div class="note">Creates a new branch of this conversation; the original is preserved.</div><textarea id="edit-text"></textarea><div><button value="cancel">Cancel</button><button value="save" class="primary">Send edited message</button></div></form></dialog>
-<dialog id="connections-dialog"><div class="settings-form"><strong>Connected apps</strong><div class="note">Separate authorization is required. Select one app or all connected apps in the message toolbar to allow its retrieved data to be sent to your chosen ChatGPT model. Connections are read-only. Google apps require a Desktop OAuth client JSON with the corresponding Google API enabled.</div><div id="connection-list"></div><button id="connections-close">Close</button></div></dialog>
+<dialog id="connections-dialog"><div class="settings-form"><strong>Connected apps</strong><div class="note">Separate authorization is required. Select one app or all connected apps in the message toolbar to allow its retrieved data to be sent to your chosen ChatGPT model. Reviewed external actions can be enabled separately for each app. Google apps require a Desktop OAuth client JSON with the corresponding Google API enabled.</div><div id="connection-list"></div><button id="connections-close">Close</button></div></dialog>
 <dialog id="review-dialog"><div class="settings-form"><strong id="review-title">Review GitHub diff</strong><div id="review-meta" class="note"></div><pre id="review-diff"></pre><div><button id="review-cancel">Cancel</button><button id="review-approve" class="primary">Approve &amp; publish new branch</button></div></div></dialog>
-<dialog id="external-review-dialog"><div class="settings-form"><strong id="external-review-title">Review action</strong><p class="note">Review the exact destination and arguments. This action has not run.</p><pre id="external-review-payload" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto"></pre><div><button id="external-review-cancel">Cancel</button><button id="external-review-approve" class="primary">Approve action</button></div></div></dialog><dialog id="reminders-dialog"><div class="settings-form"><strong>Local reminders</strong><div class="note">Due reminders appear while APRIL is open or when you return. No always-on background tasks.</div><label>Reminder<input id="reminder-title" maxlength="200"></label><label>Time<input id="reminder-when" type="datetime-local"></label><label>Repeat<select id="reminder-repeat"><option value="0">Never</option><option value="1">Daily (24h)</option><option value="7">Weekly (7 days)</option></select></label><button id="reminder-create" class="primary">Add reminder</button><div id="reminder-list"></div><button id="reminders-close">Close</button></div></dialog>
-<dialog id="library-dialog"><div class="settings-form"><strong>Local file library</strong><div class="note">Files are saved locally for this account. Attach explicitly to send them with a message. Text and ZIP files retain bounded excerpts.</div><button id="library-import" class="primary">Import files</button><label>Search filenames and stored text excerpts<input id="library-query" maxlength="200" placeholder="Search local files"></label><div><button id="library-search">Search</button><button id="library-reset">Show all</button></div><div id="library-list"></div><button id="library-close">Close</button></div></dialog>
-<dialog id="work-dialog"><div class="settings-form"><strong>Work items</strong><div class="note">Tasks persist locally; run or resume explicitly with the model and connected apps currently selected. APRIL does not execute tasks while closed.</div><label>Task title<input id="work-title" maxlength="160"></label><label>Instructions<textarea id="work-prompt" maxlength="16000"></textarea></label><label>Experience<select id="work-mode"><option value="work">Work</option><option value="research">Research · web enabled</option><option value="code">Code · reviewed changes</option></select></label><button id="work-add" class="primary">Add task</button><div id="work-list"></div><button id="work-close">Close</button></div></dialog>
+<dialog id="external-review-dialog"><div class="settings-form"><strong id="external-review-title">Review action</strong><p class="note">Review the exact destination and arguments. This action has not run.</p><pre id="external-review-payload" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto"></pre><div><button id="external-review-cancel">Cancel</button><button id="external-review-approve" class="primary">Approve action</button></div></div></dialog><dialog id="reminders-dialog"><div class="settings-form"><strong>Local reminders</strong><div class="note">Due reminders appear while APRIL is open or when you return. Use Schedules for automated read-only work.</div><label>Reminder<input id="reminder-title" maxlength="200"></label><label>Time<input id="reminder-when" type="datetime-local"></label><label>Repeat<select id="reminder-repeat"><option value="0">Never</option><option value="1">Daily (24h)</option><option value="7">Weekly (7 days)</option></select></label><button id="reminder-create" class="primary">Add reminder</button><div id="reminder-list"></div><button id="reminders-close">Close</button></div></dialog>
+<dialog id="library-dialog"><div class="settings-form"><strong>Local file library</strong><div class="note">Files are saved locally for this account. Attach explicitly to send them with a message. Search includes extracted document text and available on-device image OCR. Text and ZIP files retain bounded excerpts.</div><button id="library-import" class="primary">Import files</button><label>Search filenames and stored text excerpts<input id="library-query" maxlength="200" placeholder="Search local files"></label><div><button id="library-search">Search</button><button id="library-reset">Show all</button></div><div id="library-list"></div><button id="library-close">Close</button></div></dialog>
+<dialog id="work-dialog"><div class="settings-form"><strong>Work items</strong><div class="note">Run or resume with the selected tools. Review the evidence and accept a result when the requested outcome is achieved. Schedules can run read-only work separately.</div><label>Task title<input id="work-title" maxlength="160"></label><label>Instructions<textarea id="work-prompt" maxlength="16000"></textarea></label><label>Experience<select id="work-mode"><option value="work">Work</option><option value="research">Research · web enabled</option><option value="code">Code</option></select></label><button id="work-add" class="primary">Add task</button><div id="work-list"></div><button id="work-close">Close</button></div></dialog>
+
+<dialog id="turn-options-dialog" class="workspace-dialog" aria-labelledby="turn-options-title"><div class="dialog-head"><h2 id="turn-options-title">Tools for the next message</h2><button data-close="turn-options-dialog">Done</button></div><div class="dialog-body">
+ <div class="field-grid"><label>Thinking effort<select id="effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select></label><label>Connected apps<select id="connector"><option value="">No connected app</option></select></label></div>
+ <label class="check-label"><input id="web" type="checkbox"> Search the web</label>
+ <label class="check-label"><input id="tool-execute" type="checkbox"> Local work in the selected folder</label><div id="tool-execute-help" class="option-help"></div>
+ <label class="check-label"><input id="tool-browser" type="checkbox"> Use the connected browser</label>
+ <label class="check-label"><input id="tool-images" type="checkbox"> Generate or edit images · separate API billing</label>
+ <div><strong>Extensions</strong><div id="turn-extension-list"></div></div>
+ <details><summary>Research and response options</summary><div class="dialog-body" style="padding:14px 0 0"><label class="check-label"><input id="tool-parallel" type="checkbox"> Run independent read-only tools together</label><label class="stack-field">Preferred research domains<input id="research-domains" maxlength="1000" placeholder="example.org, journals.example.edu"></label><label class="stack-field">Research plan or focus<textarea id="research-plan" maxlength="8000" placeholder="Questions to resolve, sources to compare, or boundaries to follow"></textarea></label><label class="check-label"><input id="speak-auto" type="checkbox"> Read completed replies aloud</label><button id="stop-speech">Stop read aloud</button></div></details>
+ <div class="note">Set up optional tools in Capabilities. Local work, browser, images, extensions and app selection reset after sending.</div><button id="turn-setup">Open Capabilities</button>
+</div></dialog>
+<dialog id="capabilities-dialog" class="workspace-dialog" aria-labelledby="capabilities-title"><div class="dialog-head"><h2 id="capabilities-title">Capabilities</h2><button data-close="capabilities-dialog">Close</button></div><div class="dialog-body"><p class="note">Connect the tools you want, then choose them for a message. Native confirmations protect changes and external actions.</p><div id="capability-error" class="inline-error"></div>
+ <section class="section-card"><div class="section-row"><h3 class="grow">Local work</h3><button id="execution-toggle" class="primary">Enable local work</button></div><div id="execution-status" class="note"></div><p class="caption">Edits and permitted commands can run in the selected folder. Runtime approval requests require native review; network access and permission escalation are disabled.</p></section>
+ <section class="section-card"><div class="section-row"><h3 class="grow">Browser</h3><button id="browser-toggle">Enable browser</button></div><div id="browser-status" class="note"></div><label class="check-label"><input id="browser-local" type="checkbox"> Allow local website previews</label><p class="caption">A separate visible browser handles pages and screenshots. You can sign in directly; actions require review.</p></section>
+ <section class="section-card"><div class="section-row"><h3 class="grow">Image generation and editing</h3><button id="images-toggle">Connect images</button></div><div id="images-status" class="note"></div><p class="caption">Uses a separately authorized image API key and separate billing. Your ChatGPT text connection remains separate.</p></section>
+ <section class="section-card"><h3>Extensions</h3><div id="extension-list"></div><details><summary>Add an extension</summary><div class="dialog-body" style="padding:12px 0 0"><div class="field-grid"><label>Name<input id="extension-name" maxlength="80" placeholder="My service"></label><label>HTTPS endpoint<input id="extension-endpoint" maxlength="2048" placeholder="https://service.example/mcp"></label></div><label class="check-label"><input id="extension-token" type="checkbox"> This service needs an access token</label><button id="extension-add" class="primary">Connect extension</button><p class="caption">Tokens are entered in a native secure field. Select connected extensions for each message; every tool call requires review.</p></div></details></section>
+ <section class="section-card"><div class="section-row"><h3 class="grow">Voice conversation</h3><button id="capability-voice">Open voice controls</button></div><p id="voice-availability" class="note"></p></section>
+</div></dialog>
+<dialog id="voice-dialog" class="workspace-dialog" aria-labelledby="voice-title"><div class="dialog-head"><h2 id="voice-title">Voice conversation</h2><button data-close="voice-dialog">Close</button></div><div class="dialog-body"><p class="note">Speech is recognized on this Mac. The transcript goes to your selected model and tools; replies use the Mac voice. Unsupported languages never fall back to cloud transcription.</p><label class="stack-field">Recognition language<select id="voice-locale"><option value="en-US">English · US</option><option value="en-GB">English · UK</option><option value="en-IN">English · India</option><option value="ta-IN">Tamil · India</option><option value="ml-IN">Malayalam · India</option><option value="hi-IN">Hindi · India</option></select></label><div id="voice-status" class="status-label" aria-live="polite"></div><div id="voice-transcript" class="voice-transcript" aria-label="Live speech transcript" aria-live="polite"></div><p id="voice-tools-note" class="caption"></p><div class="dialog-actions"><button id="voice-interrupt">Interrupt reply</button><button id="voice-end">End voice</button><button id="voice-start" class="primary">Start conversation</button></div></div></dialog>
+<dialog id="documents-dialog" class="workspace-dialog" aria-labelledby="documents-title"><div class="dialog-head"><h2 id="documents-title">Documents</h2><button id="documents-close">Close</button></div><div class="dialog-body document-layout"><aside class="document-sidebar"><button id="document-new" class="primary">New document</button><div class="caption" style="margin-top:10px">Saved in this conversation</div><div id="document-list" class="document-list"></div></aside><section class="document-editor"><label class="stack-field">Title<input id="document-title" maxlength="180" placeholder="Document title"></label><div class="document-meta"><span id="document-revision-label">New document</span><span id="document-save-state"></span></div><textarea id="document-body" maxlength="120000" aria-label="Document body" placeholder="Write here, or save a draft from the conversation."></textarea><div class="dialog-actions"><button id="document-export">Export DOCX</button><button id="document-save" class="primary">Save document</button></div><div class="document-revisions"><select id="document-history" aria-label="Document revision history"><option value="">Revision history</option></select><button id="document-restore">Restore revision</button></div><details><summary>Revise with APRIL</summary><div class="dialog-body" style="padding:12px 0 0"><p class="caption">Select a passage above to revise it, or leave nothing selected to revise the full document. Your saved revision stays available until you approve a new one.</p><label class="stack-field">Requested change<textarea id="document-instruction" maxlength="8000" placeholder="Explain what to change"></textarea></label><button id="document-revise" class="primary">Save &amp; request revision</button></div></details><div id="document-error" class="inline-error" role="status"></div></section></div></dialog>
+<dialog id="project-files-dialog" class="workspace-dialog" aria-labelledby="project-files-title"><div class="dialog-head"><h2 id="project-files-title">Project files</h2><button data-close="project-files-dialog">Close</button></div><div class="dialog-body"><label class="stack-field">Project<select id="knowledge-project"></select></label><label class="check-label"><input id="project-retrieval" type="checkbox"> Automatically include relevant excerpts from linked files</label><p class="caption">Only this project's linked files are eligible. Excerpts are selected locally and sent with your submitted messages when this option is on.</p><div id="project-file-list"></div><button id="knowledge-import">Import more files</button></div></dialog>
+<dialog id="activity-dialog" class="workspace-dialog" aria-labelledby="activity-title"><div class="dialog-head"><h2 id="activity-title">Activity and evidence</h2><div><button id="activity-refresh">Refresh</button><button data-close="activity-dialog">Close</button></div></div><div class="dialog-body"><div id="activity-current" class="note" aria-live="polite"></div><div id="activity-ledger"></div><section id="steer-section" class="section-card" hidden><h3>Guide the running local task</h3><textarea id="steer-text" maxlength="8000" placeholder="A clarification or a change of direction" aria-label="Direction for the running task"></textarea><button id="steer-send" class="primary">Send direction</button></section></div></dialog>
+<dialog id="schedules-dialog" class="workspace-dialog" aria-labelledby="schedules-title"><div class="dialog-head"><h2 id="schedules-title">Scheduled work</h2><button data-close="schedules-dialog">Close</button></div><div class="dialog-body"><section class="section-card"><div class="section-row"><h3 class="grow">Run while APRIL is closed</h3><button id="background-toggle">Enable background agent</button></div><div id="background-status" class="note"></div><p class="caption">Your Mac must be awake, online and signed in. Scheduled work may use your plan allowance and selected read-only apps.</p></section><div id="schedule-list"></div><details><summary>Schedule a new task</summary><div class="dialog-body" style="padding:15px 0 0"><label class="stack-field">Title<input id="schedule-title" maxlength="160"></label><label class="stack-field">Task instructions<textarea id="schedule-prompt" maxlength="16000"></textarea></label><div class="field-grid"><label>Model<select id="schedule-model"></select></label><label>Connected apps<select id="schedule-connector"><option value="">No connected app</option></select></label><label>First run<input id="schedule-when" type="datetime-local"></label><label>Repeat<select id="schedule-repeat"><option value="0">Once</option><option value="3600">Every hour</option><option value="86400">Every day</option><option value="604800">Every week</option></select></label></div><label class="check-label"><input id="schedule-web" type="checkbox"> Include web research</label><p class="caption">Schedules are read-only. They do not execute code or external actions, use extensions, operate a browser or generate billed images.</p><button id="schedule-add" class="primary">Create schedule</button></div></details></div></dialog>
+<dialog id="project-sharing-dialog" class="workspace-dialog" aria-labelledby="project-sharing-title"><div class="dialog-head"><h2 id="project-sharing-title">Encrypted project sharing</h2><button data-close="project-sharing-dialog">Close</button></div><div class="dialog-body"><label class="stack-field">Project<select id="sharing-project"></select></label><section class="section-card"><h3>Export or import a project</h3><p class="note">Transfer conversations, documents and linked files in a passphrase-protected bundle. Credentials and action permissions are excluded.</p><div class="section-row"><button id="project-export" class="primary">Export encrypted bundle</button><button id="project-import">Import bundle</button></div><label class="check-label"><input id="project-import-shared" type="checkbox"> Import as a shared project for this account</label></section><section class="section-card"><div class="section-row"><h3 class="grow">Sync through a folder</h3><button id="sync-connect">Connect folder</button><button id="sync-disconnect" hidden>Disconnect</button></div><p class="caption">Choose a folder shared by your devices, such as a synced drive. Files are encrypted before leaving APRIL. Your sync provider transfers the folder.</p><div id="sync-status" class="note"></div><label class="stack-field">Project to sync<select id="sync-project"></select></label><div class="section-row"><button id="sync-refresh">Refresh projects</button><button id="sync-now" class="primary">Sync now</button></div></section><div id="sharing-result" class="note" role="status"></div></div></dialog>
+<dialog id="file-edit-dialog" class="workspace-dialog" aria-labelledby="file-edit-title"><div class="dialog-head"><h2 id="file-edit-title">Review edited copy</h2><button data-close="file-edit-dialog">Cancel</button></div><div class="dialog-body"><p id="file-edit-source" class="note"></p><pre id="file-edit-preview" class="evidence-json"></pre><p class="caption">The selected original has not changed. Save the reviewed output as a separate copy.</p><button id="file-edit-save" class="primary">Save edited copy</button></div></dialog>
+<dialog id="image-dialog" class="workspace-dialog" aria-labelledby="image-title"><div class="dialog-head"><h2 id="image-title">Generated image</h2><button data-close="image-dialog">Close</button></div><div class="dialog-body"><img id="image-preview" class="image-preview" alt="Generated image"><p id="image-prompt" class="note"></p><button id="image-save" class="primary">Save image</button></div></dialog>
+
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 let current=null, state={chats:[],messages:[],models:[],busy:false,connected:false}, localBusy=false, version=0, snapshot="", uiError="", chosenModel="";
 let showArchived=false;
 const api=()=>window.pywebview.api;
-const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$("connector").value,mode:$("experience").value,speak:$("speak-auto").checked});
+const selectedExtensions=new Set();
+const capabilities=()=>state.capabilities||{};
+const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$("connector").value,mode:$("experience").value,speak:$("speak-auto").checked,
+ execute:!!(capabilities().execution&&capabilities().execution.enabled&&$("tool-execute").checked),
+ browser:!!(capabilities().browser&&$("tool-browser").checked),images:!!(capabilities().images&&!state.temporary&&$("tool-images").checked),
+ extensions:Array.from(selectedExtensions),parallel:$("tool-parallel").checked,
+ research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value});
+function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
+
 const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar"};
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;}
 function model(){return $("model").value;}
-function select(id){current=id;version++;snapshot="";refreshState();}
+function select(id){current=id;version++;snapshot="";activityDetails=null;refreshState();}
 function dialog(title,note,value){
  return new Promise(resolve=>{const d=$("modal");$("modal-title").textContent=title;$("modal-note").textContent=note;$("modal-input").hidden=value===null;$("modal-input").value=value||"";d.returnValue="cancel";d.onclose=()=>resolve(d.returnValue==="ok"?(value===null?true:$("modal-input").value):null);d.showModal();if(value!==null)$("modal-input").select();});
 }
@@ -88,13 +142,13 @@ function paintControls(){
  if($("connections-dialog").open)paintConnections();
  if($("library-dialog").open)paintLibrary();
  if($("work-dialog").open)paintWork();
- if(!state.connected){$("speak-auto").checked=false;$("experience").value="chat";}
+ if(!state.connected){$("speak-auto").checked=false;$("experience").value="chat";selectedExtensions.clear();}
  const due=(state.reminders||[]).filter(row=>!row.done&&row.due*1000<=Date.now());
  const notice=$("due-reminders");notice.replaceChildren();
  if(due.length){const button=el("button","",due.length+" due reminder"+(due.length===1?"":"s"));button.onclick=()=>{$("reminder-list").dataset.key="";paintReminders();$("reminders-dialog").showModal();};notice.append(button);}
  if($("reminders-dialog").open)paintReminders();
  $("share-chat").disabled=!state.connected||!current||busy;
- for(const id of ["temporary","attach","project-new","preferences","effort","web","connector","connected-apps","reminders","experience","speak-auto","library","work-board","capture-screen","workspace-folder"])$(id).disabled=!state.connected||busy;
+ for(const id of ["temporary","attach","project-new","preferences","effort","web","connector","connected-apps","reminders","experience","speak-auto","library","work-board","capture-screen","workspace-folder","documents","project-knowledge","schedules","capabilities","project-sharing","turn-options"])$(id).disabled=!state.connected||busy;
  $("chat-mode").textContent=state.temporary?"Temporary · not saved":"";
  if(state.settings)document.body.dataset.theme=state.settings.theme;
  const key=JSON.stringify(state.projects||[]),sel=$("project-filter");
@@ -108,6 +162,17 @@ function paintControls(){
  $("stop").hidden=!$("send").hidden;
  $("hint").textContent=state.connected?(ready?"Ask anything to get started.":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
  $("error").textContent=uiError||state.error||((busy&&!$("send").hidden)?"Connecting or loading…":"");
+ $("activity-open").disabled=!state.connected||!current;
+ $("voice-open").disabled=!state.connected||(!capabilities().voice?.active&&busy);
+ paintTurnOptions();paintVoice();paintGeneratedImages();
+ if($("capabilities-dialog").open)paintCapabilities();
+ if($("documents-dialog").open)paintDocuments();
+ if($("project-files-dialog").open)paintProjectFiles();
+ if($("schedules-dialog").open)paintSchedules();
+ if($("project-sharing-dialog").open)paintSharing();
+ if($("activity-dialog").open){$("activity-current").textContent=state.activity||"Saved evidence for this conversation";$("steer-section").hidden=!capabilities().execution?.running;}
+ paintDialogErrors();
+
 }
 function paintHistory(){
  const project=$("project-filter").value;$("history").replaceChildren();
@@ -145,9 +210,9 @@ function addCodeCopy(body){
  }
 }
 const draftEdits=new Map();
-async function exportSpec(spec,button){
+async function exportSpec(spec,button,messageId=null){
  if(button)button.disabled=true;
- const saved=await action(()=>api().export_file(spec));
+ const saved=await action(()=>api().export_file(spec,current,messageId));
  if(saved&&button){const old=button.textContent;button.textContent="Saved";setTimeout(()=>button.textContent=old,1500);}
  if(button)button.disabled=false;
 }
@@ -167,35 +232,44 @@ function decorateBlocks(body,m){
   button.onclick=async()=>{try{const r=await api().calculate(field.value);output.textContent=r.error||String(r.value);}catch(_){output.textContent="Calculation failed.";}};
  }
  for(const button of body.querySelectorAll(".reminder-add")){
-  button.disabled=m.status!=="complete";
+  button.disabled=m.status!=="complete"||localBusy||state.busy;
   button.onclick=async()=>{try{const spec=JSON.parse(button.dataset.spec);const saved=await action(()=>api().add_reminder(spec.title,spec.when));if(saved)button.textContent="Reminder added";}catch(_){uiError="Invalid reminder proposal.";paintControls();}};
  }
  for(const button of body.querySelectorAll(".action-review")){
-  button.disabled=m.status!=="complete";
-  button.onclick=async()=>{try{const review=await action(()=>api().prepare_external_action(JSON.parse(button.dataset.spec)));
+  button.disabled=m.status!=="complete"||localBusy||state.busy;
+  button.onclick=async()=>{try{const review=await action(()=>api().prepare_external_action(JSON.parse(button.dataset.spec),current));
    if(!review)return;activeExternalReview=review.id;$("external-review-title").textContent=review.label;
    $("external-review-payload").textContent=review.preview;$("external-review-dialog").showModal();
   }catch(_){uiError="Invalid action proposal.";paintControls();}};
  }
  for(const button of body.querySelectorAll(".git-review")){
-  button.disabled=m.status!=="complete";
-  button.onclick=async()=>{try{const review=await action(()=>api().prepare_git_change(JSON.parse(button.dataset.spec)));
+  button.disabled=m.status!=="complete"||localBusy||state.busy;
+  button.onclick=async()=>{try{const review=await action(()=>api().prepare_git_change(JSON.parse(button.dataset.spec),current));
    if(!review)return;activeReview=review.id;$("review-title").textContent="Review "+review.repository;
    $("review-meta").textContent="Base "+review.base_sha+" → new branch "+review.branch+" · "+review.message;
    $("review-diff").textContent=review.diff;$("review-dialog").showModal();
   }catch(_){uiError="Invalid change proposal.";paintControls();}};
  }
  for(const button of body.querySelectorAll(".artifact-save")){
-  button.disabled=m.status!=="complete";
-  button.onclick=()=>{try{exportSpec(JSON.parse(button.dataset.spec),button);}catch(_){uiError="Invalid artifact.";paintControls();}};
+  button.disabled=m.status!=="complete"||localBusy||state.busy;
+  button.onclick=()=>{try{exportSpec(JSON.parse(button.dataset.spec),button,m.id);}catch(_){uiError="Invalid artifact.";paintControls();}};
+ }
+ for(const button of body.querySelectorAll(".file-edit-review")){
+  button.disabled=m.status!=="complete"||localBusy||state.busy;
+  button.onclick=async()=>{try{const review=await action(()=>api().review_file_edit(JSON.parse(button.dataset.spec)));if(!review)return;
+   $("file-edit-source").textContent=review.source_name+" · "+review.format.toUpperCase();$("file-edit-preview").textContent=JSON.stringify(review.preview,null,2);$("file-edit-dialog").showModal();
+  }catch(_){uiError="The edited copy could not be prepared.";paintControls();}};
  }
  for(const [i,draft] of Array.from(body.querySelectorAll(".draft-block")).entries()){
   const field=draft.querySelector(".draft-text"),key=current+":"+m.id+":"+i,title=draft.querySelector("strong").textContent;
   if(draftEdits.has(key))field.value=draftEdits.get(key);
   field.oninput=()=>draftEdits.set(key,field.value);
   draft.querySelector(".draft-copy").onclick=()=>copyNative(field.value,draft.querySelector(".draft-copy"));
-  const save=draft.querySelector(".draft-save");save.disabled=m.status!=="complete";
-  save.onclick=()=>exportSpec({format:"docx",title,body:field.value},save);
+  const save=draft.querySelector(".draft-save");save.disabled=m.status!=="complete"||localBusy||state.busy;
+  save.onclick=()=>exportSpec({format:"docx",title,body:field.value},save,m.id);
+  const workspaceSave=el("button","primary","Save to workspace");workspaceSave.disabled=m.status!=="complete"||localBusy||state.busy;
+  workspaceSave.onclick=()=>saveDraftBlock(key,m.id,title,field.value,workspaceSave);
+  draft.querySelector(".rich-actions").append(workspaceSave);
  }
 }
 function paintMessages(){
@@ -230,7 +304,7 @@ function paintMessages(){
    if(m===state.messages[state.messages.length-1]){const retry=el("button","","Retry");retry.disabled=localBusy||state.busy||!state.models.length;retry.onclick=()=>action(()=>api().retry(current,model(),genOptions()));tools.append(retry);}
    if(m.status==="complete"){
     const speak=el("button","","Read aloud");speak.onclick=async()=>{try{const result=await api().speak_text(m.body);if(result.error){uiError=result.error;paintControls();}}catch(_){uiError="Read aloud unavailable.";paintControls();}};tools.append(speak);
-    const save=el("button","","Save reply");save.onclick=async()=>{const fmt=await dialog("Save reply","Choose md, txt, pdf or docx.","md");if(fmt&&["md","txt","pdf","docx"].includes(fmt.toLowerCase()))await exportSpec({format:fmt.toLowerCase(),title:"APRIL response",body:m.body},save);};tools.append(save);
+    const save=el("button","","Save reply");save.onclick=async()=>{const fmt=await dialog("Save reply","Choose md, txt, pdf or docx.","md");if(fmt&&["md","txt","pdf","docx"].includes(fmt.toLowerCase()))await exportSpec({format:fmt.toLowerCase(),title:"APRIL response",body:m.body},save,m.id);};tools.append(save);
    }
    if(m.status==="complete"){const branch=el("button","","Branch");branch.disabled=state.busy||localBusy;branch.onclick=async()=>{const id=await action(()=>api().fork_chat(current,m.id));if(id)select(id);};tools.append(branch);}
    if(m.status!=="complete")tools.append(el("span","",m.status==="stopped"?"Stopped":"Response interrupted"));
@@ -260,7 +334,7 @@ async function refreshState(){
 async function send(){
  const text=$("input").value.trim();if((!text&&!(state.pending_files||[]).length)||localBusy||state.busy)return;
  await action(async()=>{if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
-  const result=await api().send(current,text,model(),genOptions());if(!result.error){$("input").value="";$("input").style.height="";$("connector").value="";}return result;});
+  const result=await api().send(current,text,model(),genOptions());if(!result.error){$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }
 document.addEventListener("keydown",e=>{
  if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="c")return;
@@ -291,10 +365,11 @@ function paintWork(){
  for(const job of state.work_items||[]){
   const row=el("div","connection-row"),info=el("div");
   info.append(el("strong","",job.title),el("div","caption",job.mode+" · "+job.status));
-  const run=el("button","",job.status==="failed"||job.status==="stopped"?"Resume":job.status==="complete"?"Run again":"Run");
+  const run=el("button","",["failed","stopped","awaiting_review","awaiting_approval","blocked"].includes(job.status)?"Resume":job.status==="complete"?"Run again":"Run");
   run.disabled=localBusy||state.busy||!state.models.length||job.status==="running";
-  run.onclick=async()=>{const id=await action(()=>api().run_work_item(job.id,model(),genOptions()));if(id){$("connector").value="";$("work-dialog").close();select(id);}};
+  run.onclick=async()=>{const id=await action(()=>api().run_work_item(job.id,model(),genOptions()));if(id){resetTurnTools();$("work-dialog").close();select(id);}};
   row.append(info,run);
+  if(["awaiting_review","awaiting_approval","blocked"].includes(job.status)){const accept=el("button","primary","Accept result");accept.disabled=localBusy||state.busy;accept.onclick=()=>action(()=>api().accept_work(job.id));row.append(accept);}
   if(job.chat_id){const open=el("button","","Open chat");open.onclick=()=>{$("work-dialog").close();select(job.chat_id);};row.append(open);}
   const remove=el("button","","Remove");remove.disabled=localBusy||state.busy||job.status==="running";remove.onclick=()=>action(()=>api().remove_work_item(job.id));row.append(remove);
   root.append(row);
@@ -322,12 +397,13 @@ function paintLibrary(){
  $("library-import").disabled=$("library-search").disabled=localBusy||state.busy;
  for(const file of visible){
   const row=el("div","connection-row"),info=el("div");
-  info.append(el("strong","",file.name),el("div","caption",Math.ceil(file.size/1024)+" KiB"));
+  info.append(el("strong","",file.name),el("div","caption",Math.ceil(file.size/1024)+" KiB"+(file.index_status?" · "+file.index_status:"")));
   const attach=el("button","","Attach"),remove=el("button","","Remove");
   attach.disabled=remove.disabled=localBusy||state.busy;
   attach.onclick=async()=>{const result=await action(()=>api().attach_library(file.id));if(result)$("library-dialog").close();};
   remove.onclick=()=>action(()=>api().delete_library(file.id));
-  row.append(info,attach,remove);root.append(row);
+  const reindex=el("button","","Reindex");reindex.disabled=localBusy||state.busy;reindex.onclick=()=>action(()=>api().reindex_library(file.id));
+  row.append(info,attach,reindex,remove);root.append(row);
  }
  if(!visible.length)root.append(el("p","caption",libraryMatches===null?"No saved files yet.":"No matching files."));
 }
@@ -375,8 +451,8 @@ $("connections-close").onclick=()=>$("connections-dialog").close();
 $("preferences").onclick=()=>{
  const p=state.settings;if(!p)return;
  $("pref-instructions").value=p.instructions;$("pref-memory").value=p.memory;
- $("pref-recall").checked=p.recall;$("pref-theme").value=p.theme;
- const d=$("settings-dialog");d.returnValue="cancel";d.onclose=()=>{if(d.returnValue==="save")action(()=>api().save_preferences({instructions:$("pref-instructions").value,memory:$("pref-memory").value,recall:$("pref-recall").checked,theme:$("pref-theme").value}));};d.showModal();
+ $("pref-recall").checked=p.recall;$("pref-semantic").checked=!!p.semantic_recall;$("pref-theme").value=p.theme;$("recall-status").textContent=capabilities().recall?.reason||"Recall is off.";
+ const d=$("settings-dialog");d.returnValue="cancel";d.onclose=()=>{if(d.returnValue==="save")action(()=>api().save_preferences({instructions:$("pref-instructions").value,memory:$("pref-memory").value,recall:$("pref-recall").checked,semantic_recall:$("pref-semantic").checked,theme:$("pref-theme").value}));};d.showModal();
 };
 const assistantTemplates={
  coding:"Act as a software engineering assistant. Inspect actual files before suggesting changes. Explain tradeoffs, include tests, and distinguish proposed changes from verified execution.",
@@ -392,11 +468,260 @@ $("project-new").onclick=()=>{
 };
 $("connect").onclick=()=>action(()=>api().connect());
 $("reconnect").onclick=$("connect").onclick;
-$("disconnect").onclick=async()=>{if(await dialog("Sign out?","Local chats stay on your Mac. Revoke access in ChatGPT settings if desired.",null)){await action(async()=>{const r=await api().disconnect();if(!r.error){current=null;version++;snapshot="";draftEdits.clear();checklistEdits.clear();}return r;});}};
+$("disconnect").onclick=async()=>{if(await dialog("Sign out?","Local chats stay on your Mac. Revoke access in ChatGPT settings if desired.",null)){await action(async()=>{const r=await api().disconnect();if(!r.error){current=null;version++;snapshot="";draftEdits.clear();checklistEdits.clear();draftDocuments.clear();pendingDocumentRevision=null;selectedExtensions.clear();editor={chat:null,id:null,revision:null,title:"",body:""};$("document-title").value="";$("document-body").value="";activityDetails=null;remoteProjects=[];$("image-preview").removeAttribute("src");}return r;});}};
 $("stop-speech").onclick=()=>api().stop_speech();
 $("usage").onclick=()=>api().manage_usage();$("refresh").onclick=()=>action(()=>api().refresh_models());
 $("send").onclick=send;$("stop").onclick=()=>api().stop();
 $("input").oninput=()=>{const t=$("input");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,160)+"px";paintControls();};
 $("input").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}};
-window.addEventListener("pywebviewready",async()=>{await refreshState();if(state.connected)await action(()=>api().refresh_models());setInterval(refreshState,300);});
+
+// Optional capabilities are enabled for a session and selected for individual turns.
+function choices(select, items, preferred=""){
+ const key=JSON.stringify(items);if(select.dataset.choices===key)return;
+ const old=select.value||preferred;select.replaceChildren();
+ for(const [value,label] of items){const option=el("option","",label);option.value=value;select.append(option);}
+ if(items.some(item=>item[0]===old))select.value=old;else if(items.some(item=>item[0]===preferred))select.value=preferred;
+ select.dataset.choices=key;
+}
+function selectedToolLabels(){
+ const labels=[];if($("web").checked||$("experience").value==="research")labels.push("Web");
+ if($("connector").value)labels.push($("connector").value==="all"?"All connected apps":connectionNames[$("connector").value]);
+ if($("tool-execute").checked)labels.push("Local work");if($("tool-browser").checked)labels.push("Browser");if($("tool-images").checked)labels.push("Images · API billing");
+ for(const extension of capabilities().extensions||[])if(selectedExtensions.has(extension.id))labels.push(extension.name);
+ return labels;
+}
+function paintTurnOptions(){
+ const cap=capabilities(),busy=localBusy||state.busy;
+ const options=[["tool-execute",!!cap.execution?.enabled],["tool-browser",!!cap.browser],["tool-images",!!cap.images&&!state.temporary]];
+ for(const [id,available] of options){if(!available)$(id).checked=false;$(id).disabled=!state.connected||busy||!available;}
+ $("tool-execute-help").textContent=cap.execution?.enabled?"Workspace: "+cap.execution.workspace:"Choose a workspace in Capabilities to enable local work.";
+ for(const id of ["tool-parallel","research-domains","research-plan"])$(id).disabled=!state.connected||busy;
+ const extensions=cap.extensions||[],allowed=new Set(extensions.map(item=>item.id));
+ for(const id of selectedExtensions)if(!allowed.has(id))selectedExtensions.delete(id);
+ const root=$("turn-extension-list"),key=JSON.stringify(extensions);
+ if(root.dataset.key!==key){root.dataset.key=key;root.replaceChildren();
+  for(const extension of extensions){const label=el("label","extension-choice"),check=el("input");check.type="checkbox";check.dataset.extension=extension.id;check.onchange=()=>{if(check.checked)selectedExtensions.add(extension.id);else selectedExtensions.delete(extension.id);paintTurnOptions();};label.append(check,el("span","",extension.name),el("small","",extension.tools+" tools"));root.append(label);}
+  if(!extensions.length)root.append(el("p","caption","No extensions connected."));
+ }
+ for(const input of root.querySelectorAll("input")){input.checked=selectedExtensions.has(input.dataset.extension);input.disabled=busy||!state.connected;}
+ const labels=selectedToolLabels();$("turn-summary").textContent=labels.length?"Next message · "+labels.join(" · "):"";
+}
+function paintCapabilities(){
+ const cap=capabilities(),execution=cap.execution||{},busy=localBusy||state.busy;
+ $("execution-toggle").textContent=execution.enabled?"Disable local work":"Enable local work";
+ $("execution-toggle").disabled=busy||!state.connected||(!execution.available&&!execution.enabled);
+ $("execution-status").textContent=execution.enabled?"Enabled for this session · "+execution.workspace:(execution.setup_error||"Choose a workspace folder to begin.");
+ $("browser-toggle").textContent=cap.browser?"Disconnect browser":"Enable browser";
+ $("browser-toggle").disabled=busy||!state.connected||(!cap.browser_available&&!cap.browser);
+ $("browser-local").disabled=busy||!!cap.browser;
+ $("browser-status").textContent=cap.browser?"Browser connected for this session.":cap.browser_available?"Browser component is ready.":"The optional browser component is not installed yet.";
+ $("images-toggle").textContent=cap.images?"Disconnect images":"Connect images";$("images-toggle").disabled=busy||!state.connected;
+ $("images-status").textContent=cap.images?"Connected · select Images for a message to use it.":"Not connected. Image requests use a separate API allowance.";
+ $("voice-availability").textContent=cap.voice?.available?"On-device recognition is available. Language support is checked when you start.":"On-device voice requires the macOS app and supported speech components.";
+ $("capability-error").textContent=cap.integration_error||"";
+ $("extension-add").disabled=busy||!state.connected;
+ const root=$("extension-list"),key=JSON.stringify([cap.extensions,busy]);
+ if(root.dataset.key!==key){root.dataset.key=key;root.replaceChildren();for(const extension of cap.extensions||[]){const row=el("div","connection-row"),info=el("div");info.append(el("strong","",extension.name),el("div","caption",extension.url+" · "+extension.tools+" tools"));const remove=el("button","","Disconnect");remove.disabled=busy;remove.onclick=()=>action(()=>api().disconnect_extension(extension.id));row.append(info,remove);root.append(row);}if(!(cap.extensions||[]).length)root.append(el("p","caption","No extensions connected."));}
+}
+async function readAction(fn){
+ try{const result=await fn();if(result?.error){uiError=result.error;paintControls();return null;}return result?result.value:null;}
+ catch(_){uiError="APRIL could not load this view.";paintControls();return null;}
+}
+async function directAction(fn){const result=await readAction(fn);await refreshState();return result;}
+function showDialog(id){paintControls();$(id).showModal();paintControls();}
+for(const button of document.querySelectorAll("button[data-close]"))button.onclick=()=>$(button.dataset.close).close();
+$("turn-options").onclick=()=>showDialog("turn-options-dialog");
+$("turn-setup").onclick=()=>{$("turn-options-dialog").close();showDialog("capabilities-dialog");};
+$("capabilities").onclick=()=>showDialog("capabilities-dialog");
+$("execution-toggle").onclick=()=>action(()=>capabilities().execution?.enabled?api().disable_execution():api().enable_execution());
+$("browser-toggle").onclick=()=>action(()=>capabilities().browser?api().disable_browser():api().enable_browser($("browser-local").checked));
+$("images-toggle").onclick=()=>action(()=>capabilities().images?api().disconnect_images():api().connect_images());
+$("extension-add").onclick=async()=>{const result=await action(()=>api().connect_extension($("extension-name").value.trim(),$("extension-endpoint").value.trim(),$("extension-token").checked));if(result){$("extension-name").value="";$("extension-endpoint").value="";$("extension-token").checked=false;}};
+for(const id of ["web","connector","tool-execute","tool-browser","tool-images","experience"])$(id).addEventListener("change",paintTurnOptions);
+
+// Voice controls remain available during a model response.
+let voiceToolDescription="";
+function paintVoice(){
+ const voice=capabilities().voice||{},active=!!voice.active,busy=localBusy||state.busy;
+ const labels={idle:"Ready",listening:"Listening",processing:"Transcribing",stopped:"Stopped",speaking:"Speaking",starting:"Starting"};
+ const label=active?(state.busy?"APRIL is replying":labels[voice.state]||voice.state||"Listening"):(labels[voice.state]||"Ready");
+ $("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);
+ $("voice-transcript").textContent=voice.text||"Your live transcript will appear here.";
+ $("voice-start").disabled=active||busy||!state.connected||!state.models.length||!voice.available;
+ $("voice-end").disabled=$("voice-interrupt").disabled=!active;
+ $("voice-locale").disabled=active||busy;
+ $("voice-tools-note").textContent=active?(voiceToolDescription||"Voice uses the model and tools selected when this session started."):"The selected model and message tools apply to this voice session.";
+ $("voice-banner").hidden=!active;$("voice-banner-label").textContent=label;$("voice-banner-transcript").textContent=voice.text||"";
+}
+function openVoice(){showDialog("voice-dialog");}
+$("voice-open").onclick=openVoice;$("capability-voice").onclick=()=>{$("capabilities-dialog").close();openVoice();};
+$("voice-start").onclick=async()=>{
+ const tools=selectedToolLabels();const result=await action(async()=>{
+  if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
+  return api().start_voice(current,model(),genOptions(),$("voice-locale").value);
+ });
+ if(result){voiceToolDescription="This voice session · "+(tools.length?tools.join(" · "):"No connected tools");resetTurnTools();paintVoice();}
+};
+for(const id of ["voice-end","voice-banner-stop"])$(id).onclick=()=>directAction(()=>api().end_voice());
+for(const id of ["voice-interrupt","voice-banner-interrupt"])$(id).onclick=()=>directAction(()=>api().interrupt_voice());
+
+// Documents are saved explicitly and revisions are never silently overwritten.
+let editor={chat:null,id:null,revision:null,title:"",body:""},pendingDocumentRevision=null;
+const draftDocuments=new Map();
+function editorDirty(){return $("document-title").value!==editor.title||$("document-body").value!==editor.body;}
+function updateEditorNotice(){const dirty=editorDirty();$("document-save-state").textContent=dirty?"Unsaved changes":editor.id?"Saved locally":"";$("document-revision-label").textContent=editor.revision?"Revision "+editor.revision:"New document";}
+async function useDocument(doc){editor={chat:doc.chat_id||current,id:doc.id||null,revision:doc.revision||null,title:doc.title||"",body:doc.body||""};$("document-title").value=editor.title;$("document-body").value=editor.body;$("document-error").textContent="";updateEditorNotice();paintDocuments();await loadDocumentHistory();}
+async function mayLeaveEditor(){return !editorDirty()||!!(await dialog("Discard unsaved editor changes?","Saved document revisions will remain available.",null));}
+async function openDocuments(){
+ if(!current){const id=await action(()=>api().new_chat(false,$("project-filter").value));if(!id)return;current=id;version++;snapshot="";await refreshState();}
+ if(editor.chat!==current)useDocument({chat_id:current,title:"",body:""});
+ showDialog("documents-dialog");
+}
+function paintDocuments(){
+ const busy=localBusy||state.busy,docs=capabilities().documents||[],root=$("document-list"),key=JSON.stringify([docs,editor.id,busy]);
+ if(root.dataset.key!==key){root.dataset.key=key;root.replaceChildren();for(const doc of docs){const button=el("button","document-item"+(doc.id===editor.id?" active":""));button.append(el("strong","",doc.title),el("span","caption","Revision "+doc.revision+" · "+doc.characters.toLocaleString()+" characters"));button.disabled=busy;button.onclick=async()=>{if(!await mayLeaveEditor())return;const result=await action(()=>api().get_document(current,doc.id));if(result)useDocument(result);};root.append(button);}if(!docs.length)root.append(el("p","help-empty","No saved documents in this conversation yet."));}
+ for(const id of ["document-save","document-new","document-export","document-revise"])$(id).disabled=busy||!state.connected;
+ $("document-restore").disabled=busy||!editor.id||!$("document-history").value||Number($("document-history").value)===editor.revision;
+ updateEditorNotice();
+}
+async function loadDocumentHistory(){
+ const id=editor.id,chat=editor.chat;$("document-history").replaceChildren(el("option","","Revision history"));$("document-history").firstChild.value="";
+ if(!id)return;
+ const rows=await action(()=>api().document_history(chat,id));if(!rows||editor.id!==id||editor.chat!==chat)return;
+ for(const row of rows){const option=el("option","","Revision "+row.revision+" · "+new Date(row.created*1000).toLocaleString()+" · "+row.characters.toLocaleString()+" characters");option.value=String(row.revision);$("document-history").append(option);}
+ $("document-history").value=String(editor.revision);paintDocuments();
+}
+async function saveEditor(){
+ const chat=editor.chat||current,result=await action(()=>api().save_document(chat,$("document-title").value,$("document-body").value,editor.id,editor.revision));
+ if(result)await useDocument(result);else $("document-error").textContent=uiError||"The document was not saved.";
+ return result;
+}
+async function saveDraftBlock(key,messageId,title,body,button){
+ let target=draftDocuments.get(key);
+ if(!target&&pendingDocumentRevision?.chat===current&&pendingDocumentRevision.message_id===messageId)target=pendingDocumentRevision;
+ const chat=current,result=await action(()=>api().save_document(chat,title,body,target?.id||null,target?.revision||null));
+ if(result){draftDocuments.set(key,{id:result.id,revision:result.revision,chat});if(target===pendingDocumentRevision)pendingDocumentRevision=null;await useDocument(result);button.textContent="Saved · open document";button.onclick=()=>openDocuments();}
+}
+$("documents").onclick=openDocuments;
+$("documents-close").onclick=async()=>{if(await mayLeaveEditor())$("documents-dialog").close();};
+$("documents-dialog").addEventListener("cancel",async event=>{event.preventDefault();if(await mayLeaveEditor())$("documents-dialog").close();});
+$("document-new").onclick=async()=>{if(await mayLeaveEditor())useDocument({chat_id:current,title:"",body:""});};
+$("document-title").oninput=$("document-body").oninput=updateEditorNotice;
+$("document-save").onclick=saveEditor;
+$("document-export").onclick=()=>exportSpec({format:"docx",title:$("document-title").value||"APRIL document",body:$("document-body").value});
+$("document-history").onchange=paintDocuments;
+$("document-restore").onclick=async()=>{if(!editor.id||!$("document-history").value||!await mayLeaveEditor())return;const doc=await action(()=>api().restore_document(editor.chat,editor.id,Number($("document-history").value),editor.revision));if(doc)useDocument(doc);};
+$("document-revise").onclick=async()=>{
+ const field=$("document-body"),selection=field.value.slice(field.selectionStart,field.selectionEnd),instruction=$("document-instruction").value.trim();
+ if(!instruction){$("document-error").textContent="Describe the change you want.";return;}
+ const doc=await saveEditor();if(!doc)return;
+ const before=Math.max(0,...(state.messages||[]).map(m=>Number(m.id)||0));
+ const pending={chat:doc.chat_id,id:doc.id,revision:doc.revision,message_id:null};pendingDocumentRevision=pending;
+ const started=await action(()=>api().revise_document(doc.chat_id,doc.id,selection,instruction,model(),genOptions()));
+ if(started){const reply=(state.messages||[]).find(m=>m.role==="assistant"&&Number(m.id)>before);pending.message_id=reply?.id||null;$("documents-dialog").close();resetTurnTools();}
+ else if(pendingDocumentRevision===pending)pendingDocumentRevision=null;
+};
+$("file-edit-save").onclick=async()=>{const result=await action(()=>api().save_file_edit());if(result)$("file-edit-dialog").close();};
+
+// Project knowledge and ordinary imported files remain explicitly scoped.
+let linkedProjectFiles=[],knowledgeLoaded="";
+function preferredProject(){return (state.chats||[]).find(c=>c.id===current)?.project||$("project-filter").value||"";}
+async function loadProjectFiles(){
+ const project=$("knowledge-project").value;knowledgeLoaded="";linkedProjectFiles=[];paintProjectFiles();if(!project)return;
+ const result=await action(()=>api().project_files(project));if(!result||$("knowledge-project").value!==project)return;linkedProjectFiles=result;knowledgeLoaded=project;paintProjectFiles();
+}
+function paintProjectFiles(){
+ choices($("knowledge-project"),(state.projects||[]).map(p=>[p.name,p.name]),preferredProject());
+ const project=$("knowledge-project").value,info=(state.projects||[]).find(p=>p.name===project),busy=localBusy||state.busy;
+ $("project-retrieval").checked=!!info?.retrieval_enabled;$("project-retrieval").disabled=busy||!project;
+ $("knowledge-import").disabled=busy;
+ const links=new Set(knowledgeLoaded===project?linkedProjectFiles.map(f=>f.id):[]),root=$("project-file-list"),key=JSON.stringify([project,state.library,Array.from(links),busy,knowledgeLoaded]);
+ if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
+ if(!project){root.append(el("p","help-empty","Create a project to link files and enable project recall."));return;}
+ for(const file of state.library||[]){const row=el("label","project-file-row"),check=el("input"),info=el("div","grow");check.type="checkbox";check.checked=links.has(file.id);check.disabled=busy||knowledgeLoaded!==project;check.setAttribute("aria-label","Link "+file.name+" to this project");info.append(el("strong","",file.name),el("div","caption",file.index_status||"Text index has not been prepared yet."));check.onchange=async()=>{const result=await action(()=>api().link_project_file(project,file.id,check.checked));if(result)await loadProjectFiles();else paintProjectFiles();};row.append(check,info);root.append(row);}
+ if(!(state.library||[]).length)root.append(el("p","help-empty","Import files to choose the knowledge for this project."));
+}
+$("project-knowledge").onclick=async()=>{paintProjectFiles();$("project-files-dialog").showModal();await loadProjectFiles();};
+$("knowledge-project").onchange=loadProjectFiles;
+$("project-retrieval").onchange=async()=>{await action(()=>api().set_project_retrieval($("knowledge-project").value,$("project-retrieval").checked));paintProjectFiles();};
+$("knowledge-import").onclick=async()=>{await action(()=>api().import_library());await loadProjectFiles();};
+
+// Evidence is read-only and stays inspectable while a task runs.
+let activityDetails=null,loadingActivity=false;
+async function loadActivity(){
+ if(!current||loadingActivity)return;loadingActivity=true;const chat=current;
+ try{const details=await readAction(()=>api().work_details(chat));if(details&&current===chat){activityDetails=details;paintActivity();}}
+ finally{loadingActivity=false;}
+}
+function evidenceDetails(label,value){const details=el("details","evidence-details");details.append(el("summary","",label),el("pre","evidence-json",JSON.stringify(value,null,2)));return details;}
+function paintActivity(){
+ const root=$("activity-ledger");root.replaceChildren();const data=activityDetails||{runs:[],receipts:[]};
+ for(const run of data.runs||[]){const section=el("section","activity-run");section.append(el("h3","",run.status.replaceAll("_"," ")+" · "+new Date(run.started*1000).toLocaleString()));
+  if(run.checkpoint?.summary)section.append(el("p","note",run.checkpoint.summary));if(run.checkpoint?.next_step)section.append(el("p","caption","Next: "+run.checkpoint.next_step));
+  if(run.checkpoint?.steps?.length)section.append(evidenceDetails("Saved plan",run.checkpoint.steps));
+  for(const step of run.steps||[]){const item=el("div","activity-step");item.append(el("span","pill",step.status.replaceAll("_"," ")),el("span","",step.label));if(step.evidence!==null&&step.evidence!==undefined)item.append(evidenceDetails("Evidence",step.evidence));section.append(item);}root.append(section);
+ }
+ if((data.receipts||[]).length)root.append(el("h3","","Action receipts"));
+ for(const receipt of data.receipts||[]){const item=el("div","receipt");item.append(el("strong","",receipt.provider+" · "+receipt.action),el("div","caption",receipt.status+" · "+new Date(receipt.created*1000).toLocaleString()),evidenceDetails("Request and provider result",{request:receipt.payload,result:receipt.result}));root.append(item);}
+ if(!(data.runs||[]).length&&!(data.receipts||[]).length)root.append(el("p","help-empty","Tool evidence, progress and confirmed action receipts will appear here."));
+}
+$("activity-open").onclick=()=>{paintActivity();showDialog("activity-dialog");loadActivity();};
+$("activity-refresh").onclick=loadActivity;
+$("steer-send").onclick=async()=>{const text=$("steer-text").value.trim();if(!text)return;const result=await directAction(()=>api().steer_work(text));if(result)$("steer-text").value="";};
+
+function paintSchedules(){
+ const cap=capabilities(),busy=localBusy||state.busy;
+ $("background-toggle").textContent=cap.background?"Disable background agent":"Enable background agent";$("background-toggle").disabled=busy;
+ $("background-status").textContent=cap.background?"The macOS background agent is installed.":"Tasks run while APRIL is open. Enable the optional agent to run them while it is closed.";
+ choices($("schedule-model"),(state.models||[]).map(m=>[m.slug,m.label]),model());
+ const providers=[["","No connected app"],...Object.entries(connectionNames).filter(([id])=>state.connections?.[id]).map(([id,name])=>[id,name])];if(providers.length>2)providers.push(["all","All connected apps"]);choices($("schedule-connector"),providers);
+ $("schedule-add").disabled=busy||!state.models.length;
+ const root=$("schedule-list"),key=JSON.stringify([cap.schedules,busy]);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
+ for(const schedule of cap.schedules||[]){const row=el("section","section-card"),head=el("div","section-row");head.append(el("strong","grow",schedule.title),el("span","pill",schedule.state));row.append(head,el("div","caption",new Date(schedule.next_due*1000).toLocaleString()+" · "+(schedule.interval_seconds?"Repeats every "+Math.round(schedule.interval_seconds/60)+" minutes":"One-time")),el("p","note",schedule.prompt));
+  if(schedule.last_error)row.append(el("p","inline-error",schedule.last_error));const controls=el("div","section-row"),toggle=el("button","",schedule.enabled?"Pause":"Enable"),remove=el("button","","Remove");toggle.disabled=remove.disabled=busy||schedule.state==="running";toggle.onclick=()=>action(()=>api().change_schedule(schedule.id,!schedule.enabled,false));remove.onclick=()=>action(()=>api().change_schedule(schedule.id,null,true));controls.append(toggle,remove);
+  if(schedule.chat_id){const open=el("button","","Open result");open.onclick=()=>{$("schedules-dialog").close();select(schedule.chat_id);};controls.append(open);}row.append(controls);root.append(row);
+ }
+ if(!(cap.schedules||[]).length)root.append(el("p","help-empty","No scheduled work yet."));
+}
+$("schedules").onclick=()=>showDialog("schedules-dialog");
+$("background-toggle").onclick=()=>action(()=>capabilities().background?api().disable_background():api().enable_background());
+$("schedule-add").onclick=async()=>{const date=new Date($("schedule-when").value);if(Number.isNaN(date.valueOf())){uiError="Choose a valid first run time.";paintControls();return;}const result=await action(()=>api().create_schedule($("schedule-title").value,$("schedule-prompt").value,$("schedule-model").value,$("schedule-connector").value,$("schedule-web").checked,date.toISOString(),Number($("schedule-repeat").value)));if(result){$("schedule-title").value="";$("schedule-prompt").value="";}};
+
+let remoteProjects=[];
+function paintSharing(){
+ const cap=capabilities(),busy=localBusy||state.busy,projects=(state.projects||[]).map(p=>[p.name,p.name]);choices($("sharing-project"),projects,preferredProject());
+ const sync=cap.sync,names=Array.from(new Set([...projects.map(p=>p[0]),...(sync?.available_projects||[]),...remoteProjects]));choices($("sync-project"),names.map(n=>[n,n]),$("sharing-project").value);
+ $("project-export").disabled=busy||!$("sharing-project").value;$("project-import").disabled=busy;
+ $("sync-connect").hidden=!!sync;$("sync-disconnect").hidden=!sync;$("sync-connect").disabled=$("sync-disconnect").disabled=busy;
+ $("sync-refresh").disabled=busy||!sync;$("sync-now").disabled=busy||!sync||!$("sync-project").value;
+ $("sync-status").textContent=sync?.error|| (sync?"Encrypted folder connected · "+sync.snapshots+" snapshots · "+sync.changed_snapshots+" changed. Sync runs when you click Sync now.":"No sync folder connected for this session.");
+}
+$("project-sharing").onclick=()=>showDialog("project-sharing-dialog");
+$("sharing-project").onchange=()=>{$("sync-project").value=$("sharing-project").value;paintSharing();};
+$("project-export").onclick=async()=>{const result=await action(()=>api().export_project($("sharing-project").value));if(result)$("sharing-result").textContent="Encrypted project bundle saved.";};
+$("project-import").onclick=async()=>{const result=await action(()=>api().import_project($("project-import-shared").checked));if(result)$("sharing-result").textContent="Project imported. "+JSON.stringify(result);};
+$("sync-connect").onclick=()=>action(()=>api().connect_sync());
+$("sync-disconnect").onclick=async()=>{await action(()=>api().disconnect_sync());remoteProjects=[];paintSharing();};
+$("sync-refresh").onclick=async()=>{const result=await action(()=>api().list_sync_projects());if(Array.isArray(result)){remoteProjects=result.filter(n=>typeof n==="string");paintSharing();}};
+$("sync-now").onclick=async()=>{const result=await action(()=>api().sync_project($("sync-project").value));if(result)$("sharing-result").textContent="Sync finished. "+JSON.stringify(result);};
+
+let previewImage=null;
+function paintGeneratedImages(){
+ const images=capabilities().generated_images||[],root=$("generated-images"),key=JSON.stringify([images,localBusy,state.busy]);root.hidden=!images.length;
+ if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();if(images.length)root.append(el("h2","","Generated images"));
+ for(const image of images){const card=el("div","image-card"),info=el("div","image-info");info.append(el("p","",image.prompt),el("span","caption",new Date(image.created*1000).toLocaleString()));const view=el("button","primary","View"),save=el("button","","Save");view.disabled=save.disabled=localBusy||state.busy;
+  view.onclick=async()=>{const result=await action(()=>api().view_image(image.id));if(!result)return;if(typeof result.data_url!=="string"||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(result.data_url)){uiError="Unsupported image preview.";paintControls();return;}previewImage=image.id;$("image-preview").src=result.data_url;$("image-preview").alt=result.prompt||"Generated image";$("image-prompt").textContent=result.prompt||"";$("image-dialog").showModal();};save.onclick=()=>action(()=>api().save_image(image.id));card.append(info,view,save);root.append(card);
+ }
+}
+$("image-save").onclick=()=>previewImage&&action(()=>api().save_image(previewImage));
+$("image-dialog").addEventListener("close",()=>{$("image-preview").removeAttribute("src");previewImage=null;});
+function paintDialogErrors(){
+ for(const dialog of document.querySelectorAll("dialog.workspace-dialog")){
+  if(!dialog.open)continue;let note=dialog.querySelector(":scope > .dialog-error");
+  if(!note){note=el("div","inline-error dialog-error");note.setAttribute("role","status");note.style.padding="8px 22px 0";dialog.querySelector(".dialog-head").after(note);}
+  note.textContent=uiError||state.error||"";note.hidden=!note.textContent;
+ }
+}
+
+window.addEventListener("pywebviewready",async()=>{await refreshState();if(state.connected)await action(()=>api().refresh_models());setInterval(refreshState,650);setInterval(()=>{if($("activity-dialog").open)loadActivity();},1600);});
 </script></body></html>

@@ -7,6 +7,7 @@ from html import escape
 from artifacts import validate,ArtifactError
 from git_changes import validate_change,ChangeError
 from reviewed_actions import validate_action, action_label, ActionError
+from document_edits import validate_edit
 
 BLOCK_GUIDANCE=(
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
@@ -15,8 +16,19 @@ BLOCK_GUIDANCE=(
     "Use a fenced april-card JSON block with title and rows (array of [label,value] strings) "
     "for useful compact summaries. For editable standalone drafts use a fenced april-draft "
     'JSON block with title and body. For requested files, use a fenced april-artifact JSON block '
-    'with format (docx/pdf/md/txt), title and body; xlsx uses title and rectangular rows of plain '
-    'values or typed formula objects such as {formula: "=SUM(B2:B5)"} below their same-sheet source range; xlsx optionally accepts chart with type bar or line, title, category_column and value_column (1-based distinct columns, header row then up to 200 numeric data rows); pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
+    'with format (docx/pdf/md/txt), title and body. DOCX/PDF can also use blocks: '
+    '{type:"heading",text,level}, {type:"paragraph",text}, {type:"bullets",items}, '
+    '{type:"table",headers,rows}, or {type:"image",attachment:0,caption}; image indexes refer only to explicitly selected image attachments. '
+    'XLSX uses title and rectangular rows of plain values, typed {value,number_format} cells, or '
+    'typed formula objects such as {formula:"=SUM(B2:B5)"}; formulas reference earlier cells or earlier sheets. '
+    'For multiple worksheets use sheets:[{name,rows,charts?}] instead of rows. Each chart has type bar/line/pie/scatter, title, '
+    'category_column and value_column or value_columns (1-based columns). '
+    'PPTX uses title, theme light/dark and slides with title and layout: bullets (bullets), title/section (subtitle), '
+    'two_column (left/right text arrays), table (headers/rows), chart (chart:{type:bar/line/pie,labels,series:[{name,values}]}), '
+    'or image (attachment,caption); notes are optional. '
+    'For a requested edit to an existing Office file, use april-file-edit JSON with format docx/xlsx/pptx, title, source_name, changes. '
+    'DOCX/PPTX changes are {find,replace,expected_occurrences}; XLSX changes are {sheet,cell,value,expected_value?} with literal values. '
+    'The owner selects the original, reviews the exact changes and saves an edited copy; never claim the source was changed. Only emit these blocks when '
     "helpful or requested. Files are created only after the owner chooses Save; do not claim a "
     "file was saved before that. Use $...$ or $...$ for equations. "
     "For an interactive calculator use an april-calculator JSON block with expression. "
@@ -105,11 +117,15 @@ def render_block(kind,source):
         if kind=="april-github-edit":
             spec=validate_change(data)
             return '<section class="rich-card"><strong>Proposed GitHub changes</strong><div>'+escape(spec["repository"]+" · "+spec["branch"])+'</div><div class="caption">'+escape(str(len(spec["files"]))+" files · not yet applied")+'</div><button class="git-review primary" data-spec="'+_payload(spec)+'">Review exact diff</button></section>'
+        if kind=="april-file-edit":
+            spec=validate_edit(data)
+            return '<section class="rich-card"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec.get("source_name",spec["format"].upper()+" original")+" · "+str(len(spec["changes"]))+" proposed edits")+'</div><button class="file-edit-review primary" data-spec="'+_payload(spec)+'">Review edited copy</button></section>'
         if kind=="april-artifact":
             spec=validate(data)
-            count=(str(len(spec["rows"]))+" rows" if spec["format"]=="xlsx" else
+            count=(str(len(spec["sheets"]))+" sheets" if spec["format"]=="xlsx" and "sheets" in spec else
+                   str(len(spec["rows"]))+" rows" if spec["format"]=="xlsx" else
                    str(len(spec["slides"]))+" slides" if spec["format"]=="pptx" else
-                   str(len(spec["body"]))+" characters")
+                   str(len(spec.get("blocks",[])))+" blocks" if spec.get("blocks") else str(len(spec["body"]))+" characters")
             return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
     except (ArtifactError,ChangeError,ActionError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
         return None

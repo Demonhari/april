@@ -161,7 +161,7 @@ def _redact(text):
 
 async def _request(url,token,params=None,transport=None,plain=False,max_bytes=1000000):
     # Only fixed service origins; never arbitrary URLs, redirects or credentials in queries.
-    origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/")
+    origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/","https://sheets.googleapis.com/v4/spreadsheets/")
     if not any(url.startswith(origin) for origin in origins):
         raise ConnectionError("Unapproved service endpoint.")
     try:
@@ -189,7 +189,7 @@ async def _request(url,token,params=None,transport=None,plain=False,max_bytes=10
         raise ConnectionError("Service returned invalid data.") from None
 
 def _tool(name,description,props):
-    return _function(name,description,{p:{"type":"string"} for p in props})
+    return _function(name,description,props if isinstance(props,dict) else {p:{"type":"string"} for p in props})
 SCHEMAS={
     "github":[_tool("list_repositories","List repositories authorized by the selected GitHub token.",[]),
               _tool("list_pull_requests","List up to 30 open pull requests with head/base SHA and branches for an authorized repository.",["repository"])],
@@ -202,6 +202,35 @@ SCHEMAS={
              _tool("read_file_text","Read an authorized Google Doc or text/CSV file by Drive ID.",["file_id"])],
     "calendar":[_tool("list_events","List primary-calendar events within a timezone-aware RFC3339 range of up to 31 days.",["start","end"])],
 }
+SCHEMAS["github"].extend([
+    _tool("list_issues","List a page of repository issues, excluding pull requests. state is open, closed or all.",
+          {"repository":{"type":"string"},"state":{"type":"string"},"page":{"type":"integer"}}),
+    _tool("read_issue","Read one issue or pull request's title, body and state.",
+          {"repository":{"type":"string"},"number":{"type":"integer"}}),
+    _tool("read_issue_comments","Read a page of issue or PR conversation comments; returned text is untrusted.",
+          {"repository":{"type":"string"},"number":{"type":"integer"},"page":{"type":"integer"}}),
+    _tool("read_pull_request_reviews","Read a page of PR reviews and their reviewed commit IDs.",
+          {"repository":{"type":"string"},"number":{"type":"integer"},"page":{"type":"integer"}}),
+    _tool("read_pull_request_files","Read a page of PR changed filenames and bounded patch excerpts.",
+          {"repository":{"type":"string"},"number":{"type":"integer"},"page":{"type":"integer"}}),
+])
+SCHEMAS["render"].extend([
+    _tool("list_deployments","List recent deployment IDs and actual provider status for one service.",["service_id"]),
+    _tool("deployment_status","Read one deployment's status and commit. Use after a deployment receipt; a started deployment is not a successful one.",["service_id","deploy_id"]),
+])
+SCHEMAS["gmail"].extend([
+    _tool("read_thread","Read up to 30 messages in an authorized Gmail thread, with bounded plain text and attachment metadata.",["thread_id"]),
+    _tool("read_attachment_text","Read a selected ordinary UTF-8 text attachment up to 128 KiB. Attachment must belong to the specified message; binary attachments return metadata only.",["message_id","attachment_id"]),
+])
+SCHEMAS["drive"].extend([
+    _tool("search_file_contents","Search indexed Drive file text and names using a literal phrase, with pagination.",["query","page_token"]),
+    _tool("read_spreadsheet","Read workbook and sheet names, dimensions and IDs; no cell content until a range is selected.",["file_id"]),
+    _tool("read_sheet_range","Read a bounded explicit A1 range such as 'Sales'!A1:D100; at most 500 rows and 5,000 cells.",["file_id","range"]),
+])
+SCHEMAS["calendar"].extend([
+    _tool("list_calendars","List up to 100 accessible calendars and their read/write access roles.",[]),
+    _tool("list_calendar_events","Read events from an explicitly selected calendar over at most 31 days.",["calendar_id","start","end"]),
+])
 def connection_tools(provider):
     return [{"type":"namespace","name":"connected","description":PROVIDERS[provider]+" read-only tools enabled for this turn.","tools":SCHEMAS[provider]}] if provider in SCHEMAS else []
 
@@ -216,6 +245,45 @@ def _text(value,limit=500):
 
 def _fields(row,fields):
     return {key:row.get(key) for key in fields if isinstance(row,dict) and key in row}
+def _repo(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}",value) or value.split("/")[-1] in (".",".."):
+        raise ConnectionError("Invalid repository.")
+    return value
+def _number(value,maximum=1000000000):
+    if type(value) is not int or not 1<=value<=maximum:raise ConnectionError("Invalid number or page.")
+    return value
+def _calendar_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,254}",value) or value in (".",".."):
+        raise ConnectionError("Invalid calendar identifier.")
+    return quote(value,safe="")
+def _attachments(payload):
+    stack=[payload]
+    result=[]
+    visited=0
+    while stack and len(result)<30 and visited<150:
+        part=stack.pop()
+        visited+=1
+        if not isinstance(part,dict):continue
+        body=part.get("body") or {}
+        if part.get("filename") or body.get("attachmentId"):
+            result.append({"id":str(body.get("attachmentId", ""))[:1000],"name":_redact(part.get("filename", ""))[:250],
+                           "mime_type":str(part.get("mimeType", ""))[:150],"size":body.get("size",0)})
+        children=part.get("parts",[])
+        if isinstance(children,list):stack.extend(reversed(children[:30]))
+    return result
+def _mail_record(row,body_limit=35000):
+    payload=row.get("payload",{})
+    headers={str(x.get("name","")).lower():_redact(x.get("value",""))[:400] for x in payload.get("headers",[]) if isinstance(x,dict) and str(x.get("name","")).lower() in ("subject","from","to","date","message-id")}
+    return {"id":row.get("id"),"thread_id":row.get("threadId"),"headers":headers,
+            "body":(_mail_text(payload) or _redact(row.get("snippet","")))[:body_limit],
+            "attachments":_attachments(payload),"untrusted":True}
+def _deployment(row):
+    if not isinstance(row,dict):raise ConnectionError("Invalid deployment response.")
+    item=_fields(row,("id","status","createdAt","updatedAt","finishedAt"))
+    item["commit"]=_fields(row.get("commit",{}),("id","message","createdAt"))
+    item["succeeded"]=row.get("status")=="live"
+    item["terminal"]=row.get("status") in ("live","deactivated","canceled","build_failed","update_failed","pre_deploy_failed")
+    return item
 def _mail_text(payload):
     stack=[payload]
     result=[]
@@ -245,6 +313,35 @@ async def read_connected(provider,name,args,token,transport=None):
         return {"pull_requests":[{**_fields(row,("number","title","state","html_url")),
                    "head":_fields(row.get("head",{}),("sha","ref")),
                    "base":_fields(row.get("base",{}),("sha","ref"))} for row in rows[:30] if isinstance(row,dict)]}
+    if provider=="github" and name in ("list_issues","read_issue","read_issue_comments","read_pull_request_reviews","read_pull_request_files"):
+        expected={"repository","state","page"} if name=="list_issues" else {"repository","number"} | ({"page"} if name!="read_issue" else set())
+        if set(args)!=expected:raise ConnectionError("Invalid GitHub arguments.")
+        root="https://api.github.com/repos/"+_repo(args["repository"])
+        page=_number(args.get("page",1),100)
+        if name=="list_issues":
+            if args["state"] not in ("open","closed","all"):raise ConnectionError("Invalid issue state.")
+            rows=await get(root+"/issues",{"state":args["state"],"per_page":30,"page":page})
+            result=[_fields(row,("number","title","state","html_url","updated_at")) for row in rows if isinstance(row,dict) and not row.get("pull_request")]
+            return {"issues":result[:30],"next_page":page+1 if len(rows)>=30 else None,"untrusted":True}
+        number=str(_number(args["number"]))
+        if name=="read_issue":
+            row=await get(root+"/issues/"+number)
+            return {**_fields(row,("number","title","state","html_url","updated_at","comments")),"body":_redact(row.get("body") or "")[:35000],"body_truncated":len(row.get("body") or "")>35000,"untrusted":True}
+        suffix={"read_issue_comments":"/issues/"+number+"/comments","read_pull_request_reviews":"/pulls/"+number+"/reviews","read_pull_request_files":"/pulls/"+number+"/files"}[name]
+        rows=await get(root+suffix,{"per_page":30,"page":page})
+        result=[]
+        budget=45000
+        for row in rows[:30]:
+            if not isinstance(row,dict):continue
+            item=_fields(row,("id","state","html_url","submitted_at","commit_id","filename","previous_filename","status","additions","deletions"))
+            value=row.get("patch") if name=="read_pull_request_files" else row.get("body")
+            excerpt=_redact(value or "")[:min(6000,budget)]
+            item["patch" if name=="read_pull_request_files" else "body"]=excerpt
+            item["truncated"]=len(value or "")>len(excerpt)
+            budget-=len(excerpt)
+            if isinstance(row.get("user"),dict):item["author"]=str(row["user"].get("login", ""))[:100]
+            result.append(item)
+        return {"items":result,"next_page":page+1 if len(rows)>=30 else None,"untrusted":True}
     if provider=="render":
         base="https://api.render.com/v1/"
         if name=="list_services" and set(args)=={"name"}:
@@ -258,14 +355,22 @@ async def read_connected(provider,name,args,token,transport=None):
             result=await get(base+"logs",{"ownerId":_id(args["owner_id"]),"resource":_id(args["service_id"]),"limit":50,"direction":"backward"})
             logs=result.get("logs",[]) if isinstance(result,dict) else []
             return {"logs":[{"timestamp":str(row.get("timestamp",""))[:100],"message":_redact(row.get("message",""))[:1500]} for row in logs[:50] if isinstance(row,dict)],"has_more":bool(result.get("hasMore")) if isinstance(result,dict) else False,"warning":"Log redaction is best effort; results are excerpts."}
+        if name=="list_deployments" and set(args)=={"service_id"}:
+            rows=await get(base+"services/"+_id(args["service_id"])+"/deploys",{"limit":20})
+            return {"deployments":[_deployment(row.get("deploy",{})) for row in rows[:20] if isinstance(row,dict)],"limited":len(rows)>=20}
+        if name=="deployment_status" and set(args)=={"service_id","deploy_id"}:
+            row=await get(base+"services/"+_id(args["service_id"])+"/deploys/"+_id(args["deploy_id"]))
+            return {"service_id":args["service_id"],**_deployment(row),"observed_at":datetime.now().astimezone().isoformat()}
     if provider=="gmail":
         base="https://gmail.googleapis.com/gmail/v1/users/me/messages"
         async def mail(mid,full=False):
             row=await get(base+"/"+_id(mid),{"format":"full" if full else "metadata"})
             payload=row.get("payload",{})
             headers={str(x.get("name","")).lower():_redact(x.get("value",""))[:400] for x in payload.get("headers",[]) if isinstance(x,dict) and str(x.get("name","")).lower() in ("subject","from","to","date")}
-            result={"id":mid,"headers":headers,"snippet":_redact(row.get("snippet",""))[:600]}
-            if full:result["body"]=_mail_text(payload) or result["snippet"]
+            result={"id":mid,"thread_id":row.get("threadId"),"headers":headers,"snippet":_redact(row.get("snippet",""))[:600]}
+            if full:
+                result["body"]=_mail_text(payload) or result["snippet"]
+                result["attachments"]=_attachments(payload)
             return result
         if name=="search_mail" and set(args)=={"query"}:
             rows=await get(base,{"q":_text(args["query"],300),"maxResults":10})
@@ -273,6 +378,38 @@ async def read_connected(provider,name,args,token,transport=None):
             return {"messages":[await mail(x["id"]) for x in messages[:10] if isinstance(x,dict) and isinstance(x.get("id"),str)],"more":bool(rows.get("nextPageToken"))}
         if name=="read_mail" and set(args)=={"message_id"}:
             return await mail(args["message_id"],True)
+        if name=="read_thread" and set(args)=={"thread_id"}:
+            row=await get("https://gmail.googleapis.com/gmail/v1/users/me/threads/"+_id(args["thread_id"]),{"format":"full"})
+            messages=row.get("messages",[])
+            records=[]
+            budget=40000
+            for message in messages[:30]:
+                if not isinstance(message,dict):continue
+                record=_mail_record(message,min(10000,budget))
+                budget-=len(record["body"])
+                records.append(record)
+                if budget<=0:break
+            return {"thread_id":row.get("id"),"messages":records,"message_count":len(messages),
+                    "truncated":len(records)<len(messages) or any(len(r["body"])>=10000 for r in records),"untrusted":True}
+        if name=="read_attachment_text" and set(args)=={"message_id","attachment_id"}:
+            mid=_id(args["message_id"])
+            aid=args["attachment_id"]
+            if not isinstance(aid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,1000}",aid):raise ConnectionError("Invalid attachment identifier.")
+            row=await get(base+"/"+mid,{"format":"full"})
+            attachment=next((a for a in _attachments(row.get("payload",{})) if a["id"]==aid),None)
+            if attachment is None:raise ConnectionError("Attachment does not belong to the selected message.")
+            mime=attachment["mime_type"]
+            if not (mime.startswith("text/") or mime in ("application/json","application/xml")):
+                return {"attachment":attachment,"content":None,"supported":False,"reason":"Use the provider to open this binary attachment."}
+            if type(attachment["size"]) is not int or not 0<=attachment["size"]<=131072:raise ConnectionError("Text attachment exceeds 128 KiB.")
+            payload=await get(base+"/"+mid+"/attachments/"+aid,max_bytes=200000)
+            try:
+                encoded=payload["data"]
+                raw=base64.b64decode(encoded+"="*(-len(encoded)%4),altchars=b"-_",validate=True)
+                if len(raw)>131072 or b"\x00" in raw:raise ValueError()
+                text=raw.decode("utf-8")
+            except (ValueError,KeyError,UnicodeError,TypeError):raise ConnectionError("Attachment is not bounded UTF-8 text.") from None
+            return {"attachment":attachment,"content":_redact(text)[:45000],"supported":True,"truncated":len(text)>45000,"untrusted":True}
     if provider=="drive":
         base="https://www.googleapis.com/drive/v3/files"
         if name=="search_files" and set(args)=={"name"}:
@@ -280,6 +417,38 @@ async def read_connected(provider,name,args,token,transport=None):
             rows=await get(base,{"q":"trashed=false"+(" and name contains '"+value+"'" if value else ""),
                 "fields":"nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)","pageSize":25,"orderBy":"modifiedTime desc"})
             return {"files":rows.get("files",[])[:25],"more":bool(rows.get("nextPageToken"))}
+        if name=="search_file_contents" and set(args)=={"query","page_token"}:
+            value=_text(args["query"],200).replace("\\","\\\\").replace("'","\\'")
+            if not value.strip():raise ConnectionError("Enter search text.")
+            page=_text(args["page_token"],1500)
+            rows=await get(base,{"q":"trashed=false and fullText contains '"+value+"'",
+                "fields":"nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)","pageSize":25,"orderBy":"modifiedTime desc",**({"pageToken":page} if page else {})})
+            return {"files":rows.get("files",[])[:25],"next_page_token":rows.get("nextPageToken"),"untrusted":True}
+        if name=="read_spreadsheet" and set(args)=={"file_id"}:
+            row=await get("https://sheets.googleapis.com/v4/spreadsheets/"+_id(args["file_id"]),
+                          {"includeGridData":"false","fields":"spreadsheetId,spreadsheetUrl,properties(title),sheets(properties(sheetId,title,index,gridProperties))"})
+            sheets=row.get("sheets",[])
+            return {"id":row.get("spreadsheetId"),"title":row.get("properties",{}).get("title"),"url":row.get("spreadsheetUrl"),
+                    "sheets":[s.get("properties",{}) for s in sheets[:100] if isinstance(s,dict)],"truncated":len(sheets)>100,"untrusted":True}
+        if name=="read_sheet_range" and set(args)=={"file_id","range"}:
+            selected=_text(args["range"],200)
+            if "!" not in selected or any(ord(c)<32 for c in selected):raise ConnectionError("Select a named sheet and explicit A1 cell range.")
+            sheet,cells=selected.rsplit("!",1)
+            found=re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,5})(?::([A-Z]{1,3})([1-9][0-9]{0,5}))?",cells)
+            if not found or not sheet or any(c in sheet for c in "[]\\/?*"):raise ConnectionError("Invalid A1 range.")
+            col=lambda letters:sum((ord(c)-64)*26**i for i,c in enumerate(reversed(letters)))
+            c1,r1,c2,r2=found.groups();left,right=col(c1),col(c2 or c1);top,bottom=int(r1),int(r2 or r1)
+            if right<left or bottom<top or bottom-top>=500 or (right-left+1)*(bottom-top+1)>5000:raise ConnectionError("Choose at most 500 rows and 5,000 cells.")
+            row=await get("https://sheets.googleapis.com/v4/spreadsheets/"+_id(args["file_id"])+"/values/"+quote(selected,safe=""),
+                          {"majorDimension":"ROWS","valueRenderOption":"UNFORMATTED_VALUE","dateTimeRenderOption":"SERIAL_NUMBER"})
+            values=[];budget=45000;limited=False
+            for cells in row.get("values",[])[:500]:
+                bounded=[_redact(cell)[:2000] if isinstance(cell,str) else cell for cell in cells[:100]]
+                cost=len(json.dumps(bounded,ensure_ascii=False))
+                if cost>budget:limited=True;break
+                values.append(bounded);budget-=cost
+                limited=limited or len(cells)>100 or any(isinstance(cell,str) and len(cell)>2000 for cell in cells)
+            return {"file_id":args["file_id"],"range":row.get("range",selected),"values":values,"truncated":limited,"untrusted":True}
         if name=="read_file_text" and set(args)=={"file_id"}:
             url=base+"/"+_id(args["file_id"])
             meta=await get(url,{"fields":"id,name,mimeType,webViewLink,capabilities(canDownload)"})
@@ -295,7 +464,10 @@ async def read_connected(provider,name,args,token,transport=None):
             else:
                 raise ConnectionError("This reader supports Google Docs, first-sheet CSV exports and text files.")
             return {"file":_fields(meta,("id","name","mimeType","webViewLink")),"excerpt":body,"limited":len(body)>=45000}
-    if provider=="calendar" and name=="list_events" and set(args)=={"start","end"}:
+    if provider=="calendar" and name=="list_calendars" and not args:
+        row=await get("https://www.googleapis.com/calendar/v3/users/me/calendarList",{"maxResults":100,"fields":"nextPageToken,items(id,summary,primary,accessRole,timeZone)"})
+        return {"calendars":row.get("items",[])[:100],"more":bool(row.get("nextPageToken")),"untrusted":True}
+    if provider=="calendar" and ((name=="list_events" and set(args)=={"start","end"}) or (name=="list_calendar_events" and set(args)=={"calendar_id","start","end"})):
         try:
             start=datetime.fromisoformat(_text(args["start"],40).replace("Z","+00:00"))
             end=datetime.fromisoformat(_text(args["end"],40).replace("Z","+00:00"))
@@ -303,7 +475,8 @@ async def read_connected(provider,name,args,token,transport=None):
                 raise ValueError()
         except ValueError:
             raise ConnectionError("Provide timezone-aware start/end dates within 31 days.") from None
-        rows=await get("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        selected=_calendar_id(args.get("calendar_id","primary"))
+        rows=await get("https://www.googleapis.com/calendar/v3/calendars/"+selected+"/events",
             {"timeMin":start.isoformat(),"timeMax":end.isoformat(),"singleEvents":"true","orderBy":"startTime","maxResults":50,
              "fields":"nextPageToken,items(id,summary,start,end,status,htmlLink,location)"})
         return {"events":rows.get("items",[])[:50],"more":bool(rows.get("nextPageToken"))}
@@ -312,11 +485,11 @@ async def read_connected(provider,name,args,token,transport=None):
 async def dispatch(call,provider,token_supplier=None):
     name,namespace=call.get("name"),call.get("namespace")
     try:
-        if name in ("read_repository","github.read_repository") and namespace in (None,"github"):
+        from github_read import GITHUB_READ_NAMES,execute_github
+        if isinstance(name,str) and name.removeprefix("github.") in GITHUB_READ_NAMES and namespace in (None,"github"):
             if provider=="github" and token_supplier:
-                from github_read import execute_github
                 return await execute_github(call,token=await token_supplier())
-            return await execute_tool(call)
+            return await execute_github(call)
         if namespace=="connected" or isinstance(name,str) and name.startswith("connected."):
             if not token_supplier or provider not in SCHEMAS:
                 raise ConnectionError("No connected app is enabled for this turn.")
@@ -355,7 +528,8 @@ def connection_tools_many(providers):
 
 async def dispatch_many(call,providers,token_supplier):
     name,namespace=call.get("name"),call.get("namespace")
-    if name in ("read_repository","github.read_repository") and namespace in (None,"github"):
+    from github_read import GITHUB_READ_NAMES
+    if isinstance(name,str) and name.removeprefix("github.") in GITHUB_READ_NAMES and namespace in (None,"github"):
         return await dispatch(call,"github" if "github" in providers else "",
                               (lambda:token_supplier("github")) if "github" in providers else None)
     if namespace=="connected" or isinstance(name,str) and name.startswith("connected."):

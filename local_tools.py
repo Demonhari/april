@@ -78,9 +78,9 @@ LOCAL_TOOLS=[{"type":"namespace","name":"april",
                                  {k:{"type":"array","items":{"type":"number"}} for k in ("x","y","predict")})]}]
 
 async def execute_tool(call):
-    from github_read import execute_github
+    from github_read import execute_github,GITHUB_READ_NAMES
     name,namespace=call.get("name"),call.get("namespace")
-    if name in ("read_repository","github.read_repository") and namespace in (None,"github"):
+    if isinstance(name,str) and name.removeprefix("github.") in GITHUB_READ_NAMES and namespace in (None,"github"):
         return await execute_github(call)
     if namespace not in (None,"april"):
         return {"error":"Unknown tool namespace."}
