@@ -1,4 +1,5 @@
 """One read-only public GitHub tool; no tokens, local files or shell access."""
+import asyncio
 import base64
 import json
 import re
@@ -93,6 +94,65 @@ async def _get(client, endpoint, params=None):
         except ValueError:
             raise GitHubReadError("GitHub returned invalid data.") from None
 
+
+async def _repository_status(client, endpoint, repo, head, ref):
+    """Optional metadata. Unavailable fields remain unknown, never fabricated."""
+    async def optional(suffix, params=None):
+        try:
+            return await _get(client, endpoint + suffix, params)
+        except (GitHubReadError, httpx.HTTPError):
+            return None
+
+    metadata, branches, current_runs = await asyncio.gather(
+        optional(""),
+        optional("/branches", {"per_page": 50}),
+        optional("/actions/runs", {"head_sha": head, "event": "push", "per_page": 10}),
+    )
+    default_branch = metadata.get("default_branch") if isinstance(metadata, dict) else None
+    if not isinstance(default_branch, str) or not _REF.fullmatch(default_branch):
+        default_branch = None
+    result = {
+        "default_branch": default_branch,
+        "visibility": "public",  # This is an anonymous public-only reader.
+        "access": "read_only",
+        "branches": None,
+        "branches_truncated": False,
+        "head_workflows": None,
+        "recent_workflows": None,
+    }
+    if isinstance(branches, list):
+        result["branches"] = [row["name"] for row in branches[:50]
+                              if isinstance(row, dict) and isinstance(row.get("name"), str)
+                              and len(row["name"]) <= 128]
+        result["branches_truncated"] = len(branches) >= 50
+    def runs(payload, limit, exact_head=None):
+        if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+            return None
+        values = []
+        for row in payload["workflow_runs"][:limit]:
+            if not isinstance(row, dict):
+                continue
+            run_id, sha = row.get("id"), row.get("head_sha")
+            if (not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0
+                    or not isinstance(sha, str) or not _SHA.fullmatch(sha)
+                    or (exact_head and sha != exact_head)):
+                continue
+            state = row.get("status")
+            conclusion = row.get("conclusion")
+            values.append({"name": str(row.get("name", "Workflow"))[:120], "sha": sha,
+                           "status": state if state in ("queued", "in_progress", "completed", "waiting", "requested", "pending") else "unknown",
+                           "conclusion": conclusion if conclusion in ("success", "failure", "cancelled", "skipped", "neutral", "timed_out", "action_required", "stale", "startup_failure") else None,
+                           "url": "https://github.com/" + repo + "/actions/runs/" + str(run_id)})
+        return values
+    result["head_workflows"] = runs(current_runs, 10, head)
+    branch = ref if ref and not _SHA.fullmatch(ref) else (default_branch if not ref else None)
+    if branch:
+        recent = await optional("/actions/runs", {"branch": branch, "event": "push", "per_page": 5})
+        result["recent_workflows"] = runs(recent, 5)
+        result["workflow_branch"] = branch
+    return result
+
+
 async def read_repository(args, transport=None):
     """Read only from the public GitHub REST API, using a separate anonymous client."""
     repo, path, ref = _validate(args)
@@ -106,20 +166,23 @@ async def read_repository(args, transport=None):
         commits = []
         if not _SHA.fullmatch(ref) or not path:
             rows = await _get(client, endpoint + "/commits",
-                              {"per_page": 3, **({"sha": ref} if ref else {})})
+                              {"per_page": 6, **({"sha": ref} if ref else {})})
             if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
                 raise GitHubReadError("GitHub returned no commits.")
             head = rows[0].get("sha", "")
             if not isinstance(head, str) or not _SHA.fullmatch(head):
                 raise GitHubReadError("GitHub did not return a valid commit.")
-            for row in rows[:3]:
+            for row in rows[:6]:
                 if not isinstance(row, dict):
                     continue
                 sha = row.get("sha", "")
                 commit = row.get("commit")
                 if not isinstance(sha, str) or not _SHA.fullmatch(sha) or not isinstance(commit, dict):
                     continue
+                committer = commit.get("committer")
+                date = committer.get("date") if isinstance(committer, dict) else None
                 commits.append({"sha": sha, "message": str(commit.get("message", "")).split("\n")[0][:300],
+                                "date": date if isinstance(date, str) else None,
                                 "url": "https://github.com/" + repo + "/commit/" + sha})
         result = await _get(client, endpoint + "/contents" + ("/" + quote(path, safe="/") if path else ""),
                             {"ref": head})
@@ -128,6 +191,8 @@ async def read_repository(args, transport=None):
                     "commit_url": base + "/commit/" + head}
         if commits:
             evidence["recent_commits"] = commits
+        if not path and isinstance(result, list):
+            evidence.update(await _repository_status(client, endpoint, repo, head, ref))
         if isinstance(result, list):
             entries = []
             for row in result[:MAX_ENTRIES]:
@@ -230,7 +295,6 @@ async def repository_context(repo, execute, on_activity=None):
             break
     if on_activity and selected:
         on_activity("Reading repository files…")
-    import asyncio
     results = await asyncio.gather(*(read(path, head) for path in selected))
     for path, result in zip(selected, results):
         if (isinstance(result, dict) and result.get("commit") == head
@@ -241,3 +305,16 @@ async def repository_context(repo, execute, on_activity=None):
         else:
             evidence["unavailable"].append(path)
     return evidence
+
+
+def is_overview_request(text):
+    """Use a repository overview for broad inspection, not every technical question."""
+    if not isinstance(text, str):
+        return False
+    return bool(re.fullmatch(
+        r"\s*(?:(?:hey|hi|hello|please|april|can you|could you|would you)[,\s]+)*"
+        r"(?:look\s+in\s*to|look\s+at|inspect|check|review|read|examine|explore|summari[sz]e)"
+        r"\s+(?:(?:the|my)\s+)?(?:april(?:['’]s)?\s+(?:(?:git|github)\s+)?"
+        r"(?:repo(?:sitory)?|source\s+code|codebase)|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\s+"
+        r"(?:(?:git|github)\s+)?repo(?:sitory)?|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?)"
+        r"(?:\s+please)?[.!?]*\s*", text, re.I))

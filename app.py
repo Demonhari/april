@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from april_common.credentials import CredentialKey, CredentialStoreError, MacOSKeychain
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
 from chat import ChatError, Store, discover, render, chat_with_tools, external_url
+from clipboard import copy_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -157,6 +158,9 @@ class Bridge:
             self._identity()
         return self._action(action)
 
+    def copy_text(self, text):
+        return copy_text(text)
+
     def manage_usage(self):
         webbrowser.open(USAGE_URL)
 
@@ -275,7 +279,7 @@ def main():
         bridge = Bridge(directory)
         html = (Path(__file__).resolve().parent / "april.html").read_text(encoding="utf-8")
         window = webview.create_window("APRIL", html=html, js_api=bridge,
-                                       width=1100, height=760, min_size=(720, 480))
+                                       width=1100, height=760, min_size=(720, 480), text_select=True)
         window.events.closing += lambda: bridge.stop() and True
         webview.start(gui="cocoa", debug=False, http_server=False)
 

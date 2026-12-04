@@ -39,9 +39,17 @@ release, use run.sh to test the source before building the app.
   sent to the selected model when it calls this tool or you explicitly ask to
   inspect a named repository. Explicit inspection reads the public root and
   README and a bounded set of source files at a pinned commit before inference.
+  Broad repository overviews include verified default branch, up to six recent
+  commits, branch listing and reported GitHub Actions status when available.
   Replies use natural conversational guidance and compact clickable sources.
+  Unavailable metadata is labeled rather than guessed; anonymous access is
+  read-only, even if the owner has write access in other apps.
   Markdown is rendered while streaming; HTTPS links open in the system browser
-  only after a click, not inside the privileged WebView.
+  only after a click, not inside the privileged WebView. Tables scroll without
+  crushing short filename columns. Safe, limited Mermaid TD/TB flowcharts
+  render as static diagrams; unsupported syntax stays a code block.
+- Native macOS clipboard: select text and press Cmd+C, use Copy for a reply,
+  or Copy code for an individual code block. Clipboard contents are never read.
   GitHub rate limits apply; no repository data is read for ordinary chat.
 - No API-key fallback, CLI fallback, model downloads or paid API key billing. Your ChatGPT plan and its limits govern eligible requests.
 

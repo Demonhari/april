@@ -149,3 +149,30 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class PresentationTests(unittest.TestCase):
+    def test_tables_and_static_diagram(self):
+        table=render("| File | Purpose |\n| --- | --- |\n| \x60github_read.py\x60 | Read |")
+        self.assertIn('class="table-scroll"',table)
+        self.assertIn("<code>github_read.py</code>",table)
+        good=render("\x60\x60\x60mermaid\nflowchart TD\nA[APRIL] --> B[Core]\nB --> C[OpenAI]\n\x60\x60\x60")
+        self.assertIn('class="flow-diagram"',good)
+        self.assertIn("OpenAI",good)
+        bad=render("\x60\x60\x60mermaid\nflowchart TD\nA[<script>alert(1)</script>] --> B[Core]\nclick A javascript:alert(1)\n\x60\x60\x60")
+        self.assertNotIn("<svg",bad)
+        self.assertNotIn("<script>",bad)
+        self.assertIn("<pre>",bad)
+
+    def test_clipboard_is_write_only_and_reports_failure(self):
+        from clipboard import copy_text
+        written=[]
+        def writer(text):
+            written.append(text)
+            return True
+        self.assertEqual(copy_text("hello\nworld",writer),{"value":True})
+        self.assertEqual(written,["hello\nworld"])
+        self.assertIn("error",copy_text("",writer))
+        self.assertIn("error",copy_text("x",lambda _:False))
+        self.assertIn("error",copy_text("x\x00y",writer))
+        self.assertEqual(written,["hello\nworld"])

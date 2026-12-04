@@ -21,7 +21,10 @@ inspection as the first ChatGPT-like tool.
   set of relevant source files before inference and include the evidence in
   the normal user-message path. Render safe Markdown and open validated HTTPS
   links only in the system browser on deliberate user clicks. Never
-  claim an inspection if the lookup failed.
+  claim an inspection if the lookup failed. For broad repository reviews,
+  report real public branch/commit/CI evidence, never infer access or test
+  success. Use native write-only clipboard for explicit copy actions and keep
+  diagrams static, bounded, and free of untrusted HTML or executable code.
 - No local inference, agents, workflows, CLI execution, automation, external
   hosting, or persistent server. The loopback OAuth callback exists only
   during sign-in.

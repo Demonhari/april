@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import httpx
 
-from chat import ChatError, chat_with_tools
-from github_read import read_repository, GitHubReadError, execute_github, requested_repository, repository_context
+from chat import ChatError, chat_with_tools, repository_overview
+from github_read import read_repository, GitHubReadError, execute_github, requested_repository, repository_context, is_overview_request
 
 SHA = "a" * 40
 
@@ -23,12 +23,32 @@ class GitHubTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Authorization", request.headers)
             requested.append(request.url.path)
             if request.url.path.endswith("/commits"):
-                return httpx.Response(200, json=[{"sha": SHA, "commit": {"message": "New commit\nDetails"}}])
-            self.assertEqual(request.url.params["ref"], SHA)
-            return httpx.Response(200, json=[{"name": "README.md", "type": "file"}])
+                self.assertEqual(request.url.params["per_page"], "6")
+                return httpx.Response(200, json=[{"sha": SHA, "commit": {"message": "New commit\nDetails",
+                    "committer":{"date":"2026-12-03T12:42:00Z"}}}])
+            if request.url.path.endswith("/contents"):
+                self.assertEqual(request.url.params["ref"], SHA)
+                return httpx.Response(200, json=[{"name": "README.md", "type": "file"}])
+            if request.url.path.endswith("/branches"):
+                return httpx.Response(200, json=[{"name":"main"},{"name":"archive/april-legacy"}])
+            if request.url.path.endswith("/actions/runs"):
+                if "head_sha" in request.url.params:
+                    self.assertEqual(request.url.params["head_sha"], SHA)
+                else:
+                    self.assertEqual(request.url.params["branch"],"main")
+                return httpx.Response(200,json={"workflow_runs":[{"id":123,"head_sha":SHA,
+                    "name":"Offline tests","status":"completed","conclusion":"success"}]})
+            return httpx.Response(200,json={"default_branch":"main","private":False})
         result = await read_repository({"repository":"april","path":"","ref":""},
                                        httpx.MockTransport(handler))
-        self.assertEqual(requested, ["/repos/Demonhari/april/commits", "/repos/Demonhari/april/contents"])
+        self.assertEqual(requested[:2], ["/repos/Demonhari/april/commits", "/repos/Demonhari/april/contents"])
+        self.assertEqual(requested.count("/repos/Demonhari/april/actions/runs"),2)
+        self.assertEqual(result["default_branch"],"main")
+        self.assertEqual(result["branches"],["main","archive/april-legacy"])
+        self.assertEqual(result["head_workflows"][0]["conclusion"],"success")
+        self.assertEqual(result["recent_workflows"][0]["sha"],SHA)
+        self.assertEqual(result["access"],"read_only")
+        self.assertEqual(result["recent_commits"][0]["date"],"2026-12-03T12:42:00Z")
         self.assertEqual(result["commit"], SHA)
         self.assertEqual(result["entries"][0]["name"], "README.md")
         self.assertEqual(result["recent_commits"][0]["message"], "New commit")
@@ -210,3 +230,35 @@ class ExplicitRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a["path"] for a in calls[1:]],["README.md","app.py","chat.py","github_read.py","april.html"])
         self.assertEqual(result["unavailable"],["chat.py"])
         self.assertTrue(all(len(row["content"]) == 14000 and row["truncated"] for row in result["files"]))
+
+
+class OverviewTests(unittest.TestCase):
+    def test_overview_matches_broad_requests_only(self):
+        for text in ("hey can you look into april repo.", "review APRIL's Git repository",
+                     "inspect https://github.com/Demonhari/april"):
+            self.assertTrue(is_overview_request(text),text)
+        for text in ("inspect april repo for streaming bugs", "hi April", "check april repo and fix it"):
+            self.assertFalse(is_overview_request(text),text)
+
+    def test_real_status_and_unknown_status(self):
+        base = "https://github.com/Demonhari/april"
+        root = {"commit":SHA,"url":base+"/tree/"+SHA,"commit_url":base+"/commit/"+SHA,
+                "default_branch":"main","branches":["main","archive/april-legacy"],
+                "recent_commits":[{"sha":SHA,"url":base+"/commit/"+SHA,"message":"Fix | render","date":"2026-12-03T12:42:00Z"}],
+                "head_workflows":[{"name":"Offline tests","status":"completed","conclusion":"success","url":base+"/actions/runs/123"}],
+                "recent_workflows":[{"status":"completed","conclusion":"success"},{"status":"in_progress","conclusion":None}],
+                "workflow_branch":"main"}
+        prefix,suffix=repository_overview("Demonhari/april",root)
+        self.assertIn("Current repository status",prefix)
+        self.assertIn("Fix \\| render",prefix)
+        self.assertIn("Public · Read-only",prefix)
+        self.assertIn("archive/april",suffix.replace("\\",""))
+        self.assertIn("1 of the 2 most recent",suffix)
+        self.assertIn("Success",suffix)
+        root["head_workflows"]=None
+        root["branches"]=None
+        root["recent_workflows"]=None
+        prefix,suffix=repository_overview("Demonhari/april",root)
+        self.assertIn("Unavailable",prefix)
+        self.assertIn("Branch listing is unavailable",suffix)
+        self.assertNotIn("Success",suffix)
