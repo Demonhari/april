@@ -102,6 +102,31 @@ class ToolContinuationTests(unittest.IsolatedAsyncioTestCase):
             executed.assert_not_awaited()
             self.assertIn("not replayed",observed[0]["error"])
 
+    async def test_context_listings_and_selections_repeat_but_mutations_do_not(self):
+        context_calls=[("browser","tabs",{}),("browser","frames",{}),
+                       ("browser","select_tab",{"tab":1}),("browser","select_frame",{"frame":1}),
+                       ("desktop","applications",{}),("desktop","select_application",{"application":"granted-app"}),
+                       ("desktop","select_window",{"window":1})]
+        mutation_calls=[("browser","click",{"element":4}),
+                        ("desktop","act",{"snapshot":"fresh-snapshot","element":2,"action":"AXPress"})]
+        first=[call(*item,"first-"+str(index)) for index,item in enumerate(context_calls+mutation_calls)]
+        second=[call(*item,"second-"+str(index)) for index,item in enumerate(context_calls+mutation_calls)]
+        for request in first[:len(context_calls)]:
+            self.assertIsNone(call_identity(request))
+        for request in first[len(context_calls):]:
+            self.assertIsNotNone(call_identity(request))
+        executed=AsyncMock(return_value={"value":True});observed=[]
+        with patch("chat._stream_round",side_effect=[(first,0),(second,0),([],2)]):
+            await chat_with_tools(Account(),"model",[{"role":"user","content":"Inspect the selected browser and apps"}],lambda _:None,
+                execute=executed,options={"mode":"work","browser":True,"desktop":True,
+                    "_on_tool_result":lambda request,result:observed.append((request["call_id"],result))})
+        self.assertEqual(executed.await_count,len(context_calls)*2+len(mutation_calls))
+        for index in range(len(context_calls)):
+            self.assertIn("second-"+str(index),[entry.args[0]["call_id"] for entry in executed.await_args_list])
+        errors=[(ident,result["error"]) for ident,result in observed if "error" in result]
+        self.assertEqual([ident for ident,_ in errors],["second-7","second-8"])
+        self.assertTrue(all("not replayed" in error for _,error in errors))
+
     async def test_generated_pixels_reach_enabled_model_context_but_never_evidence(self):
         image="data:image/jpeg;base64,YWJj"
         request=call("images","generate",{"prompt":"A tree"},"image-call")

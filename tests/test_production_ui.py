@@ -15,7 +15,7 @@ Object.assign(uiState.capabilities, {
 window.codeSaved=0;
 window.codeFileMock={path:"notes.py",body:"print('before')\n",sha256:"sha-before",bytes:16};
 window.previewText="<p>Trusted document preview</p>";
-const upgradeMethods=new Set(["list_desktop_apps","enable_desktop","disable_desktop","clear_browser_profile",
+const upgradeMethods=new Set(["list_desktop_apps","enable_desktop_apps","disable_desktop","clear_browser_profile",
  "voice_settings","save_voice_settings","transcribe_audio","finish_voice_utterance","enable_code_workspace","disable_code_workspace",
  "code_files","code_read","code_save","code_git","code_checkpoints","preview_document","enable_history_encryption","diagnostics","check_for_updates"]);
 const baseApi=window.pywebview.api;
@@ -27,7 +27,7 @@ window.pywebview.api=new Proxy(baseApi,{get:(target,name)=>{
    const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;
   }
   if(name==="list_desktop_apps")return {value:[{id:"native-app-id",name:"TextEdit",bundle_id:"com.apple.TextEdit"}]};
-  if(name==="enable_desktop"){uiState.capabilities.desktop={enabled:true,available:true,application:"TextEdit",window:"Document"};return {value:uiState.capabilities.desktop};}
+  if(name==="enable_desktop_apps"){uiState.capabilities.desktop={enabled:true,available:true,application:"TextEdit",applications:[{id:"native-app-id",name:"TextEdit"}],window:"Document"};return {value:uiState.capabilities.desktop};}
   if(name==="disable_desktop"){uiState.capabilities.desktop.enabled=false;return {value:true};}
   if(name==="clear_browser_profile"){uiState.capabilities.browser=false;uiState.capabilities.browser_session={enabled:false};return {value:true};}
   if(name==="voice_settings")return {value:{settings:structuredClone(uiState.capabilities.voice_preferences),voices:[{id:"voice-test",name:"Installed test voice",locale:"en-IN"}],locales:[{locale:"en-US",available:true},{locale:"en-IN",available:true}],audio_route:"Uses macOS Sound settings."}};
@@ -73,6 +73,7 @@ class ProductionBrowserTests(BrowserHarness):
         page.locator("#desktop-app").select_option("native-app-id")
         page.locator("#desktop-enable").click()
         page.wait_for_function("state.capabilities.desktop.enabled && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.find(call=>call.name==='enable_desktop_apps').args"), [["native-app-id"]])
         self.assertIn("TextEdit", page.locator("#desktop-status").inner_text())
         page.locator("#browser-remember").check()
         page.locator("#browser-live").check()

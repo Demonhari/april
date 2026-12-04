@@ -2,6 +2,7 @@
 from chat import ChatError
 import hashlib
 import json
+import uuid
 
 
 class MemoryWorkCapabilitiesMixin:
@@ -23,7 +24,16 @@ class MemoryWorkCapabilitiesMixin:
         for name in ("browser","desktop"):
             if options.get(name):
                 session=getattr(self,name,None)
-                value[name]={"session":id(session),"owner":getattr(session,"owner",None)}
+                if session is None or getattr(session,"owner",None)!=owner or getattr(session,"_closed",False) is True:
+                    raise ChatError("The selected "+name+" session has ended. Enable it again before starting new work.")
+                # Object memory addresses can be reused after a grant closes.
+                # This identifier belongs only to this live instance and is
+                # never restored from a checkpoint or supplied by the WebView.
+                identity=vars(session).get("_continuation_grant_id")
+                if not isinstance(identity,str):
+                    identity=uuid.uuid4().hex
+                    session._continuation_grant_id=identity
+                value[name]={"session":identity,"owner":session.owner}
         if options.get("extensions"):
             selected=set(options["extensions"])
             value["extensions"]=[self.extensions.catalog(owner,row["id"]) for row in self.extensions.list(owner) if row.get("id") in selected]

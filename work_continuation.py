@@ -6,8 +6,10 @@ MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan"})
 _STATEFUL_READS = {
-    "browser":{"snapshot","screenshot","list_tabs","downloads"},
-    "desktop":{"snapshot","windows","screenshot"},
+    # Context selection is repeatable and still goes through each tool's own
+    # grant/native-review checks. It does not write external application data.
+    "browser":{"snapshot","screenshot","tabs","downloads","frames","select_tab","select_frame"},
+    "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},
 }

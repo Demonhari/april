@@ -263,6 +263,7 @@ class BrowserSession:
         self.thread.start()
         self._driver = self._browser = self._context = self._page = None
         self._elements = {}
+        self._next_control = 1
         self._domains = set()
         self._closed = False
         self._snapshot_url = None
@@ -487,7 +488,11 @@ class BrowserSession:
                     continue
                 if info.get("tag") == "select":
                     info["options"] = await handle.evaluate("e => Array.from(e.options).slice(0,80).map(o=>({label:o.label.slice(0,160),value:o.value.slice(0,200)}))")
-                ident = len(controls)+1
+                # IDs are never recycled within a session. A fresh snapshot of
+                # another page must not resemble an already attempted action
+                # in saved-work replay protection, or resolve a stale ID.
+                ident = getattr(self,"_next_control",1)
+                self._next_control = ident+1
                 self._elements[ident] = (handle, info)
                 exposed = {**info}
                 if exposed.get("href"):

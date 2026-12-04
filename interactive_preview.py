@@ -8,6 +8,7 @@ Playwright's offline mode alone does not block. Missing restrictions fail closed
 References: https://playwright.dev/python/docs/api/class-browsercontext
 https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/mac/
 """
+from contextlib import contextmanager
 import hashlib
 from html import escape
 import importlib.util
@@ -25,7 +26,17 @@ from chat import ChatError
 MAX_HTML = 120000
 MAX_LIFETIME = 900
 SANDBOX = "/usr/bin/sandbox-exec"
-NETWORK_PROFILE = "(version 1) (allow default) (deny network*)"
+IPC_PARENT = "/private/tmp"
+# Chromium's ProcessSingleton needs a Unix socket in its temporary directory.
+# Keep that exception scoped to one private preview directory, never all AF_UNIX
+# sockets or the system temporary directory. Parameterized path filters follow
+# https://github.com/openai/codex/blob/main/codex-rs/sandboxing/src/seatbelt.rs.
+NETWORK_PROFILE = '''(version 1)
+(allow default)
+(deny network*)
+(allow network-bind (local unix-socket (subpath (param "PREVIEW_IPC"))))
+(allow network-inbound (local unix-socket (subpath (param "PREVIEW_IPC"))))
+(allow network-outbound (remote unix-socket (subpath (param "PREVIEW_IPC"))))'''
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
        "img-src data:; font-src data:; connect-src 'none'; object-src 'none'; "
        "frame-src 'none'; worker-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'")
@@ -62,53 +73,110 @@ def preview_support():
 
 
 def probe_network_denial():
-    """Trusted subprocess probe: success means TCP/UDP/IPv6 were all denied."""
+    """Probe the exact browser policy: IP denied, only private socket IPC works."""
     import errno
     import socket
     denied=[]
-    for family,kind,address in ((socket.AF_INET,socket.SOCK_STREAM,("127.0.0.1",9)),
-                                (socket.AF_INET,socket.SOCK_DGRAM,("127.0.0.1",9)),
-                                (socket.AF_INET6,socket.SOCK_STREAM,("::1",9))):
-        connection=None
+    for family,host in ((socket.AF_INET,"127.0.0.1"),(socket.AF_INET6,"::1")):
+        for kind in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+            for operation in ("outbound","bind"):
+                connection=None
+                try:
+                    connection=socket.socket(family,kind)
+                    connection.settimeout(1)
+                    if operation=="bind":
+                        connection.bind((host,0));outcome=0
+                    else:
+                        outcome=connection.connect_ex((host,9)) if kind==socket.SOCK_STREAM else connection.sendto(b"",(host,9))
+                except OSError as exc:
+                    outcome=exc.errno
+                finally:
+                    if connection is not None:
+                        connection.close()
+                denied.append(outcome in (errno.EPERM,errno.EACCES))
+    if not all(denied):
+        return 1
+    directory=os.environ.get("APRIL_PREVIEW_IPC_DIR")
+    return 0 if directory is None or _probe_private_ipc(directory) else 1
+
+
+def _probe_private_ipc(directory):
+    """Run only in the trusted probe subprocess, before generated code exists."""
+    import errno
+    import socket
+    previous=Path.cwd();bound=[];connections=[]
+    name="probe-"+str(os.getpid())
+    try:
+        # Relative socket addresses avoid sockaddr_un path-length limits when
+        # macOS supplies a long per-user temporary directory. Seatbelt resolves
+        # them against this canonical, privately created working directory.
+        os.chdir(directory)
+        listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);connections.append(listener)
+        listener.settimeout(1);listener.bind(name);bound.append(name);listener.listen(1)
+        client=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);connections.append(client)
+        client.settimeout(1);client.connect(name)
+        accepted,_=listener.accept();connections.append(accepted);accepted.settimeout(1)
+        client.sendall(b"p")
+        if accepted.recv(1)!=b"p":return False
+        outside=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);connections.append(outside)
         try:
-            connection=socket.socket(family,kind)
-            connection.settimeout(1)
-            outcome=connection.connect_ex(address) if kind==socket.SOCK_STREAM else connection.sendto(b"",address)
+            outside.bind("../"+name);bound.append("../"+name)
         except OSError as exc:
-            outcome=exc.errno
-        finally:
-            if connection is not None:
-                connection.close()
-        denied.append(outcome in (errno.EPERM,errno.EACCES))
-    return 0 if all(denied) else 1
+            return exc.errno in (errno.EPERM,errno.EACCES)
+        return False
+    except OSError:
+        return False
+    finally:
+        for connection in connections:connection.close()
+        for path in bound:
+            try:os.unlink(path)
+            except OSError:pass
+        os.chdir(previous)
 
 
+@contextmanager
 def sandbox_launcher(browser_path,directory):
-    """Create a trusted launcher after testing the network-denial profile.
+    """Own a short private IPC directory and a verified browser launcher.
 
     Browser code is never put in this launcher. The browser receives only normal
     Playwright arguments; the original Chromium process sandbox stays enabled.
     """
     if sys.platform!="darwin" or not Path(SANDBOX).is_file() or not Path(browser_path).is_file():
         raise PreviewError("The isolated preview runtime is unavailable. Install Playwright Chromium on this Mac.")
-    # A bundled APRIL executable is not a Python interpreter. Its entry point
-    # handles this exact private flag before constructing the application.
-    probe_command=([sys.executable,"--april-preview-network-probe"] if getattr(sys,"frozen",False) else
-                   [sys.executable,"-c","from interactive_preview import probe_network_denial; raise SystemExit(probe_network_denial())"])
     try:
-        checked=subprocess.run([SANDBOX,"-p",NETWORK_PROFILE,*probe_command],cwd=Path(__file__).resolve().parent,
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8,check=False)
-    except (OSError,subprocess.SubprocessError):
-        raise PreviewError("The preview network sandbox could not be verified. No preview was started.") from None
-    if checked.returncode!=0:
-        raise PreviewError("The preview network sandbox is unavailable. No preview was started.")
-    launcher=Path(directory)/"offline-browser"
-    # All shell words are fixed application values or quoted installed paths.
-    # There is no user/model text, environment expansion or shell command input.
-    launcher.write_text("#!/bin/sh\nexec "+" ".join(shlex.quote(arg) for arg in
-        (SANDBOX,"-p",NETWORK_PROFILE,str(browser_path)))+' "$@"\n',encoding="utf-8")
-    os.chmod(launcher,0o700)
-    return str(launcher)
+        temporary=tempfile.TemporaryDirectory(prefix="apr-ipc-",dir=IPC_PARENT)
+    except OSError:
+        raise PreviewError("A private preview IPC directory could not be created. No preview was started.") from None
+    # macOS's normal per-user temporary paths can exceed sockaddr_un limits
+    # after Chromium adds its own directory and SingletonSocket names. Own a
+    # separate short directory until the browser has closed, even if the caller
+    # supplied a long launcher path. Only this exact directory is granted.
+    with temporary as private:
+        ipc=Path(private).resolve()
+        os.chmod(ipc,0o700)
+        sandbox_args=[SANDBOX,"-D","PREVIEW_IPC="+str(ipc),"-p",NETWORK_PROFILE]
+        environment={**os.environ,"TMPDIR":str(ipc),"APRIL_PREVIEW_IPC_DIR":str(ipc)}
+        # A bundled APRIL executable is not a Python interpreter. Its entry
+        # point handles this private flag before constructing the application.
+        probe_command=([sys.executable,"--april-preview-network-probe"] if getattr(sys,"frozen",False) else
+                       [sys.executable,"-c","from interactive_preview import probe_network_denial; raise SystemExit(probe_network_denial())"])
+        try:
+            checked=subprocess.run([*sandbox_args,*probe_command],cwd=Path(__file__).resolve().parent,env=environment,
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=12,check=False)
+        except (OSError,subprocess.SubprocessError):
+            raise PreviewError("The preview network sandbox could not be verified. No preview was started.") from None
+        if checked.returncode!=0:
+            raise PreviewError("The preview network sandbox is unavailable. No preview was started.")
+        launcher=Path(directory)/"offline-browser"
+        # All shell words are fixed application values or quoted installed
+        # paths. No user/model text or shell command input enters this script.
+        launcher.write_text("#!/bin/sh\nexport TMPDIR="+shlex.quote(str(ipc))+"\nexport APRIL_PREVIEW_IPC_DIR="+shlex.quote(str(ipc))+"\nexec "+
+            " ".join(shlex.quote(arg) for arg in (*sandbox_args,str(browser_path)))+' "$@"\n',encoding="utf-8")
+        os.chmod(launcher,0o700)
+        try:
+            yield str(launcher)
+        finally:
+            launcher.unlink(missing_ok=True)
 
 
 def configure_context(browser):
@@ -173,8 +241,8 @@ class InteractivePreview:
     def _run(self,source):
         try:
             from playwright.sync_api import sync_playwright
-            with tempfile.TemporaryDirectory(prefix="april-preview-") as directory,sync_playwright() as driver:
-                launcher=sandbox_launcher(driver.chromium.executable_path,directory)
+            with tempfile.TemporaryDirectory(prefix="april-preview-") as directory,sync_playwright() as driver,\
+                    sandbox_launcher(driver.chromium.executable_path,directory) as launcher:
                 browser=driver.chromium.launch(executable_path=launcher,headless=False,chromium_sandbox=True,
                     timeout=15000,args=["--disable-background-networking","--disable-component-update",
                     "--disable-domain-reliability","--dns-prefetch-disable","--no-pings","--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])

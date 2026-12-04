@@ -1,7 +1,9 @@
 """Preview isolation, scope and real-browser escape checks without credentials."""
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -60,38 +62,82 @@ class PreviewPolicyTests(unittest.TestCase):
         old.close.assert_called_once()
 
     def test_network_sandbox_is_required_and_tested_before_launcher_creation(self):
-        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True):
+        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.IPC_PARENT",folder),patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True):
             with patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=1)):
                 with self.assertRaisesRegex(ChatError,"network sandbox"):
-                    sandbox_launcher("/installed/Chromium",folder)
+                    with sandbox_launcher("/installed/Chromium",folder):
+                        self.fail("An unverified launcher was returned")
             self.assertEqual(list(Path(folder).iterdir()),[])
             with patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
-                path=sandbox_launcher("/installed/Browser With Spaces",folder)
-            script=Path(path).read_text()
-            self.assertIn("(deny network*)",script)
-            self.assertIn("'/installed/Browser With Spaces'",script)
-            self.assertNotIn("--no-sandbox",script)
-            args=probe.call_args.args[0]
-            self.assertEqual(args[:3],["/usr/bin/sandbox-exec","-p",NETWORK_PROFILE])
-            self.assertIn("probe_network_denial",args[-1])
-            self.assertNotIn("shell",probe.call_args.kwargs)
+                with sandbox_launcher("/installed/Browser With Spaces",folder) as path:
+                    script=Path(path).read_text()
+                    self.assertIn("(deny network*)",script)
+                    self.assertIn("'/installed/Browser With Spaces'",script)
+                    self.assertNotIn("--no-sandbox",script)
+                    args=probe.call_args.args[0]
+                    self.assertEqual(args[0],"/usr/bin/sandbox-exec")
+                    self.assertEqual(args[1],"-D")
+                    self.assertEqual(args[3:5],["-p",NETWORK_PROFILE])
+                    ipc=Path(args[2].removeprefix("PREVIEW_IPC="))
+                    self.assertEqual(ipc.parent,Path(folder).resolve())
+                    self.assertEqual(ipc.stat().st_mode & 0o777,0o700)
+                    self.assertEqual(probe.call_args.kwargs["env"]["TMPDIR"],str(ipc))
+                    self.assertEqual(probe.call_args.kwargs["env"]["APRIL_PREVIEW_IPC_DIR"],str(ipc))
+                    launched=shlex.split(script.split("\nexec ",1)[1])
+                    self.assertEqual(launched[:5],args[:5])
+                    self.assertEqual(launched[5],"/installed/Browser With Spaces")
+                    self.assertIn("probe_network_denial",args[-1])
+                    self.assertNotIn("shell",probe.call_args.kwargs)
+            self.assertFalse(ipc.exists())
+            self.assertEqual(list(Path(folder).iterdir()),[])
         with patch("interactive_preview.sys.platform","linux"):
             self.assertFalse(preview_support()["available"])
 
     def test_packaged_launcher_uses_private_probe_flag_and_checks_all_protocols(self):
-        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.sys.frozen",True,create=True),patch("interactive_preview.Path.is_file",return_value=True),patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
-            sandbox_launcher("/installed/Chromium",folder)
-            self.assertEqual(probe.call_args.args[0][-1],"--april-preview-network-probe")
-            self.assertNotIn("-c",probe.call_args.args[0])
+        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.IPC_PARENT",folder),patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.sys.frozen",True,create=True),patch("interactive_preview.Path.is_file",return_value=True),patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
+            with sandbox_launcher("/installed/Chromium",folder):
+                self.assertEqual(probe.call_args.args[0][-1],"--april-preview-network-probe")
+                self.assertNotIn("-c",probe.call_args.args[0])
         import errno
         import socket
-        with patch("socket.socket",side_effect=OSError(errno.EPERM,"denied")) as opened:
+        with patch.dict(os.environ,{},clear=True),patch("socket.socket",side_effect=OSError(errno.EPERM,"denied")) as opened:
             self.assertEqual(probe_network_denial(),0)
-            self.assertEqual(opened.call_count,3)
-            self.assertEqual(opened.call_args_list[1].args,(socket.AF_INET,socket.SOCK_DGRAM))
-            self.assertEqual(opened.call_args_list[2].args,(socket.AF_INET6,socket.SOCK_STREAM))
-        with patch("socket.socket",return_value=SimpleNamespace(settimeout=lambda _:None,connect_ex=lambda _:errno.ECONNREFUSED,sendto=lambda *_:0,close=lambda:None)):
+            self.assertEqual(opened.call_count,8)
+            self.assertEqual(opened.call_args_list[2].args,(socket.AF_INET,socket.SOCK_DGRAM))
+            self.assertEqual(opened.call_args_list[4].args,(socket.AF_INET6,socket.SOCK_STREAM))
+            self.assertEqual(opened.call_args_list[6].args,(socket.AF_INET6,socket.SOCK_DGRAM))
+        with patch("socket.socket",return_value=SimpleNamespace(settimeout=lambda _:None,connect_ex=lambda _:errno.ECONNREFUSED,sendto=lambda *_:0,bind=lambda _:None,close=lambda:None)):
             self.assertEqual(probe_network_denial(),1)
+
+    def test_ipc_exceptions_are_path_scoped_and_launcher_environment_is_quoted(self):
+        self.assertNotIn("(allow network*)",NETWORK_PROFILE)
+        self.assertNotIn("(local unix-socket)",NETWORK_PROFILE)
+        self.assertNotIn("(remote unix-socket)",NETWORK_PROFILE)
+        self.assertEqual(NETWORK_PROFILE.count('(subpath (param "PREVIEW_IPC"))'),3)
+        with tempfile.TemporaryDirectory(prefix="quoted 'preview-") as folder,patch("interactive_preview.IPC_PARENT",folder),patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True),patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
+            with sandbox_launcher("/installed/Chromium",folder) as launcher:
+                script=Path(launcher).read_text()
+                assigned=dict(shlex.split(line)[1].split("=",1) for line in script.splitlines() if line.startswith("export "))
+                self.assertEqual(set(assigned),{"TMPDIR","APRIL_PREVIEW_IPC_DIR"})
+                self.assertEqual(assigned["TMPDIR"],assigned["APRIL_PREVIEW_IPC_DIR"])
+                self.assertEqual(assigned["TMPDIR"],probe.call_args.kwargs["env"]["TMPDIR"])
+                self.assertIn("'",assigned["TMPDIR"])
+
+    def test_long_caller_directory_does_not_lengthen_chromium_ipc_paths(self):
+        with tempfile.TemporaryDirectory() as root,patch("interactive_preview.IPC_PARENT",root),patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True),patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
+            folder=Path(root)/("long-"*30);folder.mkdir()
+            with sandbox_launcher("/installed/Chromium",folder) as launcher:
+                ipc=Path(probe.call_args.kwargs["env"]["TMPDIR"])
+                self.assertEqual(ipc.parent,Path(root).resolve())
+                self.assertLess(len(str(ipc)),len(str(folder)))
+                self.assertEqual(Path(launcher).parent,folder)
+            self.assertFalse(ipc.exists())
+
+    def test_ipc_probe_failure_prevents_start_even_when_ip_networking_is_denied(self):
+        import errno
+        with patch.dict(os.environ,{"APRIL_PREVIEW_IPC_DIR":"/trusted/private/preview"}),patch("socket.socket",side_effect=OSError(errno.EPERM,"denied")),patch("interactive_preview._probe_private_ipc",return_value=False) as ipc:
+            self.assertEqual(probe_network_denial(),1)
+            ipc.assert_called_once_with("/trusted/private/preview")
 
     @unittest.skipUnless(shutil.which("node"),"Node unavailable")
     def test_preview_ui_has_no_dynamic_html_or_execution_and_parses(self):
@@ -154,6 +200,20 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
     """CI exercises browser isolation; macOS Seatbelt still needs native testing."""
     def setUp(self):
         self.context=configure_context(self.browser);self.page=self.context.new_page();self.errors=[]
+        self.preview_events=[]
+        self.page.on("framenavigated",lambda frame:self.preview_events.append({"frame_url":frame.url,"main":frame==self.page.main_frame}))
+        self.page.on("console",lambda message:self.preview_events.append({"console":message.text[:1200]}))
+        self.page.on("close",lambda:self.preview_events.append({"closed":True}))
+        self.page.on("crash",lambda:self.preview_events.append({"crashed":True}))
+        self.context.on("page",lambda page:self.preview_events.append({"new_page":page.url}))
+        closed=self.page.close
+        def observed_close(*args,**kwargs):
+            self.preview_events.append({"guard_close_frames":[{"url":frame.url,"main":frame==self.page.main_frame} for frame in self.page.frames]})
+            return closed(*args,**kwargs)
+        close_patch=patch.object(self.page,"close",observed_close);close_patch.start();self.addCleanup(close_patch.stop)
+        disconnected=lambda:self.preview_events.append({"browser_disconnected":True})
+        self.browser.on("disconnected",disconnected)
+        self.addCleanup(self.browser.remove_listener,"disconnected",disconnected)
 
     def test_buttons_work_but_bridge_storage_network_and_top_navigation_do_not(self):
         source='''<button id="counter">0</button><script>
@@ -165,7 +225,10 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
           fetch('https://example.invalid/collect').then(()=>result.network=true).catch(()=>result.network=false);
           try{top.location='https://example.invalid/escape';result.navigation=true;}catch(e){result.navigation=false;}
         </script>'''
-        self.page.set_content(preview_document(source),wait_until="domcontentloaded")
+        try:
+            self.page.set_content(preview_document(source),wait_until="domcontentloaded")
+        except Exception as exc:
+            self.fail("Preview initialization failed: "+str(exc)+"; browser events="+json.dumps(self.preview_events[-20:]))
         frame=self.page.frame_locator("iframe")
         frame.locator("#counter").click();self.assertEqual(frame.locator("#counter").inner_text(),"1")
         inner=self.page.frames[1]

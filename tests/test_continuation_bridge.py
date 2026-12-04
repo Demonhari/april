@@ -1,9 +1,10 @@
 """Exercise the actual native bridge's pause/continue lifecycle offline."""
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chat import ToolBudgetReached
+from chat import ChatError, ToolBudgetReached
 from work_continuation import call_identity, tool_budget
 from tests import test_capability_integration as integration
 
@@ -52,6 +53,37 @@ class ContinuationBridgeTests(unittest.TestCase):
         self.bridge.connections.set("owner","github",{"token":"different-account-token"})
         result=self.bridge.resume_work(self.chat,"model")
         self.assertIn("capabilities changed",result["error"])
+        self.assertEqual(len(self.bridge.store.messages("owner",self.chat)),count)
+        self.assertTrue(self.bridge.get_resume_plan(self.chat)["value"]["can_continue"])
+
+    def test_browser_and_desktop_grants_have_unique_live_instance_identity(self):
+        for name in ("browser","desktop"):
+            with self.subTest(capability=name),patch("memory_work_capabilities.id",return_value=17,create=True):
+                first=SimpleNamespace(owner="owner",_closed=False,close=lambda:None)
+                setattr(self.bridge,name,first)
+                options={name:True,"providers":(),"write_providers":()}
+                before=self.bridge._continuation_scope("owner",options)
+                self.assertEqual(self.bridge._continuation_scope("owner",options),before)
+                self.assertRegex(first._continuation_grant_id,r"^[a-f0-9]{32}$")
+                second=SimpleNamespace(owner="owner",_closed=False,close=lambda:None)
+                setattr(self.bridge,name,second)
+                self.assertNotEqual(self.bridge._continuation_scope("owner",options),before)
+                self.assertNotEqual(first._continuation_grant_id,second._continuation_grant_id)
+                second._closed=True
+                with self.assertRaisesRegex(ChatError,"session has ended"):
+                    self.bridge._continuation_scope("owner",options)
+
+    def test_reconnected_or_expired_browser_cannot_resume_a_prior_grant(self):
+        self.bridge.browser=SimpleNamespace(owner="owner",_closed=False,close=lambda:None,
+            status=lambda:{"enabled":True})
+        first=self.bridge.browser
+        self.assertTrue(self.send("Continue inspecting this session",{"mode":"work","browser":True},self.pause)["value"])
+        count=len(self.bridge.store.messages("owner",self.chat))
+        self.bridge.browser=SimpleNamespace(owner="owner",_closed=False,close=lambda:None,
+            status=lambda:{"enabled":True})
+        self.assertIn("capabilities changed",self.bridge.resume_work(self.chat,"model")["error"])
+        self.bridge.browser=first;first._closed=True
+        self.assertIn("session has ended",self.bridge.resume_work(self.chat,"model")["error"])
         self.assertEqual(len(self.bridge.store.messages("owner",self.chat)),count)
         self.assertTrue(self.bridge.get_resume_plan(self.chat)["value"]["can_continue"])
 

@@ -1,12 +1,14 @@
 """Credential-free native preview and packaged probe checks on real macOS CI."""
 import os
 from pathlib import Path
+import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from interactive_preview import NETWORK_PROFILE, SANDBOX, configure_context, preview_document, sandbox_launcher
+from interactive_preview import configure_context, preview_document, sandbox_launcher
 
 
 class NativePreviewSmokeTests(unittest.TestCase):
@@ -19,8 +21,8 @@ class NativePreviewSmokeTests(unittest.TestCase):
 
     def test_real_sandboxed_browser_runs_inline_script_and_blocks_external_access(self):
         from playwright.sync_api import sync_playwright
-        with tempfile.TemporaryDirectory(prefix="april-preview-test-") as directory, sync_playwright() as driver:
-            launcher = sandbox_launcher(driver.chromium.executable_path, directory)
+        with tempfile.TemporaryDirectory(prefix="april-preview-test-") as directory, sync_playwright() as driver,\
+                sandbox_launcher(driver.chromium.executable_path, directory) as launcher:
             browser = driver.chromium.launch(executable_path=launcher, headless=True, chromium_sandbox=True, timeout=20000)
             context = configure_context(browser)
             try:
@@ -47,6 +49,34 @@ class NativePreviewSmokeTests(unittest.TestCase):
             if os.environ.get("APRIL_REQUIRE_NATIVE_PREVIEW") == "1":
                 self.fail("Build APRIL before mandatory packaged preview verification.")
             self.skipTest("No packaged application exists in this checkout")
-        result = subprocess.run([SANDBOX, "-p", NETWORK_PROFILE, str(binary), "--april-preview-network-probe"],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=False)
+        with tempfile.TemporaryDirectory(prefix="april-preview-probe-") as directory,\
+                sandbox_launcher(str(binary), directory) as launcher:
+            result = subprocess.run([launcher, "--april-preview-network-probe"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=False)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace")[-3000:])
+
+    def test_private_ipc_cannot_connect_to_a_sibling_socket_or_symlink_escape(self):
+        # Keep the unsandboxed test listener's path below macOS sockaddr_un's
+        # limit; it is outside the launcher's separately created IPC directory.
+        with tempfile.TemporaryDirectory(prefix="ap-ipc-") as directory, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            outside = Path(directory).resolve() / "outside"
+            listener.bind(str(outside)); listener.listen(1)
+            with sandbox_launcher(sys.executable, directory) as launcher:
+                args = shlex.split(Path(launcher).read_text().split("\nexec ", 1)[1])
+                ipc = Path(args[2].removeprefix("PREVIEW_IPC="))
+                self.assertEqual(ipc.parent, Path("/private/tmp"))
+                self.assertEqual(ipc.stat().st_mode & 0o777, 0o700)
+                alias = ipc / "escape"
+                alias.symlink_to(outside)
+                code = '''import errno, socket, sys
+for path in sys.argv[1:]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1)
+        result = connection.connect_ex(path)
+        if result not in (errno.EPERM, errno.EACCES):
+            raise SystemExit(1)
+'''
+                result = subprocess.run([launcher, "-c", code, str(outside), str(alias)],
+                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace")[-3000:])
+            self.assertFalse(ipc.exists())

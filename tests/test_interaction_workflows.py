@@ -106,6 +106,22 @@ class BrowserInteractionTests(unittest.IsolatedAsyncioTestCase):
         frame.query_selector_all.assert_not_awaited()
         self.assertIsNone(session._selected_frame)
 
+    async def test_fresh_browser_snapshots_never_recycle_action_ids(self):
+        from work_continuation import call_identity
+        session=self.session()
+        handle,info=self.control(session,1)
+        handle.is_visible=AsyncMock(return_value=True)
+        session._page.query_selector_all=AsyncMock(return_value=[handle])
+        session._page.title=AsyncMock(return_value="Selected page")
+        session._page.locator=lambda _:SimpleNamespace(inner_text=AsyncMock(return_value="Visible body"))
+        first=await BrowserSession._snapshot(session)
+        second=await BrowserSession._snapshot(session)
+        before,after=first["controls"][0]["id"],second["controls"][0]["id"]
+        self.assertNotEqual(before,after)
+        self.assertNotIn(before,session._elements)
+        action=lambda ident:call_identity({"namespace":"browser","name":"click","arguments":json.dumps({"element":ident})})
+        self.assertNotEqual(action(before)["key"],action(after)["key"])
+
 
 class DesktopWorkspaceTests(unittest.IsolatedAsyncioTestCase):
     def workspace(self):
