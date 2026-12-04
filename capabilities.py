@@ -28,6 +28,8 @@ class CapabilitiesMixin:
         self.schedules.recover()
         self.execution = CodexAgent(directory)
         self.images = Images(self.store, self.connections.backend)
+        self._init_media_workflows()
+        self._init_remote_work()
         self.extensions = Extensions(self.store, self.connections.backend)
         self.browser = None
         self._voice_context = None
@@ -47,6 +49,10 @@ class CapabilitiesMixin:
         if not hasattr(self, "execution"):
             return
         self._oauth_cancel.set()
+        self._reset_media_workflows()
+        self._reset_remote_work()
+        self._close_interactive_preview()
+        self._work_resume_materials = {}
         self.end_voice()
         self.execution.revoke()
         if self.browser:
@@ -81,6 +87,9 @@ class CapabilitiesMixin:
         state.update(self._memory_work_state())
         state.update(self._extension_artifact_state())
         state.update(self._production_state())
+        state.update(self._media_workflow_state())
+        state.update(self._remote_work_state())
+        state["interactive_preview"]=self._interactive_preview_state()
         state.update(self._desktop_capability_state())
         if not self.owner:
             return state
@@ -556,6 +565,8 @@ class CapabilitiesMixin:
 
     def close_capabilities(self):
         self._oauth_cancel.set()
+        self._close_interactive_preview()
+        self._reset_remote_work()
         self._reset_production()
         self._reset_desktop_capabilities()
         self.end_voice()

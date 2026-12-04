@@ -1,0 +1,13 @@
+{
+  "accounts": [
+    {
+      "owner_namespace": "COPY_THE_64_CHARACTER_NAMESPACE_FROM_APRIL",
+      "api_key": "GENERATE_A_DISTINCT_RANDOM_URLSAFE_SECRET",
+      "chatgpt_access_token": "PROVISION_AN_AUTHORIZED_CHATGPT_PLAN_ACCESS_TOKEN",
+      "models": ["EXACT_MODEL_IDENTIFIER_ALLOWED_BY_THE_ACCOUNT"],
+      "providers": {},
+      "allow_web": false
+    }
+  ],
+  "triggers": []
+}

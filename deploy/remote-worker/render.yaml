@@ -1,0 +1,18 @@
+# Review hosting cost and credentials before deploying this optional service.
+services:
+  - type: web
+    name: april-read-only-worker
+    runtime: docker
+    dockerfilePath: ./deploy/remote-worker/Dockerfile
+    healthCheckPath: /healthz
+    plan: starter
+    numInstances: 1
+    envVars:
+      - key: APRIL_REMOTE_CONFIG_JSON
+        sync: false
+      - key: APRIL_REMOTE_DB
+        value: /data/jobs.sqlite3
+    disk:
+      name: april-worker-receipts
+      mountPath: /data
+      sizeGB: 1

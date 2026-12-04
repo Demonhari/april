@@ -28,7 +28,7 @@ def recall_tokens(value):
         result.append(word)
     return result
 
-def recall_passages(query,rows,limit=5,max_body=50000):
+def recall_passages(query,rows,limit=5,max_body=50000,per_source=3):
     terms=list(dict.fromkeys(recall_tokens(query[:12000])))[:32]
     if not terms:return []
     candidates=[]
@@ -39,20 +39,21 @@ def recall_passages(query,rows,limit=5,max_body=50000):
         for start in range(0,len(body),650):
             passage=body[start:start+900]
             overlap=set(recall_tokens(passage)).intersection(terms)
-            if overlap:candidates.append((row["id"],title,passage,overlap,title_terms))
+            if overlap:candidates.append((row["id"],title,passage,overlap,title_terms,start))
     if not candidates:return []
     weights={t:math.log(1+(len(candidates)+1)/(1+sum(t in c[3] for c in candidates))) for t in terms}
     def score(c):
-        _,_,passage,overlap,title_terms=c
+        _,_,passage,overlap,title_terms,_=c
         value=sum(weights[t] for t in overlap)+sum(weights[t]*0.25 for t in overlap & title_terms)
         if len(terms)>1 and " ".join(terms) in " ".join(recall_tokens(passage)):
             value+=2
         return value
-    seen=set()
+    seen={}
     best=[]
-    for ident,title,passage,_,_ in sorted(candidates,key=score,reverse=True):
-        if ident in seen:continue
-        seen.add(ident)
+    for ident,title,passage,_,_,start in sorted(candidates,key=score,reverse=True):
+        starts=seen.setdefault(ident,[])
+        if len(starts)>=per_source or any(abs(start-old)<550 for old in starts):continue
+        starts.append(start)
         best.append((title,passage))
         if len(best)>=limit:break
     return best
@@ -242,11 +243,11 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 (chat_id,time.time(),owner,ident))
 
     def work_finish(self,owner,ident,status):
-        if status not in ("complete","failed","stopped","awaiting_review","awaiting_approval","blocked"):raise ChatError("Invalid task result.")
+        if status not in ("complete","failed","stopped","paused","awaiting_review","awaiting_approval","blocked"):raise ChatError("Invalid task result.")
         with self.lock,self.db:
             if status=="complete" and self.db.execute("SELECT 1 FROM work_items WHERE owner=? AND id=?",(owner,ident)).fetchone():
                 self.work_require_ready(owner,ident)
-            self.db.execute("UPDATE work_items SET status=?,updated=? WHERE owner=? AND id=? AND status IN ('running','awaiting_review','awaiting_approval','blocked')",
+            self.db.execute("UPDATE work_items SET status=?,updated=? WHERE owner=? AND id=? AND status IN ('running','paused','awaiting_review','awaiting_approval','blocked')",
                 (status,time.time(),owner,ident))
 
     def work_remove(self,owner,ident):
@@ -346,6 +347,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             if count+len(records)>100 or total+sum(row[5] for row in records)>64*1024*1024:
                 raise ChatError("Local library limit reached (100 files or 64 MiB).")
             self.db.executemany("INSERT INTO library_files VALUES(?,?,?,?,?,?,?)",records)
+            for record in records:
+                self._index_file_chunks(owner,record[0],json.loads(record[4]))
         return [row[0] for row in records]
 
     def library_search(self,owner,query):

@@ -22,6 +22,10 @@ def validate_edit(spec):
     for change in changes:
         if not isinstance(change,dict):
             raise ArtifactError("Invalid document change.")
+        if "operation" in change:
+            from document_structure import validate_operation
+            normalized.append(validate_operation(result["format"],change))
+            continue
         if result["format"]=="xlsx":
             if set(change)-{"sheet","cell","value","expected_value"} or not {"sheet","cell","value"}<=set(change):
                 raise ArtifactError("A spreadsheet change needs sheet, cell and value.")
@@ -123,6 +127,10 @@ def prepare_file_edit(source,spec):
             if len(book.worksheets)>30 or sum((s.max_row or 0)*(s.max_column or 0) for s in book.worksheets)>200000:
                 raise ArtifactError("Workbook exceeds the edited-copy limit.")
             for change in spec["changes"]:
+                if "operation" in change:
+                    from document_structure import apply_operation
+                    preview.append(apply_operation(book,"xlsx",change))
+                    continue
                 if change["sheet"] not in book.sheetnames:
                     raise ArtifactError("The requested worksheet does not exist.")
                 cell=book[change["sheet"]][change["cell"]]
@@ -133,6 +141,8 @@ def prepare_file_edit(source,spec):
                 if isinstance(change["value"],str):
                     cell.data_type="s"
                 preview.append({"sheet":change["sheet"],"cell":change["cell"],"before":str(before) if before is not None else None,"after":change["value"]})
+            if sum((sheet.max_row or 0)*(sheet.max_column or 0) for sheet in book.worksheets)>200000:
+                raise ArtifactError("Edited workbook exceeds the 200,000-cell limit.")
             book.save(output)
         finally:
             book.close()
@@ -163,6 +173,16 @@ def prepare_file_edit(source,spec):
         if len(paragraphs)>20000:
             raise ArtifactError("Document exceeds the edited-copy paragraph limit.")
         for change in spec["changes"]:
+            if "operation" in change:
+                from document_structure import apply_operation
+                preview.append(apply_operation(document,spec["format"],change))
+                # Later exact replacements inspect the newly changed structure.
+                if spec["format"]=="pptx":
+                    roots=[slide.element for slide in document.slides]
+                paragraphs=[list(p.iter("{"+namespace+"}t")) for root in roots for p in root.iter("{"+namespace+"}p")]
+                if len(paragraphs)>20000:
+                    raise ArtifactError("Edited document exceeds the paragraph limit.")
+                continue
             count=sum("".join(n.text or "" for n in nodes).count(change["find"]) for nodes in paragraphs)
             if count!=change["expected_occurrences"]:
                 raise ArtifactError("Exact text occurrence count differs from the proposal; review the source again.")

@@ -1,6 +1,135 @@
 """User-triggered local macOS read-aloud; microphone input lives in native_voice."""
 import threading
 import sys
+import re
+from collections import deque
+
+
+class SpeechChunks:
+    """Incremental prose sentences; fenced code never becomes spoken output."""
+    def __init__(self, limit=12000):
+        self.buffer = ""
+        self.in_code = False
+        self.remaining = limit
+
+    def feed(self, text, final=False):
+        if not isinstance(text, str):
+            return []
+        self.buffer += text[:500000]
+        output = []
+        while self.buffer and self.remaining > 0:
+            if self.in_code:
+                end = self.buffer.find("```")
+                if end < 0:
+                    self.buffer = self.buffer[-2:] if not final else ""
+                    break
+                self.buffer = self.buffer[end+3:]
+                self.in_code = False
+                continue
+            fence = self.buffer.find("```")
+            boundary = re.search(r"[.!?。！？](?:[\"'\)\]]*)(?:\s+|$)|\n\s*\n", self.buffer)
+            if fence == 0:
+                self.buffer = self.buffer[3:]
+                self.in_code = True
+                continue
+            if fence > 0 and (boundary is None or fence < boundary.end()):
+                end = fence
+            elif boundary:
+                end = boundary.end()
+            elif len(self.buffer) > 600:
+                end = self.buffer.rfind(" ", 250, 550)
+                end = end if end > 0 else 500
+            elif final:
+                end = len(self.buffer)
+            else:
+                break
+            part, self.buffer = self.buffer[:end], self.buffer[end:]
+            part = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", part)
+            part = re.sub(r"(?m)^\s*(?:#{1,6}|[-*+]|\d+[.)])\s+", "", part)
+            part = re.sub(r"[*_`]+", "", part)
+            part = " ".join(part.split())[:self.remaining]
+            if part:
+                output.append(part)
+                self.remaining -= len(part)
+        if final or self.remaining <= 0:
+            self.buffer = ""
+        return output
+
+
+class SpeechStream:
+    """One ordered, cancellable native-speech queue for one model response."""
+    def __init__(self, speaker, can_start=None):
+        self.speaker, self.can_start = speaker, can_start
+        self.chunks = SpeechChunks()
+        self.condition = threading.Condition()
+        self.queue = deque()
+        self.finished = self.cancelled = self.done = False
+        self.error = ""
+        self.thread = threading.Thread(target=self._run, daemon=True, name="april-streamed-speech")
+        self.thread.start()
+
+    @property
+    def active(self):
+        with self.condition:
+            return not self.cancelled and not self.done
+
+    def feed(self, text):
+        with self.condition:
+            if self.cancelled or self.finished:
+                return False
+            self.queue.extend(self.chunks.feed(text))
+            self.condition.notify_all()
+            return True
+
+    def finish(self):
+        with self.condition:
+            if not self.cancelled and not self.finished:
+                self.queue.extend(self.chunks.feed("", final=True))
+            self.finished = True
+            self.condition.notify_all()
+
+    def cancel(self):
+        with self.condition:
+            self.cancelled = True
+            self.queue.clear()
+            self.chunks.buffer = ""
+            self.condition.notify_all()
+
+    def _authorized(self):
+        with self.condition:
+            if self.cancelled:
+                return False
+        try:
+            return self.can_start is None or self.can_start() is True
+        except Exception:
+            return False
+
+    def _run(self):
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.queue or self.finished or self.cancelled)
+                    if self.cancelled or self.finished and not self.queue:
+                        return
+                    text = self.queue.popleft()
+                if not self._authorized():
+                    return
+                if not self.speaker._say(text, self._authorized):
+                    self.error = "Native speech could not start. Check the selected system voice."
+                    return
+                while self.speaker._native_speaking():
+                    with self.condition:
+                        if self.cancelled:
+                            return
+                        self.condition.wait(.1)
+                    if not self._authorized():
+                        return
+        except Exception:
+            self.error = "Native speech stopped unexpectedly. Start voice again when ready."
+        finally:
+            with self.condition:
+                self.done = True
+                self.queue.clear()
 
 class Speaker:
     def __init__(self):
@@ -9,6 +138,7 @@ class Speaker:
         self._generation=0
         self._settings=None
         self._reset_synth=False
+        self._stream=None
 
     def reset_preferences(self):
         with self._lock:
@@ -49,7 +179,22 @@ class Speaker:
         AppHelper.callAfter(work)
         return done.wait(5) and result[0]
 
+    def begin_stream(self,can_start=None):
+        self.stop()
+        stream = SpeechStream(self, can_start)
+        with self._lock:
+            self._stream = stream
+        return stream
+
     def speak(self,text,can_start=None):
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+        if stream:
+            stream.cancel()
+        return self._say(text,can_start)
+
+    def _say(self,text,can_start=None):
         if not isinstance(text,str) or not text.strip() or len(text)>100000:
             return False
         from AppKit import NSSpeechSynthesizer
@@ -89,8 +234,12 @@ class Speaker:
 
     def stop(self):
         with self._lock:
+            stream = self._stream
+            self._stream = None
             self._generation+=1
             generation=self._generation
+        if stream:
+            stream.cancel()
         def stop():
             with self._lock:
                 # A later explicit Speak supersedes this queued stop too.
@@ -103,4 +252,9 @@ class Speaker:
 
     def speaking(self):
         """Used to re-arm an opted-in voice session only after playback ends."""
+        with self._lock:
+            stream = self._stream
+        return bool(stream and stream.active) or self._native_speaking()
+
+    def _native_speaking(self):
         return self._run(lambda: self._synth is not None and self._synth.isSpeaking())

@@ -1,18 +1,95 @@
 """Native bridge methods for reviewed memory, work prerequisites and monitors."""
 from chat import ChatError
+import hashlib
+import json
 
 
 class MemoryWorkCapabilitiesMixin:
+    def _continuation_scope(self, owner, options):
+        """Hash the actual selected grants, not only the visible tool toggles.
+
+        Ephemeral browser/desktop session identities intentionally change after
+        restart or reselection. A saved task cannot silently acquire a new app,
+        workspace, extension endpoint or newly-connected provider.
+        """
+        value={"owner":owner,"providers":sorted(options.get("providers",())),
+               "writes":sorted(options.get("write_providers",()))}
+        value["connections"]={provider:(self.connections.get(owner,provider) or {}).get("connection_id","legacy-connection")
+                              for provider in options.get("providers",())}
+        if options.get("execute"):
+            status=self.execution.status()
+            value["execution"]={"workspace":status.get("workspace"),"enabled":status.get("enabled"),
+                                "generation":getattr(self.execution,"_generation",None)}
+        for name in ("browser","desktop"):
+            if options.get(name):
+                session=getattr(self,name,None)
+                value[name]={"session":id(session),"owner":getattr(session,"owner",None)}
+        if options.get("extensions"):
+            selected=set(options["extensions"])
+            value["extensions"]=[self.extensions.catalog(owner,row["id"]) for row in self.extensions.list(owner) if row.get("id") in selected]
+        if options.get("skills"):
+            value["skills"]=self.skills.context(owner,options["skills"])
+        if options.get("workspace_snapshot"):
+            value["workspace_snapshot"]=options["workspace_snapshot"]
+        if options.get("_turn_files"):
+            value["selected_files"]=options["_turn_files"]
+        return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=True,default=str).encode()).hexdigest()
+
+    def _pause_work(self, owner, ledger, run_id, checkpoint, options):
+        saved=ledger.pause(owner,run_id,checkpoint,options)
+        # Authorized selections remain memory-only; no paths are reopened on a
+        # later turn and no pending composer attachment is silently submitted.
+        materials=getattr(self,"_work_resume_materials",{})
+        materials={key:value for key,value in materials.items() if value["owner"]==owner}
+        while len(materials)>=12:
+            materials.pop(next(iter(materials)))
+        if options.get("workspace_snapshot") or options.get("_turn_files"):
+            materials[run_id]={"owner":owner,"workspace_snapshot":options.get("workspace_snapshot"),
+                               "_turn_files":list(options.get("_turn_files",[]))}
+        self._work_resume_materials=materials
+        return saved
+
+    def _resume_materials(self, owner, chat_id, run_id):
+        store=self._chat_store(owner,chat_id)
+        ledger=self._ledger_for(store)
+        saved=ledger.continuation(owner,chat_id,run_id)
+        if not saved["checkpoint"].get("requires_materials"):
+            return {}
+        material=getattr(self,"_work_resume_materials",{}).get(run_id)
+        if not material or material.get("owner")!=owner:
+            raise ChatError("The original file selection is no longer in memory. Start a new turn and select the files or folder again.")
+        return {key:material[key] for key in ("workspace_snapshot","_turn_files") if material.get(key)}
+
+    def resume_work(self, chat_id, model):
+        """Explicit user continuation; _start revalidates all original scopes."""
+        from work_continuation import continuation_prompt
+        with self.guard:
+            if self.busy:
+                return {"error":"Another action is running."}
+            try:
+                owner=self._require()
+                if self.pending_files or self.pending_workspace:
+                    raise ChatError("Submit or remove pending attachments before continuing saved work.")
+                store=self._chat_store(owner,chat_id)
+                saved=self._ledger_for(store).continuation(owner,chat_id)
+                return self._start(chat_id,continuation_prompt(saved["checkpoint"]),model,saved["options"],
+                                   work_id=saved.get("work_id"),resume_run_id=saved["run_id"])
+            except Exception as exc:
+                from app import safe_error
+                return {"error":safe_error(exc)}
+
     def _memory_work_state(self):
         if not self.owner:
             return {"memory": {"auto": False, "active": 0, "suggested": 0}, "work_ready": [], "monitor_events": []}
         with self.store.lock:
             counts = {r["state"]: r["count"] for r in self.store.db.execute(
                 "SELECT state,count(*) AS count FROM memories WHERE owner=? GROUP BY state", (self.owner,))}
+        from work_continuation import tool_budget
         return {"memory": {"auto": self.store.settings(self.owner).get("auto_memory", False),
                            "active": counts.get("active", 0), "suggested": counts.get("suggested", 0)},
                 "work_ready": self.store.work_plan(self.owner)["ready"],
-                "monitor_events": self.schedules.monitor_events(self.owner)[:12]}
+                "monitor_events": self.schedules.monitor_events(self.owner)[:12],
+                "work_limits":tool_budget("work")}
 
     def memory_state(self):
         def action():

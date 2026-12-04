@@ -9,12 +9,13 @@ set --
 if [ -n "${APRIL_SIGN_IDENTITY:-}" ]; then
   set -- --codesign-identity "$APRIL_SIGN_IDENTITY" --osx-entitlements-file "$PWD/scripts/entitlements.plist"
 fi
+while IFS= read -r april_asset; do
+  set -- "$@" --add-data "$PWD/$april_asset:."
+done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".join(MODULES))')
 .venv-chat/bin/python -m PyInstaller --noconfirm --clean --windowed --onedir \
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
-  --add-data "$PWD/april.html:." --add-data "$PWD/extension_ui.js:." \
-  --add-data "$PWD/memory_work_ui.js:." --add-data "$PWD/desktop_ui.js:." \
-  --add-data "$PWD/production_ui.js:." --hidden-import webview.platforms.cocoa \
+  --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
   --hidden-import keyring.backends.macOS --hidden-import Speech \
   --hidden-import AVFoundation --hidden-import Foundation \
   --hidden-import NaturalLanguage --hidden-import Vision --hidden-import Quartz \
@@ -28,8 +29,8 @@ with path.open('rb') as stream:
     info = plistlib.load(stream)
 info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. Audio is transcribed on this Mac.'
 info['NSSpeechRecognitionUsageDescription'] = 'APRIL uses Apple on-device speech recognition for voice conversations. It does not send your microphone audio to a server.'
-info['CFBundleShortVersionString'] = '2.0.0'
-info['CFBundleVersion'] = '20000'
+info['CFBundleShortVersionString'] = '2.1.0'
+info['CFBundleVersion'] = '20100'
 with path.open('wb') as stream:
     plistlib.dump(info, stream)
 PY

@@ -31,6 +31,10 @@ jobs:
       - run: ./install.sh
       - run: .venv-chat/bin/python -c 'import Speech, AVFoundation, NaturalLanguage, Vision, Quartz, ApplicationServices, CoreMedia; import app; from ui_bundle import load_ui; assert "Coding workspace" in load_ui()'
       - run: /usr/bin/codesign --verify --deep --strict .april-build/dist/APRIL.app
+      - run: .venv-chat/bin/python -m playwright install chromium
+      - run: .venv-chat/bin/python -m unittest tests.test_native_preview_smoke -v
+        env:
+          APRIL_REQUIRE_NATIVE_PREVIEW: "1"
       - run: /usr/bin/ditto -c -k --keepParent .april-build/dist/APRIL.app .april-build/APRIL-${{ matrix.runner }}.zip
       - uses: actions/upload-artifact@v4
         with:

@@ -32,6 +32,14 @@ SCHEMAS={
 }
 LABELS=dict(zip(SCHEMAS,("Send email","Create calendar event","Create Google Doc","Trigger Render deployment","Create pull request","Merge pull request",
                        "Create issue","Post issue comment","Submit pull request review","Create calendar event and reviewed invitations","Reply to email thread")))
+from connector_actions import SCHEMAS as EXTRA_ACTIONS, LABELS as EXTRA_LABELS
+SCHEMAS.update(EXTRA_ACTIONS)
+LABELS.update(EXTRA_LABELS)
+
+def action_catalog(providers):
+    return [{"provider": provider, "action": action, "arguments": list(fields), "label": LABELS[provider, action]}
+            for (provider, action), fields in SCHEMAS.items() if provider in providers]
+
 class ActionError(RuntimeError):
     pass
 
@@ -81,6 +89,9 @@ def validate_action(spec):
     p,a,args=(spec[k] for k in ("provider","action","arguments"))
     if not isinstance(p,str) or not isinstance(a,str) or (p,a) not in SCHEMAS or not isinstance(args,dict) or set(args)!=set(SCHEMAS[p,a]):
         raise ActionError("Unknown action or invalid arguments.")
+    if (p,a) in EXTRA_ACTIONS:
+        from connector_actions import validate_extra
+        return validate_extra(spec)
     args=copy.deepcopy(args)
     if p=="gmail":
         recipients(args["to"])
@@ -159,6 +170,9 @@ async def execute_action(spec,token,transport=None):
     """Only called by native approval bridge. Fixed hosts, no redirects or retries."""
     spec=validate_action(spec)
     p,a,v=(spec[k] for k in ("provider","action","arguments"))
+    if (p,a) in EXTRA_ACTIONS:
+        from connector_actions import execute_extra
+        return await execute_extra(spec,token,transport)
     async with httpx.AsyncClient(transport=transport,trust_env=False,follow_redirects=False,
         timeout=httpx.Timeout(30,connect=10),headers={"Authorization":"Bearer "+token,"Accept":"application/json","User-Agent":"APRIL-reviewed-actions"}) as client:
         async def req(method,url,body=None,**kwargs):

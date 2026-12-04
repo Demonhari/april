@@ -242,6 +242,30 @@ class CodexAgent:
                 "setup_error": self._setup_error or ("" if executable else
                     "Install the current official Codex CLI to enable local work. APRIL does not install it automatically.")}
 
+    async def readiness(self, owner):
+        """Probe the installed protocol without inference, credentials or installs."""
+        state=self.status()
+        result={**state,"protocol_compatible":None,"network_enabled":False,
+            "sandbox_live_verified":False,"automatic_install":False,
+            "documentation":"https://developers.openai.com/codex/cli/"}
+        if not state["enabled"]:
+            result["next_step"]="Install the official Codex CLI if needed, then enable Local work for this project."
+            return result
+        grant=self._require(owner)
+        with self._lock:
+            if self._running:raise ExecutionError("Wait for local work to finish before checking its runtime.")
+        home=self.data_dir/_digest(owner)/_digest(str(grant.workspace))
+        home.mkdir(parents=True,exist_ok=True,mode=0o700)
+        try:
+            await self._probe(grant,home)
+            result["protocol_compatible"]=True
+            result["next_step"]="The required restricted-read protocol is present. Run a small project check to verify authenticated execution and macOS sandbox behavior."
+        except ExecutionError as exc:
+            result["protocol_compatible"]=False
+            result["setup_error"]=str(exc)
+            result["next_step"]="Update the official Codex CLI outside APRIL, then check readiness again."
+        return result
+
     def enable(self, owner, workspace, confirm):
         owner = _text(owner, "account", 1000)
         raw = Path(workspace)

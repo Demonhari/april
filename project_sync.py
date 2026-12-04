@@ -3,7 +3,7 @@
 The folder's transport (for example iCloud Drive) belongs to the owner. APRIL
 does not provision a cloud account or run a background service. Each local
 installation publishes its own snapshot; differing histories become copies.
-Only project content is portable. Credentials, account settings, temporary
+Only project content is portable, including its generated images. Credentials, account settings, temporary
 chats, action approvals and execution permissions never enter the bundle.
 """
 import base64
@@ -29,6 +29,7 @@ MAX_CHATS = 200
 MAX_MESSAGES = 5000
 MAX_DOCUMENTS = 200
 MAX_FILES = 100
+MAX_IMAGES = 100
 MAX_SNAPSHOTS = 32
 MAX_FOLDER_BYTES = 128 * 1024 * 1024
 
@@ -137,6 +138,9 @@ def _init(store):
                 owner TEXT NOT NULL, project TEXT NOT NULL, folder TEXT NOT NULL,
                 filename TEXT NOT NULL, digest TEXT NOT NULL,
                 PRIMARY KEY(owner,project,folder,filename));
+            CREATE TABLE IF NOT EXISTS generated_images(
+                id TEXT PRIMARY KEY,owner TEXT NOT NULL,chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                prompt TEXT NOT NULL,model TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL,created REAL NOT NULL);
         """)
 
 
@@ -150,7 +154,7 @@ def _global_id(store, owner, kind, local_id):
 
 
 def _lookup(store, owner, kind, global_id):
-    table = {"chat": "chats", "document": "draft_documents", "file": "library_files"}[kind]
+    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images"}[kind]
     row = store.db.execute("SELECT local_id FROM project_sync_objects WHERE owner=? AND kind=? AND global_id=?",
                            (owner, kind, global_id)).fetchone()
     local = row[0] if row else global_id
@@ -226,7 +230,8 @@ def _attachment(row):
 
 
 def _validate_payload(payload):
-    if not isinstance(payload, dict) or set(payload) != {"schema", "owner", "project", "chats", "documents", "files", "created"} or type(payload.get("schema")) is not int or payload.get("schema") != 1:
+    required = {"schema", "owner", "project", "chats", "documents", "files", "created"}
+    if not isinstance(payload, dict) or not required <= set(payload) or set(payload)-required-{"images"} or type(payload.get("schema")) is not int or payload.get("schema") != 1:
         raise SyncError("Unsupported portable project schema.")
     if not isinstance(payload["owner"], str) or not re.fullmatch(r"[0-9a-f]{64}", payload["owner"]):
         raise SyncError("Invalid project account identity.")
@@ -299,6 +304,31 @@ def _validate_payload(payload):
             raise SyncError("Duplicate project file.")
         file_ids.add(ident)
         file["data"] = _attachment(file["data"])
+    images = payload.get("images", [])
+    if not isinstance(images, list) or len(images) > MAX_IMAGES:
+        raise SyncError("Portable projects support up to 100 generated images.")
+    image_ids = set()
+    for image in images:
+        if not isinstance(image, dict) or set(image) != {"id","chat_id","prompt","model","mime","data","created"}:
+            raise SyncError("Invalid portable generated image.")
+        ident = _identifier(image["id"])
+        if ident in image_ids or image["chat_id"] not in chat_ids:
+            raise SyncError("Duplicate generated image or missing conversation.")
+        image_ids.add(ident)
+        _text(image["prompt"], 16000)
+        if not isinstance(image["model"],str) or not re.fullmatch(r"gpt-image-[a-zA-Z0-9.-]{1,60}", image["model"]):
+            raise SyncError("Invalid generated-image model.")
+        if type(image["created"]) not in (int,float) or not math.isfinite(image["created"]):
+            raise SyncError("Invalid generated-image timestamp.")
+        try:
+            from media import check_image, MAX_IMAGE
+            if not isinstance(image["data"],str) or len(image["data"]) > MAX_IMAGE*4//3+4:
+                raise ValueError()
+            raw = base64.b64decode(image["data"], validate=True)
+            if check_image(raw) != image["mime"]:
+                raise ValueError()
+        except Exception:
+            raise SyncError("Invalid or oversized generated-image content.") from None
     return payload
 
 
@@ -332,7 +362,7 @@ def _export_payload(store, owner, project):
         enabled = store.db.execute("SELECT enabled FROM project_knowledge WHERE owner=? AND project=?", (owner, project)).fetchone()
         payload = {"schema": 1, "owner": _owner(owner), "project": {"name": project, "instructions": row[0], "retrieval_enabled": bool(enabled and enabled[0]),
                    "instruction_history": _instruction_history(store, owner, project, row[0])},
-                   "chats": [], "documents": [], "files": [], "created": time.time()}
+                   "chats": [], "documents": [], "files": [], "images": [], "created": time.time()}
         rows = store.db.execute("SELECT id FROM chats WHERE owner=? AND project=? ORDER BY id", (owner, project)).fetchall()
         if len(rows) > MAX_CHATS:
             raise SyncError("Portable projects support up to 200 conversations.")
@@ -365,6 +395,15 @@ def _export_payload(store, owner, project):
         for file in store.db.execute("""SELECT f.id,f.data FROM library_files f JOIN project_file_links p ON p.file_id=f.id AND p.owner=f.owner
                 WHERE f.owner=? AND p.owner=? AND p.project=? ORDER BY f.id""", (owner, owner, project)):
             add("files", {"id": _global_id(store, owner, "file", file["id"]), "data": json.loads(file["data"])})
+        images = store.db.execute("""SELECT i.* FROM generated_images i JOIN chats c ON c.id=i.chat_id
+            WHERE i.owner=? AND c.owner=? AND c.project=? ORDER BY i.created,i.id LIMIT ?""",
+            (owner,owner,project,MAX_IMAGES+1)).fetchall()
+        if len(images)>MAX_IMAGES:
+            raise SyncError("Portable projects support up to 100 generated images. Export images separately or split the project.")
+        for image in images:
+            add("images", {"id":_global_id(store,owner,"image",image["id"]), "chat_id":mapping[image["chat_id"]],
+                "prompt":image["prompt"], "model":image["model"], "mime":image["mime"],
+                "data":base64.b64encode(image["data"]).decode("ascii"), "created":image["created"]})
     return _validate_payload(payload)
 
 
@@ -378,7 +417,7 @@ def _seen(store, owner, project, kind, global_id, digest):
                            (owner, project, kind, global_id, digest)).fetchone()
     if not row:
         return None
-    table = {"chat": "chats", "document": "draft_documents", "file": "library_files"}[kind]
+    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images"}[kind]
     if kind == "chat":
         found = store.db.execute("SELECT id FROM chats WHERE id=? AND owner=? AND project=?", (row[0], owner, project)).fetchone()
     elif kind == "document":
@@ -415,7 +454,7 @@ def _import_payload(store, owner, payload, as_shared=False):
     _init(store)
     project = payload["project"]["name"]
     result = {"project": project, "chats_added": 0, "chats_extended": 0, "documents_added": 0, "documents_updated": 0,
-              "files_added": 0, "conflicts": [], "shared_copy": as_shared, "instructions_updated": False, "instructions_preserved_locally": False}
+              "files_added": 0, "images_added":0, "conflicts": [], "shared_copy": as_shared, "instructions_updated": False, "instructions_preserved_locally": False}
     with store.lock, store.db:
         if as_shared:
             base = project[:70] + " (shared)"
@@ -542,6 +581,27 @@ def _import_payload(store, owner, payload, as_shared=False):
                 if not as_shared:
                     _remember(store, owner, project, "file", remote["id"], digest, local)
             store.db.execute("INSERT OR IGNORE INTO project_file_links VALUES(?,?,?,?)", (owner, project, local, time.time()))
+        for remote in payload.get("images",[]):
+            chat_id = chats[remote["chat_id"]]
+            digest = _hash({"image":remote,"chat_id":chat_id})
+            if not as_shared and _seen(store,owner,project,"image",remote["id"],digest):
+                continue
+            local = None if as_shared else _lookup(store,owner,"image",remote["id"])
+            old = store.db.execute("SELECT * FROM generated_images WHERE id=? AND owner=?",(local,owner)).fetchone() if local else None
+            raw = base64.b64decode(remote["data"],validate=True)
+            conflict = bool(old and (old["chat_id"] != chat_id or old["data"] != raw or old["prompt"] != remote["prompt"] or old["model"] != remote["model"] or old["mime"] != remote["mime"]))
+            if conflict:
+                local = None
+            if local is None:
+                local = _new_id(store,"generated_images",remote["id"] if not as_shared and not conflict else None)
+                store.db.execute("INSERT INTO generated_images VALUES(?,?,?,?,?,?,?,?)",
+                    (local,owner,chat_id,remote["prompt"],remote["model"],remote["mime"],raw,remote["created"]))
+                _register(store,owner,"image",local if as_shared or conflict else remote["id"],local)
+                result["images_added"] += 1
+                if conflict:
+                    result["conflicts"].append({"kind":"image","title":remote["prompt"][:120],"copy_id":local})
+            if not as_shared:
+                _remember(store,owner,project,"image",remote["id"],digest,local)
     return result
 
 

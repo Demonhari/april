@@ -55,8 +55,10 @@ class ChangeTests(unittest.IsolatedAsyncioTestCase):
     async def test_moved_base_and_sensitive_paths_rejected(self):
         with self.assertRaisesRegex(ChangeError,"moved"):
             await prepare_change(SPEC,"test",httpx.MockTransport(lambda _:httpx.Response(200,json={"object":{"sha":"0"*40}})))
-        for path in (".env",".github/workflows/ci.yml","../secret","keys.pem"):
+        for path in (".env",".github/secrets.json","../secret","keys.pem"):
             with self.assertRaises(ChangeError):validate_change({**SPEC,"files":[{"path":path,"body":"hello"}]})
+        allowed=validate_change({**SPEC,"files":[{"path":".github/workflows/ci.yml","body":"name: Offline tests\n"}]})
+        self.assertEqual(allowed["files"][0]["path"],".github/workflows/ci.yml")
 
 class ReminderTests(unittest.TestCase):
     def test_reminders_are_owner_scoped(self):

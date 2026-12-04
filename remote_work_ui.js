@@ -1,0 +1,99 @@
+/* Optional owner-configured hosted read-only work; no credentials enter this UI. */
+(() => {
+  "use strict";
+  const open = el("button", "", "Hosted read-only work"); open.id = "remote-work-open";
+  document.querySelector(".workspace-nav").append(open);
+  const panel = el("dialog", "workspace-dialog"); panel.id = "remote-work-dialog";
+  panel.innerHTML = `<div class="dialog-head"><h2>Hosted read-only work</h2><button id="remote-work-close">Close</button></div><div class="dialog-body">
+    <p class="caption">Connect a worker you have provisioned. It can run reviewed research and app-read tasks while this Mac is asleep. Server hosting, plan authorization and provider credentials require separate setup.</p>
+    <section class="section-card"><h3>Worker connection</h3><p id="remote-work-state" class="note"></p><label class="stack-field">HTTPS worker origin<input id="remote-work-endpoint" placeholder="https://your-worker.example.com" maxlength="2000"></label><div class="section-row"><button id="remote-work-connect" class="primary">Connect with native API key</button><button id="remote-work-disconnect">Disconnect</button></div><p class="caption">Provision this owner namespace on the server:</p><pre id="remote-work-owner" class="evidence-json"></pre><button id="remote-work-copy-owner">Copy owner namespace</button></section>
+    <section class="section-card"><h3>Review a task</h3><label class="stack-field">Title<input id="remote-work-title" maxlength="160"></label><label class="stack-field">Instructions<textarea id="remote-work-prompt" maxlength="16000" rows="5"></textarea></label><label>Server-authorized model<select id="remote-work-model"></select></label><div id="remote-work-providers"></div><label class="check-label"><input id="remote-work-web" type="checkbox">Use web search for this task</label><button id="remote-work-submit" class="primary">Review and submit one job</button><details><summary>Recurring schedule</summary><div class="field-grid"><label>First run<input id="remote-work-first" type="datetime-local"></label><label>Repeat every minutes<input id="remote-work-interval" type="number" min="5" max="527040" value="60"></label></div><button id="remote-work-schedule">Review recurring schedule</button></details><p id="remote-work-result" class="note" role="status"></p></section>
+    <section class="section-card"><div class="section-row"><h3 class="grow">Remote jobs and receipts</h3><button id="remote-work-refresh">Refresh</button></div><div id="remote-work-jobs"></div></section>
+    <section class="section-card"><h3>Remote schedules</h3><div id="remote-work-schedules"></div></section></div>`;
+  document.body.append(panel);
+  let identity = null, endpoint = null, generation = 0;
+  const cap = () => capabilities().remote_worker || {};
+  const same = saved => saved === generation && state.connected;
+  const spec = () => ({title: $("remote-work-title").value.trim(), prompt: $("remote-work-prompt").value.trim(), model: $("remote-work-model").value,
+    providers: [...$("remote-work-providers").querySelectorAll("input:checked")].map(node => node.value), web: $("remote-work-web").checked});
+  open.onclick = () => { paint(); panel.showModal(); };
+  $("remote-work-close").onclick = () => panel.close();
+  $("remote-work-connect").onclick = () => action(() => api().connect_remote_worker($("remote-work-endpoint").value.trim()));
+  $("remote-work-disconnect").onclick = () => action(() => api().disconnect_remote_worker());
+  $("remote-work-copy-owner").onclick = () => cap().owner_namespace && api().copy_text(cap().owner_namespace);
+  async function refresh() {
+    if (!cap().connected) return;
+    const saved = generation;
+    const jobs = await action(() => api().remote_worker_jobs());
+    if (!jobs || !same(saved)) return;
+    const root = $("remote-work-jobs"); root.replaceChildren();
+    for (const job of jobs.jobs || []) {
+      const card = el("section", "section-card"), row = el("div", "section-row");
+      row.append(el("strong", "grow", String(job.title || "Remote task")), el("span", "caption", String(job.state || "unknown")));
+      card.append(row);
+      if (job.error) card.append(el("p", "note", String(job.error)));
+      if (["completed", "failed", "interrupted", "cancelled"].includes(job.state)) {
+        const importResult = el("button", "", "Import result into chat");
+        importResult.onclick = async () => { const saved = generation, result = await action(() => api().import_remote_result(job.id)); if (result?.chat_id && same(saved)) { panel.close(); select(result.chat_id); } };
+        const remove = el("button", "", "Remove remote receipt");
+        remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_job(job.id)) && same(saved)) await refresh(); };
+        card.append(importResult, remove);
+      } else {
+        const cancel = el("button", "", "Cancel job"); cancel.disabled = job.state === "cancelling";
+        cancel.onclick = async () => { const saved = generation; if (await action(() => api().cancel_remote_job(job.id)) && same(saved)) await refresh(); }; card.append(cancel);
+      }
+      root.append(card);
+    }
+    if (!(jobs.jobs || []).length) root.append(el("p", "caption", "No remote jobs are recorded for this account."));
+    const schedules = await action(() => api().remote_worker_schedules());
+    if (!schedules || !same(saved)) return;
+    const scheduleRoot = $("remote-work-schedules"); scheduleRoot.replaceChildren();
+    for (const item of schedules.schedules || []) {
+      const card = el("section", "section-card"), toggle = el("button", "", item.enabled ? "Pause schedule" : "Enable schedule");
+      card.append(el("strong", "", String(item.spec?.title || "Remote schedule")), el("p", "caption", (item.enabled ? "Next: " + new Date(item.next_due * 1000).toLocaleString() : "Paused") + " · every " + item.interval_seconds / 60 + " minutes"));
+      if (item.error) card.append(el("p", "note", String(item.error)));
+      toggle.onclick = async () => { const saved = generation; if (await action(() => api().set_remote_schedule(item.id, !item.enabled)) && same(saved)) await refresh(); };
+      const remove = el("button", "", "Remove schedule"); remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_schedule(item.id)) && same(saved)) await refresh(); };
+      card.append(toggle, remove); scheduleRoot.append(card);
+    }
+    if (!(schedules.schedules || []).length) scheduleRoot.append(el("p", "caption", "No remote recurring schedules."));
+  }
+  $("remote-work-refresh").onclick = refresh;
+  $("remote-work-submit").onclick = async () => {
+    const saved = generation, value = spec();
+    if (!value.title || !value.prompt || !value.model) { $("remote-work-result").textContent = "Enter a title, instructions and configured model."; return; }
+    const result = await action(() => api().submit_remote_job(value));
+    if (result?.id && same(saved)) { $("remote-work-result").textContent = "Queued remote job " + result.id + ". Refresh to review its receipt."; await refresh(); }
+  };
+  $("remote-work-schedule").onclick = async () => {
+    const saved = generation, value = spec(), first = new Date($("remote-work-first").value).getTime() / 1000, interval = Number($("remote-work-interval").value) * 60;
+    if (!value.title || !value.prompt || !value.model || !Number.isFinite(first) || !Number.isInteger(interval) || interval < 300) { $("remote-work-result").textContent = "Enter a task, first-run time and interval of at least five minutes."; return; }
+    const result = await action(() => api().submit_remote_schedule(value, first, interval));
+    if (result?.id && same(saved)) { $("remote-work-result").textContent = "Remote schedule created. Review and pause it here when needed."; await refresh(); }
+  };
+  function paint() {
+    const value = cap(), who = state.connected ? capabilities().account_scope || state.email : null, busy = localBusy || state.busy || !state.connected;
+    if (who !== identity || value.endpoint !== endpoint) {
+      generation++; identity = who; endpoint = value.endpoint;
+      for (const id of ["remote-work-title", "remote-work-prompt", "remote-work-first"]) $(id).value = "";
+      for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result"]) $(id).replaceChildren();
+      $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
+      $("remote-work-model").dataset.key = "";
+    }
+    $("remote-work-state").textContent = value.connected ? "Connected to " + value.endpoint + " · read-only tasks" : "No worker connected. Provision a service first; connecting does not deploy one.";
+    $("remote-work-owner").textContent = value.owner_namespace || "Sign in to see your owner namespace.";
+    const choices = JSON.stringify(value.info || {}), modelChoice = $("remote-work-model");
+    if (modelChoice.dataset.key !== choices) {
+      modelChoice.dataset.key = choices; modelChoice.replaceChildren();
+      for (const name of value.info?.models || []) { const option = el("option", "", name); option.value = name; modelChoice.append(option); }
+      const providers = $("remote-work-providers"); providers.replaceChildren();
+      for (const provider of value.info?.providers || []) { const label = el("label", "check-label"), check = el("input"); check.type = "checkbox"; check.value = provider; label.append(check, document.createTextNode("Read " + provider)); providers.append(label); }
+    }
+    open.disabled = busy; $("remote-work-connect").disabled = busy; $("remote-work-disconnect").disabled = busy || !value.connected;
+    $("remote-work-copy-owner").disabled = busy || !value.owner_namespace;
+    for (const id of ["remote-work-submit", "remote-work-schedule", "remote-work-refresh"]) $(id).disabled = busy || !value.connected;
+    $("remote-work-web").disabled = busy || !value.info?.allow_web;
+    if (!state.connected) panel.close();
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

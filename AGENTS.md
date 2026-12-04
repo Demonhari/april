@@ -13,7 +13,7 @@ inspection as the first ChatGPT-like tool.
 - SQLite is the local source of truth; separate chats by verified account.
   Store incomplete responses as incomplete and never send them as prior
   completed assistant messages. Treat provider content as untrusted.
-- Allow bounded read-only GitHub, Render and Google connector namespaces. Separately opted-in reviewed external actions may send mail, create primary-calendar events and new Google Docs, trigger a pinned Render deployment, or create/merge a GitHub PR with a reviewed head SHA. Never register mutation tools with the model; validate fixed schemas, show the exact payload, consume a one-use account-bound review, and require native confirmation.
+- Allow bounded read-only connector namespaces. Separately opted-in reviewed external actions may perform the fixed operations defined in reviewed_actions.py and connector_actions.py. Preserve revision, etag, value-hash and occurrence checks and disclose provider concurrency limits. Never register mutation tools with the model; validate fixed schemas, show the exact payload, consume a one-use account-bound review, and require native confirmation.
   Private access requires a separately authorized, account-scoped Keychain
   credential and explicit per-turn selection of one or all connected apps. Keep provider namespaces and tokens isolated. Use fixed provider
   endpoints, never expose credentials to the model or WebView, and never
@@ -37,7 +37,10 @@ inspection as the first ChatGPT-like tool.
   optional and subject to the signed-in account/model's policy.
 - Rich response blocks are validated data-only components. Never execute
   model-authored HTML or JS in the application WebView. Model-authored code may
-  run only inside the separately enabled restricted coding runtime. File export is user initiated,
+  run only inside the separately enabled restricted coding runtime or the explicit
+  isolated HTML preview with its verified OS network denial, opaque sandboxed
+  frame and no application bridge. Never relax unavailable runtime protections.
+  File export is user initiated,
   native-dialog scoped, bounded and never writes without a chosen destination.
   Local computation is allowlisted arithmetic and statistics; XLSX raw strings remain literal and typed aggregate formulas are restricted to preceding rows. Read aloud uses native system speech only, via an explicit action or per-session opt-in.
 - The owner authorized the December 2026 capability expansion. Local reminders,
@@ -55,6 +58,10 @@ inspection as the first ChatGPT-like tool.
   discovered, schema-validated, allowlisted and reviewed. OAuth tokens must be
   bound to their server and audience. Persistent browser profiles require a
   separate opt-in. No silent cloud service, public sharing or subscription.
+  An independently provisioned remote worker must remain read-only, account
+  namespaced and authenticated. Never upload native credentials, silently deploy
+  a service, replay interrupted/uncertain work or promote partial results to
+  completed history. Server credentials and hosting require explicit setup.
   Local storage encryption is opt-in, authenticated, crash-safe and Keychain
   backed; never silently fall back to plaintext. Diagnostics exclude content
   and credentials. Signing and notarization require the owner's real identity.

@@ -48,6 +48,7 @@ SCHEMAS = {
         _function("list_events","Read the user's default calendar over an explicit timezone-aware range of at most 31 days. Empty page_token starts.",{"start":S,"end":S,"page_token":S}),
         _function("list_files","List the user's OneDrive folder metadata. Empty folder_id means root; empty page_token starts.",{"folder_id":S,"page_token":S}),
         _function("read_file_metadata","Read a selected OneDrive item's metadata only; signed download URLs are not exposed or followed.",{"file_id":S}),
+        _function("read_file_content","Read one selected OneDrive text, PDF or Office file up to 8 MiB with revision checks. Signed download URLs stay native and never receive the OAuth bearer.",{"file_id":S}),
     ],
 }
 
@@ -291,6 +292,9 @@ async def read_extra(provider,name,args,token,transport=None):
             data=await request("me/messages/"+_id(args["message_id"]),params={"$select":"id,subject,from,toRecipients,receivedDateTime,body,webLink,hasAttachments"})
             body=data.get("body",{})
             result={**_fields(data,("id","subject","from","toRecipients","receivedDateTime","webLink","hasAttachments")),"body":str(body.get("content", ""))[:35000] if isinstance(body,dict) and str(body.get("contentType","")).lower()=="text" else "Provider did not return plain text.","attachments_read":False}
+        elif name=="read_file_content":
+            from connector_reads import microsoft_file_content
+            result=await microsoft_file_content(args["file_id"],token,transport)
         elif name=="read_file_metadata":
             data=await request("me/drive/items/"+_id(args["file_id"]),params={"$select":"id,name,size,webUrl,lastModifiedDateTime,file,folder,parentReference,eTag"})
             result=_fields(data,("id","name","size","webUrl","lastModifiedDateTime","file","folder","parentReference","eTag"))

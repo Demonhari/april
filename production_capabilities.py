@@ -11,14 +11,18 @@ import httpx
 
 from chat import ChatError, render
 from code_workspace import CodingWorkspace
+from coding_workflow import CodingWorkflow
+from git_workspace import capture_source
+from git_changes import ChangeError
 import storage_vault
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 
 class ProductionCapabilitiesMixin:
     def _init_production(self):
         self.code_workspace = CodingWorkspace(self.store, self.directory)
+        self.code_workflow = CodingWorkflow(self.store, self.directory)
         self._auto_sync = None
         self._sync_generation = 0
         self._last_update = None
@@ -27,6 +31,8 @@ class ProductionCapabilitiesMixin:
     def _reset_production(self):
         if hasattr(self, "code_workspace"):
             self.code_workspace.disable()
+        if hasattr(self,"code_workflow"):
+            self.code_workflow.clear()
         self._auto_sync = None
         self._sync_generation = getattr(self, "_sync_generation", 0) + 1
         for workspace in getattr(self, "_runtime_checkpoints", {}).values():
@@ -51,7 +57,10 @@ class ProductionCapabilitiesMixin:
         return self._action(action)
 
     def disable_code_workspace(self):
-        return self._action(lambda: self.code_workspace.disable())
+        def action():
+            self.code_workflow.pending.clear()
+            return self.code_workspace.disable()
+        return self._action(action)
 
     def code_files(self):
         return self._action(lambda: self.code_workspace.tree(self._require()))
@@ -64,6 +73,110 @@ class ProductionCapabilitiesMixin:
 
     def code_git(self):
         return self._action(lambda: self.code_workspace.git(self._require()))
+
+    def code_readiness(self):
+        def action():
+            owner=self._require()
+            folder=self.code_workspace._require(owner)
+            runtime=asyncio.run(self.execution.readiness(owner))
+            manifests=[]
+            for name in ("package.json","package-lock.json","pnpm-lock.yaml","yarn.lock","requirements.txt","pyproject.toml","uv.lock","Cargo.toml","go.mod"):
+                try:self.code_workspace.read(owner,name)
+                except ChatError:continue
+                manifests.append(name)
+            suggestions=[]
+            if "package.json" in manifests:
+                command="npm ci" if "package-lock.json" in manifests else "pnpm install --frozen-lockfile" if "pnpm-lock.yaml" in manifests else "yarn install --immutable" if "yarn.lock" in manifests else "npm install"
+                suggestions.append({"name":"JavaScript dependencies","command":command,
+                    "present":(folder/"node_modules").is_dir() and not (folder/"node_modules").is_symlink(),
+                    "note":"Run the reviewed project install in your own terminal before coding. Package scripts can execute; APRIL does not run this command or claim dependency completeness."})
+            if "requirements.txt" in manifests:
+                suggestions.append({"name":"Python environment","command":"python3 -m venv .venv\n.venv/bin/python -m pip install -r requirements.txt",
+                    "present":(folder/".venv").is_dir() and not (folder/".venv").is_symlink(),
+                    "note":"Use the project's required Python version. This is setup guidance for your terminal; installed dependency versions still need verification."})
+            elif "uv.lock" in manifests:
+                suggestions.append({"name":"Locked Python dependencies","command":"uv sync --frozen","present":None,
+                    "note":"Run outside APRIL with your installed uv; the sandbox does not download packages."})
+            source=None
+            try:
+                captured=capture_source(self.code_workspace,owner)
+                source={"head":captured["head"],"source_digest":captured["digest"],"file_count":captured["file_count"],
+                    "changed_files":len(captured["changes"]),"excluded":captured["excluded"],"scope_note":captured["scope_note"]}
+            except (ChatError,ValueError,OSError) as exc:source={"error":str(exc)}
+            return {"runtime":runtime,"same_workspace":runtime.get("workspace")==str(folder),
+                "manifests":manifests,"setup":suggestions,"source":source,
+                "github_connected":bool(self.connection_state.get("github")),"github_reviewed_writes":bool(self.write_state.get("github")),
+                "note":"The protocol probe performs no inference or installation. Local tests run only when requested; remote publication requires a separate exact-diff review."}
+        return self._action(action)
+
+    def prepare_code_publish(self,repository,branch,message,chat_id=None):
+        def action():
+            owner=self._require()
+            self.code_workspace._require(owner)
+            if not self.connection_state.get("github") or not self.write_state.get("github"):
+                raise ChangeError("Connect GitHub and enable reviewed actions before preparing publication.")
+            if not chat_id or self._chat_store(owner,chat_id) is self.temporary:
+                raise ChangeError("Open a saved conversation for publication receipts.")
+            return asyncio.run(self.code_workflow.prepare(owner,self.code_workspace,repository,branch,message,
+                self.connections.token(owner,"github"),chat_id))
+        return self._action(action)
+
+    def approve_code_publish(self,ident):
+        def action():
+            owner=self._require()
+            if not self.connection_state.get("github") or not self.write_state.get("github"):
+                raise ChangeError("GitHub reviewed actions are no longer enabled.")
+            row=self.code_workflow.take(owner,ident)
+            prepared=row["prepared"]
+            proof=row["evidence"]
+            summary=(prepared["repository"]+"\n"+prepared["new_branch"]+"\nBase: "+prepared["base_sha"]+
+                "\nSource digest: "+row["source_digest"]+"\nFiles: "+str(len(prepared["files"]))+
+                "\nMatching successful command receipts: "+str(proof["successful_commands"])+
+                "\nMatching failed command receipts: "+str(proof["failed_commands"])+
+                "\n\nPublish the exact diff shown in the review? This creates a fresh branch. Review the command details; exit code zero alone does not establish a passing test suite.")
+            if not self._window.create_confirmation_dialog("Publish reviewed workspace changes?",summary):return False
+            receipt=self.ledger.receipt(owner,row["chat_id"],"github","publish_workspace","pending",
+                {"repository":prepared["repository"],"branch":prepared["new_branch"],"source_digest":row["source_digest"]},
+                {"note":"Approved exact workspace diff; awaiting GitHub."},ident)
+            try:
+                result=asyncio.run(self.code_workflow.publish(owner,self.code_workspace,row,self.connections.token(owner,"github")))
+            except Exception:
+                self.ledger.receipt_update(owner,receipt,"uncertain",{"note":"Check GitHub for the reviewed branch before retrying. A publication or its local receipt may have completed."})
+                raise
+            self.ledger.receipt_update(owner,receipt,"succeeded",result)
+            return result
+        return self._action(action)
+
+    def code_publish_followup(self,publish_id,model,chat_id=None):
+        with self.guard:
+            if self.busy:return {"error":"Wait for the current work to finish."}
+            try:
+                owner=self._require()
+                if not self.connection_state.get("github"):raise ChangeError("Reconnect GitHub to check the publication.")
+                receipt=self.code_workflow.publication(owner,publish_id)
+                target=chat_id or receipt["chat_id"]
+                if self._chat_store(owner,target) is self.temporary:raise ChangeError("Use a saved conversation for this review.")
+                prompt=("Check this exact published workspace change on GitHub and report actual CI/check status. "
+                    "Prepare a pull request proposal against the verified base if the change is ready. Do not merge or deploy without a separately requested and reviewed action. "
+                    "Do not treat local command receipts as proof that CI passed.\n\nRepository: "+receipt["repository"]+
+                    "\nReview branch: "+receipt["branch"]+"\nPublished commit: "+receipt["commit"]+
+                    "\nBase branch: "+receipt["base_branch"]+
+                    "\nPublished tree: "+receipt["tree"]+"\nSource digest: "+receipt["source_digest"]+
+                    "\nLocal evidence: "+json.dumps(receipt["verification"],ensure_ascii=False)[:50000])
+                return self._start(target,prompt,model,{"mode":"code","connector":"github"})
+            except (ChatError,RuntimeError) as exc:return {"error":str(exc)}
+
+    def _code_verification_begin(self,owner,chat_id,task=None):
+        try:
+            if self._chat_store(owner,chat_id) is self.temporary or not hasattr(self.execution,"_require"):return None
+            return self.code_workflow.begin(owner,self.execution._require(owner).workspace,chat_id)
+        except (ChatError,RuntimeError,OSError):return None
+
+    def _code_verification_event(self,ticket,event):
+        if ticket:self.code_workflow.event(ticket,event)
+
+    def _code_verification_finish(self,ticket,result=None):
+        if ticket:return self.code_workflow.finish(ticket,result)
 
     def code_checkpoints(self):
         return self._action(lambda: self.code_workspace.list_checkpoints(self._require()))

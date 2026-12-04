@@ -1,0 +1,182 @@
+"""Preview isolation, scope and real-browser escape checks without credentials."""
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from chat import ChatError
+from interactive_preview import (CSP, NETWORK_PROFILE, configure_context, preview_document,
+                                 preview_support, sandbox_launcher, probe_network_denial)
+from preview_capabilities import PreviewCapabilitiesMixin, html_blocks
+from workspace import WorkspaceStore
+from tests import test_ui_workspace as ui
+
+
+class Tags(HTMLParser):
+    def __init__(self):
+        super().__init__();self.tags=[]
+    def handle_starttag(self,name,attributes):
+        self.tags.append((name,dict(attributes)))
+
+
+class PreviewPolicyTests(unittest.TestCase):
+    def test_generated_html_cannot_escape_attribute_or_gain_application_origin(self):
+        source='</iframe><script>window.parent.pywebview.api.delete_chat("x")</script><img src="https://invalid.test">'
+        document=preview_document(source);parser=Tags();parser.feed(document)
+        self.assertNotIn("script",[name for name,_ in parser.tags])
+        self.assertNotIn("img",[name for name,_ in parser.tags])
+        frame=next(attrs for name,attrs in parser.tags if name=="iframe")
+        self.assertEqual(frame["sandbox"],"allow-scripts")
+        self.assertEqual(frame["referrerpolicy"],"no-referrer")
+        self.assertIn(source,frame["srcdoc"])
+        inner=Tags();inner.feed(frame["srcdoc"])
+        policy=next(attrs["content"] for name,attrs in inner.tags if name=="meta" and attrs.get("http-equiv")=="Content-Security-Policy")
+        self.assertIn("connect-src 'none'",policy)
+        self.assertIn("worker-src 'none'",policy)
+        self.assertNotIn("allow-same-origin",document)
+
+    def test_browser_restrictions_are_installed_before_page_and_old_driver_fails_closed(self):
+        context=Mock();browser=Mock(new_context=Mock(return_value=context))
+        self.assertIs(configure_context(browser),context)
+        flags=browser.new_context.call_args.kwargs
+        self.assertTrue(flags["offline"]);self.assertFalse(flags["accept_downloads"])
+        self.assertEqual(flags["service_workers"],"block");self.assertEqual(flags["permissions"],[])
+        route=Mock();context.route.call_args.args[1](route);route.abort.assert_called_once()
+        socket=Mock();context.route_web_socket.call_args.args[1](socket);socket.close.assert_called_once()
+        self.assertIn("RTCPeerConnection",context.add_init_script.call_args.args[0])
+        self.assertIn("configurable:false",context.add_init_script.call_args.args[0])
+        handler=context.on.call_args.args[1];first=Mock();second=Mock()
+        handler(first);handler(second);second.close.assert_called_once()
+        events={call.args[0] for call in first.on.call_args_list}
+        self.assertEqual(events,{"dialog","filechooser","download","framenavigated"})
+        old=SimpleNamespace(clear_permissions=Mock(),route=Mock(),close=Mock())
+        with self.assertRaisesRegex(ChatError,"WebSocket"):
+            configure_context(SimpleNamespace(new_context=lambda **_:old))
+        old.close.assert_called_once()
+
+    def test_network_sandbox_is_required_and_tested_before_launcher_creation(self):
+        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.Path.is_file",return_value=True):
+            with patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=1)):
+                with self.assertRaisesRegex(ChatError,"network sandbox"):
+                    sandbox_launcher("/installed/Chromium",folder)
+            self.assertEqual(list(Path(folder).iterdir()),[])
+            with patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
+                path=sandbox_launcher("/installed/Browser With Spaces",folder)
+            script=Path(path).read_text()
+            self.assertIn("(deny network*)",script)
+            self.assertIn("'/installed/Browser With Spaces'",script)
+            self.assertNotIn("--no-sandbox",script)
+            args=probe.call_args.args[0]
+            self.assertEqual(args[:3],["/usr/bin/sandbox-exec","-p",NETWORK_PROFILE])
+            self.assertIn("probe_network_denial",args[-1])
+            self.assertNotIn("shell",probe.call_args.kwargs)
+        with patch("interactive_preview.sys.platform","linux"):
+            self.assertFalse(preview_support()["available"])
+
+    def test_packaged_launcher_uses_private_probe_flag_and_checks_all_protocols(self):
+        with tempfile.TemporaryDirectory() as folder,patch("interactive_preview.sys.platform","darwin"),patch("interactive_preview.sys.frozen",True,create=True),patch("interactive_preview.Path.is_file",return_value=True),patch("interactive_preview.subprocess.run",return_value=SimpleNamespace(returncode=0)) as probe:
+            sandbox_launcher("/installed/Chromium",folder)
+            self.assertEqual(probe.call_args.args[0][-1],"--april-preview-network-probe")
+            self.assertNotIn("-c",probe.call_args.args[0])
+        import errno
+        import socket
+        with patch("socket.socket",side_effect=OSError(errno.EPERM,"denied")) as opened:
+            self.assertEqual(probe_network_denial(),0)
+            self.assertEqual(opened.call_count,3)
+            self.assertEqual(opened.call_args_list[1].args,(socket.AF_INET,socket.SOCK_DGRAM))
+            self.assertEqual(opened.call_args_list[2].args,(socket.AF_INET6,socket.SOCK_STREAM))
+        with patch("socket.socket",return_value=SimpleNamespace(settimeout=lambda _:None,connect_ex=lambda _:errno.ECONNREFUSED,sendto=lambda *_:0,close=lambda:None)):
+            self.assertEqual(probe_network_denial(),1)
+
+    @unittest.skipUnless(shutil.which("node"),"Node unavailable")
+    def test_preview_ui_has_no_dynamic_html_or_execution_and_parses(self):
+        code=Path(__file__).resolve().parents[1].joinpath("preview_ui.js").read_text()
+        for forbidden in ("innerHTML","eval(","new Function","srcdoc"):
+            self.assertNotIn(forbidden,code)
+        result=subprocess.run([shutil.which("node"),"--check"],input=code,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+
+class FakePreview:
+    def __init__(self,owner,source):
+        self.owner=owner;self.source=source;self.closed=False
+    def close(self):self.closed=True
+    def status(self):return {"active":not self.closed,"characters":len(self.source)}
+
+
+class PreviewBridge(PreviewCapabilitiesMixin):
+    def __init__(self,store):
+        self.store=store;self.owner="a";self._window=SimpleNamespace(create_confirmation_dialog=Mock(return_value=True))
+    def _require(self):return self.owner
+    def _chat_store(self,owner,chat):
+        self.store._require(owner,chat);return self.store
+    def _action(self,fn):
+        try:return {"value":fn()}
+        except ChatError as exc:return {"error":str(exc)}
+
+
+class PreviewScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.store=WorkspaceStore(":memory:");self.addCleanup(self.store.db.close)
+        self.chat=self.store.create("a");self.bridge=PreviewBridge(self.store)
+        self.message,_,_=self.store.begin_turn("a",self.chat,"Create a prototype")
+        self.body='```html\n<button>First</button>\n```\n```html\n<button>Second</button>\n```'
+        self.store.save("a",self.chat,self.message,self.body,"complete")
+
+    def test_exact_completed_source_and_native_review_before_launch(self):
+        with patch("preview_capabilities.preview_support",return_value={"available":True}),patch("preview_capabilities.InteractivePreview",FakePreview):
+            result=self.bridge.open_interactive_preview(self.chat,self.message,1)
+            self.assertTrue(result["value"]["active"])
+            self.assertIn("Second",self.bridge._interactive_preview.source)
+            first=self.bridge._interactive_preview
+            self.bridge._window.create_confirmation_dialog.return_value=False
+            self.assertFalse(self.bridge.open_interactive_preview(self.chat,self.message,0)["value"])
+            self.assertFalse(first.closed)
+            self.bridge.close_interactive_preview();self.assertTrue(first.closed)
+
+    def test_cross_account_incomplete_and_unknown_blocks_never_launch(self):
+        with patch("preview_capabilities.InteractivePreview") as launch:
+            self.bridge.owner="b"
+            self.assertIn("error",self.bridge.open_interactive_preview(self.chat,self.message,0))
+            self.bridge.owner="a"
+            self.assertIn("error",self.bridge.open_interactive_preview(self.chat,self.message,2))
+            self.store.save("a",self.chat,self.message,self.body,"paused")
+            self.assertIn("error",self.bridge.open_interactive_preview(self.chat,self.message,0))
+            launch.assert_not_called()
+
+
+class PreviewBrowserIsolationTests(ui.BrowserHarness):
+    """CI exercises browser isolation; macOS Seatbelt still needs native testing."""
+    def setUp(self):
+        self.context=configure_context(self.browser);self.page=self.context.new_page();self.errors=[]
+
+    def test_buttons_work_but_bridge_storage_network_and_top_navigation_do_not(self):
+        source='''<button id="counter">0</button><script>
+          document.getElementById('counter').onclick=function(){this.textContent=Number(this.textContent)+1;};
+          window.result={};
+          try{localStorage.setItem('x','secret');result.storage=true;}catch(e){result.storage=false;}
+          try{result.bridge=!!parent.pywebview;}catch(e){result.bridge=false;}
+          result.rtc=typeof RTCPeerConnection;result.ws=typeof WebSocket;result.worker=typeof Worker;
+          fetch('https://example.invalid/collect').then(()=>result.network=true).catch(()=>result.network=false);
+          try{top.location='https://example.invalid/escape';result.navigation=true;}catch(e){result.navigation=false;}
+        </script>'''
+        self.page.set_content(preview_document(source),wait_until="domcontentloaded")
+        frame=self.page.frame_locator("iframe")
+        frame.locator("#counter").click();self.assertEqual(frame.locator("#counter").inner_text(),"1")
+        inner=self.page.frames[1]
+        inner.wait_for_function("window.result && result.network===false")
+        result=inner.evaluate("window.result")
+        self.assertFalse(result["storage"]);self.assertFalse(result["bridge"])
+        self.assertFalse(result["navigation"]);self.assertFalse(result["network"])
+        self.assertEqual((result["rtc"],result["ws"],result["worker"]),("undefined",)*3)
+        self.assertEqual(self.page.url,"about:blank")
+        self.assertEqual(self.context.cookies(),[])
+
+
+if __name__=="__main__":
+    unittest.main()

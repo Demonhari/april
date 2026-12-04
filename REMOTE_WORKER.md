@@ -1,0 +1,143 @@
+# Optional hosted read-only work
+
+APRIL includes a runnable, independently hosted worker for research and connected
+app reads while your Mac is asleep. This repository does not deploy or subscribe
+to a service. The worker runs only after you provision a server, credentials and
+persistent storage and then connect it in APRIL's **Hosted read-only work** panel.
+
+## What it runs
+
+The server uses the same bounded `chat_with_tools` inference path and fixed
+read/computation dispatch as APRIL's local schedules. A submitted job contains a
+title, prompt, authorized model, explicit provider list and web-search choice.
+Each job is limited to fifteen minutes and 250,000 result characters. It has no
+shell, coding runtime, desktop, browser, image billing, MCP extensions or provider
+write tools. Returned documents/pages/messages remain untrusted evidence.
+
+SQLite records queued, running, completed, failed, interrupted and cancelled
+jobs. A restart marks unfinished runs interrupted; it does not silently replay
+them. Recurring schedules pause after failures or interruptions. Request IDs
+deduplicate the same submission; uncertain client requests are not automatically
+replayed. Remote results are imported explicitly into local conversations and
+deduplicated by owner, server and job ID. Incomplete remote output is stored as
+incomplete local assistant history.
+
+## Provision credentials explicitly
+
+1. Open **Hosted read-only work** in APRIL and copy the displayed owner namespace.
+   It is a SHA-256 identifier derived from your verified APRIL account; it is not
+   your email or an authentication secret.
+2. Copy `deploy/remote-worker/config.example.json` to a private file outside the
+   repository. Give it mode `600` with `chmod 600 /your/private/worker-config.json`.
+3. Generate a worker API key using a password manager or
+   `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`. Use a distinct
+   random URL-safe key for each owner namespace. Do not commit it.
+4. Provision the server with a currently authorized **ChatGPT-plan access token**
+   using your own documented, consented Sign in with ChatGPT authorization flow,
+   and list the exact model identifiers that account is allowed to use.
+   The sample contains placeholders, not working credentials. APRIL's Mac login,
+   browser profile and provider Keychain entries are not copied to the worker.
+   This worker does not implement a hosted OAuth registration/token-issuance
+   service and does not accept `sk-` paid text API keys as a fallback.
+5. Add only necessary read-only provider access tokens under `providers`, using
+   names such as `github`, `render`, `gmail`, `drive`, `calendar`, `slack`, `notion`,
+   `dropbox` or `microsoft`. Prefer provider tokens restricted to the required
+   resources. Enable `allow_web` only if wanted and supported by your account.
+
+Tokens can expire or be revoked. This service does not refresh manually supplied
+ChatGPT-plan or provider tokens. Rotate the private configuration and restart the
+single worker instance when necessary. A failed authorization produces a failed
+receipt and pauses its schedule; no paid fallback is attempted. Successful text
+sign-in on your Mac alone does not make the hosted worker ready.
+
+## Run the service
+
+Use Python 3.11–3.13 and install this repository's requirements in a dedicated
+server environment. For a local server process behind your HTTPS reverse proxy:
+
+```bash
+python3 -m venv .worker-venv
+.worker-venv/bin/python -m pip install -r requirements.txt
+APRIL_REMOTE_CONFIG=/your/private/worker-config.json \
+APRIL_REMOTE_DB=/your/private/worker-data/jobs.sqlite3 \
+.worker-venv/bin/python remote_worker.py --host 127.0.0.1 --port 8769
+```
+
+Terminate TLS at your reverse proxy and expose a public HTTPS origin on port 443.
+The APRIL client accepts HTTPS origins only, rejects credentials/query strings in
+URLs, performs a public-address DNS preflight, and does not follow redirects.
+The preflight is not an IP-pinned network sandbox; operate a trusted endpoint.
+Place request/connection rate limits at the reverse proxy as well. The service
+does not configure DNS, certificates, a firewall or an account for you.
+
+The alternative `APRIL_REMOTE_CONFIG_JSON` environment variable supports hosts
+with a secret environment-variable facility. Never put its value in a build
+argument, committed YAML or command history. The Dockerfile copies explicit
+source files and does not copy the whole local checkout or your APRIL profile.
+
+`deploy/remote-worker/render.yaml` is an optional **review-before-deployment**
+Render blueprint with one process and a persistent disk. It describes a paid
+hosting plan; review the provider's current pricing before creating it. Set
+`APRIL_REMOTE_CONFIG_JSON` through the host's secret settings. No service has been
+created or credentials configured by adding this template. Keep one worker
+instance per SQLite database; this version does not provide distributed locking
+or horizontally scaled scheduling.
+
+Protect the server's credential file and job database, restrict administrator
+access and keep encrypted backups using your hosting platform. The SQLite job
+database contains submitted prompts, provider evidence and generated results;
+this worker does not claim client-side encryption of those remote records.
+
+## Connect and run from APRIL
+
+Enter the worker HTTPS origin, then enter its API key in APRIL's native secure
+field. The connection verifies the owner namespace and available read-only
+scopes. The key is account scoped in macOS Keychain and never supplied to the
+model or WebView.
+
+Choose a server-authorized model, write the task and explicitly select its read
+providers/web permission. **Review and submit one job** shows the exact JSON in
+a native confirmation before uploading it. A recurring schedule additionally
+reviews its first-run time and interval (minimum five minutes). Jobs continue on
+the server when the Mac sleeps or APRIL closes, subject to server availability,
+token validity and plan allowance. Use **Refresh** to see receipts, cancel jobs,
+pause schedules, remove completed remote records and import results into chat.
+Disconnecting removes the local API key; it does not cancel already authorized
+server work. There is no push-notification service in this release.
+
+## Authenticated event triggers
+
+Operators can add a fixed trigger to the private server configuration:
+
+```json
+{
+  "id": "deployment-check",
+  "token": "A_SEPARATE_RANDOM_URLSAFE_SECRET_AT_LEAST_32_CHARACTERS",
+  "owner_namespace": "THE_SAME_64_CHARACTER_OWNER_NAMESPACE",
+  "job": {
+    "title": "Read deployment status",
+    "prompt": "Read the configured service's deployment state and report errors with evidence.",
+    "model": "AN_AUTHORIZED_MODEL_IDENTIFIER",
+    "providers": ["render"],
+    "web": false
+  }
+}
+```
+
+Put this object inside the configuration's `triggers` array. An external system
+that you authorize can POST `{"event_id":"a-unique-event-identifier"}` to
+`/v1/events/deployment-check` with `Authorization: Bearer <trigger token>`.
+The endpoint accepts no replacement prompt, model, provider scopes, URLs or
+commands. Repeating an event ID returns its existing job; new events are limited
+to one per trigger every five minutes. Trigger keys do not permit listing other
+jobs. Provision and rotate them separately from each user's worker API key.
+
+## Verification scope
+
+Offline tests exercise real SQLite durability, namespace isolation, fixed
+read-only dispatch, scheduling, idempotency, authenticated triggers, cancellation,
+failure handling, API boundaries and local result import with controlled fake
+inference. A production setup still needs real authorization, permitted models,
+provider scopes, TLS, persistent disk and a live run. No live hosting, OAuth
+registration, paid deployment, always-valid token service, public sharing,
+multi-user live editing or cross-device push delivery is claimed.

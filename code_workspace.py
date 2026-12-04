@@ -18,6 +18,7 @@ import zlib
 
 from chat import ChatError
 from workspace_files import BLOCKED
+from coding_paths import private_part
 
 MAX_FILE = 300_000
 MAX_FILES = 600
@@ -26,9 +27,7 @@ OMIT = frozenset({".git", ".venv", ".venv-chat", "node_modules", "__pycache__", 
 
 
 def _private(name):
-    return (name in OMIT or name.startswith(".") or BLOCKED.search(name) is not None or name.lower() in {"auth.json", "oauth.json"} or
-            any(ord(c)<32 or ord(c)==127 for c in name) or
-            name.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore")))
+    return name in OMIT or private_part(name)
 
 
 def _sha(data):

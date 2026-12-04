@@ -5,20 +5,150 @@ diffs are produced in Python from descriptor-scoped reads. Repository-defined
 clean/process filters must never execute merely because the owner opens a diff.
 """
 import difflib
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import selectors
 import shutil
 import subprocess
+import stat
 import tempfile
 import time
 
 from chat import ChatError
+from coding_paths import reviewable_path
 
 MAX_OUTPUT = 200000
 MAX_OBJECTS = 1200
 MAX_BYTES = 8_000_000
+
+
+def _read_source(workspace, owner, relative, byte_limit=8_000_000):
+    """Read an ordinary project file without following any symlink component."""
+    folder = workspace._require(owner)
+    parts = relative.split("/")
+    if not reviewable_path(relative):
+        raise ChatError("This path is outside the reviewed source scope.")
+    opened = []
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW); opened.append(fd)
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != workspace.identity:
+            raise ChatError("The workspace changed. Select it again.")
+        for part in parts[:-1]:
+            fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd); opened.append(fd)
+        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(file_fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > byte_limit:
+                raise ChatError("A source file is binary, special or above the snapshot size limit: " + relative)
+            data = stream.read(byte_limit + 1)
+            after = os.fstat(stream.fileno())
+        current = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        signature = lambda row: (row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_mode)
+        if len(data) > byte_limit or signature(before) != signature(after) or signature(after) != signature(current):
+            raise ChatError("A source file changed during inspection. Retry: " + relative)
+        return data, "100755" if before.st_mode & 0o111 else "100644"
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ChatError("A source path changed or contains a symbolic link: " + relative) from None
+    finally:
+        for fd in reversed(opened):os.close(fd)
+
+
+def capture_source(workspace, owner, *, include_bodies=False):
+    """Pin raw local source and HEAD without Git filters, hooks, or network.
+
+    The digest covers eligible tracked files and nonignored untracked files.
+    Private paths, dependencies and ignored outputs are explicitly excluded;
+    evidence must describe this scope rather than imply a complete machine image.
+    """
+    from code_workspace import OMIT
+    folder = workspace._require(owner)
+    executable = shutil.which("git")
+    if not executable or Path(executable).resolve().is_relative_to(folder):
+        raise ChatError("Install Git outside the selected workspace first.")
+    def run(args, limit=2_000_000):
+        workspace._require(owner)
+        code, raw, limited = _run(executable, folder, args, limit=limit)
+        if limited or code:
+            raise ChatError("Git source inspection failed or exceeded its bound. Inspect the repository locally.")
+        return raw
+    top = run(["rev-parse", "--show-toplevel"]).decode("utf-8", "strict").strip()
+    if Path(top).resolve() != folder:
+        raise ChatError("Select the Git repository root before preparing publication.")
+    _, promisor, _ = _run(executable, folder, ["config", "--local", "--get-regexp", r"(^extensions\.partialclone$|^remote\..*\.promisor$)"])
+    if promisor.strip():
+        raise ChatError("Partial clones need their objects fetched outside APRIL before an exact source review.")
+    head = run(["rev-parse", "--verify", "HEAD"]).decode("ascii", "strict").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ChatError("GitHub publication needs an existing SHA-1 Git commit.")
+    raw_tree = run(["ls-tree", "-rz", "--full-tree", head])
+    raw_untracked = run(["ls-files", "--others", "--exclude-standard", "-z"])
+    if run(["ls-files", "--unmerged", "-z"]):
+        raise ChatError("Resolve Git merge conflicts before preparing publication.")
+    tracked, excluded = {}, []
+    for record in raw_tree.split(b"\0"):
+        if not record:continue
+        try:
+            meta, raw_path = record.split(b"\t", 1)
+            mode, kind, blob = meta.decode("ascii").split()
+            path = raw_path.decode("utf-8", "strict")
+        except (ValueError, UnicodeError):
+            raise ChatError("A Git path cannot be represented safely for review.") from None
+        if len(tracked) + len(excluded) >= 5000:
+            raise ChatError("Source review supports at most 5,000 tracked paths.")
+        if not reviewable_path(path) or any(part in OMIT for part in path.split("/")) or kind != "blob" or mode not in {"100644", "100755"}:
+            excluded.append({"path": path[:300], "reason": "protected or unsupported tracked path"})
+            continue
+        tracked[path] = {"sha": blob, "mode": mode}
+    try:
+        untracked = {p.decode("utf-8", "strict") for p in raw_untracked.split(b"\0") if p}
+    except UnicodeError:
+        raise ChatError("An untracked Git path cannot be represented safely for review.") from None
+    paths = set(tracked)
+    for path in untracked:
+        if reviewable_path(path) and not any(part in OMIT for part in path.split("/")):
+            paths.add(path)
+        else:
+            excluded.append({"path": path[:300], "reason": "protected or generated untracked path"})
+    if len(paths) > 1500:
+        raise ChatError("Source review supports at most 1,500 eligible files. Narrow the project or review locally.")
+    manifest, changes, total = {}, [], 0
+    for path in sorted(paths):
+        value = _read_source(workspace, owner, path)
+        previous = tracked.get(path)
+        if value is None:
+            manifest[path] = None
+            if previous:changes.append({"path": path, "operation": "delete"})
+            continue
+        raw, mode = value
+        total += len(raw)
+        if total > 64_000_000:
+            raise ChatError("The source snapshot exceeds 64 MB. Use a smaller reviewable workspace.")
+        digest = hashlib.sha256(raw).hexdigest()
+        blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        manifest[path] = {"sha256": digest, "mode": mode, "bytes": len(raw)}
+        if previous and previous == {"sha": blob, "mode": mode}:continue
+        row = {"path": path, "operation": "replace" if previous else "create", "mode": mode,
+               "sha256": digest, "bytes": len(raw)}
+        try:
+            if len(raw)>300000 or b"\0" in raw:raise ValueError()
+            body=raw.decode("utf-8", "strict")
+            if include_bodies:row["body"]=body
+        except (ValueError, UnicodeError):
+            row["unsupported"]="Changed files must be UTF-8 text up to 300 KB."
+        changes.append(row)
+    if head != run(["rev-parse", "--verify", "HEAD"]).decode().strip() or raw_untracked != run(["ls-files", "--others", "--exclude-standard", "-z"]):
+        raise ChatError("The repository changed during source inspection. Retry.")
+    workspace._require(owner)
+    scope = {"head": head, "files": manifest, "excluded": sorted(excluded, key=lambda row:row["path"])}
+    digest = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {**scope, "digest": digest, "changes": changes, "file_count": len(manifest), "bytes": total,
+        "scope_note": "Eligible tracked source and nonignored new files; ignored dependencies, private paths and generated outputs are outside this source digest."}
 
 
 def _run(executable, folder, args, input_bytes=b"", limit=MAX_OUTPUT):

@@ -73,40 +73,75 @@ def memory_candidates(text):
 
 
 def compact_messages(rows, budget=7000):
-    """Return bounded extractive context with attribution, never invented facts."""
+    """Task-oriented, attributed extracts; no inferred decision or completion.
+
+    The headings classify what a sentence talks about. They do not promote an
+    assistant assertion to verified evidence or silently resolve contradictions.
+    Later corrections remain attributed so the next turn can honor their order.
+    """
+    if type(budget) is not int or not 0 <= budget <= 100000:
+        raise ChatError("Invalid digest budget.")
     complete = [r for r in rows if r.get("status") == "complete" and r.get("body")
                 and r.get("role") in {"user", "assistant"}]
+    labels = {"requirements":"User goals and requirements", "decisions":"User choices and corrections",
+              "outstanding":"Outstanding work and questions", "context":"Other user context",
+              "assistant_claims":"Assistant claims (unverified)"}
     if not complete:
-        return {"text": "", "source_ids": [], "through_message": None, "method": "extractive"}
-    candidates = []
+        return {"text":"","source_ids":[],"through_message":None,"method":"extractive","sections":{},
+                "coverage":{"source_messages":0,"retained_messages":0,"source_sentences":0,"retained_sentences":0}}
+    candidates, sentence_count = [], 0
     for index, row in enumerate(complete):
         body = re.sub(r"```[\s\S]*?(?:```|$)", "[code block omitted]", row["body"])
         sentences = re.split(r"\n+|(?<=[.!?])\s+", body)
-        selected = []
-        for sentence in sentences:
+        selected, categories = [], set()
+        for position, sentence in enumerate(sentences):
             sentence = " ".join(sentence.split())
             if not sentence:
                 continue
-            score = (2 if row["role"] == "user" else 0) + int(bool(re.search(
-                r"\b(?:goal|need|must|prefer|decid|chosen|next|todo|blocked|require|constraint|pending|failed|verified)\w*\b",
-                sentence, re.I))) * 3
-            selected.append((score, sentence[:500]))
-        selected = sorted(enumerate(selected), key=lambda item: (-item[1][0], item[0]))[:3]
-        excerpt = " ".join(value[1] for _, value in sorted(selected))[:900]
-        if excerpt:
-            # Give the beginning and recent requests a chance to survive long chats.
-            priority = (3 if row["role"] == "user" else 0) + (2 if index == 0 else 0) + index / max(1, len(complete))
-            candidates.append((priority, index, row, excerpt))
-    kept, used = [], 0
-    for _, index, row, excerpt in sorted(candidates, key=lambda item: item[0], reverse=True):
+            sentence_count += 1
+            if row["role"] == "assistant":
+                category = "assistant_claims"
+            elif re.search(r"\b(?:decided?|decision|choose|chose|chosen|instead|correction|actually|changed? my mind)\b", sentence, re.I):
+                category = "decisions"
+            elif re.search(r"\b(?:next|todo|pending|outstanding|remaining|blocked|unresolved|still need|follow.up)\b|\?$", sentence, re.I):
+                category = "outstanding"
+            elif re.search(r"\b(?:goal|need|must|want|prefer|require\w*|constraint|only|never|do not|don't|keep|preserve)\b", sentence, re.I):
+                category = "requirements"
+            else:
+                category = "context"
+            priority = {"requirements":7,"decisions":8,"outstanding":7,"context":4,"assistant_claims":1}[category]
+            priority += (2 if index == 0 else 0) + index/max(1,len(complete))
+            if category not in categories:
+                priority += 1
+                categories.add(category)
+            selected.append((priority,index,position,row,category,sentence[:600]))
+        candidates.extend(sorted(selected,key=lambda item:-item[0])[:5])
+    kept, used, headings = [], 0, set()
+    # At least one representative of each task facet gets first consideration.
+    ordered = sorted(candidates,key=lambda item:-item[0])
+    representatives = [next((item for item in ordered if item[4] == kind),None) for kind in labels]
+    first = [item for item in representatives if item is not None]
+    for item in first + [item for item in ordered if item not in first]:
+        _,index,position,row,category,excerpt = item
         prefix = ("User request" if row["role"] == "user" else "Assistant claim (unverified)") + f" [message {row['id']}]: "
-        text = prefix + excerpt
-        if used + len(text) + 1 <= budget:
-            kept.append((index, row["id"], text))
-            used += len(text) + 1
-    kept.sort()
-    return {"text": "\n".join(r[2] for r in kept), "source_ids": [r[1] for r in kept],
-            "through_message": complete[-1]["id"], "method": "extractive"}
+        text = prefix+excerpt
+        extra = len(text)+1+(len(labels[category])+3 if category not in headings else 0)
+        if used+extra <= budget:
+            kept.append((index,position,row,category,excerpt,text)); used += extra; headings.add(category)
+    sections, blocks = {}, []
+    for category,label in labels.items():
+        items = sorted((item for item in kept if item[3] == category),key=lambda item:(item[0],item[1]))
+        if not items:
+            continue
+        sections[category] = [{"message_id":item[2]["id"],"role":item[2]["role"],"excerpt":item[4],
+                               "trust":"user_statement" if item[2]["role"] == "user" else "unverified_assistant_claim"}
+                              for item in items]
+        blocks.append(label+":\n"+"\n".join(item[5] for item in items))
+    source_ids = list(dict.fromkeys(item[2]["id"] for item in sorted(kept,key=lambda item:(item[0],item[1]))))
+    return {"text":"\n\n".join(blocks),"source_ids":source_ids,"through_message":complete[-1]["id"],
+            "method":"extractive","structure":"task_digest","sections":sections,
+            "coverage":{"source_messages":len(complete),"retained_messages":len(source_ids),
+                        "source_sentences":sentence_count,"retained_sentences":len(kept)}}
 
 
 class MemoryStoreMixin:

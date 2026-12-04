@@ -1,7 +1,11 @@
 """Bundle only fixed, trusted UI modules into the offline WebView."""
 from pathlib import Path
 
-MODULES = ("extension_ui.js", "memory_work_ui.js", "desktop_ui.js", "production_ui.js")
+MODULES = (
+    "extension_ui.js", "memory_work_ui.js", "desktop_ui.js", "production_ui.js",
+    "coding_workflow_ui.js", "integration_ui.js", "remote_work_ui.js",
+    "media_workflow_ui.js", "preview_ui.js",
+)
 
 
 def load_ui(root=None):

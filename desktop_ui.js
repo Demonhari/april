@@ -9,7 +9,7 @@
   };
   const body = $("capabilities-dialog").querySelector(".dialog-body");
   const desktop = node("section", "section-card");
-  desktop.innerHTML = '<div class="section-row"><h3 class="grow">Selected Mac app</h3><button id="desktop-disable" hidden>Disconnect app</button></div><p id="desktop-status" class="note"></p><div class="field-grid"><label>Running application<select id="desktop-app"><option value="">Refresh to list running apps</option></select></label><div class="section-row"><button id="desktop-refresh">Refresh apps</button><button id="desktop-enable" class="primary">Enable selected app</button></div></div><p class="caption">Select Desktop for a message to share this app’s Accessibility text. Actions and window images each require review. macOS Accessibility permission is required. Terminal, password managers and security settings use their own explicit workflows.</p>';
+  desktop.innerHTML = '<div class="section-row"><h3 class="grow">Selected Mac app</h3><button id="desktop-disable" hidden>Disconnect app</button></div><p id="desktop-status" class="note"></p><div class="field-grid"><label>Running applications · select up to four<select id="desktop-app" multiple size="5"><option value="">Refresh to list running apps</option></select></label><div class="section-row"><button id="desktop-refresh">Refresh apps</button><button id="desktop-enable" class="primary">Enable selected app</button></div></div><p class="caption">Select Desktop for a message to share this app’s Accessibility text. Actions and window images each require review. macOS Accessibility permission is required. Terminal, password managers and security settings use their own explicit workflows.</p>';
   body.prepend(desktop);
 
   if (!$("tool-desktop")) {
@@ -58,7 +58,7 @@
     paint();
   };
   $("desktop-app").onchange = () => paint();
-  $("desktop-enable").onclick = () => action(() => api().enable_desktop($("desktop-app").value));
+  $("desktop-enable").onclick = () => action(() => api().enable_desktop_apps([...$("desktop-app").selectedOptions].map(option => option.value).filter(Boolean)));
   $("desktop-disable").onclick = () => action(() => api().disable_desktop());
 
   const voiceActions = $("voice-dialog").querySelector(".dialog-actions");
@@ -157,8 +157,8 @@
       if (settings.open) settings.close();
     }
     const info = cap.desktop || {};
-    $("desktop-status").textContent = info.enabled ? "Connected · " + info.application + (info.window ? " · " + info.window : "") :
-      info.available ? "Choose one running app for this session." : "Desktop control requires APRIL on macOS.";
+    $("desktop-status").textContent = info.enabled ? "Connected · " + info.application + (info.applications?.length > 1 ? " · " + info.applications.length + " granted apps" : "") + (info.window ? " · " + info.window : "") :
+      info.available ? "Choose up to four running apps for this session." : "Desktop control requires APRIL on macOS.";
     $("desktop-disable").hidden = !info.enabled;
     for (const id of ["desktop-refresh", "desktop-app", "desktop-disable"])
       $(id).disabled = busy || !state.connected || !info.available;

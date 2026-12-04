@@ -1,0 +1,178 @@
+"""Explicit HTTPS connection to an owner's independently provisioned worker."""
+import asyncio
+import hashlib
+import ipaddress
+import json
+import re
+import socket
+import time
+import uuid
+from urllib.parse import urlsplit
+
+import httpx
+
+from chat import ChatError
+from connections import PROVIDERS
+from remote_worker import RemoteError,namespace,validate_job
+
+SERVICE="local.april.chat.remote-worker"
+
+
+def endpoint_url(value):
+    if not isinstance(value,str) or len(value)>2000 or any(ord(c)<=32 or ord(c)>126 for c in value):raise RemoteError("Enter an HTTPS worker origin.")
+    try:
+        url=urlsplit(value)
+        if url.scheme!="https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.port not in (None,443) or url.path not in ("","/"):
+            raise ValueError()
+        if "." not in url.hostname or url.hostname.endswith((".local",".localhost",".internal")):raise ValueError()
+        if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",part) for part in url.hostname.split(".")):raise ValueError()
+        try:ipaddress.ip_address(url.hostname)
+        except ValueError:pass
+        else:raise ValueError()
+        return "https://"+url.hostname.lower()
+    except ValueError:raise RemoteError("Use a public HTTPS worker origin on port 443, without a path or credentials.") from None
+
+
+async def public_host(host):
+    try:
+        rows=await asyncio.to_thread(socket.getaddrinfo,host,443,type=socket.SOCK_STREAM)
+        if not rows or any(not ipaddress.ip_address(row[4][0]).is_global for row in rows):raise RemoteError("The worker resolves to a private or reserved address.")
+    except (OSError,ValueError):raise RemoteError("The worker host could not be resolved safely.") from None
+
+
+def _ident(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{32}",value):raise RemoteError("Use an ID returned by this worker.")
+    return value
+
+
+class RemoteClient:
+    def __init__(self,store,backend):
+        self.store,self.backend=store,backend
+        self.cache={}
+        with store.lock,store.db:
+            store.db.executescript("""
+                CREATE TABLE IF NOT EXISTS remote_requests(id TEXT PRIMARY KEY,owner TEXT NOT NULL,
+                    endpoint TEXT NOT NULL,kind TEXT NOT NULL,created REAL NOT NULL,state TEXT NOT NULL,
+                    payload_digest TEXT NOT NULL,remote_id TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS remote_imports(owner TEXT NOT NULL,endpoint TEXT NOT NULL,
+                    job_id TEXT NOT NULL,chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                    PRIMARY KEY(owner,endpoint,job_id));
+            """)
+
+    def config(self,owner):
+        key=namespace(owner)
+        if key not in self.cache:
+            try:raw=self.backend.get_password(SERVICE,key)
+            except Exception:raise RemoteError("Worker Keychain access failed.") from None
+            try:
+                value=json.loads(raw) if raw else None
+                if value is not None and (not isinstance(value,dict) or set(value)!={"endpoint","api_key","info"} or endpoint_url(value["endpoint"])!=value["endpoint"]):raise ValueError()
+            except (ValueError,TypeError,KeyError):raise RemoteError("The saved worker connection needs reconnecting.") from None
+            self.cache[key]=value
+        value=self.cache[key]
+        if value is None:raise RemoteError("Connect an explicitly provisioned worker first.")
+        return value
+
+    def state(self,owner):
+        if not owner:return {"connected":False}
+        try:value=self.config(owner)
+        except RemoteError:return {"connected":False,"owner_namespace":namespace(owner)}
+        return {"connected":True,"endpoint":value["endpoint"],"owner_namespace":namespace(owner),"info":value["info"]}
+
+    async def request(self,owner,method,path,payload=None,*,config=None,transport=None):
+        config=config or self.config(owner)
+        endpoint=endpoint_url(config["endpoint"])
+        if transport is None:await public_host(urlsplit(endpoint).hostname)
+        headers={"Authorization":"Bearer "+config["api_key"],"X-April-Owner":namespace(owner),"Accept":"application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30,connect=10),trust_env=False,follow_redirects=False,transport=transport) as client:
+                async with client.stream(method,endpoint+path,json=payload,headers=headers) as response:
+                    raw=bytearray()
+                    async for chunk in response.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw)>1_000_000:raise RemoteError("The worker response exceeds its limit.")
+                    value=json.loads(raw)
+                    if not isinstance(value,dict):raise RemoteError("The worker returned invalid data.")
+                    # A misconfigured server must not reflect the API credential into the WebView/history.
+                    value=json.loads(json.dumps(value).replace(config["api_key"],"[worker credential redacted]"))
+                    if response.status_code not in (200,201):
+                        message=value.get("error")
+                        raise RemoteError(str(message)[:1000] if isinstance(message,str) else "Worker request was rejected.",response.status_code)
+                    return value
+        except (httpx.HTTPError,ValueError,UnicodeError):
+            raise RemoteError("The worker request did not return a confirmed result. Refresh remote jobs before repeating a submission.",503) from None
+
+    async def connect(self,owner,endpoint,api_key,transport=None):
+        endpoint=endpoint_url(endpoint)
+        if not isinstance(api_key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}",api_key):raise RemoteError("Enter the worker's random API key in the native secure field.")
+        config={"endpoint":endpoint,"api_key":api_key,"info":{}}
+        info=await self.request(owner,"GET","/v1/status",config=config,transport=transport)
+        if info.get("owner_namespace")!=namespace(owner) or info.get("read_only") is not True:
+            raise RemoteError("This worker does not confirm the current account's read-only namespace.")
+        models=info.get("models");providers=info.get("providers")
+        if not isinstance(models,list) or not 1<=len(models)<=30 or any(not isinstance(m,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}",m) for m in models):raise RemoteError("The worker returned invalid model choices.")
+        if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
+            raise RemoteError("The worker returned invalid provider permissions.")
+        config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
+        try:self.backend.set_password(SERVICE,namespace(owner),json.dumps(config))
+        except Exception:raise RemoteError("The worker key could not be saved in Keychain.") from None
+        self.cache[namespace(owner)]=config
+        return self.state(owner)
+
+    def disconnect(self,owner):
+        key=namespace(owner)
+        try:
+            if self.backend.get_password(SERVICE,key) is not None:self.backend.delete_password(SERVICE,key)
+        except Exception:raise RemoteError("The worker key could not be removed from Keychain.") from None
+        self.cache.pop(key,None)
+        return True
+
+    async def submit(self,owner,spec,*,schedule=None,transport=None):
+        config=self.config(owner);info=config["info"]
+        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"]})
+        key=uuid.uuid4().hex
+        payload={"job":checked,"request_key":key}
+        kind="job"
+        if schedule is not None:
+            if not isinstance(schedule,dict) or set(schedule)!={"first_run","interval_seconds"}:raise RemoteError("Invalid schedule options.")
+            payload.update(schedule);kind="schedule"
+        with self.store.lock,self.store.db:
+            self.store.db.execute("INSERT INTO remote_requests(id,owner,endpoint,kind,created,state,payload_digest) VALUES(?,?,?,?,?,'pending',?)",
+                (key,owner,config["endpoint"],kind,time.time(),hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()))
+        try:
+            result=await self.request(owner,"POST","/v1/"+("jobs" if kind=="job" else "schedules"),payload,transport=transport)
+            remote_id=_ident(result.get("id"))
+        except Exception:
+            with self.store.lock,self.store.db:self.store.db.execute("UPDATE remote_requests SET state='uncertain' WHERE id=? AND owner=?",(key,owner))
+            raise
+        with self.store.lock,self.store.db:self.store.db.execute("UPDATE remote_requests SET state='confirmed',remote_id=? WHERE id=? AND owner=?",(remote_id,key,owner))
+        return result
+
+    async def jobs(self,owner,transport=None):return await self.request(owner,"GET","/v1/jobs",transport=transport)
+    async def schedules(self,owner,transport=None):return await self.request(owner,"GET","/v1/schedules",transport=transport)
+    async def change_schedule(self,owner,ident,enabled,transport=None):
+        if type(enabled) is not bool:raise RemoteError("Choose enabled or paused.")
+        return await self.request(owner,"PATCH","/v1/schedules/"+_ident(ident),{"enabled":enabled},transport=transport)
+    async def cancel(self,owner,ident,transport=None):return await self.request(owner,"POST","/v1/jobs/"+_ident(ident)+"/cancel",{},transport=transport)
+    async def remove(self,owner,ident,transport=None):return await self.request(owner,"DELETE","/v1/jobs/"+_ident(ident),transport=transport)
+    async def remove_schedule(self,owner,ident,transport=None):return await self.request(owner,"DELETE","/v1/schedules/"+_ident(ident),transport=transport)
+
+    async def import_result(self,owner,ident,transport=None):
+        ident=_ident(ident);config=self.config(owner);endpoint=config["endpoint"]
+        result=await self.request(owner,"GET","/v1/jobs/"+ident,transport=transport)
+        if result.get("id")!=ident or result.get("state") not in {"completed","failed","interrupted","cancelled"}:raise RemoteError("Wait for this job to finish before importing its result.")
+        spec=validate_job(result.get("spec"))
+        text=result.get("result","")
+        if not isinstance(text,str) or len(text)>250000:raise RemoteError("The remote result exceeds the import limit.")
+        status="complete" if result["state"]=="completed" else "failed"
+        note=("Remote read-only task · "+endpoint+"\nJob: "+ident+" · "+result["state"]+"\n\n")
+        if status!="complete":note+="This result is incomplete. Review it before continuing.\n\n"
+        with self.store.lock,self.store.db:
+            old=self.store.db.execute("SELECT chat_id FROM remote_imports WHERE owner=? AND endpoint=? AND job_id=?",(owner,endpoint,ident)).fetchone()
+            if old:return {"chat_id":old[0],"imported":False}
+            chat_id=str(uuid.uuid4())
+            self.store.db.execute("INSERT INTO chats(id,owner,title,updated) VALUES(?,?,?,?)",(chat_id,owner,"Remote · "+spec["title"][:140],time.time()))
+            self.store.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,'user',?,'complete')",(chat_id,spec["prompt"]))
+            self.store.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,'assistant',?,?)",(chat_id,note+text,status))
+            self.store.db.execute("INSERT INTO remote_imports VALUES(?,?,?,?)",(owner,endpoint,ident,chat_id))
+        return {"chat_id":chat_id,"imported":True,"state":result["state"]}

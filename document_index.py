@@ -5,6 +5,7 @@ The index contains excerpts and never substitutes for the original. Scanned PDF
 OCR is a separate explicit action on selected pages.
 """
 import base64
+import hashlib
 import io
 import re
 import zipfile
@@ -14,6 +15,43 @@ MAX_TEXT = 180000
 MAX_BYTES = 8 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
 MAX_ENTRY = 8 * 1024 * 1024
+CHUNK_VERSION = 1
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 180
+MAX_CHUNKS = 256
+
+
+def text_chunks(text):
+    """Stable passages with offsets in the extracted text, never invented pages.
+
+    Page/slide/sheet labels come from the extractor. Plain text uses character
+    offsets. Overlap protects sentences at a boundary; retrieval removes near
+    duplicate overlapping hits. No filesystem or model is involved.
+    """
+    if not isinstance(text, str):
+        return []
+    text = text[:MAX_TEXT]
+    labels = list(re.finditer(r"(?m)^\[(Page [0-9]+(?: · OCR)?|Slide [0-9]+|Sheet [^\]\n]+)\]", text))
+    output, start, label_index = [], 0, -1
+    while start < len(text) and len(output) < MAX_CHUNKS:
+        while label_index + 1 < len(labels) and labels[label_index + 1].start() <= start:
+            label_index += 1
+        end = min(len(text), start + CHUNK_SIZE)
+        if end < len(text):
+            boundary = text.rfind("\n", start + CHUNK_SIZE // 2, end)
+            if boundary > start:
+                end = boundary
+        passage = text[start:end]
+        if passage.strip():
+            locations = ([labels[label_index].group(1)] if label_index >= 0 else [])
+            locations += [marker.group(1) for marker in labels[label_index+1:] if start <= marker.start() < end]
+            output.append({"ordinal": len(output) + 1, "start": start, "end": end,
+                           "location": " / ".join(dict.fromkeys(locations)) if locations else "Text",
+                           "text": passage, "digest": hashlib.sha256(passage.encode("utf-8")).hexdigest()})
+        if end == len(text):
+            break
+        start = max(start + 1, end - CHUNK_OVERLAP)
+    return output
 
 
 class IndexError(ValueError):

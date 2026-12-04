@@ -88,20 +88,20 @@ passages are embedded per request, keeping work bounded on Intel Macs.
             score = cosine(query_vector, embedder(passage))
             if score is not None and score >= 0.35:
                 scored.append((score, title, passage))
-        best, sources = [], set()
+        best, sources = [], {}
         for _, title, passage in sorted(scored, key=lambda value: value[0], reverse=True):
-            if title in sources:
+            if sources.get(title,0) >= 3 or (title,passage) in best:
                 continue
-            sources.add(title)
+            sources[title]=sources.get(title,0)+1
             best.append((title, passage))
             if len(best) >= limit:
                 break
         for title, passage in keyword_matches:
             if len(best) >= limit:
                 break
-            if title not in sources:
+            if sources.get(title,0)<3 and (title,passage) not in best:
                 best.append((title, passage))
-                sources.add(title)
+                sources[title]=sources.get(title,0)+1
         return {"mode": "semantic", "matches": best}
     except Exception:
         return fallback

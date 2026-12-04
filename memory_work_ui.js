@@ -20,7 +20,7 @@
     return {node, body, error};
   };
 
-  let memoryData = {records: [], auto: false}, editing = null, dependencyTask = null, monitoredSchedule = null, summaryChat = null;
+  let memoryData = {records: [], auto: false}, editing = null, dependencyTask = null, monitoredSchedule = null, summaryChat = null, recoveryPlan = null;
   const memory = makeDialog("memory-dialog", "Memory");
   const memoryOpen = button("Memory", async () => { memory.node.showModal(); await loadMemories(); });
   memoryOpen.id = "memory-open"; $("account-actions").append(memoryOpen);
@@ -84,27 +84,42 @@
   }
 
   const summary = makeDialog("context-summary-dialog", "Conversation context");
-  const summaryOpen = button("Context", async () => { summaryChat = current; summary.node.showModal(); await loadSummary(false); }); summaryOpen.id = "context-summary-open";
+  const summaryOpen = button("Context", async () => { summaryChat = current; summary.node.showModal(); await loadSummary(false); await loadRecovery(); }); summaryOpen.id = "context-summary-open";
   $("activity-open").parentElement.append(summaryOpen);
   const summaryText = el("pre", "evidence-json"), summaryMeta = el("p", "caption"), recovery = el("div"); summaryText.id = "context-summary-text"; recovery.id = "context-recovery";
   const refreshSummary = button("Create or refresh digest", () => loadSummary(true)); refreshSummary.id = "context-summary-refresh";
-  const recoveryButton = button("Show recovery plan", async () => {
+  async function loadRecovery() {
     const scope = accountScope(), chat = summaryChat;
     const plan = await action(() => api().get_resume_plan(chat)); if (!plan || scope !== accountScope() || chat !== summaryChat) return;
+    recoveryPlan = plan;
     recovery.replaceChildren(el("h3", "", "Recovery plan"), el("p", "note", plan.summary || "No saved work checkpoint."), el("p", "note", plan.next_step || "No next step recorded."), el("p", "caption", plan.guidance || ""));
+    if (plan.budget) recovery.append(el("p", "caption", "Segment " + (plan.segment || 1) + " / " + (plan.max_segments || 12) + " · " + plan.budget.calls_executed + " / " + plan.budget.call_limit + " tool calls · " + plan.budget.rounds_used + " / " + plan.budget.round_limit + " rounds. Continuing starts one bounded segment."));
+    if (plan.selection) {
+      const selected = [plan.selection.connector ? "apps: " + plan.selection.connector : "", ...["web", "execute", "browser", "desktop", "images", "parallel"].filter(key => plan.selection[key])].filter(Boolean);
+      recovery.append(el("p", "caption", "Saved selection: " + (selected.join(", ") || "standard tools") + ". Existing reviews and grants still apply."));
+    }
     for (const item of plan.needs_provider_check || []) recovery.append(el("p", "inline-error", "Check outcome before retrying: " + item.provider + " · " + item.action));
     for (const item of plan.completed_actions || []) recovery.append(el("p", "note", "Already succeeded: " + item.provider + " · " + item.action));
-  });
-  const summaryActions = el("div", "section-row"); summaryActions.append(refreshSummary, recoveryButton);
-  summary.body.append(el("p", "note", "A bounded extractive digest preserves exact excerpts and message references. Assistant claims remain marked as unverified. APRIL saves a digest automatically when older messages exceed its context budget."), summaryActions, summaryMeta, summaryText, recovery);
+    paint();
+  }
+  const recoveryButton = button("Show recovery plan", loadRecovery);
+  const continueSaved = button("Continue saved work", async () => {
+    const scope = accountScope(), chat = summaryChat;
+    if (!recoveryPlan?.can_continue || !chat) return;
+    const started = await action(() => api().resume_work(chat, model()));
+    if (scope !== accountScope() || chat !== summaryChat) return;
+    if (started) { recoveryPlan = null; resetTurnTools(); summary.node.close(); select(chat); }
+  }, "primary"); continueSaved.id = "context-continue-work"; continueSaved.disabled = true;
+  const summaryActions = el("div", "section-row"); summaryActions.append(refreshSummary, recoveryButton, continueSaved);
+  summary.body.append(el("p", "note", "The digest keeps attributed goals, choices, requirements and outstanding work. Assistant claims remain unverified, and excerpts may omit details. APRIL saves a digest automatically when older messages exceed its context budget."), summaryActions, summaryMeta, summaryText, recovery);
   async function loadSummary(refresh) {
     if (!summaryChat) return;
     const scope = accountScope(), chat = summaryChat;
     const value = await action(() => api().get_conversation_summary(chat, refresh));
     if (scope !== accountScope() || chat !== summaryChat) return;
     summaryText.textContent = value?.text || "No digest saved yet. Create one to inspect the retained excerpts.";
-    summaryMeta.textContent = value ? "Extractive · " + (value.source_ids || []).length + " source messages · through message " + value.through_message : "";
-    if (!refresh) recovery.replaceChildren();
+    summaryMeta.textContent = value ? "Extractive task digest · " + (value.source_ids || []).length + (value.coverage ? " / " + value.coverage.source_messages : "") + " source messages · through message " + value.through_message : "";
+    if (!refresh) { recovery.replaceChildren(); recoveryPlan = null; }
   }
 
   const dependencies = makeDialog("dependencies-dialog", "Task prerequisites"), dependencyChoices = el("div"), dependencyNote = el("p", "note"); dependencyChoices.id = "dependency-choices";
@@ -162,7 +177,7 @@
       if (memory.node.open && $("modal").open) $("modal").close("cancel");
       for (const view of [memory, summary, dependencies, monitor]) if (view.node.open) view.node.close();
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
-      dependencyTask = monitoredSchedule = summaryChat = null;
+      dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
       records.replaceChildren(); memoryCount.textContent = "";
       summaryText.textContent = summaryMeta.textContent = ""; recovery.replaceChildren();
       dependencyChoices.replaceChildren(); dependencyNote.textContent = "";
@@ -173,6 +188,7 @@
       if (node.dataset.close) continue;
       node.disabled = busy;
     }
+    continueSaved.disabled = busy || !recoveryPlan?.can_continue || !state.models.length;
     for (const error of root.querySelectorAll("[data-memory-error]")) error.textContent = uiError || state.error || "";
     const ready = (state.work_items || []).filter(job => job.ready || !job.dependencies?.length && ["queued", "failed", "stopped", "blocked"].includes(job.status));
     nextWork.disabled = busy || !state.models.length || !ready.length; workNote.textContent = ready.length + " ready · prerequisites require reviewed completion";

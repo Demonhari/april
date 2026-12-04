@@ -65,21 +65,29 @@ class DesktopCapabilitiesMixin:
         return self._action(action)
 
     def enable_desktop(self, application_id):
+        return self.enable_desktop_apps([application_id])
+
+    def enable_desktop_apps(self, application_ids):
         def action():
+            from desktop_workspace import DesktopWorkspace
             owner = self._require()
-            if (not isinstance(application_id, str) or application_id not in self._desktop_candidates
+            if (not isinstance(application_ids, list) or not 1 <= len(application_ids) <= 4
+                    or any(not isinstance(ident, str) or ident not in self._desktop_candidates for ident in application_ids)
+                    or len(set(application_ids)) != len(application_ids)
                     or time.monotonic() - self._desktop_candidates_at > 120):
-                raise ChatError("Refresh the list and choose a running app.")
-            application = self._desktop_candidates[application_id]
-            if not self._window.create_confirmation_dialog("Enable selected app access?", application["name"] +
-                "\nAPRIL can read this app's Accessibility text when you select Desktop for a message. Each action and window screenshot requires another native confirmation. Secure fields are omitted from text, and no global mouse, keyboard or shell access is granted. Access ends on sign-out or when APRIL closes."):
+                raise ChatError("Refresh the list and choose one to four running apps.")
+            applications = [self._desktop_candidates[ident] for ident in application_ids]
+            if not self._window.create_confirmation_dialog("Enable selected app access?",
+                "\n".join(app["name"] for app in applications) +
+                "\nAPRIL may inspect these selected apps when Desktop is selected for a message. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."):
                 return False
             adapter = AppleAccessibility()
             if not adapter.trusted(prompt=True):
-                raise ChatError("Enable APRIL in System Settings > Privacy & Security > Accessibility, then select this app again.")
+                raise ChatError("Enable APRIL in macOS Privacy & Security > Accessibility, then select the apps again.")
+            workspace = DesktopWorkspace(owner, applications, self._window.create_confirmation_dialog, adapter)
             if self.desktop:
                 self.desktop.close()
-            self.desktop = DesktopSession(owner, application, self._window.create_confirmation_dialog, adapter=adapter)
+            self.desktop = workspace
             return self.desktop.status()
         return self._action(action)
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import threading
+import uuid
 from datetime import datetime,timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -15,12 +16,17 @@ from reviewed_actions import WRITE_SCOPES
 from extra_connectors import PROVIDERS as EXTRA_PROVIDERS, SCHEMAS as EXTRA_SCHEMAS, TOKEN_HELP, ExtraConnectionError, read_extra, verify_token
 
 SERVICE="local.april.chat.connected-apps"
+_record_locks={}
+_record_locks_guard=threading.Lock()
 PROVIDERS={"github":"GitHub","render":"Render","gmail":"Gmail","drive":"Google Drive","calendar":"Google Calendar",**EXTRA_PROVIDERS}
 GOOGLE_SCOPES={
     "gmail":"https://www.googleapis.com/auth/gmail.readonly",
     "drive":"https://www.googleapis.com/auth/drive.readonly",
     "calendar":"https://www.googleapis.com/auth/calendar.readonly",
 }
+GOOGLE_WRITE_SCOPES={"gmail":[WRITE_SCOPES["gmail"],"https://www.googleapis.com/auth/gmail.compose","https://www.googleapis.com/auth/gmail.modify"],
+    "drive":[WRITE_SCOPES["drive"],"https://www.googleapis.com/auth/documents","https://www.googleapis.com/auth/spreadsheets"],
+    "calendar":[WRITE_SCOPES["calendar"]]}
 MAX_RESULT=60000
 ID=re.compile(r"[A-Za-z0-9_-]{1,150}")
 class ConnectionError(RuntimeError):
@@ -37,26 +43,39 @@ class Connections:
             from keyring.backends.macOS import Keyring
             backend=Keyring()
         self.backend=backend
+    def _record_lock(self,owner,provider):
+        key=(id(self.backend),_account_key(owner,provider))
+        with _record_locks_guard:return _record_locks.setdefault(key,threading.RLock())
     def get(self,owner,provider):
         try:
-            raw=self.backend.get_password(SERVICE,_account_key(owner,provider))
+            with self._record_lock(owner,provider):raw=self.backend.get_password(SERVICE,_account_key(owner,provider))
             return json.loads(raw) if raw else None
         except Exception:
             raise ConnectionError("Connected-app Keychain access failed.") from None
     def set(self,owner,provider,record):
+        record={**record,"connection_id":record.get("connection_id") or uuid.uuid4().hex}
         try:
-            self.backend.set_password(SERVICE,_account_key(owner,provider),json.dumps(record))
+            with self._record_lock(owner,provider):self.backend.set_password(SERVICE,_account_key(owner,provider),json.dumps(record))
         except Exception:
             raise ConnectionError("Could not securely store the connection.") from None
+        return record
     def remove(self,owner,provider):
-        if self.get(owner,provider) is not None:
-            try:self.backend.delete_password(SERVICE,_account_key(owner,provider))
-            except Exception:raise ConnectionError("Could not disconnect this app.") from None
+        with self._record_lock(owner,provider):
+            if self.get(owner,provider) is not None:
+                try:self.backend.delete_password(SERVICE,_account_key(owner,provider))
+                except Exception:raise ConnectionError("Could not disconnect this app.") from None
+    def compare_set(self,owner,provider,expected,replacement):
+        """Never restore a disconnected/replaced identity after a network renewal."""
+        with self._record_lock(owner,provider):
+            if self.get(owner,provider)!=expected:
+                raise ConnectionError("The connection changed during renewal. Reconnect if needed.")
+            return self.set(owner,provider,replacement)
     def status(self,owner):
         return {name:self.get(owner,name) is not None for name in PROVIDERS}
 
     def write_status(self,owner):
-        return {name:name not in EXTRA_PROVIDERS and bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) for name in PROVIDERS}
+        return {name: bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) and
+            (name not in EXTRA_PROVIDERS or (self.get(owner,name) or {}).get("auth_method") == "provider_oauth") for name in PROVIDERS}
 
     def connect_token(self,owner,provider,token,allow_write=False):
         if provider not in {"github","render",*EXTRA_PROVIDERS} or not isinstance(token,str) or not 10<=len(token)<=(16384 if provider in EXTRA_PROVIDERS else 4096) or not token.isascii() or any(ord(c)<33 or ord(c)>126 for c in token):
@@ -95,7 +114,7 @@ class Connections:
             raise ConnectionError("Choose a Google Cloud Desktop OAuth client JSON file.") from None
         try:
             from google_auth_oauthlib.flow import InstalledAppFlow
-            scopes=[GOOGLE_SCOPES[provider]]+([WRITE_SCOPES[provider]] if allow_write is True else [])
+            scopes=[GOOGLE_SCOPES[provider]]+(GOOGLE_WRITE_SCOPES[provider] if allow_write is True else [])
             flow=InstalledAppFlow.from_client_config(config,scopes,autogenerate_code_verifier=True)
             credentials=flow.run_local_server(host="127.0.0.1",port=0,open_browser=True,
                 authorization_prompt_message="",success_message="Return to APRIL.",timeout_seconds=180,prompt="consent")
@@ -109,6 +128,12 @@ class Connections:
         record=self.get(owner,provider)
         if not record:
             raise ConnectionError("Connect this app in Connected apps first.")
+        if record.get("provider_oauth"):
+            try:
+                from provider_oauth import token as refreshed_token
+                return refreshed_token(self,owner,provider)
+            except ValueError as error:
+                raise ConnectionError(str(error)) from None
         if provider not in GOOGLE_SCOPES:
             token=record.get("token")
             if not isinstance(token,str) or not token:
@@ -120,11 +145,11 @@ class Connections:
             info=record["google"]
             if info.get("token_uri")!="https://oauth2.googleapis.com/token":
                 raise ValueError("invalid issuer")
-            scopes=[GOOGLE_SCOPES[provider]]+([WRITE_SCOPES[provider]] if record.get("allow_reviewed_writes") is True else [])
+            scopes=[GOOGLE_SCOPES[provider]]+(GOOGLE_WRITE_SCOPES[provider] if record.get("allow_reviewed_writes") is True else [])
             credentials=Credentials.from_authorized_user_info(info,scopes)
             if not credentials.valid:
                 credentials.refresh(Request())
-                self.set(owner,provider,{**record,"google":json.loads(credentials.to_json())})
+                self.compare_set(owner,provider,record,{**record,"google":json.loads(credentials.to_json())})
             if not credentials.token:
                 raise ValueError("missing token")
             return credentials.token
@@ -175,7 +200,7 @@ def _redact(text):
 
 async def _request(url,token,params=None,transport=None,plain=False,max_bytes=1000000):
     # Only fixed service origins; never arbitrary URLs, redirects or credentials in queries.
-    origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/","https://sheets.googleapis.com/v4/spreadsheets/")
+    origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/","https://sheets.googleapis.com/v4/spreadsheets/","https://docs.googleapis.com/v1/documents/")
     if not any(url.startswith(origin) for origin in origins):
         raise ConnectionError("Unapproved service endpoint.")
     try:
@@ -233,15 +258,18 @@ SCHEMAS["render"].extend([
     _tool("deployment_status","Read one deployment's status and commit. Use after a deployment receipt; a started deployment is not a successful one.",["service_id","deploy_id"]),
 ])
 SCHEMAS["gmail"].extend([
+    _tool("list_labels","Read the connected mailbox's label IDs and names for exact reviewed label changes.",[]),
     _tool("read_thread","Read up to 30 messages in an authorized Gmail thread, with bounded plain text and attachment metadata.",["thread_id"]),
     _tool("read_attachment_text","Read a selected ordinary UTF-8 text attachment up to 128 KiB. Attachment must belong to the specified message; binary attachments return metadata only.",["message_id","attachment_id"]),
 ])
 SCHEMAS["drive"].extend([
+    _tool("read_document","Read a Google Doc's current revision and text across document tabs. The excerpt may be truncated; revision is required for reviewed edits.",["document_id"]),
     _tool("search_file_contents","Search indexed Drive file text and names using a literal phrase, with pagination.",["query","page_token"]),
     _tool("read_spreadsheet","Read workbook and sheet names, dimensions and IDs; no cell content until a range is selected.",["file_id"]),
     _tool("read_sheet_range","Read a bounded explicit A1 range such as 'Sales'!A1:D100; at most 500 rows and 5,000 cells.",["file_id","range"]),
 ])
 SCHEMAS["calendar"].extend([
+    _tool("read_event","Read a selected event with its current etag, needed for a reviewed update or deletion.",["calendar_id","event_id"]),
     _tool("list_calendars","List up to 100 accessible calendars and their read/write access roles.",[]),
     _tool("list_calendar_events","Read events from an explicitly selected calendar over at most 31 days.",["calendar_id","start","end"]),
 ])
@@ -383,11 +411,14 @@ async def read_connected(provider,name,args,token,transport=None):
             return {"service_id":args["service_id"],**_deployment(row),"observed_at":datetime.now().astimezone().isoformat()}
     if provider=="gmail":
         base="https://gmail.googleapis.com/gmail/v1/users/me/messages"
+        if name=="list_labels" and not args:
+            row=await get("https://gmail.googleapis.com/gmail/v1/users/me/labels")
+            return {"labels":[_fields(label,("id","name","type")) for label in row.get("labels",[])[:200]],"limited":len(row.get("labels",[]))>200,"untrusted":True}
         async def mail(mid,full=False):
             row=await get(base+"/"+_id(mid),{"format":"full" if full else "metadata"})
             payload=row.get("payload",{})
             headers={str(x.get("name","")).lower():_redact(x.get("value",""))[:400] for x in payload.get("headers",[]) if isinstance(x,dict) and str(x.get("name","")).lower() in ("subject","from","to","date")}
-            result={"id":mid,"thread_id":row.get("threadId"),"headers":headers,"snippet":_redact(row.get("snippet",""))[:600]}
+            result={"id":mid,"thread_id":row.get("threadId"),"headers":headers,"snippet":_redact(row.get("snippet",""))[:600],"label_ids":row.get("labelIds",[])}
             if full:
                 result["body"]=_mail_text(payload) or result["snippet"]
                 result["attachments"]=_attachments(payload)
@@ -432,6 +463,13 @@ async def read_connected(provider,name,args,token,transport=None):
             return {"attachment":attachment,"content":_redact(text)[:45000],"supported":True,"truncated":len(text)>45000,"untrusted":True}
     if provider=="drive":
         base="https://www.googleapis.com/drive/v3/files"
+        if name=="read_document" and set(args)=={"document_id"}:
+            from connector_reads import google_document_text
+            row=await get("https://docs.googleapis.com/v1/documents/"+_id(args["document_id"]),{"includeTabsContent":"true"})
+            content=google_document_text(row)
+            return {"document_id":row.get("documentId"),"revision_id":row.get("revisionId"),"title":_redact(row.get("title", ""))[:500],
+                    "text":_redact(content)[:45000],"truncated":len(content)>45000,"untrusted":True,
+                    "scope":"Text runs across all returned document tabs. A replacement applies document-wide at the reviewed revision."}
         if name=="search_files" and set(args)=={"name"}:
             value=_text(args["name"],200).replace("\\","\\\\").replace("'","\\'")
             rows=await get(base,{"q":"trashed=false"+(" and name contains '"+value+"'" if value else ""),
@@ -468,7 +506,9 @@ async def read_connected(provider,name,args,token,transport=None):
                 if cost>budget:limited=True;break
                 values.append(bounded);budget-=cost
                 limited=limited or len(cells)>100 or any(isinstance(cell,str) and len(cell)>2000 for cell in cells)
-            return {"file_id":args["file_id"],"range":row.get("range",selected),"values":values,"truncated":limited,"untrusted":True}
+            from connector_actions import value_digest
+            return {"file_id":args["file_id"],"range":row.get("range",selected),"values":values,"truncated":limited,"untrusted":True,
+                    "values_sha256":value_digest(row.get("values",[])),"hash_scope":"Full returned raw values; displayed values can be redacted or truncated."}
         if name=="read_file_text" and set(args)=={"file_id"}:
             url=base+"/"+_id(args["file_id"])
             meta=await get(url,{"fields":"id,name,mimeType,webViewLink,capabilities(canDownload)"})
@@ -484,6 +524,9 @@ async def read_connected(provider,name,args,token,transport=None):
             else:
                 raise ConnectionError("This reader supports Google Docs, first-sheet CSV exports and text files.")
             return {"file":_fields(meta,("id","name","mimeType","webViewLink")),"excerpt":body,"limited":len(body)>=45000}
+    if provider=="calendar" and name=="read_event" and set(args)=={"calendar_id","event_id"}:
+        row=await get("https://www.googleapis.com/calendar/v3/calendars/"+_calendar_id(args["calendar_id"])+"/events/"+_id(args["event_id"]))
+        return {"calendar_id":args["calendar_id"],**_fields(row,("id","etag","summary","start","end","description","location","status","htmlLink","recurringEventId","originalStartTime")),"untrusted":True}
     if provider=="calendar" and name=="list_calendars" and not args:
         row=await get("https://www.googleapis.com/calendar/v3/users/me/calendarList",{"maxResults":100,"fields":"nextPageToken,items(id,summary,primary,accessRole,timeZone)"})
         return {"calendars":row.get("items",[])[:100],"more":bool(row.get("nextPageToken")),"untrusted":True}
@@ -498,7 +541,7 @@ async def read_connected(provider,name,args,token,transport=None):
         selected=_calendar_id(args.get("calendar_id","primary"))
         rows=await get("https://www.googleapis.com/calendar/v3/calendars/"+selected+"/events",
             {"timeMin":start.isoformat(),"timeMax":end.isoformat(),"singleEvents":"true","orderBy":"startTime","maxResults":50,
-             "fields":"nextPageToken,items(id,summary,start,end,status,htmlLink,location)"})
+             "fields":"nextPageToken,items(id,etag,summary,start,end,status,htmlLink,location)"})
         return {"events":rows.get("items",[])[:50],"more":bool(rows.get("nextPageToken"))}
     raise ConnectionError("Unknown or unauthorized connected-app tool.")
 

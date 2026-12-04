@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from april_common.credentials import CredentialKey, CredentialStoreError, MacOSKeychain
 from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
-from chat import ChatError, Store, discover, render, chat_with_tools, external_url
+from chat import ToolBudgetReached, ChatError, Store, discover, render, chat_with_tools, external_url
 from clipboard import copy_text
 from workspace import WorkspaceStore
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
@@ -46,6 +46,11 @@ from production_capabilities import ProductionCapabilitiesMixin
 from storage_vault import VaultError
 from desktop_capabilities import DesktopCapabilitiesMixin
 from desktop_tools import DesktopError, DESKTOP_TOOLS
+from media_workflow_capabilities import MediaWorkflowMixin, MEDIA_WORKFLOW_INSTRUCTIONS
+from integration_capabilities import IntegrationCapabilitiesMixin
+from artifact_review import ARTIFACT_TOOLS, inspect_export
+from remote_work_capabilities import RemoteWorkCapabilitiesMixin
+from preview_capabilities import PreviewCapabilitiesMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -102,7 +107,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -596,6 +601,9 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                 if self.pending_files:raise ChatError("Send or remove pending attachments before starting a work item.")
                 if model not in {m["slug"] for m in self.models}:raise ChatError("Choose an available model.")
                 if not isinstance(options,dict):raise ChatError("Invalid generation settings.")
+                if row["status"]=="paused" and row["chat_id"]:
+                    result=self.resume_work(row["chat_id"],model)
+                    return result if result.get("error") or not result.get("value") else {"value":row["chat_id"]}
                 options={**options,"mode":row["mode"]}
                 selected_providers(options.get("connector",""),self.connection_state)
                 if not self._window.create_confirmation_dialog("Run task?",
@@ -697,7 +705,7 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
             except Exception as exc:
                 return {"error":safe_error(exc)}
 
-    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None):
+    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None):
         with self.guard:
             if self.busy:
                 return {"error":"A response is already running."}
@@ -714,6 +722,9 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                     options["workspace_snapshot"]=self.pending_workspace
                 if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
+                ledger=self._ledger_for(selected)
+                if resume_run_id is not None:
+                    options.update(self._resume_materials(owner,chat_id,resume_run_id))
                 if options.get("execute") and not self.execution.status()["enabled"]:
                     raise ChatError("Choose a local work folder in Capabilities first.")
                 if options.get("browser") and (not self.browser or self.browser.owner!=owner):
@@ -726,7 +737,15 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                 if set(options.get("extensions",[]))-installed:
                     raise ChatError("Select an extension connected to this account.")
                 skill_context=self.skills.context(owner,options.get("skills",[]))
-                options["_turn_files"]=list(self.pending_files) if text is not None else []
+                if resume_run_id is None:
+                    options["_turn_files"]=list(self.pending_files) if text is not None else []
+                options["_resume_scope"]=self._continuation_scope(owner,options)
+                if resume_run_id is not None:
+                    restored=ledger.claim_continuation(owner,chat_id,resume_run_id,options,options["_resume_scope"])
+                    options["_resume_stateful_calls"]=restored["stateful_calls"]
+                    options["_continuation_segment"]=restored["segment"]
+                    options["_resume_run_id"]=resume_run_id
+                    if work_id is not None:self.store.work_begin(owner,work_id,chat_id)
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
                 if text is not None:
@@ -736,7 +755,7 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                 if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
                     options["personalization"]=selected.personalization(owner,chat_id,message_text(prompt[-1]) if prompt else "")
-                options["personalization"]=options.get("personalization","")+skill_context
+                options["personalization"]=options.get("personalization","")+skill_context+"\n"+MEDIA_WORKFLOW_INSTRUCTIONS
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
@@ -748,6 +767,12 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                 threading.Thread(target=self._worker,args=(selected,owner,chat_id,mid,model,prompt,options),daemon=True).start()
                 return {"value":True}
             except Exception as exc:
+                if resume_run_id is not None and selected is not None:
+                    try:self._ledger_for(selected).restore_continuation(owner,chat_id,resume_run_id)
+                    except Exception:pass
+                    if work_id is not None:
+                        try:self.store.work_finish(owner,work_id,"paused")
+                        except Exception:pass
                 if selected is not None and mid is not None:
                     try:selected.save(owner,chat_id,mid,"","failed")
                     except Exception:pass
@@ -767,6 +792,18 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
         run_id=options["_run_id"]
         task_checkpoint={}
         delegated_count=0
+        speech_stream=None
+        def can_speak():
+            with self.guard:
+                generation=options.get("_voice_generation")
+                return self.owner==owner and not self.cancel and (generation is None or self._voice_matches(generation))
+        if options.get("speak"):
+            try:
+                self._voice_session_kwargs()
+                begin=getattr(self._speaker,"begin_stream",None)
+                if callable(begin):speech_stream=begin(can_start=can_speak)
+            except Exception:pass
+        options["_on_pause"]=lambda payload:self._pause_work(owner,ledger,run_id,payload,options)
         async def work():
             with self.guard:
                 self.loop = asyncio.get_running_loop()
@@ -776,6 +813,7 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
             def delta(value):
                 pieces.append(value)
                 selected.save(owner, chat_id, mid, "".join(pieces), "streaming")
+                if speech_stream is not None:speech_stream.feed(value)
             def activity(value):
                 with self.guard:
                     self.activity = value
@@ -783,6 +821,7 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
             async def token_supplier(provider):
                 return await asyncio.to_thread(self.connections.token,owner,provider)
             extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
+            extra_tools+=ARTIFACT_TOOLS
             if options.get("browser"):extra_tools+=BROWSER_TOOLS
             if options.get("desktop"):extra_tools+=DESKTOP_TOOLS
             if options.get("images"):extra_tools+=IMAGE_TOOLS
@@ -824,16 +863,16 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                     raise
                 if receipt_id:
                     outcome="cancelled" if result.get("cancelled") else result.get("status") or ("failed" if result.get("isError") or result.get("error") else "succeeded")
-                    ledger.receipt_update(owner,receipt_id,outcome,result)
+                    ledger.receipt_update(owner,receipt_id,outcome,{k:v for k,v in result.items() if k!="_image_inputs"})
                 return result
             async def execute(call):
                 nonlocal task_checkpoint,delegated_count
                 namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
                 name=str(call.get("name","")).split(".")[-1]
-                if namespace in {"work","execution","browser","desktop","images","extensions","research"}:
+                if namespace in {"work","execution","browser","desktop","images","artifacts","extensions","research"}:
                     try:
                         raw=call.get("arguments", "{}")
-                        if not isinstance(raw,str) or len(raw)>100000:raise ChatError("Tool arguments exceed the limit.")
+                        if not isinstance(raw,str) or len(raw)>(260000 if namespace=="artifacts" else 100000):raise ChatError("Tool arguments exceed the limit.")
                         args=json.loads(raw)
                         if not isinstance(args,dict):raise ChatError("Invalid tool arguments.")
                         if namespace=="work" and name=="checkpoint" and options.get("mode") in {"work","research","code"}:
@@ -844,14 +883,12 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                             return await self.browser.run(owner,call)
                         if namespace=="desktop" and options.get("desktop") and self.desktop:
                             return await self.desktop.run(owner,call)
-                        if namespace=="images" and name=="generate" and options.get("images"):
-                            if set(args)!={"prompt","model","reference_indexes"}:raise ChatError("Invalid image request.")
-                            image_files=[f for f in options.get("_turn_files",[]) if f.get("part",{}).get("type")=="input_image"]
-                            indices=args["reference_indexes"]
-                            if not isinstance(indices,list) or len(indices)>4 or any(type(i) is not int or not 0<=i<len(image_files) for i in indices):
-                                raise ChatError("Use image indices from this turn's attachments.")
-                            result=await optional_request(lambda approve:self.images.generate(owner,chat_id,args["prompt"],args["model"],[image_files[i] for i in indices],approve),"images","generate",{"model":args["model"]})
-                            return result
+                        if namespace=="images" and options.get("images"):
+                            if name=="generate":
+                                return await optional_request(lambda approve:self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),approve),"images",name,{"model":args.get("model")})
+                            return await self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),lambda *_:False)
+                        if namespace=="artifacts" and name=="inspect_export":
+                            return await asyncio.to_thread(inspect_export,args,options.get("_turn_files",[]))
                         if namespace=="extensions" and options.get("extensions"):
                             if name=="list_tools" and not args:
                                 return {"extensions":self.extensions.descriptions(owner,options["extensions"])}
@@ -865,6 +902,7 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                             task=args["task"]+"\n\nSelected turn attachments copied into the workspace:\n"+"\n".join(staged)
                             child_text=[]
                             def event(value):
+                                self._code_verification_event(verification,value)
                                 kind=value.get("kind","")
                                 if kind=="thread" and value.get("thread_id"):
                                     ledger.finish(owner,run_id,"running",value["thread_id"])
@@ -883,9 +921,14 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                             checkpoint=self._code_checkpoint(owner,"Before coding run") if selected is self.store else None
                             if checkpoint:
                                 ledger.step(owner,run_id,"Text checkpoint",checkpoint,kind="execution")
+                            verification=self._code_verification_begin(owner,chat_id,task)
                             try:
                                 result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
                                     thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("effort") in (None,"auto") else options["effort"],ephemeral=selected is self.temporary)
+                                self._code_verification_finish(verification,result)
+                            except (Exception,asyncio.CancelledError):
+                                self._code_verification_finish(verification)
+                                raise
                             finally:
                                 if checkpoint:
                                     try:self._seal_code_checkpoint(owner,checkpoint["id"])
@@ -932,7 +975,9 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
         try:
             asyncio.run(work())
             status = "complete"
-            if options.get("speak"):
+            if speech_stream is not None:
+                speech_stream.finish()
+            if options.get("speak") and speech_stream is None:
                 def can_start():
                     with self.guard:
                         generation=options.get("_voice_generation")
@@ -943,11 +988,16 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                             self._voice_session_kwargs()
                     self._speaker.speak("".join(pieces)[:12000],can_start=can_start)
                 except Exception:pass
+        except ToolBudgetReached:
+            status = "paused"
         except asyncio.CancelledError:
             status = "stopped"
         except Exception as exc:
             error = safe_error(exc)
         finally:
+            if speech_stream is not None and status != "complete":
+                try:self._speaker.stop()
+                except Exception:pass
             with self.guard:
                 try:
                     selected.save(owner, chat_id, mid, "".join(pieces), status)
@@ -975,9 +1025,16 @@ class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, Pr
                     self.loop.call_soon_threadsafe(self.task.cancel)
                 except RuntimeError:
                     pass
-            return {"value": True}
+        # Native speech may have queued complete sentences while the model is
+        # still streaming. Stop playback immediately, without waiting for IO or
+        # holding the bridge lock used by the speech session guard.
+        if hasattr(self,"_speaker"):self._speaker.stop()
+        return {"value": True}
 
 def main():
+    if sys.argv[1:]==["--april-preview-network-probe"]:
+        from interactive_preview import probe_network_denial
+        raise SystemExit(probe_network_denial())
     if sys.platform != "darwin":
         raise SystemExit("APRIL requires macOS.")
     import webview
