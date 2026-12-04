@@ -30,6 +30,16 @@ To build a local standalone application:
     ./install.sh
     open .april-build/dist/APRIL.app
 
+The build checks cryptography's OpenSSL linkage. If it came from a dynamically
+linked source build, APRIL rebuilds the exact installed version against static
+OpenSSL; it never selects an older version as a packaging workaround. This
+requires the Xcode command-line tools, Rust and OpenSSL development files
+(`brew install openssl@3 rust`). The builder uses `brew --prefix openssl@3`, or an
+explicit `OPENSSL_DIR` containing the headers and both static libraries. Official
+statically linked wheels do not need this source rebuild. Every build runs TLS
+trust, AES-GCM, Scrypt and JWT checks in the finished application after its normal
+imports; a failed check stops the build.
+
 Quit APRIL before running ./update.sh to rebuild an existing checkout. Builds
 are local and ad-hoc signed by default. They do not overwrite a separately
 installed APRIL.app or migrate/delete its data. The archived previous

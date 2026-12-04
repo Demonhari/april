@@ -90,6 +90,15 @@ are additive. Existing account history, image records and local projects remain.
 Old Google connections must reconnect for the expanded compose/modify/Docs/Sheets
 write scopes. Other optional capabilities activate only when explicitly configured.
 
+Packaging now repairs dynamically linked source builds of cryptography by
+rebuilding the exact installed version with static OpenSSL. Dependency ranges
+and supported Python versions are unchanged. Source rebuilding requires the Xcode
+command-line tools, Rust and OpenSSL headers/static libraries; install
+`openssl@3 rust` with Homebrew, or set `OPENSSL_DIR` to the matching OpenSSL prefix.
+The builder otherwise discovers it with `brew --prefix openssl@3`. Statically
+linked wheels are retained. The finished app must pass its normal imports and
+TLS trust, AES-GCM, Scrypt and JWT smoke checks before a build is accepted.
+
 Run `./verify.sh` for the offline suite. CI additionally requires a runnable
 Chromium browser, compiles Python, checks shell scripts and builds both Apple
 Silicon and Intel applications with code-signature checks. Tests cover stale

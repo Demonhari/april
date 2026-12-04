@@ -5,6 +5,11 @@ if [ "$(uname -s)" != Darwin ]; then echo "Build APRIL on macOS."; exit 1; fi
 source ./python.sh
 april_prepare_venv
 .venv-chat/bin/python -m pip install -r requirements.txt 'pyinstaller>=6.11,<7'
+# Intel source builds may link a newer Homebrew libssl.3 than Python ships.
+# Keep the installed cryptography version, rebuilding only dynamic OpenSSL
+# bindings with static libraries so PyInstaller cannot flatten unlike copies.
+.venv-chat/bin/python packaging_checks.py --prepare-cryptography
+.venv-chat/bin/python packaging_checks.py --runtime-smoke
 set --
 if [ -n "${APRIL_SIGN_IDENTITY:-}" ]; then
   set -- --codesign-identity "$APRIL_SIGN_IDENTITY" --osx-entitlements-file "$PWD/scripts/entitlements.plist"
@@ -43,4 +48,7 @@ else
   /usr/bin/codesign --force --deep --sign - "$PWD/.april-build/dist/APRIL.app"
 fi
 /usr/bin/codesign --verify --deep --strict "$PWD/.april-build/dist/APRIL.app"
+# Exercise the real signed executable after all normal application imports.
+# A successful PyInstaller build alone does not establish a working dylib set.
+"$PWD/.april-build/dist/APRIL.app/Contents/MacOS/APRIL" --april-packaging-smoke
 echo "Built: $PWD/.april-build/dist/APRIL.app"

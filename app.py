@@ -1073,4 +1073,10 @@ def main():
         webview.start(gui="cocoa", debug=False, http_server=False)
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--april-packaging-smoke"]:
+        # Keep this after normal imports: the smoke must catch failures that
+        # would also prevent the actual application from opening.
+        from packaging_checks import runtime_smoke
+        print(json.dumps(runtime_smoke(),sort_keys=True))
+    else:
+        main()
