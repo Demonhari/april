@@ -90,12 +90,11 @@ APRIL supports syntax-highlighted code, bounded MathML, static diagrams,
 data charts with a view-data toggle, summary cards, editable drafts and
 structured file proposals. Save reply exports plain text, Markdown, DOCX or
 PDF; requested structured artifacts can create XLSX and PPTX too. Every write
-uses the native Save dialog and explicit overwrite confirmation. Spreadsheets
-store strings as literal values, never formulas. These are basic local file
+uses the native Save dialog and explicit overwrite confirmation. Spreadsheets store ordinary strings as literal values; typed same-sheet aggregate formulas referring only to earlier rows are supported. These are basic local file
 formats, not an arbitrary code interpreter. The model may use the bounded
 calculator and descriptive-statistics tools without shell access. Read aloud
 uses the Mac system voice; system dictation can be used in the composer.
-There is no live voice conversation or microphone recording.
+There is no live voice conversation or microphone recording. A per-session Speak replies toggle reads completed answers with the Mac system voice.
 
 ## Connected apps (1.2)
 
@@ -107,7 +106,7 @@ refresh credentials are stored in a separate Keychain service keyed by APRIL's
 verified account subject. Disconnect removes local credentials; revoke provider
 grants in provider settings if desired.
 
-Select one connected app in the toolbar for the turn. The selected GPT model can
+Select one connected app or all connected apps in the toolbar for the turn. The selected GPT model can
 request its bounded read-only tools. Retrieved private data goes to the model
 and answers may be saved in local history; do not select a connector unless
 you want that. GitHub can list authorized repositories and inspect private ones
@@ -121,8 +120,7 @@ and model function-tool selection still apply. Live credentials are not included
 ## Reviewed changes and local reminders (1.3)
 
 With a fine-grained GitHub token granting Contents write on the chosen repo,
-APRIL can propose replacement content for up to five existing ordinary text
-files. Review exact diff reads the real base branch and files and computes the
+APRIL can propose replacement content or explicitly marked new ordinary text files, up to ten files per review. Review exact diff reads the real base branch and files and computes the
 diff locally. The owner must approve the immutable, one-time proposal and a
 native confirmation. Publication creates a fresh april/review-* branch with a
 commit; it never updates main, merges, force-pushes, deletes files, executes
@@ -135,6 +133,42 @@ there is no always-on scheduler. Calculator blocks evaluate bounded arithmetic.
 No live voice, external-write tools (except reviewed GitHub branch creation),
 arbitrary code execution, native computer use or hosted image generation.
 
+## Local work and reusable context (1.4)
+
+- Chat, Work, Code and Research experiences: extended modes allow up to 24 bounded
+  local tool calls over 12 rounds. Research requests hosted web search explicitly;
+  availability depends on the selected account/model. Work and Code are not
+  general-purpose agents or execution sandboxes.
+- Work items persist locally with queued/running/complete/failed/stopped states,
+  a linked conversation and explicit Run/Resume. An interrupted task becomes
+  stopped on restart; no job runs while APRIL is closed. Running uses the selected
+  model and explicitly selected connectors.
+- Account-private file library: import prepared copies using the native file
+  picker, attach them again deliberately, or remove library copies without
+  touching source files or prior messages. Maximum 100 copies / 64 MiB per
+  account; attachment limits still apply. Text and ZIP imports store bounded
+  excerpts rather than complete original bytes.
+- Remember saves an exact user-selected short message to editable local memory
+  notes with native confirmation. Opt-in same-project recall uses weighted
+  keyword matching, not embeddings; long conversations retain bounded exact
+  excerpts instead of silently dropping all older text.
+- Daily/weekly reminders advance by fixed 24-hour/7-day intervals when marked
+  done; they are shown only while the app is open or upon reopening.
+- Interactive native macOS region capture attaches a PNG only after explicit
+  confirmation and user selection. It requires system permission and image
+  model support; no continuous screen capture, computer control or upload until
+  the user submits a turn.
+- Safe local paired-series comparison, interactive session-local checklists,
+  typed aggregate XLSX formulas, and reviewed new-file proposals. Existing
+  string cells never become formulas; GitHub publishes only fresh review branches.
+
+Official Sign in with ChatGPT does not provide all ChatGPT product features:
+https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.
+Live audio, hosted image generation/editing, arbitrary Python or shell
+execution, computer/browser control, hosted file search/MCP, always-on
+automation and cloud sharing are not implemented. No alternate API billing
+or credential scraping has been introduced.
+
 ## Development
 
     ./verify.sh
@@ -144,6 +178,6 @@ stream completion/failure and OAuth state/consent. A real browser sign-in,
 inference, stop behavior and macOS app build must also be verified on the
 owner's Mac; passing offline tests is not proof of a working live account.
 
-Voice, agents, coding, worktrees, workflow builders, self-healing, local models,
-write tools, private connectors and memory beyond conversation history are intentionally absent.
-Keep additional capabilities small and introduce them one at a time.
+Keep future capabilities modular, bounded and explicit about provider support.
+Live authenticated inference, the macOS native UI and system permission flows
+must be verified on the owner's Mac.

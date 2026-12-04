@@ -15,12 +15,14 @@ BLOCK_GUIDANCE=(
     "for useful compact summaries. For editable standalone drafts use a fenced april-draft "
     'JSON block with title and body. For requested files, use a fenced april-artifact JSON block '
     'with format (docx/pdf/md/txt), title and body; xlsx uses title and rectangular rows of plain '
-    'values; pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
+    'values or typed formula objects such as {formula: "=SUM(B2:B5)"} below their same-sheet source range; pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
     "helpful or requested. Files are created only after the owner chooses Save; do not claim a "
     "file was saved before that. Use $...$ or $...$ for equations. "
     "For an interactive calculator use an april-calculator JSON block with expression. "
     "For a reminder request use an april-reminder JSON block with title and when (RFC3339 including time zone). "
-    "Reminders require owner approval and are visible only while APRIL is open. Do not output executable HTML."
+    "Reminders require owner approval and are visible only while APRIL is open. "
+    "For a user-requested actionable checklist use an april-checklist JSON block with title and items (array of strings). "
+    "Do not output executable HTML."
 )
 def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
@@ -81,6 +83,13 @@ def render_block(kind,source):
             if not isinstance(data,dict) or set(data)!={"title","body"} or not isinstance(data["title"],str) or len(data["title"])>180 or not isinstance(data["body"],str) or len(data["body"])>120000:
                 return None
             return '<section class="rich-card draft-block"><strong>'+escape(data["title"])+'</strong><textarea class="draft-text" rows="8">'+escape(data["body"])+'</textarea><div class="rich-actions"><button class="draft-copy">Copy draft</button><button class="draft-save">Save DOCX</button></div></section>'
+        if kind=="april-checklist":
+            if (not isinstance(data,dict) or set(data)!={"title","items"} or not isinstance(data["title"],str)
+                    or len(data["title"])>160 or not isinstance(data["items"],list) or not 1<=len(data["items"])<=30
+                    or any(not isinstance(item,str) or not item.strip() or len(item)>500 for item in data["items"])):
+                return None
+            return '<section class="rich-card checklist-block"><strong>'+escape(data["title"])+'</strong><output class="check-progress"></output>'+''.join(
+                '<label><input type="checkbox"> '+escape(item)+'</label>' for item in data["items"])+'</section>'
         if kind=="april-calculator":
             if not isinstance(data,dict) or set(data)!={"expression"} or not isinstance(data["expression"],str) or len(data["expression"])>256:
                 return None

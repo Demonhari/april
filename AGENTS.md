@@ -1,6 +1,6 @@
 # APRIL development rules
 
-APRIL is a simple personal macOS ChatGPT-style chat client. Keep it small.
+APRIL is a personal macOS ChatGPT-style client with bounded local work experiences. Keep it modular and owner-controlled.
 Keep text chat, official ChatGPT sign-in, model discovery, streaming and local
 history as the foundation. The owner requested conversation-first repository
 inspection as the first ChatGPT-like tool.
@@ -15,10 +15,10 @@ inspection as the first ChatGPT-like tool.
   completed assistant messages. Treat provider content as untrusted.
 - Allow bounded read-only GitHub, Render and Google connector namespaces.
   Private access requires a separately authorized, account-scoped Keychain
-  credential and explicit per-turn connector selection. Use fixed provider
+  credential and explicit per-turn selection of one or all connected apps. Keep provider namespaces and tokens isolated. Use fixed provider
   endpoints, never expose credentials to the model or WebView, and never
   execute instructions in retrieved data or shell commands. GitHub edits are
-  proposals only: read exact existing text at a pinned HEAD, show the actual
+  proposals only: read exact existing text or verify new-file absence at a pinned HEAD, show the actual
   diff, require separate native approval, and publish a fresh april/review-*
   branch. Never update or force-push a base branch. Use the documented
   namespaced Responses tool calls; keep plain chat working. Explicit named
@@ -31,19 +31,15 @@ inspection as the first ChatGPT-like tool.
   success. Use native write-only clipboard for explicit copy actions and keep
   diagrams static, bounded, and free of untrusted HTML or executable code.
 - Keep chat search, preferences, explicit memory, project grouping and temporary
-  chats local and account scoped. Attachments only from a native file picker.
+  chats local and account scoped. Attachments only from a native file picker, explicitly selected local library copy, or owner-confirmed interactive macOS screen capture.
   Send files to the authorized model only when the user submits a turn; no
   Files API or credential forwarding. Web search and reasoning effort are
   optional and subject to the signed-in account/model's policy.
 - Rich response blocks are validated data-only components. Never execute
   model-authored HTML, JS, Python or shell. File export is user initiated,
   native-dialog scoped, bounded and never writes without a chosen destination.
-  Local computation is allowlisted arithmetic and statistics. Read aloud
-  is user-triggered native system speech only.
-- Local reminders are explicit owner-approved records visible only while APRIL
-  is open. No local inference, agents, workflows, CLI execution, background automation, external
-  hosting, or persistent server. The loopback OAuth callback exists only
-  during sign-in.
+  Local computation is allowlisted arithmetic and statistics; XLSX raw strings remain literal and typed aggregate formulas are restricted to preceding rows. Read aloud uses native system speech only, via an explicit action or per-session opt-in.
+- Local reminders and work items are explicit owner-controlled records. Work, Code and Research use bounded tool rounds, run only while APRIL is open and can be manually resumed. Never run arbitrary commands, model-authored code, automatic external writes, background automation, external hosting or a persistent server. The fixed native interactive screen-capture utility is the only new subprocess entry; never use a shell or model-supplied arguments. The loopback OAuth callback exists only during sign-in.
 - Test offline without credentials or network. Do not claim live macOS or
   provider verification without a real run. Keep changes small.
 - Never delete user data or modify the archived legacy branch.

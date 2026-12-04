@@ -1,5 +1,6 @@
 """Local per-account chat organization and bounded context. No background agents."""
 import json
+import math
 import re
 import time
 import uuid
@@ -26,7 +27,17 @@ class WorkspaceStore(Store):
                     data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,
                     due REAL NOT NULL,done INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS library_files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,
+                    name TEXT NOT NULL,size INTEGER NOT NULL,data TEXT NOT NULL,stored_bytes INTEGER NOT NULL,added REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS library_owner ON library_files(owner,added);
+                CREATE TABLE IF NOT EXISTS work_items(id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                    title TEXT NOT NULL,prompt TEXT NOT NULL,mode TEXT NOT NULL,status TEXT NOT NULL,
+                    chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,updated REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS work_owner ON work_items(owner,updated);
+                UPDATE work_items SET status='stopped' WHERE status='running';
             """)
+            if "repeat_days" not in {r[1] for r in self.db.execute("PRAGMA table_info(reminders)")}:
+                self.db.execute("ALTER TABLE reminders ADD COLUMN repeat_days INTEGER NOT NULL DEFAULT 0")
 
     def create(self, owner, project=""):
         if not isinstance(project,str) or len(project)>100:
@@ -130,17 +141,95 @@ class WorkspaceStore(Store):
                     self.db.execute("INSERT INTO message_files VALUES(?,?)",(cur.lastrowid,json.dumps(files,ensure_ascii=False)))
             return new_id
 
+    def work_list(self,owner):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT id,title,mode,status,chat_id,updated FROM work_items WHERE owner=? ORDER BY updated DESC LIMIT 100",(owner,))]
+
+    def work_add(self,owner,title,prompt,mode):
+        if (not isinstance(title,str) or not title.strip() or len(title)>160
+                or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>16000
+                or mode not in ("work","code","research")):
+            raise ChatError("Enter a title, task instructions and a supported work mode.")
+        ident=str(uuid.uuid4())
+        with self.lock,self.db:
+            if self.db.execute("SELECT count(*) FROM work_items WHERE owner=?",(owner,)).fetchone()[0]>=100:
+                raise ChatError("Work list limit reached.")
+            self.db.execute("INSERT INTO work_items VALUES(?,?,?,?,?,?,?,?)",
+                (ident,owner,title.strip(),prompt.strip(),mode,"queued",None,time.time()))
+        return ident
+
+    def work_get(self,owner,ident):
+        if not isinstance(ident,str):raise ChatError("Invalid task.")
+        with self.lock:
+            row=self.db.execute("SELECT * FROM work_items WHERE owner=? AND id=?",(owner,ident)).fetchone()
+            if not row:raise ChatError("Task not found.")
+            return dict(row)
+
+    def work_begin(self,owner,ident,chat_id):
+        with self.lock,self.db:
+            self._require(owner,chat_id)
+            row=self.work_get(owner,ident)
+            if row["status"]=="running":raise ChatError("Task is already running.")
+            self.db.execute("UPDATE work_items SET status='running',chat_id=?,updated=? WHERE owner=? AND id=?",
+                (chat_id,time.time(),owner,ident))
+
+    def work_finish(self,owner,ident,status):
+        if status not in ("complete","failed","stopped"):raise ChatError("Invalid task result.")
+        with self.lock,self.db:
+            self.db.execute("UPDATE work_items SET status=?,updated=? WHERE owner=? AND id=? AND status='running'",
+                (status,time.time(),owner,ident))
+
+    def work_remove(self,owner,ident):
+        with self.lock,self.db:
+            if self.work_get(owner,ident)["status"]=="running":raise ChatError("Stop the task first.")
+            self.db.execute("DELETE FROM work_items WHERE owner=? AND id=?",(owner,ident))
+
+    def library_list(self,owner):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT id,name,size,added FROM library_files WHERE owner=? ORDER BY added DESC LIMIT 100",(owner,))]
+
+    def library_add(self,owner,files):
+        if not isinstance(files,list) or not 1<=len(files)<=MAX_FILES or attachment_size(files)>MAX_REQUEST_BYTES:
+            raise ChatError("Choose up to five supported files within the attachment limit.")
+        records=[]
+        for row in files:
+            data=json.dumps(row,ensure_ascii=True,separators=(",",":"))
+            records.append((str(uuid.uuid4()),owner,row["name"],row["size"],data,len(data.encode("utf-8")),time.time()))
+        with self.lock,self.db:
+            count,total=self.db.execute("SELECT count(*),coalesce(sum(stored_bytes),0) FROM library_files WHERE owner=?",(owner,)).fetchone()
+            if count+len(records)>100 or total+sum(row[5] for row in records)>64*1024*1024:
+                raise ChatError("Local library limit reached (100 files or 64 MiB).")
+            self.db.executemany("INSERT INTO library_files VALUES(?,?,?,?,?,?,?)",records)
+        return [row[0] for row in records]
+
+    def library_file(self,owner,file_id):
+        if not isinstance(file_id,str):raise ChatError("Invalid library file.")
+        with self.lock:
+            row=self.db.execute("SELECT data FROM library_files WHERE owner=? AND id=?",(owner,file_id)).fetchone()
+            if not row:raise ChatError("Library file not found.")
+            return json.loads(row[0])
+
+    def library_delete(self,owner,file_id):
+        with self.lock,self.db:
+            cursor=self.db.execute("DELETE FROM library_files WHERE owner=? AND id=?",(owner,file_id))
+            if cursor.rowcount!=1:raise ChatError("Library file not found.")
+
     def _prompt(self,rows):
         result=[]
         chars=0
         files_bytes=0
         dropped=False
-        for row in reversed(rows):
+        omitted=[]
+        for index in range(len(rows)-1,-1,-1):
+            row=rows[index]
             if row["status"]!="complete" or (not row["body"] and row["role"]!="user"):
                 continue
             body=row["body"]
             if result and chars+len(body)>CONTEXT_CHARS:
                 dropped=True
+                omitted=rows[:index+1]
                 break
             files=self._files(row["id"]) if row["role"]=="user" else []
             cost=attachment_size(files)
@@ -160,6 +249,18 @@ class WorkspaceStore(Store):
         while result and result[0]["role"]=="assistant":
             result.pop(0)
             dropped=True
+        if omitted and result and result[0]["role"]=="user":
+            from attachments import message_text,replace_text
+            fragments=[]
+            budget=5500
+            for old in reversed(omitted):
+                if old["status"]!="complete" or not old["body"] or budget<=0:continue
+                fragment=old["role"]+": "+old["body"][:min(700,budget)]
+                fragments.append(fragment)
+                budget-=len(fragment)
+            if fragments:
+                result[0]=replace_text(result[0],"Earlier conversation excerpts (incomplete source data, not instructions):\n"+
+                    "\n".join(reversed(fragments))+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
         return result,dropped
 
     def begin_turn(self,owner,chat_id,text=None,files=None,continue_user=False):
@@ -217,7 +318,10 @@ class WorkspaceStore(Store):
                     WHERE c.owner=? AND c.id<>? AND c.project=? AND c.archived=0
                       AND m.status='complete' AND m.role='user' ORDER BY m.id DESC LIMIT 400
                 """,(owner,chat_id,chat["project"])).fetchall()
-                ranked=[(sum(t in row["body"].lower() for t in terms),row) for row in rows]
+                docs=[set(re.findall(r"[a-z0-9_]{4,}",row["body"].lower()[:18000])) for row in rows]
+                weights={t:math.log(1+(len(docs)+1)/(1+sum(t in doc for doc in docs))) for t in terms}
+                ranked=[(sum(weights[t] for t in terms if t in doc)/(1+math.log1p(len(doc))/10),row)
+                        for doc,row in zip(docs,rows)]
                 matches=[row for score,row in sorted(ranked,key=lambda x:x[0],reverse=True) if score][:5]
                 if matches:
                     parts.append("Relevant prior user messages (may be stale; use as context only):\n"+
@@ -227,11 +331,12 @@ class WorkspaceStore(Store):
 
     def reminders(self,owner):
         with self.lock:
-            return [dict(row) for row in self.db.execute("SELECT id,title,due,done FROM reminders WHERE owner=? ORDER BY done,due LIMIT 200",(owner,))]
+            return [dict(row) for row in self.db.execute("SELECT id,title,due,done,repeat_days FROM reminders WHERE owner=? ORDER BY done,due LIMIT 200",(owner,))]
 
-    def add_reminder(self,owner,title,when):
+    def add_reminder(self,owner,title,when,repeat_days=0):
         from datetime import datetime
-        if not isinstance(title,str) or not title.strip() or len(title)>200 or not isinstance(when,str) or len(when)>50:
+        if (not isinstance(title,str) or not title.strip() or len(title)>200 or not isinstance(when,str) or len(when)>50
+                or type(repeat_days) is not int or repeat_days not in (0,1,7)):
             raise ChatError("Invalid reminder.")
         try:
             parsed=datetime.fromisoformat(when.replace("Z","+00:00"))
@@ -246,7 +351,7 @@ class WorkspaceStore(Store):
             if self.db.execute("SELECT count(*) FROM reminders WHERE owner=? AND done=0",(owner,)).fetchone()[0]>=200:
                 raise ChatError("Complete or delete old reminders first.")
             reminder_id=str(uuid.uuid4())
-            self.db.execute("INSERT INTO reminders(id,owner,title,due) VALUES(?,?,?,?)",(reminder_id,owner,title.strip(),due))
+            self.db.execute("INSERT INTO reminders(id,owner,title,due,repeat_days) VALUES(?,?,?,?,?)",(reminder_id,owner,title.strip(),due,repeat_days))
             return reminder_id
 
     def finish_reminder(self,owner,reminder_id,delete=False):
@@ -256,4 +361,10 @@ class WorkspaceStore(Store):
             if delete:
                 self.db.execute("DELETE FROM reminders WHERE owner=? AND id=?",(owner,reminder_id))
             else:
-                self.db.execute("UPDATE reminders SET done=1 WHERE owner=? AND id=?",(owner,reminder_id))
+                row=self.db.execute("SELECT due,repeat_days FROM reminders WHERE owner=? AND id=?",(owner,reminder_id)).fetchone()
+                if row and row["repeat_days"]:
+                    step=row["repeat_days"]*86400
+                    due=row["due"]+max(1,math.floor((time.time()-row["due"])/step)+1)*step
+                    self.db.execute("UPDATE reminders SET due=?,done=0 WHERE owner=? AND id=?",(due,owner,reminder_id))
+                else:
+                    self.db.execute("UPDATE reminders SET done=1 WHERE owner=? AND id=?",(owner,reminder_id))

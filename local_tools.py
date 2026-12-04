@@ -47,6 +47,17 @@ def summarize(values):
             "median":statistics.median(nums),"min":min(nums),"max":max(nums),
             "population_stddev":statistics.pstdev(nums)}
 
+def compare_numbers(left,right):
+    if not isinstance(left,list) or not isinstance(right,list) or not left or len(left)!=len(right) or len(left)>10000:
+        raise ToolError("Provide two equally sized series of 1 to 10,000 numbers.")
+    x=[finite(v) for v in left];y=[finite(v) for v in right]
+    changes=[finite(b-a) for a,b in zip(x,y)]
+    sx,sy=summarize(x),summarize(y)
+    result={"left":sx,"right":sy,"change":summarize(changes)}
+    result["correlation"]=statistics.correlation(x,y) if len(x)>1 and sx["population_stddev"] and sy["population_stddev"] else None
+    result["total_percent_change"]=finite((sy["sum"]-sx["sum"])/sx["sum"]*100) if sx["sum"] else None
+    return result
+
 def _function(name,description,props):
     return {"type":"function","name":name,"description":description,"strict":True,
             "parameters":{"type":"object","properties":props,"required":list(props),
@@ -56,7 +67,9 @@ LOCAL_TOOLS=[{"type":"namespace","name":"april",
               "tools":[_function("calculate","Evaluate arithmetic; + - * / ** % // and parentheses.",
                                  {"expression":{"type":"string"}}),
                        _function("summarize_numbers","Compute exact descriptive statistics for provided numeric values.",
-                                 {"values":{"type":"array","items":{"type":"number"}}})]}]
+                                 {"values":{"type":"array","items":{"type":"number"}}}),
+                       _function("compare_numbers","Compare paired numeric series: changes, totals and Pearson correlation where defined.",
+                                 {"left":{"type":"array","items":{"type":"number"}},"right":{"type":"array","items":{"type":"number"}}})]}]
 
 async def execute_tool(call):
     from github_read import execute_github
@@ -78,6 +91,8 @@ async def execute_tool(call):
             return {"value":calculate(args["expression"])}
         if name=="summarize_numbers" and set(args)=={"values"}:
             return summarize(args["values"])
+        if name=="compare_numbers" and set(args)=={"left","right"}:
+            return compare_numbers(args["left"],args["right"])
         return {"error":"Unknown tool or arguments."}
     except (ToolError,ValueError,TypeError,OverflowError,RecursionError) as exc:
         return {"error":str(exc) if isinstance(exc,ToolError) else "Invalid tool arguments."}

@@ -318,3 +318,40 @@ async def dispatch(call,provider,token_supplier=None):
         return await execute_tool(call)
     except (ConnectionError,ValueError,TypeError,KeyError,AttributeError):
         return {"error":"Connected-app read failed or was not authorized. Check the connection and requested resource."}
+
+# Multi-app reads are explicitly selected for each turn; each uses its own token.
+def selected_providers(selection, connected):
+    if not isinstance(selection, str):
+        raise ConnectionError("Invalid connected-app selection.")
+    if selection == "all":
+        providers=tuple(name for name in SCHEMAS if connected.get(name))
+        if not providers:raise ConnectionError("Connect an app first.")
+        return providers
+    if not selection:return ()
+    if selection not in SCHEMAS or not connected.get(selection):
+        raise ConnectionError("Connect the selected app first.")
+    return (selection,)
+
+def connection_tools_many(providers):
+    if len(providers)==1:return connection_tools(providers[0])
+    return [{"type":"namespace","name":"connected_"+p,
+             "description":PROVIDERS[p]+" read-only tools authorized for this turn.",
+             "tools":SCHEMAS[p]} for p in providers if p in SCHEMAS]
+
+async def dispatch_many(call,providers,token_supplier):
+    name,namespace=call.get("name"),call.get("namespace")
+    if name in ("read_repository","github.read_repository") and namespace in (None,"github"):
+        return await dispatch(call,"github" if "github" in providers else "",
+                              (lambda:token_supplier("github")) if "github" in providers else None)
+    if namespace=="connected" or isinstance(name,str) and name.startswith("connected."):
+        if len(providers)!=1:return {"error":"Use the explicitly selected provider namespace."}
+        return await dispatch(call,providers[0],lambda:token_supplier(providers[0]))
+    if isinstance(namespace,str) and namespace.startswith("connected_"):
+        provider=namespace.removeprefix("connected_")
+    elif isinstance(name,str) and name.startswith("connected_") and "." in name:
+        provider=name.split(".",1)[0].removeprefix("connected_")
+    else:return await dispatch(call,"",None)
+    if provider not in providers or provider not in SCHEMAS:
+        return {"error":"This connected app was not authorized for this turn."}
+    if isinstance(name,str):name=name.removeprefix("connected_"+provider+".")
+    return await dispatch({**call,"name":name,"namespace":"connected"},provider,lambda:token_supplier(provider))

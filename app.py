@@ -3,6 +3,8 @@ import asyncio
 import fcntl
 import hmac
 import os
+import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -19,7 +21,7 @@ from workspace import WorkspaceStore
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
 from local_tools import calculate, ToolError
 from speech import Speaker
-from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch
+from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch_many, selected_providers
 from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
@@ -281,13 +283,13 @@ class Bridge:
             return asyncio.run(apply_change(proposal,token))
         return self._action(action)
 
-    def add_reminder(self,title,when):
+    def add_reminder(self,title,when,repeat_days=0):
         def action():
             owner=self._require()
             if not self._window.create_confirmation_dialog("Add local reminder?",
                 "APRIL will show this reminder while it is open. It does not run scheduled tasks in the background."):
                 return False
-            return self.store.add_reminder(owner,title,when)
+            return self.store.add_reminder(owner,title,when,repeat_days)
         return self._action(action)
 
     def finish_reminder(self,reminder_id,delete=False):
@@ -334,7 +336,9 @@ class Bridge:
                     "projects":self.store.projects(self.owner) if self.owner else [],
                     "settings":self.store.settings(self.owner) if self.owner else None,
                     "connections":dict(self.connection_state),
-                    "reminders":self.store.reminders(self.owner) if self.owner else []}
+                    "reminders":self.store.reminders(self.owner) if self.owner else [],
+                    "library":self.store.library_list(self.owner) if self.owner else [],
+                    "work_items":self.store.work_list(self.owner) if self.owner else []}
 
     def new_chat(self, temporary=False, project=""):
         def action():
@@ -384,6 +388,118 @@ class Bridge:
             return metadata(combined)
         return self._action(action)
 
+    def capture_screen(self):
+        def action():
+            self._require()
+            if sys.platform!="darwin":raise ChatError("Screen capture requires macOS.")
+            if len(self.pending_files)>=MAX_FILES:raise AttachmentError("Remove an attachment first.")
+            if not self._window.create_confirmation_dialog("Capture a selected screen region?",
+                "Use the native macOS selection tool. The image is attached locally and sent only if you submit a message. Cancel the selection with Esc."):
+                return False
+            with tempfile.TemporaryDirectory(prefix="april-capture-") as folder:
+                path=Path(folder)/"capture.png"
+                try:
+                    subprocess.run(["/usr/sbin/screencapture","-i","-x",str(path)],check=False,
+                        timeout=90,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                except (OSError,subprocess.TimeoutExpired):
+                    raise ChatError("Screen capture unavailable or timed out.") from None
+                if not path.is_file():return False
+                combined=self.pending_files+[prepare_file(path)]
+                if attachment_size(combined)>MAX_REQUEST_BYTES:raise AttachmentError("Combined attachment request is too large.")
+                self.pending_files=combined
+                return metadata(combined)
+        return self._action(action)
+
+    def add_work_item(self,title,prompt,mode):
+        return self._action(lambda:self.store.work_add(self._require(),title,prompt,mode))
+
+    def remove_work_item(self,ident):
+        def action():
+            owner=self._require()
+            self.store.work_get(owner,ident)
+            if not self._window.create_confirmation_dialog("Remove task?","The associated chat is kept."):
+                return False
+            self.store.work_remove(owner,ident)
+            return True
+        return self._action(action)
+
+    def run_work_item(self,ident,model,options):
+        with self.guard:
+            if self.busy:return {"error":"Another action is running."}
+            try:
+                owner=self._require()
+                row=self.store.work_get(owner,ident)
+                if row["status"]=="running":raise ChatError("Task is already running.")
+                if self.pending_files:raise ChatError("Send or remove pending attachments before starting a work item.")
+                if model not in {m["slug"] for m in self.models}:raise ChatError("Choose an available model.")
+                if not isinstance(options,dict):raise ChatError("Invalid generation settings.")
+                options={**options,"mode":row["mode"]}
+                selected_providers(options.get("connector",""),self.connection_state)
+                if not self._window.create_confirmation_dialog("Run task?",
+                    row["title"]+" will use your selected model and apps. It runs only while APRIL is open."):
+                    return {"value":False}
+                resuming=row["status"] in ("stopped","failed") and bool(row["chat_id"])
+                chat_id=row["chat_id"] if resuming else self.store.create(owner)
+                text=row["prompt"] if not resuming else "Resume the following task using verified previous context only. Do not claim interrupted actions completed.\n\n"+row["prompt"]
+                self.store.work_begin(owner,ident,chat_id)
+                result=self._start(chat_id,text,model,options,work_id=ident)
+                if result.get("error"):
+                    self.store.work_finish(owner,ident,"failed")
+                    return result
+                return {"value":chat_id}
+            except Exception as exc:
+                return {"error":safe_error(exc)}
+
+    def import_library(self):
+        def action():
+            owner=self._require()
+            import webview
+            enum=getattr(webview,"FileDialog",None)
+            mode=enum.OPEN if enum else webview.OPEN_DIALOG
+            selected=self._window.create_file_dialog(mode,allow_multiple=True)
+            if not selected:return False
+            if isinstance(selected,str):selected=[selected]
+            if len(selected)>MAX_FILES:raise AttachmentError("Import at most five files at a time.")
+            self.store.library_add(owner,[prepare_file(path) for path in selected])
+            return True
+        return self._action(action)
+
+    def attach_library(self,file_id):
+        def action():
+            owner=self._require()
+            combined=self.pending_files+[self.store.library_file(owner,file_id)]
+            if len(combined)>MAX_FILES or attachment_size(combined)>MAX_REQUEST_BYTES:
+                raise AttachmentError("Combined attachment request is too large.")
+            self.pending_files=combined
+            return metadata(combined)
+        return self._action(action)
+
+    def delete_library(self,file_id):
+        def action():
+            owner=self._require()
+            row=self.store.library_file(owner,file_id)
+            if not self._window.create_confirmation_dialog("Remove library copy?",row["name"]+" will be removed from the local library, not from your Mac or previous chats."):
+                return False
+            self.store.library_delete(owner,file_id)
+            return True
+        return self._action(action)
+
+    def remember_message(self,chat_id,message_id):
+        def action():
+            owner=self._require()
+            if self._chat_store(owner,chat_id) is self.temporary:
+                raise ChatError("Temporary chat messages cannot be saved to memory.")
+            row=next((r for r in self.store.messages(owner,chat_id) if r["id"]==message_id and r["role"]=="user" and r["status"]=="complete"),None)
+            if not row or not row["body"].strip() or len(row["body"])>1200:
+                raise ChatError("Choose a completed user message of at most 1,200 characters.")
+            if not self._window.create_confirmation_dialog("Remember this across chats?",row["body"]+"\n\nAdded to your local account memory notes and sent with future non-temporary chats."):
+                return False
+            prefs=self.store.settings(owner)
+            prefs["memory"]=(prefs["memory"]+"\n"+row["body"].strip()).strip()
+            self.store.save_settings(owner,prefs)
+            return True
+        return self._action(action)
+
     def remove_file(self,index):
         def action():
             self._require()
@@ -414,7 +530,7 @@ class Bridge:
             except Exception as exc:
                 return {"error":safe_error(exc)}
 
-    def _start(self,chat_id,text,model,options=None,continue_user=False):
+    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None):
         with self.guard:
             if self.busy:
                 return {"error":"A response is already running."}
@@ -424,20 +540,22 @@ class Bridge:
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
                 options=options or {}
-                if (not isinstance(options,dict) or set(options)-{"web","effort","connector"} or
+                if (not isinstance(options,dict) or set(options)-{"web","effort","connector","mode","speak"} or
                         not isinstance(options.get("web",False),bool) or
-                        options.get("effort","auto") not in ("auto","low","medium","high","xhigh")):
+                        options.get("effort","auto") not in ("auto","low","medium","high","xhigh")
+                        or options.get("mode","chat") not in ("chat","work","code","research")
+                        or not isinstance(options.get("speak",False),bool)):
                     raise ChatError("Invalid generation settings.")
                 options=dict(options)
-                provider=options.get("connector","")
-                if provider and (provider not in PROVIDERS or not self.connection_state.get(provider)):
-                    raise ConnectionError("Connect the selected app first.")
+                options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
+                if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
                 if text is not None:
                     self.pending_files=[]
                 options["context_trimmed"]=dropped
+                if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
                     options["personalization"]=selected.personalization(owner,chat_id,message_text(prompt[-1]) if prompt else "")
                 self.busy,self.cancel=True,False
@@ -465,16 +583,19 @@ class Bridge:
             def activity(value):
                 with self.guard:
                     self.activity = value
-            provider=options.get("connector","")
-            async def token_supplier():
+            providers=options.get("providers",())
+            async def token_supplier(provider):
                 return await asyncio.to_thread(self.connections.token,owner,provider)
             async def execute(call):
-                return await dispatch(call,provider,token_supplier if provider else None)
+                return await dispatch_many(call,providers,token_supplier)
             await chat_with_tools(self.account, model, prompt, delta, execute=execute,
                                   on_activity=activity, options=options)
         try:
             asyncio.run(work())
             status = "complete"
+            if options.get("speak"):
+                try:self._speaker.speak("".join(pieces)[:12000])
+                except Exception:pass
         except asyncio.CancelledError:
             status = "stopped"
         except Exception as exc:
@@ -484,7 +605,11 @@ class Bridge:
                 try:
                     selected.save(owner, chat_id, mid, "".join(pieces), status)
                 except Exception as exc:
+                    status="failed"
                     error = safe_error(exc)
+                if options.get("work_id"):
+                    try:self.store.work_finish(owner,options["work_id"],status)
+                    except Exception as exc:error=safe_error(exc)
                 self.loop = self.task = None
                 self.activity = ""
                 self.busy = False

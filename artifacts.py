@@ -44,6 +44,21 @@ def validate(spec):
             for cell in row:
                 if isinstance(cell,str):
                     cells.append(clean(cell,500))
+                elif isinstance(cell,dict) and set(cell)=={"formula"}:
+                    formula=cell["formula"]
+                    match=re.fullmatch(r"=(SUM|AVERAGE|MIN|MAX|COUNT)\(([A-Z]{1,2})([1-9][0-9]{0,3}):([A-Z]{1,2})([1-9][0-9]{0,3})\)",formula) if isinstance(formula,str) else None
+                    if not match:
+                        raise ArtifactError("Only typed same-sheet aggregate formulas are supported.")
+                    from openpyxl.utils import column_index_from_string
+                    c1,c2=column_index_from_string(match[2]),column_index_from_string(match[4])
+                    r1,r2=int(match[3]),int(match[5])
+                    if not 1<=c1<=c2<=width or not 1<=r1<=r2<=len(rows):
+                        raise ArtifactError("Formula range must be inside the supplied worksheet.")
+                    # Aggregate formulas may refer only to earlier rows, preventing circular
+                    # dependencies, external calls, hyperlinks and arbitrary expressions.
+                    if r2>=len(output)+1:
+                        raise ArtifactError("Formula range must be above the formula cell.")
+                    cells.append({"formula":formula})
                 elif type(cell) in (int,float) and math.isfinite(cell) and abs(cell)<=1e100:
                     cells.append(cell)
                 elif cell is None or isinstance(cell,bool):
@@ -89,9 +104,9 @@ def file_bytes(spec):
         ws.title="Data"
         for i,row in enumerate(spec["rows"],1):
             for j,value in enumerate(row,1):
-                cell=ws.cell(i,j,value=value)
+                cell=ws.cell(i,j,value=value["formula"] if isinstance(value,dict) else value)
                 if isinstance(value,str):
-                    # No formula execution, external links or spreadsheet injection.
+                    # Raw strings cannot become formulas or external links.
                     cell.data_type="s"
                 if i==1:
                     cell.font=Font(bold=True,color="FFFFFF")

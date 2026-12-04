@@ -22,13 +22,13 @@ def validate_change(spec):
         raise ChangeError("Use the actual branch and full reviewed commit SHA.")
     if not isinstance(msg,str) or not msg.strip() or len(msg)>180 or "\n" in msg or "\r" in msg:
         raise ChangeError("Commit message must be a single line of at most 180 characters.")
-    if not isinstance(files,list) or not 1<=len(files)<=5:
-        raise ChangeError("Propose changes to one to five existing text files.")
+    if not isinstance(files,list) or not 1<=len(files)<=10:
+        raise ChangeError("Propose changes to one to ten ordinary text files.")
     result=[]
     seen=set()
     total=0
     for row in files:
-        if not isinstance(row,dict) or set(row)!={"path","body"}:
+        if not isinstance(row,dict) or set(row) not in ({"path","body"},{"path","body","operation"}) or row.get("operation","replace") not in ("replace","create"):
             raise ChangeError("Each file needs a path and full replacement body.")
         path,body=row["path"],row["body"]
         try:
@@ -44,7 +44,7 @@ def validate_change(spec):
         if total>120000:
             raise ChangeError("Combined replacement content exceeds 120 KB.")
         seen.add(path)
-        result.append({"path":checked_path,"body":body})
+        result.append({"path":checked_path,"body":body,**({"operation":"create"} if row.get("operation")=="create" else {})})
     return {"repository":checked_repo,"branch":branch,"base_sha":sha,"message":msg.strip(),"files":result}
 
 class GitClient:
@@ -80,13 +80,15 @@ class GitClient:
         if not isinstance(value,str) or not SHA.fullmatch(value):
             raise ChangeError("GitHub did not return a valid commit tree.")
         return value
-    async def existing(self,tree,path):
+    async def existing(self,tree,path,allow_missing=False):
         mode=None
         for index,part in enumerate(path.split("/")):
             data=await self.request("GET","/git/trees/"+tree)
             if data.get("truncated"):
                 raise ChangeError("Repository tree is too large for an exact review.")
             row=next((item for item in data.get("tree",[]) if item.get("path")==part),None)
+            if row is None and allow_missing:
+                return None
             if not row or not isinstance(row.get("sha"),str) or not SHA.fullmatch(row["sha"]):
                 raise ChangeError("Only existing committed files can be changed.")
             tree=row["sha"]
@@ -120,11 +122,15 @@ async def prepare_change(spec,token,transport=None):
         files=[]
         diffs=[]
         for row in spec["files"]:
-            old,mode=await api.existing(tree,row["path"])
+            create=row.get("operation")=="create"
+            found=await api.existing(tree,row["path"],allow_missing=create)
+            if create and found is not None:
+                raise ChangeError("A create proposal cannot overwrite an existing file.")
+            old,mode=found if found is not None else ("","100644")
             if old==row["body"]:
                 continue
             diff="".join(difflib.unified_diff(old.splitlines(keepends=True),row["body"].splitlines(keepends=True),
-                fromfile="a/"+row["path"],tofile="b/"+row["path"]))
+                fromfile="/dev/null" if create else "a/"+row["path"],tofile="b/"+row["path"]))
             if not diff:
                 raise ChangeError("No reviewable diff.")
             files.append({**row,"mode":mode})
