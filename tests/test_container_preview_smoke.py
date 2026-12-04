@@ -113,7 +113,7 @@ class ContainerPreviewSmokeTests(unittest.TestCase):
             self.assertFalse([item for item in running["Mounts"] if item["Type"]!="tmpfs"])
             self.assertNotIn(running["Config"]["User"],("","0","root","0:0","root:root"))
             process_list=subprocess.run([self.runtime["docker"],"--host",self.runtime["endpoint"],
-                "top",status["container_name"],"-eo","args"],stdin=subprocess.DEVNULL,
+                "top",status["container_name"],"-eo","pid,args"],stdin=subprocess.DEVNULL,
                 capture_output=True,text=True,timeout=15,check=False)
             self.assertEqual(process_list.returncode,0,process_list.stderr[-2000:])
             self.assertIn("chrome",process_list.stdout)
