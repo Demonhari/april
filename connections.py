@@ -12,9 +12,10 @@ from urllib.parse import quote
 import httpx
 from local_tools import _function,execute_tool
 from reviewed_actions import WRITE_SCOPES
+from extra_connectors import PROVIDERS as EXTRA_PROVIDERS, SCHEMAS as EXTRA_SCHEMAS, TOKEN_HELP, ExtraConnectionError, read_extra, verify_token
 
 SERVICE="local.april.chat.connected-apps"
-PROVIDERS={"github":"GitHub","render":"Render","gmail":"Gmail","drive":"Google Drive","calendar":"Google Calendar"}
+PROVIDERS={"github":"GitHub","render":"Render","gmail":"Gmail","drive":"Google Drive","calendar":"Google Calendar",**EXTRA_PROVIDERS}
 GOOGLE_SCOPES={
     "gmail":"https://www.googleapis.com/auth/gmail.readonly",
     "drive":"https://www.googleapis.com/auth/drive.readonly",
@@ -55,11 +56,20 @@ class Connections:
         return {name:self.get(owner,name) is not None for name in PROVIDERS}
 
     def write_status(self,owner):
-        return {name:bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) for name in PROVIDERS}
+        return {name:name not in EXTRA_PROVIDERS and bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) for name in PROVIDERS}
 
     def connect_token(self,owner,provider,token,allow_write=False):
-        if provider not in ("github","render") or not isinstance(token,str) or not 10<=len(token)<=4096 or any(c.isspace() for c in token):
+        if provider not in {"github","render",*EXTRA_PROVIDERS} or not isinstance(token,str) or not 10<=len(token)<=(16384 if provider in EXTRA_PROVIDERS else 4096) or not token.isascii() or any(ord(c)<33 or ord(c)>126 for c in token):
             raise ConnectionError("Invalid access token.")
+        if provider in EXTRA_PROVIDERS:
+            if allow_write is not False:
+                raise ConnectionError("This connector supports read-only access.")
+            try:
+                asyncio.run(verify_token(provider,token))
+            except ExtraConnectionError as error:
+                raise ConnectionError(str(error)) from None
+            self.set(owner,provider,{"token":token,"allow_reviewed_writes":False})
+            return
         if provider=="github" and not token.startswith("github_pat_"):
             raise ConnectionError("Use a fine-grained GitHub personal access token.")
         endpoint="https://api.github.com/user" if provider=="github" else "https://api.render.com/v1/services"
@@ -123,6 +133,10 @@ class Connections:
 
 def native_token_prompt(provider):
     """Native secure field; neither JavaScript nor model input receives the token."""
+    if provider in EXTRA_PROVIDERS:
+        from native_secrets import secret_prompt
+        value=secret_prompt("Connect "+PROVIDERS[provider],TOKEN_HELP[provider],"Connect")
+        return value.strip() if isinstance(value,str) else None
     if provider not in ("github","render"):
         raise ConnectionError("Invalid token provider.")
     from AppKit import NSAlert,NSSecureTextField,NSAlertFirstButtonReturn
@@ -231,6 +245,7 @@ SCHEMAS["calendar"].extend([
     _tool("list_calendars","List up to 100 accessible calendars and their read/write access roles.",[]),
     _tool("list_calendar_events","Read events from an explicitly selected calendar over at most 31 days.",["calendar_id","start","end"]),
 ])
+SCHEMAS.update(EXTRA_SCHEMAS)
 def connection_tools(provider):
     return [{"type":"namespace","name":"connected","description":PROVIDERS[provider]+" read-only tools enabled for this turn.","tools":SCHEMAS[provider]}] if provider in SCHEMAS else []
 
@@ -300,6 +315,11 @@ def _mail_text(payload):
     return _redact("\n".join(result))[:35000]
 
 async def read_connected(provider,name,args,token,transport=None):
+    if provider in EXTRA_PROVIDERS:
+        try:
+            return await read_extra(provider,name,args,token,transport)
+        except ExtraConnectionError as error:
+            raise ConnectionError(str(error)) from None
     async def get(url,params=None,plain=False,max_bytes=1000000):
         return await _request(url,token,params,transport,plain,max_bytes)
     if provider=="github" and name=="list_repositories" and args=={}:

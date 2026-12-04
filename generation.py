@@ -7,10 +7,10 @@ def generation_options(value):
     if value is None:
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
-               "extensions", "parallel", "research_domains", "research_plan"}
+               "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "images", "parallel"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")
@@ -27,6 +27,10 @@ def generation_options(value):
     if (not isinstance(extensions, list) or len(extensions) > 12
             or any(not isinstance(e, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", e) for e in extensions)):
         raise ChatError("Select at most twelve extensions.")
+    skills = value.get("skills", [])
+    if (not isinstance(skills, list) or len(skills) > 6 or
+            any(not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", s) for s in skills)):
+        raise ChatError("Select at most six instruction skills.")
     domains = value.get("research_domains", [])
     if not isinstance(domains, list) or len(domains) > 20:
         raise ChatError("Use at most twenty research domains.")
@@ -37,5 +41,5 @@ def generation_options(value):
     plan = value.get("research_plan", "")
     if not isinstance(plan, str) or len(plan) > 8000:
         raise ChatError("Keep the research plan under 8,000 characters.")
-    return {**value, "extensions": list(dict.fromkeys(extensions)),
+    return {**value, "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)),
             "research_domains": list(dict.fromkeys(d.lower() for d in domains)), "research_plan": plan}

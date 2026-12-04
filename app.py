@@ -1,9 +1,11 @@
 """APRIL desktop shell with account-scoped, explicitly enabled capabilities."""
 import asyncio
 import fcntl
+import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import sys
@@ -38,6 +40,12 @@ from work_engine import WORK_TOOLS, proposal_status, WorkLedger
 from generation import generation_options
 from project_sync import SyncError
 from native_bridge import NativeAPI
+from memory_work_capabilities import MemoryWorkCapabilitiesMixin
+from extension_artifact_capabilities import ExtensionArtifactCapabilitiesMixin
+from production_capabilities import ProductionCapabilitiesMixin
+from storage_vault import VaultError
+from desktop_capabilities import DesktopCapabilitiesMixin
+from desktop_tools import DesktopError, DESKTOP_TOOLS
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -90,11 +98,11 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError, ActionError, WorkspaceError, ExecutionError, VoiceError, BrowserError, ExtensionError, MediaError, ScheduleError, SyncError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError, ActionError, WorkspaceError, ExecutionError, VoiceError, BrowserError, ExtensionError, MediaError, ScheduleError, SyncError, VaultError, DesktopError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(CapabilitiesMixin):
+class Bridge(MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -247,7 +255,13 @@ class Bridge(CapabilitiesMixin):
 
     def speak_text(self,text):
         try:
-            if self._speaker.speak(text):
+            with self.guard:
+                owner=self.owner
+                self._voice_session_kwargs()
+            def can_start():
+                with self.guard:
+                    return self.owner==owner
+            if self._speaker.speak(text,can_start=can_start):
                 return {"value":True}
         except Exception:
             pass
@@ -264,6 +278,8 @@ class Bridge(CapabilitiesMixin):
             owner=self._require()
             if provider not in PROVIDERS or type(allow_write) is not bool:
                 raise ConnectionError("Unknown connected app or permission mode.")
+            if allow_write and provider not in {"github","render","gmail","drive","calendar"}:
+                raise ConnectionError("This connection supports read-only tools. Reviewed writes are unavailable.")
             if not self._window.create_confirmation_dialog("Connect "+PROVIDERS[provider] +"?",
                     ("APRIL requests read access and separately reviewed write actions. Each write requires its own approval. " if allow_write else "APRIL requests read-only data. ")+
                     "Only when you select this app for a message can its retrieved content be sent to the selected ChatGPT model. Responses may remain in local chat history."):
@@ -406,7 +422,33 @@ class Bridge(CapabilitiesMixin):
             return self.store
 
     def state(self, chat_id=None, query=""):
+        try:
+            if getattr(self.store.db,"_vault_poisoned",False):
+                raise VaultError("History persistence is uncertain. Database actions are paused. Reopen APRIL and review the last result before retrying.")
+            return self._read_state(chat_id,query)
+        except (VaultError,sqlite3.Error) as exc:
+            # A poisoned vault must continue refusing reads/writes. Return only
+            # native session metadata so polling can show its recovery message
+            # without pretending the account disconnected or exposing stale data.
+            with self.guard:
+                from storage_vault import status
+                message=str(exc) if isinstance(exc,VaultError) else "Local history is unavailable. Reopen APRIL and review the last result before retrying."
+                self.error=message
+                vault={**status(self.store),"paused":True,"note":message}
+                return {"connected":bool(self.owner),"email":self.email,"models":[],
+                    "chats":[],"messages":[],"busy":self.busy,"error":message,"activity":self.activity,
+                    "current_valid":False,"temporary":False,"storage_paused":True,
+                    "pending_files":[],"pending_workspace":None,"projects":[],"settings":None,
+                    "connections":{},"write_connections":{},"reminders":[],"library":[],"work_items":[],
+                    "capabilities":{"account_scope":hashlib.sha256(self.owner.encode()).hexdigest() if self.owner else None,
+                        "vault":vault,"execution":{"enabled":False,"available":False},
+                        "browser":False,"browser_available":False,"desktop":{"enabled":False,"available":False},
+                        "images":False,"extensions":[],"skills":[],"documents":[],"schedules":[],
+                        "voice":{**self._voice_state,"active":bool(self._voice_context)}}}
+
+    def _read_state(self, chat_id=None, query=""):
         from background import tick
+        self._tick_auto_sync()
         tick(self)
         with self.guard:
             messages=[]
@@ -549,6 +591,7 @@ class Bridge(CapabilitiesMixin):
             try:
                 owner=self._require()
                 row=self.store.work_get(owner,ident)
+                self.store.work_require_ready(owner,ident)
                 if row["status"]=="running":raise ChatError("Task is already running.")
                 if self.pending_files:raise ChatError("Send or remove pending attachments before starting a work item.")
                 if model not in {m["slug"] for m in self.models}:raise ChatError("Choose an available model.")
@@ -561,6 +604,7 @@ class Bridge(CapabilitiesMixin):
                 resuming=row["status"] in ("stopped","failed","blocked","awaiting_approval","awaiting_review") and bool(row["chat_id"])
                 chat_id=row["chat_id"] if resuming else self.store.create(owner)
                 text=row["prompt"] if not resuming else "Resume the following task using verified previous context only. Do not claim interrupted actions completed.\n\n"+row["prompt"]
+                text += self.store.work_dependency_context(owner,ident)
                 self.store.work_begin(owner,ident,chat_id)
                 result=self._start(chat_id,text,model,options,work_id=ident)
                 if result.get("error"):
@@ -674,11 +718,14 @@ class Bridge(CapabilitiesMixin):
                     raise ChatError("Choose a local work folder in Capabilities first.")
                 if options.get("browser") and (not self.browser or self.browser.owner!=owner):
                     raise ChatError("Enable Browser in Capabilities first.")
+                if options.get("desktop") and (not self.desktop or self.desktop.owner!=owner):
+                    raise ChatError("Select a native app in Capabilities first.")
                 if options.get("images") and (selected is self.temporary or not self.images.connected(owner)):
                     raise ChatError("Use a saved conversation and connect Images separately first.")
                 installed={e["id"] for e in self.extensions.list(owner)}
                 if set(options.get("extensions",[]))-installed:
                     raise ChatError("Select an extension connected to this account.")
+                skill_context=self.skills.context(owner,options.get("skills",[]))
                 options["_turn_files"]=list(self.pending_files) if text is not None else []
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
@@ -689,6 +736,7 @@ class Bridge(CapabilitiesMixin):
                 if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
                     options["personalization"]=selected.personalization(owner,chat_id,message_text(prompt[-1]) if prompt else "")
+                options["personalization"]=options.get("personalization","")+skill_context
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
@@ -736,6 +784,7 @@ class Bridge(CapabilitiesMixin):
                 return await asyncio.to_thread(self.connections.token,owner,provider)
             extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
             if options.get("browser"):extra_tools+=BROWSER_TOOLS
+            if options.get("desktop"):extra_tools+=DESKTOP_TOOLS
             if options.get("images"):extra_tools+=IMAGE_TOOLS
             if options.get("extensions"):extra_tools+=EXTENSION_TOOLS
             if options.get("execute"):
@@ -781,7 +830,7 @@ class Bridge(CapabilitiesMixin):
                 nonlocal task_checkpoint,delegated_count
                 namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
                 name=str(call.get("name","")).split(".")[-1]
-                if namespace in {"work","execution","browser","images","extensions","research"}:
+                if namespace in {"work","execution","browser","desktop","images","extensions","research"}:
                     try:
                         raw=call.get("arguments", "{}")
                         if not isinstance(raw,str) or len(raw)>100000:raise ChatError("Tool arguments exceed the limit.")
@@ -793,6 +842,8 @@ class Bridge(CapabilitiesMixin):
                             return result
                         if namespace=="browser" and options.get("browser") and self.browser:
                             return await self.browser.run(owner,call)
+                        if namespace=="desktop" and options.get("desktop") and self.desktop:
+                            return await self.desktop.run(owner,call)
                         if namespace=="images" and name=="generate" and options.get("images"):
                             if set(args)!={"prompt","model","reference_indexes"}:raise ChatError("Invalid image request.")
                             image_files=[f for f in options.get("_turn_files",[]) if f.get("part",{}).get("type")=="input_image"]
@@ -829,8 +880,16 @@ class Bridge(CapabilitiesMixin):
                                     ledger.step(owner,run_id,"Approval needs a smaller change",{"note":"The runtime approval was too large to review completely. Split it into smaller operations."},status="blocked",kind="execution")
                                     return False
                                 return await asyncio.to_thread(self._window.create_confirmation_dialog,"Review local work action",review)
-                            result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
-                                thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("effort") in (None,"auto") else options["effort"],ephemeral=selected is self.temporary)
+                            checkpoint=self._code_checkpoint(owner,"Before coding run") if selected is self.store else None
+                            if checkpoint:
+                                ledger.step(owner,run_id,"Text checkpoint",checkpoint,kind="execution")
+                            try:
+                                result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
+                                    thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("effort") in (None,"auto") else options["effort"],ephemeral=selected is self.temporary)
+                            finally:
+                                if checkpoint:
+                                    try:self._seal_code_checkpoint(owner,checkpoint["id"])
+                                    except Exception:ledger.step(owner,run_id,"Checkpoint needs review",{"checkpoint":checkpoint["id"],"note":"The runtime ended before its checkpoint could be sealed; compare workspace files manually."},status="blocked",kind="execution")
                             if result.get("thread_id"):ledger.finish(owner,run_id,"running",result["thread_id"])
                             return {**result,"text":str(result.get("text") or "".join(child_text))[-40000:],"note":"Use actual command results to judge verification; local work cannot publish remotely."}
                         if namespace=="research" and name=="delegate" and options.get("parallel") and set(args)=={"tasks"}:
@@ -842,7 +901,7 @@ class Bridge(CapabilitiesMixin):
                                 chunks=[]
                                 async def read_only(call):
                                     ns=call.get("namespace") or str(call.get("name","")).split(".")[0]
-                                    if ns in {"work","execution","browser","images","extensions","research"}:return {"error":"Child workers can only read selected sources."}
+                                    if ns in {"work","execution","browser","desktop","images","extensions","research"}:return {"error":"Child workers can only read selected sources."}
                                     if workspace_call(call):return dispatch_workspace(options.get("workspace_snapshot"),call)
                                     return await dispatch_many(call,providers,token_supplier)
                                 child_options={"mode":"research" if options.get("web") else "work","web":options.get("web",False),
@@ -878,7 +937,11 @@ class Bridge(CapabilitiesMixin):
                     with self.guard:
                         generation=options.get("_voice_generation")
                         return self.owner==owner and not self.cancel and (generation is None or self._voice_matches(generation))
-                try:self._speaker.speak("".join(pieces)[:12000],can_start=can_start)
+                try:
+                    with self.guard:
+                        if self.owner==owner and not self.cancel:
+                            self._voice_session_kwargs()
+                    self._speaker.speak("".join(pieces)[:12000],can_start=can_start)
                 except Exception:pass
         except asyncio.CancelledError:
             status = "stopped"
@@ -927,12 +990,25 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("APRIL Chat is already running.")
-        bridge = Bridge(directory)
+        try:
+            bridge = Bridge(directory)
+        except (VaultError, CredentialStoreError, sqlite3.Error) as exc:
+            message = safe_error(exc) if not isinstance(exc,sqlite3.Error) else "Local history could not be opened. Preserve the history files and check disk access before restarting APRIL."
+            if "--background-once" in sys.argv[1:]:
+                raise SystemExit(message) from None
+            from AppKit import NSAlert
+            alert = NSAlert.alloc().init()
+            alert.setMessageText_("APRIL could not open local history")
+            alert.setInformativeText_(message)
+            alert.addButtonWithTitle_("Close")
+            alert.runModal()
+            return
         if "--background-once" in sys.argv[1:]:
             from background import tick
             tick(bridge,immediate=True)
             return
-        html = (Path(__file__).resolve().parent / "april.html").read_text(encoding="utf-8")
+        from ui_bundle import load_ui
+        html = load_ui()
         window = webview.create_window("APRIL", html=html, js_api=NativeAPI(bridge),
                                        width=1100, height=760, min_size=(720, 480), text_select=True)
         bridge._window=window

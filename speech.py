@@ -1,11 +1,41 @@
 """User-triggered local macOS read-aloud; microphone input lives in native_voice."""
 import threading
+import sys
 
 class Speaker:
     def __init__(self):
         self._synth=None
         self._lock=threading.RLock()
         self._generation=0
+        self._settings=None
+        self._reset_synth=False
+
+    def reset_preferences(self):
+        with self._lock:
+            self._settings=None
+            self._reset_synth=True
+
+    @staticmethod
+    def voices():
+        if sys.platform != "darwin":
+            return []
+        from AppKit import NSSpeechSynthesizer, NSVoiceName, NSVoiceLocaleIdentifier
+        result=[]
+        for ident in NSSpeechSynthesizer.availableVoices()[:250]:
+            attributes=NSSpeechSynthesizer.attributesForVoice_(ident)
+            result.append({"id":str(ident),"name":str(attributes.get(NSVoiceName,ident)),
+                "locale":str(attributes.get(NSVoiceLocaleIdentifier,""))})
+        return result
+
+    def configure(self,voice="",rate=175,volume=1.0):
+        if (not isinstance(voice,str) or len(voice)>250 or isinstance(rate,bool) or not isinstance(rate,(float,int))
+                or not 80<=rate<=400 or isinstance(volume,bool) or not isinstance(volume,(float,int)) or not 0<=volume<=1):
+            raise ValueError("Choose a voice rate of 80–400 words per minute and a volume from 0 to 1.")
+        if voice and voice not in {item["id"] for item in self.voices()}:
+            raise ValueError("Choose an installed macOS voice.")
+        with self._lock:
+            self._settings={"voice":voice,"rate":float(rate),"volume":float(volume)}
+        return dict(self._settings)
 
     def _run(self,func):
         from PyObjCTools import AppHelper
@@ -44,9 +74,16 @@ class Speaker:
             with self._lock:
                 if generation!=self._generation:
                     return False
-                if self._synth is None:
+                if self._synth is not None:
+                    self._synth.stopSpeaking()
+                if self._synth is None or self._reset_synth:
                     self._synth=NSSpeechSynthesizer.alloc().init()
-                self._synth.stopSpeaking()
+                    self._reset_synth=False
+                if self._settings is not None:
+                    if not self._synth.setVoice_(self._settings["voice"] or None):
+                        return False
+                    self._synth.setRate_(self._settings["rate"])
+                    self._synth.setVolume_(self._settings["volume"])
                 return self._synth.startSpeakingString_(text)
         return self._run(start)
 

@@ -7,6 +7,8 @@ fail without a network fallback. The controller is adapter-testable off macOS.
 from __future__ import annotations
 
 import re
+import math
+from pathlib import Path
 import sys
 import threading
 import time
@@ -35,6 +37,9 @@ class VoiceSession:
         self._initial_timeout = float(initial_timeout)
         self._max_seconds = float(max_seconds)
         self._finalize = float(finalize_seconds)
+        if any(not math.isfinite(value) for value in (self._silence, self._initial_timeout, self._max_seconds, self._finalize)) or not (
+                .4 <= self._silence <= 4 and 5 <= self._initial_timeout <= 60 and 10 <= self._max_seconds <= 55 and .25 <= self._finalize <= 3):
+            raise VoiceError("Choose bounded voice timing settings: silence 0.4–4 seconds, initial wait 5–60 seconds, utterance 10–55 seconds.")
         self._clock = clock
         self._lock = threading.RLock()
         self._state = "idle"
@@ -100,8 +105,10 @@ class VoiceSession:
         with self._lock:
             if generation != self._generation or self._state == "idle":
                 return
+            changed = text.strip() != self._text
             self._text = text.strip()
-            self._last_speech = self._clock()
+            if changed:
+                self._last_speech = self._clock()
         self._notify()
         if final:
             self._complete(generation)
@@ -172,7 +179,115 @@ class VoiceSession:
         self._notify()
         return self.status()
 
+    def finish_utterance(self):
+        """Explicit push-to-talk release; unlike stop, submits the final text."""
+        with self._lock:
+            if self._state != "listening" or not self._text:
+                raise VoiceError("Speak first, then choose Send speech.")
+            self._state = "finalizing"
+            self._ending = self._clock()
+        self._adapter.finish()
+        self._notify()
+        return self.status()
+
     close = stop
+
+
+def on_device_locales():
+    """Discover installed recognizers without starting a microphone or network."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        from Speech import SFSpeechRecognizer
+        result = []
+        for locale in sorted(SFSpeechRecognizer.supportedLocales(), key=lambda item: str(item.localeIdentifier()))[:160]:
+            recognizer = SFSpeechRecognizer.alloc().initWithLocale_(locale)
+            if recognizer is not None and recognizer.supportsOnDeviceRecognition():
+                result.append({"locale": str(locale.localeIdentifier()).replace("_", "-"),
+                    "available": bool(recognizer.isAvailable())})
+        return result
+    except Exception:
+        return []
+
+
+def transcribe_audio_file(path, locale="en-US", *, timeout=180):
+    """Transcribe an explicitly native-picked, short local clip on this Mac only."""
+    if sys.platform != "darwin":
+        raise VoiceError("On-device audio transcription is available in the macOS app.")
+    path = Path(path)
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size > 50 * 1024 * 1024
+            or path.suffix.lower() not in {".wav", ".aiff", ".aif", ".m4a", ".mp3", ".caf"}):
+        raise VoiceError("Choose a regular WAV, AIFF, M4A, MP3 or CAF file of at most 50 MB.")
+    if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", locale):
+        raise VoiceError("Choose a supported transcription language.")
+    from Foundation import NSURL, NSLocale
+    from Speech import SFSpeechRecognizer, SFSpeechURLRecognitionRequest, SFSpeechRecognizerAuthorizationStatusAuthorized
+    from AVFoundation import AVURLAsset
+    from CoreMedia import CMTimeGetSeconds
+    from PyObjCTools import AppHelper
+    ready, result, objects, active = threading.Event(), {}, {}, [True]
+
+    def fail(message):
+        if active[0]:
+            result["error"] = message
+            ready.set()
+
+    def begin(status):
+        if not active[0]:
+            return
+        if status != SFSpeechRecognizerAuthorizationStatusAuthorized:
+            fail("Enable Speech Recognition for APRIL in System Settings before transcribing audio.")
+            return
+        try:
+            url = NSURL.fileURLWithPath_(str(path))
+            asset = AVURLAsset.URLAssetWithURL_options_(url, {})
+            duration = float(CMTimeGetSeconds(asset.duration()))
+            if not math.isfinite(duration) or not 0 < duration <= 300:
+                raise VoiceError("On-device audio transcription accepts clips up to five minutes. Trim the clip first.")
+            recognizer = SFSpeechRecognizer.alloc().initWithLocale_(NSLocale.localeWithLocaleIdentifier_(locale))
+            if recognizer is None or not recognizer.supportsOnDeviceRecognition() or not recognizer.isAvailable():
+                raise VoiceError("On-device recognition is unavailable for this language. Install its dictation language in System Settings.")
+            request = SFSpeechURLRecognitionRequest.alloc().initWithURL_(url)
+            request.setRequiresOnDeviceRecognition_(True)
+            request.setShouldReportPartialResults_(False)
+
+            def recognized(value, error):
+                if not active[0]:
+                    return
+                if value is not None and value.isFinal():
+                    text = str(value.bestTranscription().formattedString())
+                    if len(text) > 100000:
+                        fail("The audio transcript exceeded the supported length.")
+                    else:
+                        result.update(text=text, locale=locale, name=path.name, seconds=round(duration, 1), on_device=True)
+                        ready.set()
+                elif error is not None:
+                    fail("The on-device recognizer could not transcribe this clip. Try a shorter clip or another installed language.")
+            objects["recognizer"], objects["request"] = recognizer, request
+            objects["task"] = recognizer.recognitionTaskWithRequest_resultHandler_(request, recognized)
+        except Exception as exc:
+            fail(str(exc) if isinstance(exc, VoiceError) else "The selected audio clip could not be opened for on-device transcription.")
+
+    def authorize():
+        if not active[0]:
+            return
+        if SFSpeechRecognizer.authorizationStatus() == SFSpeechRecognizerAuthorizationStatusAuthorized:
+            begin(SFSpeechRecognizerAuthorizationStatusAuthorized)
+        else:
+            SFSpeechRecognizer.requestAuthorization_(lambda status: AppHelper.callAfter(begin, status))
+    AppHelper.callAfter(authorize)
+    completed = ready.wait(min(180, max(1, timeout)))
+    active[0] = False
+    def cleanup():
+        if objects.get("task") is not None:
+            objects["task"].cancel()
+        objects.clear()
+    AppHelper.callAfter(cleanup)
+    if not completed:
+        raise VoiceError("Audio transcription timed out. Try a shorter clip; no cloud fallback was used.")
+    if "error" in result:
+        raise VoiceError(result["error"])
+    return result
 
 
 class _AppleSpeech:

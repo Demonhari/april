@@ -6,13 +6,16 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from ui_bundle import load_ui, MODULES
 
 ROOT=Path(__file__).resolve().parents[1]
-HTML=ROOT.joinpath("april.html").read_text()
-SCRIPT=re.search(r"<script>([\s\S]*?)</script>",HTML).group(1)
+HTML=load_ui(ROOT)
+SCRIPTS=re.findall(r"<script>([\s\S]*?)</script>",HTML)
+SCRIPT="\n".join(SCRIPTS)
 
 
 class IdParser(HTMLParser):
@@ -26,14 +29,26 @@ class UIContractTests(unittest.TestCase):
     def test_dom_and_bridge_contracts(self):
         parser=IdParser();parser.feed(HTML)
         self.assertEqual(len(parser.ids),len(set(parser.ids)),"Duplicate DOM IDs")
-        self.assertFalse(set(re.findall(r'\$\("([^"\n]+)"\)',SCRIPT))-set(parser.ids))
+        # Trusted modules create their UI after the base document has loaded.
+        # Check literal IDs supplied to element assignments and fixed helpers;
+        # runtime browser tests independently check actual DOM uniqueness.
+        created=set(re.findall(r'\bid\s*=\s*["\x27]([^"\x27\n]+)["\x27]',SCRIPT))
+        created.update(re.findall(r'\b(?:makeDialog|input)\("([^"\n]+)"',SCRIPT))
+        self.assertFalse(set(re.findall(r'\$\("([^"\n]+)"\)',SCRIPT))-set(parser.ids)-created)
         methods=set()
-        for name in ("app.py","capabilities.py"):
-            methods.update(node.name for node in ast.walk(ast.parse(ROOT.joinpath(name).read_text()))
+        for source in (ROOT/"app.py",ROOT/"capabilities.py",*ROOT.glob("*_capabilities.py")):
+            methods.update(node.name for node in ast.walk(ast.parse(source.read_text()))
                            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)))
         self.assertFalse(set(re.findall(r"api\(\)\.([A-Za-z_]\w*)",SCRIPT))-methods)
         self.assertIn("img-src data:",HTML)
         self.assertNotIn("img-src *",HTML)
+
+    def test_each_packaged_module_is_bundled_exactly_once(self):
+        self.assertEqual(len(SCRIPTS),len(MODULES)+1)
+        self.assertNotIn("<!-- APRIL_MODULES -->",HTML)
+        for name in MODULES:
+            source=ROOT.joinpath(name).read_text().replace("</script","<\\/script")
+            self.assertEqual(HTML.count(source),1,name)
 
     @unittest.skipUnless(shutil.which("node"),"Node is not installed")
     def test_script_parses(self):
@@ -61,7 +76,7 @@ window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
  if(name==="state")return structuredClone({...uiState,current_valid:!!args[0],messages:args[0]?uiState.messages:[],capabilities:{...uiState.capabilities,documents:args[0]?Object.values(uiDocs).map(d=>({...d,characters:d.body.length})):[]}});
  if(name==="enable_execution"){uiState.capabilities.execution.enabled=true;uiState.capabilities.execution.workspace="/selected/project";return {value:true};}
  if(name==="disable_execution"){uiState.capabilities.execution.enabled=false;return {value:true};}
- if(name==="enable_browser"||name==="disable_browser"){uiState.capabilities.browser=name==="enable_browser";return {value:true};}
+ if(name==="enable_browser"||name==="disable_browser"){uiState.capabilities.browser=name==="enable_browser";uiState.capabilities.browser_session={enabled:name==="enable_browser",remember_signins:!!args[1],tabs:0,downloads:0,live_websites:!!args[2]};return {value:true};}
  if(name==="connect_images"||name==="disconnect_images"){uiState.capabilities.images=name==="connect_images";return {value:true};}
  if(name==="connect_extension"){uiState.capabilities.extensions.push({id:"ext1",name:args[0],url:args[1],tools:2});return {value:true};}
  if(name==="disconnect_extension"){uiState.capabilities.extensions=[];return {value:true};}
@@ -104,7 +119,7 @@ window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
 
 
 @unittest.skipUnless(importlib.util.find_spec("playwright") or os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1","Local offline browser driver is unavailable")
-class WorkspaceBrowserTests(unittest.TestCase):
+class BrowserHarness(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from playwright.sync_api import sync_playwright
@@ -123,10 +138,13 @@ class WorkspaceBrowserTests(unittest.TestCase):
             if os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1":
                 raise RuntimeError("APRIL_REQUIRE_UI_BROWSER requires a runnable Chromium browser") from exc
             raise unittest.SkipTest("The installed Chromium browser cannot run in this environment")
+        cls.ui_temporary=tempfile.TemporaryDirectory()
+        cls.ui_file=Path(cls.ui_temporary.name)/"april-composed.html"
+        cls.ui_file.write_text(HTML,encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls):
-        cls.browser.close();cls.playwright.stop()
+        cls.browser.close();cls.playwright.stop();cls.ui_temporary.cleanup()
 
     def setUp(self):
         self.context=self.browser.new_context(viewport={"width":1100,"height":760})
@@ -134,16 +152,21 @@ class WorkspaceBrowserTests(unittest.TestCase):
         self.page.on("pageerror",lambda error:self.errors.append(str(error)))
         self.page.route("http://**/*",lambda route:route.abort())
         self.page.route("https://**/*",lambda route:route.abort())
-        self.page.add_init_script(MOCK)
-        self.page.goto(ROOT.joinpath("april.html").as_uri())
+        self.page.add_init_script(MOCK+getattr(self,"EXTRA_MOCK",""))
+        self.page.goto(self.ui_file.as_uri())
         self.page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
         self.page.wait_for_function("state.connected && !localBusy")
         self.page.get_by_role("button",name="Example chat",exact=True).click()
         self.page.wait_for_function("current==='chat1' && state.current_valid")
+        ids=self.page.locator("[id]").evaluate_all("nodes=>nodes.map(node=>node.id)")
+        self.assertEqual(len(ids),len(set(ids)),"Composed UI contains duplicate DOM IDs")
 
     def tearDown(self):
         self.context.close()
         self.assertEqual(self.errors,[])
+
+
+class WorkspaceBrowserTests(BrowserHarness):
 
     def test_turn_permissions_reset_after_send(self):
         page=self.page

@@ -1,0 +1,205 @@
+"""Native owner controls for desktop access, browser sessions and voice tuning."""
+import json
+import sys
+import time
+import uuid
+
+from browser_tools import BrowserProfile, BrowserSession
+from chat import ChatError
+from desktop_tools import AppleAccessibility, DesktopError, DesktopSession
+from native_voice import VoiceError, VoiceSession, on_device_locales, transcribe_audio_file
+
+
+VOICE_DEFAULTS = {"voice": "", "rate": 175, "volume": 1.0, "silence_seconds": 1.6,
+    "initial_timeout": 12, "locale": "en-US"}
+
+
+class DesktopCapabilitiesMixin:
+    def _init_desktop_capabilities(self):
+        self.desktop = None
+        self._desktop_candidates = {}
+        self._desktop_candidates_at = 0
+        self._browser_profiles = {}
+        self._voice_preference_cache = None
+        with self.store.lock, self.store.db:
+            self.store.db.execute("CREATE TABLE IF NOT EXISTS voice_preferences(owner TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+    def _reset_desktop_capabilities(self):
+        if getattr(self, "desktop", None):
+            self.desktop.close()
+        self.desktop = None
+        self._desktop_candidates = {}
+        self._voice_preference_cache = None
+        reset = getattr(getattr(self, "_speaker", None), "reset_preferences", None)
+        if callable(reset):
+            reset()
+
+    def _voice_preferences(self):
+        if not self.owner or not hasattr(self, "_desktop_candidates"):
+            return dict(VOICE_DEFAULTS)
+        with self.store.lock:
+            row = self.store.db.execute("SELECT value FROM voice_preferences WHERE owner=?", (self.owner,)).fetchone()
+        try:
+            value = json.loads(row[0]) if row else {}
+            if not isinstance(value, dict) or set(value) - set(VOICE_DEFAULTS):
+                raise ValueError()
+            return {**VOICE_DEFAULTS, **value}
+        except Exception:
+            return dict(VOICE_DEFAULTS)
+
+    def _desktop_capability_state(self):
+        preferences = self._voice_preferences()
+        return {"desktop": self.desktop.status() if getattr(self, "desktop", None) else {
+                    "enabled": False, "available": sys.platform == "darwin", "application": ""},
+            "browser_session": self.browser.status() if self.browser else {"enabled": False},
+            "voice_preferences": preferences}
+
+    def list_desktop_apps(self):
+        def action():
+            self._require()
+            adapter = AppleAccessibility()
+            self._desktop_candidates = {uuid.uuid4().hex: item for item in adapter.applications()}
+            self._desktop_candidates_at = time.monotonic()
+            return [{"id": ident, "name": item["name"], "bundle_id": item["bundle_id"]}
+                for ident, item in self._desktop_candidates.items()]
+        return self._action(action)
+
+    def enable_desktop(self, application_id):
+        def action():
+            owner = self._require()
+            if (not isinstance(application_id, str) or application_id not in self._desktop_candidates
+                    or time.monotonic() - self._desktop_candidates_at > 120):
+                raise ChatError("Refresh the list and choose a running app.")
+            application = self._desktop_candidates[application_id]
+            if not self._window.create_confirmation_dialog("Enable selected app access?", application["name"] +
+                "\nAPRIL can read this app's Accessibility text when you select Desktop for a message. Each action and window screenshot requires another native confirmation. Secure fields are omitted from text, and no global mouse, keyboard or shell access is granted. Access ends on sign-out or when APRIL closes."):
+                return False
+            adapter = AppleAccessibility()
+            if not adapter.trusted(prompt=True):
+                raise ChatError("Enable APRIL in System Settings > Privacy & Security > Accessibility, then select this app again.")
+            if self.desktop:
+                self.desktop.close()
+            self.desktop = DesktopSession(owner, application, self._window.create_confirmation_dialog, adapter=adapter)
+            return self.desktop.status()
+        return self._action(action)
+
+    def disable_desktop(self):
+        def action():
+            if self.desktop:
+                self.desktop.close()
+            self.desktop = None
+            return True
+        return self._action(action)
+
+    def enable_browser(self, allow_local=False, remember_signins=False, allow_websockets=False):
+        def action():
+            owner = self._require()
+            if any(type(value) is not bool for value in (allow_local, remember_signins, allow_websockets)):
+                raise ChatError("Invalid browser settings.")
+            if not BrowserSession.available():
+                raise ChatError("Install Chromium with scripts/setup_browser.sh before enabling Browser.")
+            message = ("APRIL opens a separate visible browser with up to eight tabs. Pages and images can be shared with the selected model. "
+                "Every click, typed entry, option selection and upload requires native review. Downloads are saved only to a destination you choose. ")
+            if remember_signins:
+                message += "Browser cookies and site storage will be saved encrypted on this Mac using an account-bound Keychain key. Sign-ins remain until you choose Forget browser sign-ins. "
+            else:
+                message += "This browser session will not retain site sign-ins after it closes. "
+            if allow_local:
+                message += "Explicitly approved localhost preview ports are enabled. "
+            if allow_websockets:
+                message += "Live website connections (WebSockets) may communicate with the page's own approved origin; other origins remain blocked. "
+            message += "APRIL does not access your existing Safari, Chrome or other browser profiles."
+            if not self._window.create_confirmation_dialog("Enable APRIL browser?", message):
+                return False
+            if self.browser:
+                self.browser.close()
+            profile = None
+            if remember_signins:
+                profile = self._browser_profiles.get(owner)
+                if profile is None or profile._cleared:
+                    profile = BrowserProfile(self.directory, owner, self.connections.backend)
+                    self._browser_profiles[owner] = profile
+            self.browser = BrowserSession(owner, self._window.create_confirmation_dialog, allow_local,
+                profile=profile, pick_upload=lambda: self._pick("OPEN"),
+                pick_download=lambda filename: self._pick("SAVE", save_filename=filename), allow_websockets=allow_websockets)
+            return True
+        return self._action(action)
+
+    def clear_browser_profile(self):
+        def action():
+            owner = self._require()
+            if not self._window.create_confirmation_dialog("Forget browser sign-ins?", "The saved APRIL browser session for this ChatGPT account will be removed. Active APRIL browser tabs will close. Other browsers are unaffected."):
+                return False
+            profile = self._browser_profiles.get(owner) or BrowserProfile(self.directory, owner, self.connections.backend)
+            # Clear the shared object's persistence flag before closing so a
+            # queued shutdown cannot save the forgotten session again.
+            profile.clear()
+            if self.browser:
+                self.browser.close()
+                self.browser = None
+            self._browser_profiles.pop(owner, None)
+            return True
+        return self._action(action)
+
+    def voice_settings(self):
+        def action():
+            self._require()
+            return {"settings": self._voice_preferences(), "voices": self._speaker.voices(),
+                "locales": on_device_locales(), "audio_route": "Uses the input and output selected in macOS Sound settings, including connected AirPods."}
+        return self._action(action)
+
+    def save_voice_settings(self, settings):
+        def action():
+            owner = self._require()
+            if self._voice_context:
+                raise ChatError("End the current voice session before changing its settings.")
+            if not isinstance(settings, dict) or set(settings) != set(VOICE_DEFAULTS):
+                raise ChatError("Invalid voice settings.")
+            import re
+            if not isinstance(settings["locale"], str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", settings["locale"]):
+                raise ChatError("Choose a supported voice language.")
+            try:
+                VoiceSession(silence_seconds=settings["silence_seconds"], initial_timeout=settings["initial_timeout"])
+                self._speaker.configure(settings["voice"], settings["rate"], settings["volume"])
+            except (ValueError, TypeError, VoiceError) as exc:
+                raise ChatError(str(exc)) from None
+            with self.store.lock, self.store.db:
+                self.store.db.execute("INSERT INTO voice_preferences VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET value=excluded.value",
+                    (owner, json.dumps(settings)))
+            self._voice_preference_cache = (owner, dict(settings))
+            return settings
+        return self._action(action)
+
+    def _voice_session_kwargs(self):
+        preferences = self._voice_preferences()
+        if getattr(self, "_voice_preference_cache", None) != (self.owner, preferences):
+            try:
+                configure = getattr(self._speaker, "configure", None)
+                if callable(configure):
+                    configure(preferences["voice"], preferences["rate"], preferences["volume"])
+            except ValueError as exc:
+                raise VoiceError(str(exc)) from None
+            self._voice_preference_cache = (self.owner, preferences)
+        return {"silence_seconds": preferences["silence_seconds"], "initial_timeout": preferences["initial_timeout"]}
+
+    def finish_voice_utterance(self):
+        # This is a deliberate send action while listening, not cancellation.
+        try:
+            with self.guard:
+                self._require()
+                if not self._voice_context:
+                    raise VoiceError("Start a voice session first.")
+                return {"value": self._voice.finish_utterance()}
+        except (VoiceError, ChatError) as exc:
+            return {"error": str(exc)}
+
+    def transcribe_audio(self, locale="en-US"):
+        def action():
+            self._require()
+            if self._voice_context:
+                raise ChatError("End the voice session before transcribing an audio file.")
+            path = self._pick("OPEN", file_types=("Audio (*.wav;*.aiff;*.aif;*.m4a;*.mp3;*.caf)",))
+            if path is None:
+                return False
+            return transcribe_audio_file(path, locale)
+        return self._action(action)

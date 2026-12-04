@@ -36,10 +36,29 @@ inspection as the first ChatGPT-like tool.
   Files API or credential forwarding. Web search and reasoning effort are
   optional and subject to the signed-in account/model's policy.
 - Rich response blocks are validated data-only components. Never execute
-  model-authored HTML, JS, Python or shell. File export is user initiated,
+  model-authored HTML or JS in the application WebView. Model-authored code may
+  run only inside the separately enabled restricted coding runtime. File export is user initiated,
   native-dialog scoped, bounded and never writes without a chosen destination.
   Local computation is allowlisted arithmetic and statistics; XLSX raw strings remain literal and typed aggregate formulas are restricted to preceding rows. Read aloud uses native system speech only, via an explicit action or per-session opt-in.
-- Local reminders and work items are explicit owner-controlled records. Work, Code and Research use bounded tool rounds, run only while APRIL is open and can be manually resumed. Never run arbitrary commands, model-authored code, automatic external writes, background automation, external hosting or a persistent server. Approved provider actions are fixed client-side operations, not arbitrary execution. The fixed native interactive screen-capture utility is the only new subprocess entry; never use a shell or model-supplied arguments. The loopback OAuth callback exists only during sign-in.
+- The owner authorized the December 2026 capability expansion. Local reminders,
+  dependency-aware work, optional read-only schedules and change monitors remain
+  explicit owner-controlled records. Background work uses the selected scopes,
+  bounded runs and durable receipts; uncertain writes are never retried.
+  Optional coding uses an owner-selected workspace and the official restricted
+  Codex runtime. Never weaken its required readable-root, network or escalation
+  restrictions to accommodate an older runtime. File edits and rollback use
+  current-content hashes. Direct user command requests require a native review
+  and the same supported sandbox; no shell-string execution in the app process.
+  Native desktop and browser tools are separately enabled and selected per turn;
+  keep app/origin grants, sensitive-control exclusions and native action review.
+  Reusable skills are instructions, not permission grants. Extension tools are
+  discovered, schema-validated, allowlisted and reviewed. OAuth tokens must be
+  bound to their server and audience. Persistent browser profiles require a
+  separate opt-in. No silent cloud service, public sharing or subscription.
+  Local storage encryption is opt-in, authenticated, crash-safe and Keychain
+  backed; never silently fall back to plaintext. Diagnostics exclude content
+  and credentials. Signing and notarization require the owner's real identity.
 - Test offline without credentials or network. Do not claim live macOS or
-  provider verification without a real run. Keep changes small.
+  provider verification without a real run. Keep modules cohesive and test
+  authorization boundaries, recovery and user-visible workflows.
 - Never delete user data or modify the archived legacy branch.

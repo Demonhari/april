@@ -5,6 +5,7 @@ is used. Non-macOS systems and unavailable frameworks report an honest status.
 """
 import io
 import sys
+import math
 
 
 def _recognize(data):
@@ -57,3 +58,50 @@ def extract_image_text(data,recognizer=None):
                 "truncated":len(text)>180000 or len(lines)>2000,"units":1}
     except Exception:
         return empty
+
+
+def render_pdf_pages(data, pages):
+    """Rasterize only selected 1-based pages with native Core Graphics, in memory.
+
+    Each bitmap is capped at 2,400 pixels on either axis. PDF actions, URLs and
+    attachments are never opened. Quartz draws static page contents only.
+    """
+    if sys.platform != "darwin":
+        raise RuntimeError("PDF OCR requires macOS Core Graphics and Apple Vision.")
+    from Foundation import NSData, NSMutableData
+    import Quartz as Q
+    source = NSData.dataWithBytes_length_(data, len(data))
+    provider = Q.CGDataProviderCreateWithCFData(source)
+    document = Q.CGPDFDocumentCreateWithProvider(provider)
+    if not document or Q.CGPDFDocumentIsEncrypted(document):
+        raise ValueError("An unencrypted PDF is required.")
+    count = Q.CGPDFDocumentGetNumberOfPages(document)
+    for number in pages:
+        if not 1 <= number <= count:
+            raise ValueError("PDF page is unavailable.")
+        page = Q.CGPDFDocumentGetPage(document, number)
+        box = Q.CGPDFPageGetBoxRect(page, Q.kCGPDFCropBox)
+        width, height = float(box.size.width), float(box.size.height)
+        if not all(math.isfinite(v) and 0 < v <= 100000 for v in (width, height)):
+            raise ValueError("PDF page dimensions exceed the OCR limit.")
+        scale = min(2.0, 2400/max(width, height))
+        width, height = max(1, int(width*scale)), max(1, int(height*scale))
+        context = Q.CGBitmapContextCreate(None, width, height, 8, width*4,
+                                         Q.CGColorSpaceCreateDeviceRGB(), Q.kCGImageAlphaPremultipliedLast)
+        if context is None:
+            raise RuntimeError("Cannot allocate an OCR page bitmap.")
+        target = Q.CGRectMake(0, 0, width, height)
+        Q.CGContextSetRGBFillColor(context, 1, 1, 1, 1)
+        Q.CGContextFillRect(context, target)
+        transform = Q.CGPDFPageGetDrawingTransform(page, Q.kCGPDFCropBox, target, 0, True)
+        Q.CGContextConcatCTM(context, transform)
+        Q.CGContextDrawPDFPage(context, page)
+        image = Q.CGBitmapContextCreateImage(context)
+        buffer = NSMutableData.data()
+        destination = Q.CGImageDestinationCreateWithData(buffer, "public.jpeg", 1, None)
+        if not destination:
+            raise RuntimeError("Cannot encode an OCR page bitmap.")
+        Q.CGImageDestinationAddImage(destination, image, {Q.kCGImageDestinationLossyCompressionQuality: 0.9})
+        if not Q.CGImageDestinationFinalize(destination):
+            raise RuntimeError("Cannot finish an OCR page bitmap.")
+        yield number, bytes(buffer)

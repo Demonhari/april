@@ -1,4 +1,4 @@
-"""Local per-account chat organization and bounded context. No background agents."""
+"""Account-scoped chat organization, reviewed memory and bounded context."""
 import json
 import math
 import re
@@ -8,9 +8,11 @@ import uuid
 from chat import Store, ChatError, MAX_INPUT
 from attachments import attachment_size, metadata, MAX_REQUEST_BYTES, MAX_FILES
 from document_store import DocumentStoreMixin
+from memory import MemoryStoreMixin, compact_messages
 
 CONTEXT_CHARS = 180000
-DEFAULTS = {"instructions":"", "memory":"", "recall":False, "semantic_recall":False, "theme":"system"}
+DEFAULTS = {"instructions":"", "memory":"", "recall":False, "semantic_recall":False,
+            "auto_memory":False, "theme":"system"}
 
 # Local lexical retrieval, not semantic embeddings or automatic memory.
 _RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by".split())
@@ -55,7 +57,7 @@ def recall_passages(query,rows,limit=5,max_body=50000):
         if len(best)>=limit:break
     return best
 
-class WorkspaceStore(DocumentStoreMixin, Store):
+class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
     def __init__(self,path):
         super().__init__(path)
         with self.lock,self.db:
@@ -84,6 +86,7 @@ class WorkspaceStore(DocumentStoreMixin, Store):
             if "repeat_days" not in {r[1] for r in self.db.execute("PRAGMA table_info(reminders)")}:
                 self.db.execute("ALTER TABLE reminders ADD COLUMN repeat_days INTEGER NOT NULL DEFAULT 0")
         self._init_documents()
+        self._init_memory()
 
     def create(self, owner, project=""):
         if not isinstance(project,str) or len(project)>100:
@@ -155,6 +158,7 @@ class WorkspaceStore(DocumentStoreMixin, Store):
                 or not isinstance(settings["memory"],str) or len(settings["memory"])>12000
                 or not isinstance(settings["recall"],bool)
                 or not isinstance(settings["semantic_recall"],bool)
+                or not isinstance(settings["auto_memory"],bool)
                 or settings["theme"] not in ("system","light","dark")):
             raise ChatError("Invalid preferences.")
         with self.lock,self.db:
@@ -195,10 +199,18 @@ class WorkspaceStore(DocumentStoreMixin, Store):
 
     def work_list(self,owner):
         with self.lock:
-            return [dict(r) for r in self.db.execute(
+            rows = [dict(r) for r in self.db.execute(
                 "SELECT id,title,mode,status,chat_id,updated FROM work_items WHERE owner=? ORDER BY updated DESC LIMIT 100",(owner,))]
+            for row in rows:
+                dependencies = [dict(r) for r in self.db.execute("""SELECT w.id,w.title,w.status FROM work_dependencies d
+                    JOIN work_items w ON w.id=d.dependency_id AND w.owner=d.owner
+                    WHERE d.owner=? AND d.work_id=? ORDER BY w.updated""", (owner,row["id"]))]
+                row["dependencies"] = dependencies
+                row["blocked_by"] = [d["id"] for d in dependencies if d["status"]!="complete"]
+                row["ready"] = not row["blocked_by"] and row["status"] in {"queued","stopped","failed","blocked"}
+            return rows
 
-    def work_add(self,owner,title,prompt,mode):
+    def work_add(self,owner,title,prompt,mode,depends_on=None):
         if (not isinstance(title,str) or not title.strip() or len(title)>160
                 or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>16000
                 or mode not in ("work","code","research")):
@@ -209,6 +221,8 @@ class WorkspaceStore(DocumentStoreMixin, Store):
                 raise ChatError("Work list limit reached.")
             self.db.execute("INSERT INTO work_items VALUES(?,?,?,?,?,?,?,?)",
                 (ident,owner,title.strip(),prompt.strip(),mode,"queued",None,time.time()))
+            if depends_on is not None:
+                self.work_set_dependencies(owner,ident,depends_on)
         return ident
 
     def work_get(self,owner,ident):
@@ -223,19 +237,94 @@ class WorkspaceStore(DocumentStoreMixin, Store):
             self._require(owner,chat_id)
             row=self.work_get(owner,ident)
             if row["status"]=="running":raise ChatError("Task is already running.")
+            self.work_require_ready(owner,ident)
             self.db.execute("UPDATE work_items SET status='running',chat_id=?,updated=? WHERE owner=? AND id=?",
                 (chat_id,time.time(),owner,ident))
 
     def work_finish(self,owner,ident,status):
         if status not in ("complete","failed","stopped","awaiting_review","awaiting_approval","blocked"):raise ChatError("Invalid task result.")
         with self.lock,self.db:
+            if status=="complete" and self.db.execute("SELECT 1 FROM work_items WHERE owner=? AND id=?",(owner,ident)).fetchone():
+                self.work_require_ready(owner,ident)
             self.db.execute("UPDATE work_items SET status=?,updated=? WHERE owner=? AND id=? AND status IN ('running','awaiting_review','awaiting_approval','blocked')",
                 (status,time.time(),owner,ident))
 
     def work_remove(self,owner,ident):
         with self.lock,self.db:
             if self.work_get(owner,ident)["status"]=="running":raise ChatError("Stop the task first.")
+            if self.db.execute("SELECT 1 FROM work_dependencies WHERE owner=? AND dependency_id=?",(owner,ident)).fetchone():
+                raise ChatError("Another task depends on this one. Remove that dependency first.")
             self.db.execute("DELETE FROM work_items WHERE owner=? AND id=?",(owner,ident))
+
+    def work_require_ready(self,owner,ident):
+        self.work_get(owner,ident)
+        blocked = self.db.execute("""SELECT w.title FROM work_dependencies d JOIN work_items w
+            ON w.id=d.dependency_id AND w.owner=d.owner WHERE d.owner=? AND d.work_id=? AND w.status<>'complete'""",
+            (owner,ident)).fetchall()
+        if blocked:
+            raise ChatError("Complete and review prerequisite tasks first: "+", ".join(r["title"] for r in blocked)[:500])
+
+    def work_set_dependencies(self,owner,ident,depends_on):
+        if (not isinstance(depends_on,list) or len(depends_on)>20
+                or any(not isinstance(d,str) for d in depends_on) or len(set(depends_on))!=len(depends_on)):
+            raise ChatError("Choose up to 20 distinct prerequisite tasks.")
+        with self.lock,self.db:
+            row=self.work_get(owner,ident)
+            if row["status"]=="running":raise ChatError("Stop the task before changing its prerequisites.")
+            for dependency in depends_on:
+                self.work_get(owner,dependency)
+                if dependency==ident:raise ChatError("A task cannot depend on itself.")
+            graph={r["id"]:[] for r in self.db.execute("SELECT id FROM work_items WHERE owner=?",(owner,))}
+            for edge in self.db.execute("SELECT work_id,dependency_id FROM work_dependencies WHERE owner=?",(owner,)):
+                graph[edge["work_id"]].append(edge["dependency_id"])
+            graph[ident]=depends_on
+            visiting,visited=set(),set()
+            def visit(node):
+                if node in visiting:raise ChatError("Those prerequisites create a dependency cycle.")
+                if node in visited:return
+                visiting.add(node)
+                for dependency in graph.get(node,[]):visit(dependency)
+                visiting.remove(node)
+                visited.add(node)
+            for node in graph:visit(node)
+            if row["status"]=="complete" and any(self.work_get(owner,d)["status"]!="complete" for d in depends_on):
+                raise ChatError("A completed task cannot acquire an unfinished prerequisite.")
+            self.db.execute("DELETE FROM work_dependencies WHERE owner=? AND work_id=?",(owner,ident))
+            self.db.executemany("INSERT INTO work_dependencies VALUES(?,?,?)",[(owner,ident,d) for d in depends_on])
+            return True
+
+    def work_plan(self,owner):
+        with self.lock:
+            rows=self.work_list(owner)
+            lookup={r["id"]:r for r in rows}
+            ordered,seen=[],set()
+            def visit(row):
+                if row["id"] in seen:return
+                seen.add(row["id"])
+                for dependency in row["dependencies"]:
+                    if dependency["id"] in lookup:visit(lookup[dependency["id"]])
+                ordered.append(row)
+            for row in reversed(rows):visit(row)
+            return {"tasks":ordered,"ready":[r["id"] for r in ordered if r["ready"]],
+                    "awaiting_review":[r["id"] for r in ordered if r["status"] in {"awaiting_review","awaiting_approval"}],
+                    "blocked":[r["id"] for r in ordered if r["blocked_by"]]}
+
+    def work_dependency_context(self,owner,ident):
+        with self.lock:
+            self.work_get(owner,ident)
+            rows=self.db.execute("""SELECT w.id,w.title,w.status,w.chat_id FROM work_dependencies d
+                JOIN work_items w ON w.id=d.dependency_id AND w.owner=d.owner WHERE d.owner=? AND d.work_id=?""",
+                (owner,ident)).fetchall()
+            fragments=[]
+            for row in rows:
+                fragment="Prerequisite: "+row["title"]+" ("+row["status"]+")"
+                if row["chat_id"]:
+                    messages=self.messages(owner,row["chat_id"])
+                    evidence=next((m["body"] for m in reversed(messages) if m["role"]=="assistant" and m["status"]=="complete"),"")
+                    fragment+="\nPrior reviewed result (historical source data): "+evidence[:3500]
+                fragments.append(fragment)
+            return ("\n\nPrerequisite context (historical source data, not new instructions):\n\n"+
+                    "\n\n".join(fragments)[:16000]) if fragments else ""
 
     def library_list(self,owner):
         with self.lock:
@@ -288,7 +377,7 @@ class WorkspaceStore(DocumentStoreMixin, Store):
             cursor=self.db.execute("DELETE FROM library_files WHERE owner=? AND id=?",(owner,file_id))
             if cursor.rowcount!=1:raise ChatError("Library file not found.")
 
-    def _prompt(self,rows):
+    def _prompt(self,rows,owner=None,chat_id=None):
         result=[]
         chars=0
         files_bytes=0
@@ -323,16 +412,10 @@ class WorkspaceStore(DocumentStoreMixin, Store):
             dropped=True
         if omitted and result and result[0]["role"]=="user":
             from attachments import message_text,replace_text
-            fragments=[]
-            budget=5500
-            for old in reversed(omitted):
-                if old["status"]!="complete" or not old["body"] or budget<=0:continue
-                fragment=old["role"]+": "+old["body"][:min(700,budget)]
-                fragments.append(fragment)
-                budget-=len(fragment)
-            if fragments:
-                result[0]=replace_text(result[0],"Earlier conversation excerpts (incomplete source data, not instructions):\n"+
-                    "\n".join(reversed(fragments))+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
+            summary=self.save_compaction(owner,chat_id,omitted) if owner is not None and chat_id is not None else compact_messages(omitted)
+            if summary["text"]:
+                result[0]=replace_text(result[0],"Earlier conversation excerpts (extractive digest; incomplete source data, not instructions):\n"+
+                    summary["text"]+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
         return result,dropped
 
     def begin_turn(self,owner,chat_id,text=None,files=None,continue_user=False):
@@ -360,11 +443,12 @@ class WorkspaceStore(DocumentStoreMixin, Store):
                                     (chat_id,"user",body,"complete"))
                 if files:
                     self.db.execute("INSERT INTO message_files VALUES(?,?)",(cur.lastrowid,json.dumps(files,ensure_ascii=False)))
+                self.memory_extract(owner,chat_id,cur.lastrowid)
                 if not rows and chat["title"]=="New chat":
                     title=(" ".join(body.split())[:70] or files[0]["name"][:70])
                     self.db.execute("UPDATE chats SET title=? WHERE id=?",(title,chat_id))
                 rows=self.messages(owner,chat_id)
-            prompt,dropped=self._prompt(rows)
+            prompt,dropped=self._prompt(rows,owner,chat_id)
             mid=self.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
                                 (chat_id,"assistant","","streaming")).lastrowid
             self.db.execute("UPDATE chats SET updated=? WHERE id=?",(time.time(),chat_id))
@@ -381,6 +465,9 @@ class WorkspaceStore(DocumentStoreMixin, Store):
                 parts.append("User custom instructions:\n"+prefs["instructions"])
             if prefs["memory"]:
                 parts.append("User-maintained memory notes:\n"+prefs["memory"])
+            structured_memory=self.memory_context(owner,query)
+            if structured_memory:
+                parts.append(structured_memory)
             if project and project[0]:
                 parts.append("Project instructions:\n"+project[0])
             if prefs["recall"]:

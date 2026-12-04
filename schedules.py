@@ -1,4 +1,5 @@
 """Explicit recurring read-only work, with a user-installed macOS LaunchAgent."""
+import hashlib
 import json
 import math
 import os
@@ -81,6 +82,19 @@ class Schedules:
                 next_due REAL NOT NULL, interval_seconds INTEGER NOT NULL,
                 enabled INTEGER NOT NULL, state TEXT NOT NULL, last_run REAL, chat_id TEXT,
                 last_error TEXT NOT NULL DEFAULT '')""")
+            columns = {r[1] for r in store.db.execute("PRAGMA table_info(schedules)")}
+            for name, declaration in (("notify_mode", "TEXT NOT NULL DEFAULT 'always'"),
+                                      ("match_text", "TEXT NOT NULL DEFAULT ''"),
+                                      ("evidence_digest", "TEXT NOT NULL DEFAULT ''"),
+                                      ("last_matched", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("monitor_state", "TEXT NOT NULL DEFAULT 'off'")):
+                if name not in columns:
+                    store.db.execute("ALTER TABLE schedules ADD COLUMN "+name+" "+declaration)
+            store.db.execute("""CREATE TABLE IF NOT EXISTS monitor_events(
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+                state TEXT NOT NULL, description TEXT NOT NULL, chat_id TEXT,
+                evidence_digest TEXT NOT NULL, notified INTEGER NOT NULL, created REAL NOT NULL)""")
 
     def recover(self, owner=None):
         """Pause unfinished runs on startup; never automatically repeat an uncertain run."""
@@ -164,6 +178,87 @@ class Schedules:
                 due += (max(0, int((now-due)//interval))+1)*interval
             self.store.db.execute("UPDATE schedules SET enabled=?,state=?,next_due=?,chat_id=?,last_error=? WHERE owner=? AND id=?",
                 (int(enabled), "queued" if enabled else "failed" if error else "complete", due, chat_id, str(error)[:500], owner, ident))
+
+    def configure_monitor(self, owner, ident, mode="change", match_text=""):
+        """Monitor the actual selected read-tool evidence, not variable model prose."""
+        _owner(owner)
+        if mode not in {"always", "change", "match"} or not isinstance(match_text, str) or len(match_text)>300 or "\0" in match_text:
+            raise ScheduleError("Choose every run, evidence changes or a literal text match (at most 300 characters).")
+        match_text=match_text.strip()
+        if mode=="match" and not match_text:
+            raise ScheduleError("Enter the text that should trigger a notification.")
+        if mode!="match":match_text=""
+        with self.store.lock,self.store.db:
+            row=self.store.db.execute("SELECT * FROM schedules WHERE owner=? AND id=?",(owner,ident)).fetchone()
+            if not row:raise ScheduleError("Scheduled task not found.")
+            if row["state"]=="running":raise ScheduleError("Wait for this scheduled run to finish before changing its monitor.")
+            self.store.db.execute("UPDATE schedules SET notify_mode=?,match_text=?,evidence_digest='',last_matched=0,monitor_state=? WHERE owner=? AND id=?",
+                (mode,match_text,"off" if mode=="always" else "waiting_for_baseline",owner,ident))
+            return True
+
+    def monitor_events(self,owner,ident=None):
+        _owner(owner)
+        if ident is not None:
+            with self.store.lock:
+                if not self.store.db.execute("SELECT 1 FROM schedules WHERE owner=? AND id=?",(owner,ident)).fetchone():
+                    raise ScheduleError("Scheduled task not found.")
+        with self.store.lock:
+            return [dict(r) for r in self.store.db.execute("""SELECT e.*,s.title FROM monitor_events e
+                JOIN schedules s ON s.id=e.schedule_id AND s.owner=e.owner
+                WHERE e.owner=? AND (? IS NULL OR e.schedule_id=?) ORDER BY e.created DESC LIMIT 100""",(owner,ident,ident))]
+
+    def observe(self,owner,ident,observations,chat_id):
+        """Record one successful run. A new monitor's first read is its baseline."""
+        _owner(owner)
+        if not isinstance(observations,list) or len(observations)>100:
+            raise ScheduleError("Invalid monitored evidence.")
+        with self.store.lock,self.store.db:
+            row=self.store.db.execute("SELECT * FROM schedules WHERE owner=? AND id=? AND state='running'",(owner,ident)).fetchone()
+            if not row:raise ScheduleError("Scheduled task is not running.")
+            if chat_id is not None:self.store._require(owner,chat_id)
+            if row["notify_mode"]=="always":return {"notify":True,"state":"off"}
+            # Redaction happens before hashing or storing; secrets never become comparison data.
+            from work_engine import bounded
+            def clean(value):
+                if isinstance(value,dict):
+                    return {key:clean(item) for key,item in sorted(value.items())
+                            if key not in {"fetched_at","retrieved_at","request_id","rate_limit"}}
+                if isinstance(value,list):return [clean(item) for item in value]
+                return value
+            encoded=[]
+            result_text=[]
+            for observation in observations:
+                if not isinstance(observation,dict) or not isinstance(observation.get("result"),dict) or "error" in observation["result"]:
+                    continue
+                record=json.loads(bounded(observation,12000))
+                if record.get("truncated"):continue
+                encoded.append(json.dumps(clean(record),sort_keys=True,ensure_ascii=False,separators=(",",":")))
+                result_text.append(json.dumps(clean(record["result"]),sort_keys=True,ensure_ascii=False))
+            snapshot="\n".join(sorted(set(encoded)))[:120000]
+            digest=hashlib.sha256(snapshot.encode()).hexdigest() if snapshot else ""
+            matched=bool(row["match_text"] and row["match_text"].casefold() in "\n".join(result_text).casefold())
+            if not digest:
+                state,notify,description="no_evidence",False,"No complete structured read-tool evidence was captured; no change was inferred."
+            elif row["notify_mode"]=="match":
+                notify=matched and not bool(row["last_matched"])
+                state="matched" if matched else "not_matched"
+                description="The selected evidence contains the configured text." if matched else "The configured text was absent from the selected evidence."
+            elif not row["evidence_digest"]:
+                state,notify,description="baseline",False,"First structured evidence saved as the comparison baseline."
+            elif digest!=row["evidence_digest"]:
+                state,notify,description="changed",True,"Structured evidence changed since the previous successful observation."
+            else:
+                state,notify,description="unchanged",False,"Structured evidence matches the previous successful observation."
+            # No-evidence runs do not replace a valid baseline or reset a match transition.
+            if digest:
+                self.store.db.execute("UPDATE schedules SET evidence_digest=?,last_matched=?,monitor_state=? WHERE owner=? AND id=?",
+                    (digest,int(matched),state,owner,ident))
+            else:
+                self.store.db.execute("UPDATE schedules SET monitor_state=? WHERE owner=? AND id=?",(state,owner,ident))
+            self.store.db.execute("INSERT INTO monitor_events VALUES(?,?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()),owner,ident,state,description,chat_id,digest,int(notify),time.time()))
+            self.store.db.execute("DELETE FROM monitor_events WHERE owner=? AND id NOT IN (SELECT id FROM monitor_events WHERE owner=? ORDER BY created DESC LIMIT 500)",(owner,owner))
+            return {"notify":notify,"state":state,"description":description}
 
 
 def launch_agent_path():

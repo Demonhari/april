@@ -1,7 +1,8 @@
 """Bounded, offline text extraction from explicitly selected attachment bytes.
 
 No paths, external relationships, scripts, macros or network resources are read.
-The index contains excerpts; it is not OCR and never substitutes for the original.
+The index contains excerpts and never substitutes for the original. Scanned PDF
+OCR is a separate explicit action on selected pages.
 """
 import base64
 import io
@@ -158,3 +159,60 @@ def index_attachment(row):
     name = row.get("name", "")
     suffix = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
     return extract_text(data, suffix)
+
+
+def ocr_pdf(data, pages=None, renderer=None, recognizer=None):
+    """On-device OCR of a bounded, owner-selected PDF page set.
+
+    The injectable renderer/recognizer let offline tests verify limits without
+    claiming macOS framework execution. Missing native support is reported.
+    """
+    if not isinstance(data, bytes) or len(data) > MAX_BYTES:
+        raise IndexError("Choose a PDF within the 8 MiB OCR limit.")
+    if pages is not None and (not isinstance(pages, list) or not 1 <= len(pages) <= 20
+            or any(type(page) is not int or page < 1 for page in pages) or len(set(pages)) != len(pages)):
+        raise IndexError("Choose up to twenty distinct positive page numbers.")
+    try:
+        from pypdf import PdfReader
+        from image_text import render_pdf_pages, extract_image_text
+        reader = PdfReader(io.BytesIO(data), strict=True)
+        if reader.is_encrypted:
+            raise IndexError("Encrypted PDFs cannot be indexed with OCR.")
+        count = len(reader.pages)
+        if count == 0:
+            raise IndexError("The selected PDF has no pages.")
+        selected = sorted(pages) if pages is not None else list(range(1, min(count, 20)+1))
+        if any(page > count for page in selected):
+            raise IndexError("One of the selected pages is outside this PDF.")
+        # Bound compressed-page expansion before the native rasterizer sees it.
+        for number in selected:
+            content = reader.pages[number-1].get_contents()
+            if content is not None and len(content.get_data()) > 4*1024*1024:
+                raise IndexError("A selected PDF page exceeds the OCR content limit.")
+        pieces, processed, total = [], [], 0
+        truncated = len(selected) < count
+        for number, image in (renderer or render_pdf_pages)(data, selected):
+            if number not in selected or number in processed or len(processed) >= 20:
+                raise IndexError("The PDF renderer returned an unexpected page.")
+            result = extract_image_text(image, recognizer=recognizer)
+            processed.append(number)
+            if result["units"] == 0:
+                raise IndexError(result["status"])
+            text = result["text"][:30000]
+            pieces.append(f"[Page {number} · OCR]\n{text}")
+            total += len(pieces[-1])
+            truncated = truncated or result["truncated"] or len(result["text"]) > 30000
+            if total >= MAX_TEXT:
+                truncated = True
+                break
+        if not processed:
+            raise IndexError("No PDF pages could be processed.")
+        text = "\n\n".join(pieces)
+        return {"text": text[:MAX_TEXT], "status": "Apple Vision PDF OCR excerpt; verify transcription. " + str(len(processed)) + " of " + str(count) + " pages processed.",
+                "truncated": truncated or len(processed) < len(selected), "units": len(processed), "ocr": True, "pages": processed, "page_count": count}
+    except IndexError:
+        raise
+    except ImportError:
+        raise IndexError("PDF OCR needs the installed document and Apple Vision components.") from None
+    except Exception:
+        raise IndexError("PDF OCR is unavailable or this PDF could not be safely rendered. On-device PDF OCR requires the macOS app.") from None

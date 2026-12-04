@@ -240,14 +240,74 @@ class Extensions:
         self.store, self.backend = store, backend
         with store.lock, store.db:
             store.db.execute("CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,url TEXT NOT NULL,tools TEXT NOT NULL)")
+            columns = {r[1] for r in store.db.execute("PRAGMA table_info(extensions)")}
+            if "enabled_tools" not in columns:
+                store.db.execute("ALTER TABLE extensions ADD COLUMN enabled_tools TEXT")
+            if "auth_method" not in columns:
+                store.db.execute("ALTER TABLE extensions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'token'")
+
+    @staticmethod
+    def _enabled(row):
+        tools = json.loads(row["tools"])
+        allowed = set(json.loads(row["enabled_tools"])) if row["enabled_tools"] is not None else {t["name"] for t in tools}
+        return [tool for tool in tools if tool["name"] in allowed]
 
     def _key(self, owner, ident):
         return hashlib.sha256(owner.encode()).hexdigest()+":"+ident
 
     def list(self, owner):
         with self.store.lock:
-            return [{"id": r["id"], "name": r["name"], "url": r["url"], "tools": len(json.loads(r["tools"]))}
+            return [{"id": r["id"], "name": r["name"], "url": r["url"], "tools": len(self._enabled(r)), "discovered_tools": len(json.loads(r["tools"])), "auth_method": r["auth_method"]}
                     for r in self.store.db.execute("SELECT * FROM extensions WHERE owner=?", (owner,))]
+
+    async def _access_token(self, owner, row, transport=None):
+        key = self._key(owner, row["id"])
+        if row["auth_method"] == "oauth":
+            from mcp_oauth import access_token
+            return await asyncio.to_thread(access_token, self.backend, key, row["url"], SERVICE, transport)
+        return self.backend.get_password(SERVICE, key)
+
+    def catalog(self, owner, ident):
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
+        if row is None:
+            raise ExtensionError("Extension not found.")
+        enabled = {t["name"] for t in self._enabled(row)}
+        return {"id": row["id"], "name": row["name"], "url": row["url"],
+                "tools": [{**tool, "enabled": tool["name"] in enabled} for tool in json.loads(row["tools"])]}
+
+    def set_tools(self, owner, ident, names):
+        if not isinstance(names, list) or len(names) > 80 or any(not isinstance(n, str) for n in names) or len(set(names)) != len(names):
+            raise ExtensionError("Choose the tools this connection may expose.")
+        with self.store.lock, self.store.db:
+            row = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
+            if row is None or not set(names) <= {t["name"] for t in json.loads(row["tools"])}:
+                raise ExtensionError("Choose tools from this connection's discovered catalog.")
+            self.store.db.execute("UPDATE extensions SET enabled_tools=? WHERE owner=? AND id=?", (_json(names), owner, ident))
+        return self.catalog(owner, ident)
+
+    async def refresh(self, owner, ident, transport=None):
+        """Discover again without silently enabling new or changed tool definitions."""
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
+        if row is None:
+            raise ExtensionError("Extension not found.")
+        token = await self._access_token(owner, row, transport)
+        client = MCPConnection(row["url"], token, transport)
+        tools = await client.tools()
+        encoded = _json(tools)
+        if any(secret and secret in encoded for secret in (token, client.session)):
+            raise ExtensionError("The service included credentials in its tool metadata. Discovery was not saved.")
+        old = {tool["name"]: tool for tool in self._enabled(row)}
+        retained = [tool["name"] for tool in tools if old.get(tool["name"]) == tool]
+        with self.store.lock, self.store.db:
+            current = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
+            if current is None or any(current[key] != row[key] for key in ("url", "tools", "enabled_tools", "auth_method")):
+                raise ExtensionError("The connection changed while discovery was running. Refresh again.")
+            if self.backend.get_password(SERVICE, self._key(owner, ident)) != token:
+                raise ExtensionError("Extension authorization changed while discovery was running.")
+            self.store.db.execute("UPDATE extensions SET tools=?,enabled_tools=? WHERE owner=? AND id=?", (encoded, _json(retained), owner, ident))
+        return self.catalog(owner, ident)
 
     async def add(self, owner, name, url, token=None, transport=None):
         if not isinstance(owner, str) or not owner or not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
@@ -273,27 +333,57 @@ class Extensions:
             with self.store.lock, self.store.db:
                 if self.store.db.execute("SELECT count(*) FROM extensions WHERE owner=?", (owner,)).fetchone()[0] >= 12:
                     raise ExtensionError("At most twelve MCP connections are supported.")
-                self.store.db.execute("INSERT INTO extensions VALUES(?,?,?,?,?)", (ident, owner, name.strip(), url, encoded))
+                self.store.db.execute("INSERT INTO extensions(id,owner,name,url,tools,enabled_tools) VALUES(?,?,?,?,?,?)", (ident, owner, name.strip(), url, encoded, _json([t["name"] for t in discovered])))
         except BaseException:
             if token:
                 self.backend.delete_password(SERVICE, self._key(owner, ident))
             raise
         return ident
 
+    async def add_oauth(self, owner, name, url, grant, transport=None):
+        from mcp_oauth import save_grant, forget_grant
+        if not isinstance(grant, dict) or grant.get("endpoint") != url or grant.get("version") != 1:
+            raise ExtensionError("OAuth authorization does not match this extension endpoint.")
+        ident = await self.add(owner, name, url, grant.get("access_token"), transport)
+        key = self._key(owner, ident)
+        try:
+            save_grant(self.backend, key, grant)
+            with self.store.lock, self.store.db:
+                self.store.db.execute("UPDATE extensions SET auth_method='oauth' WHERE owner=? AND id=?", (owner, ident))
+        except BaseException:
+            cleanup_failed = False
+            try:
+                forget_grant(self.backend, key, SERVICE)
+            except Exception:
+                cleanup_failed = True
+            finally:
+                # A failed grant save must not leave a usable token-only
+                # connection. Any unreachable Keychain residue stays isolated
+                # under this discarded random connection ID.
+                with self.store.lock, self.store.db:
+                    self.store.db.execute("DELETE FROM extensions WHERE owner=? AND id=?", (owner, ident))
+            if cleanup_failed:
+                raise ExtensionError("OAuth connection was not saved. Its local connection was removed, but secure-store cleanup could not be confirmed.") from None
+            raise
+        return ident
+
     def remove(self, owner, ident):
         with self.store.lock, self.store.db:
-            row = self.store.db.execute("SELECT id FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
+            row = self.store.db.execute("SELECT id,auth_method FROM extensions WHERE owner=? AND id=?", (owner, ident)).fetchone()
             if not row:
                 raise ExtensionError("Extension not found.")
             key = self._key(owner, ident)
-            if self.backend.get_password(SERVICE, key):
+            if row["auth_method"] == "oauth":
+                from mcp_oauth import forget_grant
+                forget_grant(self.backend, key, SERVICE)
+            elif self.backend.get_password(SERVICE, key):
                 self.backend.delete_password(SERVICE, key)
             self.store.db.execute("DELETE FROM extensions WHERE owner=? AND id=?", (owner, ident))
 
     def descriptions(self, owner, selected):
         with self.store.lock:
             rows = self.store.db.execute("SELECT * FROM extensions WHERE owner=?", (owner,)).fetchall()
-            return [{"id": r["id"], "name": r["name"], "tools": json.loads(r["tools"])} for r in rows if r["id"] in selected]
+            return [{"id": r["id"], "name": r["name"], "tools": self._enabled(r)} for r in rows if r["id"] in selected]
 
     async def call(self, owner, selected, server, name, arguments, approve, transport=None):
         if not isinstance(selected, (list, tuple, set)) or server not in selected:
@@ -302,7 +392,7 @@ class Extensions:
             row = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, server)).fetchone()
         if not row:
             raise ExtensionError("Extension not found.")
-        tool = next((t for t in json.loads(row["tools"]) if t.get("name") == name), None)
+        tool = next((t for t in self._enabled(row) if t.get("name") == name), None)
         if not tool or not isinstance(arguments, dict) or len(_json(arguments)) > 16000:
             raise ExtensionError("Invalid extension call.")
         frozen = _loads(_json(arguments))
@@ -314,10 +404,10 @@ class Extensions:
         label = row["name"]+" / "+name+"\nEndpoint: "+row["url"]+"\n"+json.dumps(frozen, ensure_ascii=True, indent=2)
         if not await asyncio.to_thread(approve, "Run connected extension?", label+"\nThis service may read or change external information. No automatic retry."):
             return {"cancelled": True}
-        token = self.backend.get_password(SERVICE, self._key(owner, server))
+        token = await self._access_token(owner, row, transport)
         with self.store.lock:
             current = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, server)).fetchone()
-        if current is None or current["url"] != row["url"] or current["tools"] != row["tools"]:
+        if current is None or any(current[k] != row[k] for k in ("url", "tools", "enabled_tools", "auth_method")):
             raise ExtensionError("This connection changed or was removed during review. Review it again.")
         client = MCPConnection(row["url"], token, transport)
         await client.initialize()
@@ -325,7 +415,7 @@ class Extensions:
             raise ExtensionError("Extension authorization changed before invocation. Review it again.")
         with self.store.lock:
             current = self.store.db.execute("SELECT * FROM extensions WHERE owner=? AND id=?", (owner, server)).fetchone()
-        if current is None or current["url"] != row["url"] or current["tools"] != row["tools"]:
+        if current is None or any(current[k] != row[k] for k in ("url", "tools", "enabled_tools", "auth_method")):
             raise ExtensionError("This connection changed or was removed before invocation. Review it again.")
         result = await client.request("tools/call", {"name": name, "arguments": frozen})
         if (not isinstance(result, dict) or not isinstance(result.get("content"), list)

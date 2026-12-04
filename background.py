@@ -55,6 +55,8 @@ def run_job(bridge, job):
     run_id = None
     mid = None
     chunks = []
+    observations = []
+    should_notify = True
     error = ""
     status = "failed"
     account, store, ledger, schedules = bridge.account, bridge.store, bridge.ledger, bridge.schedules
@@ -107,6 +109,12 @@ def run_job(bridge, job):
         def tool_result(call, result):
             ledger.step(owner, run_id, str(call.get("name", "tool")), result,
                                "failed" if isinstance(result, dict) and "error" in result else "complete")
+            if len(observations)<100:
+                from work_engine import bounded
+                import json
+                # Keep only bounded, redacted read evidence; never hash raw secrets.
+                observations.append(json.loads(bounded({"tool":str(call.get("namespace") or "")+"."+str(call.get("name","")),
+                    "arguments":call.get("arguments",""),"result":result},12000)))
         options["_on_tool_result"] = tool_result
         async def work():
             with bridge.guard:
@@ -140,12 +148,14 @@ def run_job(bridge, job):
                 except Exception:
                     error = error or "Could not save the scheduled work record. Review its chat before enabling it again."
             try:
+                if not error:
+                    should_notify = schedules.observe(owner, ident, observations, chat_id)["notify"]
                 schedules.finish(owner, ident, chat_id, error)
             except Exception:
                 error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
         finally:
             _clear_busy(bridge, error)
-        if not error:
+        if not error and should_notify:
             notify_finished(job["title"])
 
 

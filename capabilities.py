@@ -39,10 +39,14 @@ class CapabilitiesMixin:
         self._sync_session = None
         self._file_review = None
         self._capability_cache = {}
+        self._init_extension_artifacts()
+        self._init_production()
+        self._init_desktop_capabilities()
 
     def _reset_capabilities(self):
         if not hasattr(self, "execution"):
             return
+        self._oauth_cancel.set()
         self.end_voice()
         self.execution.revoke()
         if self.browser:
@@ -52,6 +56,8 @@ class CapabilitiesMixin:
         self._sync_session = None
         self._file_review = None
         self._capability_cache.clear()
+        self._reset_production()
+        self._reset_desktop_capabilities()
 
     def _cached_capability(self, key, read, seconds=10):
         """Keep polling from reopening Keychain or decrypting sync snapshots."""
@@ -72,6 +78,10 @@ class CapabilitiesMixin:
                  "images": False, "image_model": IMAGE_MODEL, "extensions": [],
                  "background": background_installed(), "documents": [], "generated_images": [],
                  "recall": None, "schedules": [], "sync": None}
+        state.update(self._memory_work_state())
+        state.update(self._extension_artifact_state())
+        state.update(self._production_state())
+        state.update(self._desktop_capability_state())
         if not self.owner:
             return state
         try:
@@ -362,6 +372,8 @@ class CapabilitiesMixin:
 
     def disconnect_sync(self):
         def action():
+            self._auto_sync=None
+            self._sync_generation+=1
             self._sync_session=None
             self._capability_cache.clear()
             return True
@@ -482,7 +494,8 @@ class CapabilitiesMixin:
         voice = VoiceSession(
             on_update=lambda status: self._voice_update(status, generation, voice),
             on_final=lambda text: self._voice_final(text, generation, voice),
-            on_error=lambda message: self._voice_error(message, generation, voice))
+            on_error=lambda message: self._voice_error(message, generation, voice),
+            **self._voice_session_kwargs())
         self._voice = voice
         self._voice_state = voice.status()
         voice.start(context["locale"])
@@ -542,6 +555,9 @@ class CapabilitiesMixin:
                 self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
 
     def close_capabilities(self):
+        self._oauth_cancel.set()
+        self._reset_production()
+        self._reset_desktop_capabilities()
         self.end_voice()
         self.execution.revoke()
         if self.browser:

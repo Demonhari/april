@@ -1,0 +1,17 @@
+"""Bundle only fixed, trusted UI modules into the offline WebView."""
+from pathlib import Path
+
+MODULES = ("extension_ui.js", "memory_work_ui.js", "desktop_ui.js", "production_ui.js")
+
+
+def load_ui(root=None):
+    root = Path(root) if root is not None else Path(__file__).resolve().parent
+    html = (root / "april.html").read_text(encoding="utf-8")
+    scripts = []
+    for name in MODULES:
+        source = (root / name).read_text(encoding="utf-8")
+        # Code is a packaged application asset, never a model response or path
+        # from the WebView. Avoid prematurely closing its HTML script element.
+        source = source.replace("</script", "<\\/script")
+        scripts.append("<script>\n"+source+"\n</script>")
+    return html.replace("<!-- APRIL_MODULES -->", "\n".join(scripts))

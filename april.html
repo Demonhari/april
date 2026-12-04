@@ -98,17 +98,19 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 const $ = id => document.getElementById(id);
 let current=null, state={chats:[],messages:[],models:[],busy:false,connected:false}, localBusy=false, version=0, snapshot="", uiError="", chosenModel="";
 let showArchived=false;
+let accountScope, accountGeneration=0;
 const api=()=>window.pywebview.api;
 const selectedExtensions=new Set();
 const capabilities=()=>state.capabilities||{};
 const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$("connector").value,mode:$("experience").value,speak:$("speak-auto").checked,
  execute:!!(capabilities().execution&&capabilities().execution.enabled&&$("tool-execute").checked),
  browser:!!(capabilities().browser&&$("tool-browser").checked),images:!!(capabilities().images&&!state.temporary&&$("tool-images").checked),
- extensions:Array.from(selectedExtensions),parallel:$("tool-parallel").checked,
+ extensions:Array.from(selectedExtensions),skills:window.aprilSelectedSkills?window.aprilSelectedSkills():[],
+ desktop:!!(capabilities().desktop?.enabled&&document.getElementById("tool-desktop")?.checked),parallel:$("tool-parallel").checked,
  research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value});
-function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
+function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
-const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar"};
+const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365"};
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;}
 function model(){return $("model").value;}
 function select(id){current=id;version++;snapshot="";activityDetails=null;refreshState();}
@@ -117,10 +119,12 @@ function dialog(title,note,value){
 }
 async function action(fn){
  if(localBusy||state.busy)return null;
+ const generation=accountGeneration;let value=null;
  localBusy=true;uiError="";paintControls();
- try{const result=await fn();if(result&&result.error){uiError=result.error;return null;}return result?result.value:true;}
- catch(e){uiError="APRIL could not complete this action.";return null;}
+ try{const result=await fn();if(generation===accountGeneration){if(result&&result.error)uiError=result.error;else value=result?result.value:true;}}
+ catch(e){if(generation===accountGeneration)uiError="APRIL could not complete this action.";}
  finally{localBusy=false;await refreshState();}
+ return generation===accountGeneration?value:null;
 }
 function paintControls(){
  const busy=localBusy||state.busy,ready=state.connected&&state.models.length>0;
@@ -172,6 +176,7 @@ function paintControls(){
  if($("project-sharing-dialog").open)paintSharing();
  if($("activity-dialog").open){$("activity-current").textContent=state.activity||"Saved evidence for this conversation";$("steer-section").hidden=!capabilities().execution?.running;}
  paintDialogErrors();
+ document.dispatchEvent(new Event("april:state"));
 
 }
 function paintHistory(){
@@ -271,6 +276,7 @@ function decorateBlocks(body,m){
   workspaceSave.onclick=()=>saveDraftBlock(key,m.id,title,field.value,workspaceSave);
   draft.querySelector(".rich-actions").append(workspaceSave);
  }
+ if(window.aprilDecorateResponse)window.aprilDecorateResponse(body,m);
 }
 function paintMessages(){
  const next=JSON.stringify([state.messages,state.activity]);
@@ -325,7 +331,10 @@ function paintModels(){
 let polling=false, again=false;
 async function refreshState(){
  if(polling){again=true;return;}polling=true;
- try{const stamp=version, value=await api().state(current,$("search").value);if(stamp!==version){again=true;return;}state=value;
+ try{const stamp=version, value=await api().state(current,$("search").value);if(stamp!==version){again=true;return;}
+ const scope=value.connected?(value.capabilities?.account_scope||value.email||""):null;
+ if(accountScope!==undefined&&scope!==accountScope){clearAccountUI();value.messages=[];value.current_valid=false;again=true;}
+ accountScope=scope;state=value;
  if(current&&!state.current_valid){current=null;version++;snapshot="";state.messages=[];}
  paintModels();paintControls();paintHistory();paintMessages();
  }catch(e){uiError="Unable to load APRIL.";paintControls();}
@@ -387,7 +396,7 @@ function paintConnections(){
  const btn=el("button","",connected?"Disconnect":"Connect read-only");btn.disabled=localBusy||state.busy;
  btn.onclick=()=>action(()=>connected?api().disconnect_app(id):api().connect_app(id,false));
  const upgrade=el("button","",writable?"Reconnect read-only":"Enable reviewed actions");upgrade.disabled=localBusy||state.busy;
- upgrade.onclick=()=>action(()=>api().connect_app(id,!writable));row.append(labelBox,btn,upgrade);root.append(row);}
+ upgrade.onclick=()=>action(()=>api().connect_app(id,!writable));row.append(labelBox,btn);if(["github","render","gmail","drive","calendar"].includes(id))row.append(upgrade);root.append(row);}
 
 }
 let libraryMatches=null;
@@ -452,7 +461,7 @@ $("preferences").onclick=()=>{
  const p=state.settings;if(!p)return;
  $("pref-instructions").value=p.instructions;$("pref-memory").value=p.memory;
  $("pref-recall").checked=p.recall;$("pref-semantic").checked=!!p.semantic_recall;$("pref-theme").value=p.theme;$("recall-status").textContent=capabilities().recall?.reason||"Recall is off.";
- const d=$("settings-dialog");d.returnValue="cancel";d.onclose=()=>{if(d.returnValue==="save")action(()=>api().save_preferences({instructions:$("pref-instructions").value,memory:$("pref-memory").value,recall:$("pref-recall").checked,semantic_recall:$("pref-semantic").checked,theme:$("pref-theme").value}));};d.showModal();
+ const d=$("settings-dialog");d.returnValue="cancel";d.onclose=()=>{if(d.returnValue==="save")action(()=>api().save_preferences({instructions:$("pref-instructions").value,memory:$("pref-memory").value,recall:$("pref-recall").checked,semantic_recall:$("pref-semantic").checked,auto_memory:!!state.settings?.auto_memory,theme:$("pref-theme").value}));};d.showModal();
 };
 const assistantTemplates={
  coding:"Act as a software engineering assistant. Inspect actual files before suggesting changes. Explain tradeoffs, include tests, and distinguish proposed changes from verified execution.",
@@ -468,7 +477,7 @@ $("project-new").onclick=()=>{
 };
 $("connect").onclick=()=>action(()=>api().connect());
 $("reconnect").onclick=$("connect").onclick;
-$("disconnect").onclick=async()=>{if(await dialog("Sign out?","Local chats stay on your Mac. Revoke access in ChatGPT settings if desired.",null)){await action(async()=>{const r=await api().disconnect();if(!r.error){current=null;version++;snapshot="";draftEdits.clear();checklistEdits.clear();draftDocuments.clear();pendingDocumentRevision=null;selectedExtensions.clear();editor={chat:null,id:null,revision:null,title:"",body:""};$("document-title").value="";$("document-body").value="";activityDetails=null;remoteProjects=[];$("image-preview").removeAttribute("src");}return r;});}};
+$("disconnect").onclick=async()=>{if(await dialog("Sign out?","Local chats stay on your Mac. Revoke access in ChatGPT settings if desired.",null))await action(()=>api().disconnect());};
 $("stop-speech").onclick=()=>api().stop_speech();
 $("usage").onclick=()=>api().manage_usage();$("refresh").onclick=()=>action(()=>api().refresh_models());
 $("send").onclick=send;$("stop").onclick=()=>api().stop();
@@ -487,6 +496,8 @@ function selectedToolLabels(){
  const labels=[];if($("web").checked||$("experience").value==="research")labels.push("Web");
  if($("connector").value)labels.push($("connector").value==="all"?"All connected apps":connectionNames[$("connector").value]);
  if($("tool-execute").checked)labels.push("Local work");if($("tool-browser").checked)labels.push("Browser");if($("tool-images").checked)labels.push("Images · API billing");
+ if(document.getElementById("tool-desktop")?.checked)labels.push("Desktop");
+ if(window.aprilSelectedSkills){const selected=new Set(window.aprilSelectedSkills());for(const skill of capabilities().skills||[])if(selected.has(skill.id))labels.push(skill.title);}
  for(const extension of capabilities().extensions||[])if(selectedExtensions.has(extension.id))labels.push(extension.name);
  return labels;
 }
@@ -524,10 +535,11 @@ function paintCapabilities(){
  if(root.dataset.key!==key){root.dataset.key=key;root.replaceChildren();for(const extension of cap.extensions||[]){const row=el("div","connection-row"),info=el("div");info.append(el("strong","",extension.name),el("div","caption",extension.url+" · "+extension.tools+" tools"));const remove=el("button","","Disconnect");remove.disabled=busy;remove.onclick=()=>action(()=>api().disconnect_extension(extension.id));row.append(info,remove);root.append(row);}if(!(cap.extensions||[]).length)root.append(el("p","caption","No extensions connected."));}
 }
 async function readAction(fn){
- try{const result=await fn();if(result?.error){uiError=result.error;paintControls();return null;}return result?result.value:null;}
- catch(_){uiError="APRIL could not load this view.";paintControls();return null;}
+ const generation=accountGeneration;
+ try{const result=await fn();if(generation!==accountGeneration)return null;if(result?.error){uiError=result.error;paintControls();return null;}return result?result.value:null;}
+ catch(_){if(generation===accountGeneration){uiError="APRIL could not load this view.";paintControls();}return null;}
 }
-async function directAction(fn){const result=await readAction(fn);await refreshState();return result;}
+async function directAction(fn){const generation=accountGeneration,result=await readAction(fn);await refreshState();return generation===accountGeneration?result:null;}
 function showDialog(id){paintControls();$(id).showModal();paintControls();}
 for(const button of document.querySelectorAll("button[data-close]"))button.onclick=()=>$(button.dataset.close).close();
 $("turn-options").onclick=()=>showDialog("turn-options-dialog");
@@ -734,5 +746,24 @@ function paintDialogErrors(){
  }
 }
 
+// A verified account switch is a boundary for unsaved and cached UI content too.
+// Keep this separate from first load, which may restore the current account.
+function clearAccountUI(){
+ accountGeneration++;version++;current=null;snapshot="";paintedVersion=-1;chosenModel="";uiError="";showArchived=false;
+ draftEdits.clear();checklistEdits.clear();draftDocuments.clear();selectedExtensions.clear();
+ activeReview=null;activeExternalReview=null;pendingDocumentRevision=null;
+ editor={chat:null,id:null,revision:null,title:"",body:""};libraryMatches=null;
+ linkedProjectFiles=[];knowledgeLoaded="";pendingProjectRetrieval=null;pendingProjectFile=null;
+ activityDetails=null;remoteProjects=[];voiceToolDescription="";previewImage=null;
+ for(const item of document.querySelectorAll("dialog[open]")){item.returnValue="cancel";item.close("cancel");}
+ for(const field of document.querySelectorAll("input,textarea")){
+  if(field.type==="checkbox"||field.type==="radio")field.checked=false;else field.value="";
+ }
+ for(const field of document.querySelectorAll("select"))field.selectedIndex=field.multiple?-1:0;
+ for(const node of document.querySelectorAll("[data-key],[data-choices],[data-upgrade-key]")){delete node.dataset.key;delete node.dataset.choices;delete node.dataset.upgradeKey;}
+ for(const id of ["messages","history","document-list","document-history","activity-ledger","library-list","project-file-list","review-diff","external-review-payload","file-edit-preview","file-edit-source","image-prompt","sharing-result","voice-transcript","document-error","document-save-state"]){const node=$(id);if(node)node.replaceChildren();}
+ $("image-preview").removeAttribute("src");$("image-preview").alt="Generated image";$("input").style.height="";
+}
+
 window.addEventListener("pywebviewready",async()=>{await refreshState();if(state.connected)await action(()=>api().refresh_models());setInterval(refreshState,650);setInterval(()=>{if($("activity-dialog").open)loadActivity();},1600);});
-</script></body></html>
+</script><!-- APRIL_MODULES --></body></html>

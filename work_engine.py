@@ -242,6 +242,23 @@ class WorkLedger:
                                         (owner, chat_id)).fetchone()
             return row[0] if row else None
 
+    def resume_plan(self, owner, chat_id):
+        """Return recovery guidance grounded in saved evidence, without replaying actions."""
+        details = self.detail(owner, chat_id)
+        latest = details["runs"][0] if details["runs"] else None
+        checkpoint = latest["checkpoint"] if latest and isinstance(latest["checkpoint"], dict) else {}
+        uncertain = [{key: r[key] for key in ("id", "provider", "action", "status", "result")}
+                     for r in details["receipts"] if r["status"] in {"pending", "uncertain"}]
+        successful = [{key: r[key] for key in ("provider", "action", "result")}
+                      for r in details["receipts"] if r["status"] == "succeeded"]
+        failed_steps = [s for s in latest["steps"] if s["status"] in {"failed", "blocked"}] if latest else []
+        return {"status": latest["status"] if latest else "not_started",
+                "summary": checkpoint.get("summary", ""), "next_step": checkpoint.get("next_step", ""),
+                "sources": checkpoint.get("sources", []), "needs_provider_check": uncertain,
+                "completed_actions": successful, "failed_steps": failed_steps[-10:],
+                "can_resume": not latest or latest["status"] != "running",
+                "guidance": "Check uncertain provider outcomes before any retry. Preserve successful actions; use new reviewed proposals for further writes."}
+
 
 WORK_TOOLS = [{"type": "namespace", "name": "work", "description": "Save local task progress and evidence for manual review and recovery.", "tools": [{
     "type": "function", "name": "checkpoint", "description": "Save the research plan, evidence sources, completed steps and next action. Never assert an external action succeeded without its provider receipt.",

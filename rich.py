@@ -10,6 +10,10 @@ from reviewed_actions import validate_action, action_label, ActionError
 from document_edits import validate_edit
 
 BLOCK_GUIDANCE=(
+    "\nFor sortable/filterable data use an april-table or april-comparison JSON fence with title, headers (strings), rows (plain values), and optional description. "
+    'For a local practice quiz use april-quiz with {title,questions:[{question,options:["A","B"],answer:0,explanation}]}; answer is a zero-based option index. '
+    'For structured user input use april-form with {title,fields:[{id:"topic",label:"Topic",type:"text",required:true}]}; field types are text, textarea, number, select (with options). '
+    "Forms only prepare a message for the owner's review and never submit automatically. No external URL, scripts or credentials belong in components. "
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
     '{"title":"Revenue","labels":["Jan","Feb"],"values":[10,20],"type":"bar"} '
     "or type line; values must be actual supplied or calculated data, not invented. "
@@ -81,6 +85,9 @@ def render_block(kind,source):
         return None
     try:
         data=json.loads(source)
+        if kind in {"april-table", "april-comparison", "april-quiz", "april-form"}:
+            from rich_components import render
+            return render(kind, data)
         if kind=="april-chart":
             return _chart(data)
         if kind=="april-card":
@@ -122,11 +129,12 @@ def render_block(kind,source):
             return '<section class="rich-card"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec.get("source_name",spec["format"].upper()+" original")+" · "+str(len(spec["changes"]))+" proposed edits")+'</div><button class="file-edit-review primary" data-spec="'+_payload(spec)+'">Review edited copy</button></section>'
         if kind=="april-artifact":
             spec=validate(data)
+            from artifact_preview import preview
             count=(str(len(spec["sheets"]))+" sheets" if spec["format"]=="xlsx" and "sheets" in spec else
                    str(len(spec["rows"]))+" rows" if spec["format"]=="xlsx" else
                    str(len(spec["slides"]))+" slides" if spec["format"]=="pptx" else
                    str(len(spec.get("blocks",[])))+" blocks" if spec.get("blocks") else str(len(spec["body"]))+" characters")
-            return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
+            return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><details><summary>Preview contents</summary>'+preview(spec)+'</details><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
     except (ArtifactError,ChangeError,ActionError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
         return None
     return None

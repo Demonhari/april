@@ -13,7 +13,7 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
       - run: python -m compileall -q *.py april_common services tests
-      - run: bash -n run.sh install.sh update.sh verify.sh scripts/setup_browser.sh
+      - run: bash -n run.sh install.sh update.sh verify.sh scripts/setup_browser.sh scripts/release.sh
       - run: ./verify.sh
         env:
           APRIL_REQUIRE_UI_BROWSER: "1"
@@ -29,5 +29,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: ./install.sh
-      - run: .venv-chat/bin/python -c 'import Speech, AVFoundation, NaturalLanguage, Vision, Quartz; import app'
+      - run: .venv-chat/bin/python -c 'import Speech, AVFoundation, NaturalLanguage, Vision, Quartz, ApplicationServices, CoreMedia; import app; from ui_bundle import load_ui; assert "Coding workspace" in load_ui()'
       - run: /usr/bin/codesign --verify --deep --strict .april-build/dist/APRIL.app
+      - run: /usr/bin/ditto -c -k --keepParent .april-build/dist/APRIL.app .april-build/APRIL-${{ matrix.runner }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: APRIL-local-build-${{ matrix.runner }}
+          path: .april-build/APRIL-${{ matrix.runner }}.zip
+          retention-days: 14

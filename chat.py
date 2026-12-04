@@ -115,7 +115,8 @@ class ChatError(RuntimeError):
 class Store:
     def __init__(self, path: Path):
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        from storage_vault import connect
+        self.db = connect(path)
         self.db.row_factory = sqlite3.Row
         with self.db:
             self.db.execute("PRAGMA foreign_keys = ON")
@@ -206,11 +207,14 @@ class Store:
     def save(self, owner, chat_id, message_id, body, status):
         if status not in {"streaming", "complete", "failed", "stopped"}:
             raise ValueError("Invalid response status")
-        with self.lock, self.db:
-            self._require(owner, chat_id)
-            self.db.execute(
-                "UPDATE messages SET body=?,status=? WHERE id=? AND chat_id=? AND role='assistant'",
-                (body, status, message_id, chat_id))
+        from contextlib import nullcontext
+        with self.lock:
+            checkpoint = getattr(self.db, "stream_snapshot", None)
+            with checkpoint(status) if checkpoint else nullcontext(), self.db:
+                self._require(owner, chat_id)
+                self.db.execute(
+                    "UPDATE messages SET body=?,status=? WHERE id=? AND chat_id=? AND role='assistant'",
+                    (body, status, message_id, chat_id))
 
 def status_error(status):
     if status == 401:

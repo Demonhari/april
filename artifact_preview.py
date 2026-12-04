@@ -1,0 +1,114 @@
+"""Static, escaped previews and reusable data-only templates for exported files."""
+from copy import deepcopy
+from html import escape
+
+from artifacts import ArtifactError, validate
+
+
+TEMPLATES = {
+    "meeting-notes": {"name": "Meeting notes", "format": "docx", "title": "Meeting notes", "blocks": [
+        {"type": "heading", "text": "Meeting notes", "level": 1},
+        {"type": "paragraph", "text": "Date: \nAttendees: \nPurpose: "},
+        {"type": "heading", "text": "Decisions", "level": 2},
+        {"type": "bullets", "items": ["Record the decision and its rationale."]},
+        {"type": "heading", "text": "Actions", "level": 2},
+        {"type": "table", "headers": ["Action", "Owner", "Due"], "rows": [["", "", ""]]}]},
+    "project-brief": {"name": "Project brief", "format": "docx", "title": "Project brief", "blocks": [
+        {"type": "heading", "text": "Project brief", "level": 1},
+        {"type": "heading", "text": "Goal and success measures", "level": 2},
+        {"type": "paragraph", "text": "Describe the intended outcome and how it will be measured."},
+        {"type": "heading", "text": "Scope and milestones", "level": 2},
+        {"type": "table", "headers": ["Milestone", "Owner", "Target", "Evidence"], "rows": [["", "", "", ""]]},
+        {"type": "heading", "text": "Risks and open decisions", "level": 2},
+        {"type": "bullets", "items": ["Record the risk, impact and mitigation."]}]},
+    "budget": {"name": "Budget workbook", "format": "xlsx", "title": "Budget", "rows": [
+        ["Category", "Planned", "Actual", "Remaining"],
+        ["People", {"value": 0, "number_format": "#,##0.00"}, {"value": 0, "number_format": "#,##0.00"}, {"formula": "=B2-C2"}],
+        ["Services", 0, 0, {"formula": "=B3-C3"}],
+        ["Other", 0, 0, {"formula": "=B4-C4"}],
+        ["Total", {"formula": "=SUM(B2:B4)"}, {"formula": "=SUM(C2:C4)"}, {"formula": "=B5-C5"}]]},
+    "review-deck": {"name": "Project review slides", "format": "pptx", "title": "Project review", "theme": "light", "slides": [
+        {"title": "Project review", "layout": "title", "subtitle": "Project · Owner · Date"},
+        {"title": "Progress and evidence", "layout": "two_column", "left": ["Completed milestones", "Measured outcomes"], "right": ["Evidence and sources", "Open questions"]},
+        {"title": "Next decisions", "layout": "table", "headers": ["Decision", "Owner", "By"], "rows": [["", "", ""]]}]},
+}
+
+
+def templates():
+    return [{"id": key, "name": value["name"], "format": value["format"]} for key, value in TEMPLATES.items()]
+
+
+def template(ident):
+    if not isinstance(ident, str) or ident not in TEMPLATES:
+        raise ArtifactError("Choose an available artifact template.")
+    spec = deepcopy(TEMPLATES[ident])
+    del spec["name"]
+    return validate(spec)
+
+
+def _value(value):
+    if isinstance(value, dict):
+        value = value.get("formula", value.get("value"))
+    return escape("" if value is None else str(value))
+
+
+def _table(headers, rows, limit=100):
+    return ('<div class="table-scroll"><table><thead><tr>' + ''.join('<th>'+_value(v)+'</th>' for v in headers)
+            + '</tr></thead><tbody>' + ''.join('<tr>'+''.join('<td>'+_value(v)+'</td>' for v in row)+'</tr>' for row in rows[:limit])
+            + '</tbody></table></div>' + ('<p class="caption">Preview limited to '+str(limit)+' rows. The export includes all validated rows.</p>' if len(rows)>limit else ''))
+
+
+def _blocks(blocks):
+    output = []
+    for block in blocks:
+        kind = block["type"]
+        if kind == "heading":
+            level = block.get("level", 1)+1
+            output.append('<h'+str(level)+'>'+escape(block["text"])+'</h'+str(level)+'>')
+        elif kind == "paragraph":
+            output.append('<p>'+escape(block["text"]).replace('\n','<br>')+'</p>')
+        elif kind == "bullets":
+            output.append('<ul>'+''.join('<li>'+escape(item)+'</li>' for item in block["items"])+'</ul>')
+        elif kind == "table":
+            output.append(_table(block["headers"], block["rows"]))
+        elif kind == "image":
+            output.append('<p class="caption">Selected image '+str(block["attachment"]+1)+': '+escape(block.get("caption", ""))+'</p>')
+    return ''.join(output)
+
+
+def preview(spec):
+    """No layout engine, file/network paths, script, or formula evaluation."""
+    spec = validate(spec)
+    kind = spec["format"]
+    output = ['<section class="artifact-preview"><h3>'+escape(spec["title"])+'</h3>']
+    if kind in {"txt", "md", "docx", "pdf"}:
+        output.append(_blocks(spec["blocks"]) if "blocks" in spec else '<pre class="artifact-prose">'+escape(spec["body"])+'</pre>')
+    elif kind == "xlsx":
+        for sheet in spec.get("sheets", [{"name": spec["title"], "rows": spec.get("rows", [])}]):
+            rows = sheet["rows"]
+            output.append('<h4>'+escape(sheet["name"])+'</h4>')
+            if rows:
+                output.append(_table(rows[0], rows[1:]))
+        output.append('<p class="caption">Formula expressions are shown here. Your spreadsheet application calculates the exported workbook.</p>')
+    elif kind == "pptx":
+        for index, slide in enumerate(spec["slides"], 1):
+            output.append('<article class="slide-preview"><span class="caption">Slide '+str(index)+'</span><h3>'+escape(slide["title"])+'</h3>')
+            layout = slide["layout"]
+            if layout in {"title", "section"}:
+                output.append('<p>'+escape(slide["subtitle"])+'</p>')
+            elif layout == "bullets":
+                output.append(_blocks([{"type": "bullets", "items": slide["bullets"]}]))
+            elif layout == "two_column":
+                output.append('<div class="preview-columns">'+''.join('<div>'+_blocks([{"type":"bullets","items":slide[key]}])+'</div>' for key in ("left","right"))+'</div>')
+            elif layout == "table":
+                output.append(_table(slide["headers"], slide["rows"]))
+            elif layout == "chart":
+                chart = slide["chart"]
+                output.append(_table(["Category"]+[s["name"] for s in chart["series"]], [[label]+[s["values"][i] for s in chart["series"]] for i,label in enumerate(chart["labels"])]))
+            elif layout == "image":
+                output.append(_blocks([{"type":"image", **slide}]))
+            if slide.get("notes"):
+                output.append('<details><summary>Speaker notes</summary><p>'+escape(slide["notes"])+'</p></details>')
+            output.append('</article>')
+    output.append('<p class="caption">Content preview; exported pagination, charts and slide styling may differ.</p></section>')
+    return ''.join(output)
