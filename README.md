@@ -76,7 +76,7 @@ provides ad-hoc-signed test artifacts.
 | Images | Separately billed generation/editing with stored-image references, settings, account/chat isolation and model visual inspection |
 | Provider actions | Registered Slack/Notion/Dropbox/Microsoft OAuth, supported refresh, richer reads and fixed one-use reviewed writes; existing manual tokens remain read-only |
 | Extensions and skills | Streamable HTTP MCP, bearer or registered-public-client OAuth/PKCE, per-tool allowlists, reviewed calls and reusable per-turn instruction skills |
-| Interactive responses | Fixed data components plus an explicit separate offline HTML/JavaScript preview, protected by a verified macOS network sandbox |
+| Interactive responses | Fixed data components plus an explicit HTML/JavaScript preview in an isolated local container; APRIL displays rendered pixels and forwards bounded controls |
 | Scheduled work | Local schedules/monitors and an optional independently provisioned hosted read-only worker with durable jobs, schedules, authenticated event triggers and result import |
 | Sharing and sync | Encrypted project bundles including generated images, conflict-preserving folder sync and separately reviewed encrypted profile backup/import |
 | Privacy and maintenance | Optional AES-GCM local history vault, failure recovery, content-free diagnostics, release checks and signing/notarization scripts |
@@ -336,13 +336,30 @@ prevent some sites from working; APRIL reports the boundary instead of silently
 expanding browser access.
 
 Completed HTML code blocks have an **Interactive preview** action. The native
-bridge resolves the exact stored block and requires approval before opening an
-ephemeral browser window. The generated code runs in an opaque sandboxed iframe
-with no APRIL bridge, external resources, saved site storage, uploads or downloads.
-A verified macOS network-denial profile protects the browser process and children;
-the feature refuses to start if that protection is unavailable. Previews expire
-after 15 minutes and close on sign-out. Inline JavaScript works; downloaded npm
-packages and external services do not. This code never runs in APRIL's main WebView.
+bridge resolves the exact stored block and requires approval before starting an
+ephemeral Chromium container. The generated code runs in an opaque sandboxed
+iframe. APRIL displays only rendered images and forwards bounded clicks, scrolling,
+text insertion and selected keys to that preview; generated HTML and JavaScript
+never run in APRIL's WebView. Requests from a replaced preview or another account
+are rejected. Previews expire after 15 minutes and close on sign-out.
+
+This optional feature needs a running local Docker engine, such as Docker Desktop,
+and an explicitly built preview image. After installing APRIL's dependencies, run:
+
+    ./scripts/setup_preview.sh
+
+The setup step downloads and builds the pinned browser runtime. Opening a preview
+does not pull images or install software. Remote Docker contexts are rejected.
+The runtime has no host mounts, exposed ports, credentials or saved website data;
+networking is disabled, IP sockets are denied, and Chromium's own sandbox remains
+enabled. The page has no APRIL bridge, uploads or downloads. Inline JavaScript
+works; downloaded packages and external services do not. Missing isolation or
+runtime requirements stop the preview with a setup message.
+
+The direct macOS Seatbelt launcher is intentionally unavailable: real Intel and
+Apple Silicon runs showed that macOS rejects Chromium's nested sandbox. The
+container supplies an independent isolation boundary without disabling Chromium's
+sandbox or weakening the network restrictions.
 
 ## Images and MCP extensions
 
@@ -498,7 +515,11 @@ rollback, sync and bridge integration.
 Tests use controlled fake credentials/transports and do not incur provider
 billing. CI runs Python compilation, shell syntax checks, the full offline suite
 with an installed Chromium browser, and Intel/Apple Silicon app packaging with
-native framework import and code-signature verification.
+native framework import, packaged TLS/encryption smoke checks and code-signature
+verification. A separate required Linux job builds the preview image and exercises
+the real isolated browser, network restrictions and user interaction. macOS checks
+also verify the packaged isolation probe and rejection of the unsupported direct
+launcher. Docker Desktop integration still needs a live check on the owner's Mac.
 
 A real Mac must still verify browser sign-in, authenticated inference, Keychain
 prompts, microphone/embedding/OCR availability, sandbox enforcement, optional

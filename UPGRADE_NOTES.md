@@ -20,7 +20,7 @@ sign-in, account-scoped local history and explicitly enabled capabilities.
 | Browser workflows | Selected embedded frames, rich text editors, control-local keys, drag actions and batches of up to ten exact ordinary field changes. | Native action review, origin checks, sensitive-field exclusions and post-approval revalidation remain. Batches do not click Submit; websites may autosave, and partial outcomes are explicit. |
 | Native app workflows | Grant one to four running apps and switch between them with review. Switching invalidates old snapshots. | Accessibility and screenshot permissions are still needed. No arbitrary global mouse/keyboard input or access to unselected apps. |
 | Provider OAuth and actions | Registered-provider Slack/Notion/Dropbox/Microsoft sign-in, PKCE for public clients, supported token refresh and content-free connection status. Richer fixed reviewed actions and their read prerequisites. | Requires real provider app registration/consent. Manual tokens remain read-only. See [PROVIDER_SETUP.md](PROVIDER_SETUP.md). |
-| Interactive generated HTML | Explicitly open a stored, completed HTML block in a separate disposable browser with an opaque iframe, restrictive CSP and verified macOS network sandbox. | Playwright Chromium and supported macOS sandbox are required. No network libraries, account bridge, saved site storage, uploads or downloads. Fails closed if isolation is unavailable; 15-minute lifetime. |
+| Interactive generated HTML | Explicitly open a stored, completed HTML block in an isolated local container with an opaque iframe, restrictive CSP and Chromium's sandbox. APRIL displays rendered pixels and forwards bounded preview controls. | Requires a local Docker engine and an explicitly built preview image (`./scripts/setup_preview.sh`). No host mounts, ports, credentials, IP networking, account bridge, saved site storage, uploads or downloads. Fails closed if isolation is unavailable; 15-minute lifetime. |
 | Remote read-only work | Executable HTTPS worker/client integration, SQLite queue, durable receipts, schedules, authenticated fixed event triggers, cancellation and explicit result import. | Independently provision hosting, credentials and persistent storage. No deployment is performed by installing APRIL. Manually provisioned tokens need rotation; see [REMOTE_WORKER.md](REMOTE_WORKER.md). |
 | Encrypted transfer | Project bundles include generated images. Separate profile export/import includes approved memories, instructions, appearance and reusable skills, with native review and conflict preservation. | Transfers no tokens or permission grants. Folder sync still uses a service/folder the owner configured. No live coediting, public-share hosting or automatic cross-device account service. |
 
@@ -99,9 +99,17 @@ The builder otherwise discovers it with `brew --prefix openssl@3`. Statically
 linked wheels are retained. The finished app must pass its normal imports and
 TLS trust, AES-GCM, Scrypt and JWT smoke checks before a build is accepted.
 
+Interactive previews use an optional local container because real Intel and
+Apple Silicon CI showed that Chromium cannot initialize its own sandbox inside
+the former macOS Seatbelt wrapper. The direct launcher is disabled. The replacement
+keeps Chromium's sandbox, denies IP sockets, disables container networking and
+exposes only rendered images and bounded user controls to APRIL. Image setup is
+explicit; opening a preview does not pull images or start a remote service.
+
 Run `./verify.sh` for the offline suite. CI additionally requires a runnable
-Chromium browser, compiles Python, checks shell scripts and builds both Apple
-Silicon and Intel applications with code-signature checks. Tests cover stale
+Chromium browser, exercises the real isolated preview container, compiles Python,
+checks shell scripts and builds both Apple Silicon and Intel applications with
+packaged crypto and code-signature checks. Tests cover stale
 source, changed approvals, credential isolation/refresh races, continuation,
 image/profile transfer, real reviewed payloads, remote lifecycle and UI behavior.
 

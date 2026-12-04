@@ -21,6 +21,9 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
   --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
+  --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
+  --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \
+  --add-data "$PWD/scripts/preview_container_entry.py:scripts" \
   --hidden-import keyring.backends.macOS --hidden-import Speech \
   --hidden-import AVFoundation --hidden-import Foundation \
   --hidden-import NaturalLanguage --hidden-import Vision --hidden-import Quartz \

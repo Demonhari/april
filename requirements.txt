@@ -13,7 +13,8 @@ reportlab>=4.2,<5
 google-auth-oauthlib>=1.2,<2
 pypdf>=6.1,<7
 Pillow>=11,<14
-playwright>=1.52,<2
+# Keep the host protocol aligned with the optional isolated preview image.
+playwright==1.65.2
 jsonschema>=4.23,<5
 cryptography>=44,<51
 # Also cap the core: framework minimums otherwise admit 13.x transitive wheels,

@@ -41,6 +41,7 @@ class PreviewPolicyTests(unittest.TestCase):
         self.assertIn("connect-src 'none'",policy)
         self.assertIn("worker-src 'none'",policy)
         self.assertNotIn("allow-same-origin",document)
+        self.assertLess(frame["srcdoc"].index("Object.defineProperty(window"),frame["srcdoc"].index(source))
 
     def test_browser_restrictions_are_installed_before_page_and_old_driver_fails_closed(self):
         context=Mock();browser=Mock(new_context=Mock(return_value=context))
@@ -271,6 +272,11 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
           try{localStorage.setItem('x','secret');result.storage=true;}catch(e){result.storage=false;}
           try{result.bridge=!!parent.pywebview;}catch(e){result.bridge=false;}
           result.rtc=typeof RTCPeerConnection;result.ws=typeof WebSocket;result.worker=typeof Worker;
+          result.descriptors=['RTCPeerConnection','WebSocket','Worker'].map(name=>{
+            try{Object.defineProperty(window,name,{value:function(){}});}catch(_){}
+            const descriptor=Object.getOwnPropertyDescriptor(window,name);
+            return {type:typeof window[name],writable:descriptor.writable,configurable:descriptor.configurable};
+          });
           fetch('https://example.invalid/collect').then(()=>result.network=true).catch(()=>result.network=false);
           try{top.location='https://example.invalid/escape';result.navigation=true;}catch(e){result.navigation=false;}
         </script>'''
@@ -286,6 +292,7 @@ class PreviewBrowserIsolationTests(ui.BrowserHarness):
         self.assertFalse(result["storage"]);self.assertFalse(result["bridge"])
         self.assertFalse(result["navigation"]);self.assertFalse(result["network"])
         self.assertEqual((result["rtc"],result["ws"],result["worker"]),("undefined",)*3)
+        self.assertEqual(result["descriptors"],[{"type":"undefined","writable":False,"configurable":False}]*3)
         self.assertRegex(self.page.url,r"^https://april-preview\.invalid/[a-f0-9]{32}$")
         self.assertEqual(inner.evaluate("self.origin"),"null")
         self.assertEqual(self.context.cookies(),[])

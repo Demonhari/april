@@ -1032,6 +1032,9 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         return {"value": True}
 
 def main():
+    if sys.argv[1:2]==["--april-preview-container-launcher"]:
+        from container_preview import launch_container_stdio
+        raise SystemExit(launch_container_stdio(sys.argv[2:]))
     if sys.argv[1:]==["--april-preview-network-probe"]:
         from interactive_preview import probe_network_denial
         raise SystemExit(probe_network_denial())

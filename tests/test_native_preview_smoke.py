@@ -1,4 +1,4 @@
-"""Credential-free native preview and packaged probe checks on real macOS CI."""
+"""Credential-free native isolation and packaged probe checks on real macOS CI."""
 import os
 from pathlib import Path
 import shlex
@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from interactive_preview import configure_context, load_preview_page, sandbox_launcher
+from interactive_preview import InteractivePreview, PreviewError, preview_support, sandbox_launcher
 
 
 class NativePreviewSmokeTests(unittest.TestCase):
@@ -19,30 +19,14 @@ class NativePreviewSmokeTests(unittest.TestCase):
                 raise RuntimeError("Native preview verification requires macOS.")
             raise unittest.SkipTest("Native preview runtime needs a real Mac")
 
-    def test_real_sandboxed_browser_runs_inline_script_and_blocks_external_access(self):
-        from playwright.sync_api import sync_playwright
-        with tempfile.TemporaryDirectory(prefix="april-preview-test-") as directory, sync_playwright() as driver,\
-                sandbox_launcher(driver.chromium.executable_path, directory) as launcher:
-            browser = driver.chromium.launch(executable_path=launcher, headless=True, chromium_sandbox=True, timeout=20000)
-            context = configure_context(browser)
-            try:
-                page = context.new_page()
-                load_preview_page(page,'''<button id="counter" onclick="this.textContent='Clicked'">Start</button>
-                <script>
-                  try { parent.document.body.dataset.escaped = 'yes'; } catch (_) { window.parentBlocked = true; }
-                  try { localStorage.setItem('secret', 'value'); } catch (_) { window.storageBlocked = true; }
-                  fetch('https://example.com/april-preview-test').then(() => window.networkBlocked = false).catch(() => window.networkBlocked = true);
-                </script>''')
-                frame = page.frames[1]
-                frame.locator("#counter").click()
-                self.assertEqual(frame.locator("#counter").inner_text(), "Clicked")
-                frame.wait_for_function("window.networkBlocked === true")
-                self.assertTrue(frame.evaluate("window.parentBlocked && window.storageBlocked"))
-                self.assertEqual(frame.evaluate("self.origin"),"null")
-                self.assertIsNone(page.locator("body").get_attribute("data-escaped"))
-                self.assertEqual(len(context.pages), 1)
-            finally:
-                context.close(); browser.close()
+    def test_legacy_nested_sandbox_launcher_is_explicitly_unavailable(self):
+        # Both architectures proved that macOS rejects Chromium's inherited
+        # Seatbelt reinitialization. The product uses the independent container
+        # boundary; this old path must never fall back to an unprotected browser.
+        self.assertFalse(preview_support()["available"])
+        self.assertIn("container",preview_support()["reason"])
+        with self.assertRaisesRegex(PreviewError,"cannot initialize"):
+            InteractivePreview("native-test-owner","<button>Must not start</button>")
 
     def test_packaged_private_probe_exits_without_initializing_a_user_profile(self):
         binary = Path(__file__).resolve().parents[1] / ".april-build/dist/APRIL.app/Contents/MacOS/APRIL"

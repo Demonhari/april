@@ -1,0 +1,14 @@
+# Built only by the owner's explicit scripts/setup_preview.sh action.
+FROM mcr.microsoft.com/playwright/python:v1.65.2-noble
+USER root
+RUN python3 -m pip install --no-cache-dir playwright==1.65.2
+RUN mkdir -p /opt/april && python3 -c 'from playwright.sync_api import sync_playwright; from pathlib import Path; p=sync_playwright().start(); Path("/opt/april/chromium-path").write_text(p.chromium.executable_path); p.stop()'
+COPY preview_container_entry.py /opt/april/preview_container_entry.py
+RUN chmod 0555 /opt/april/preview_container_entry.py && chmod 0444 /opt/april/chromium-path
+ARG APRIL_ENTRY_SHA256
+LABEL org.april.preview.runtime="1" org.april.preview.playwright="1.65.2" org.april.preview.entry-sha256="${APRIL_ENTRY_SHA256}"
+ENV HOME=/tmp/home XDG_CACHE_HOME=/tmp/cache TMPDIR=/tmp
+WORKDIR /tmp
+USER 1000:1000
+ENTRYPOINT ["/usr/bin/python3", "/opt/april/preview_container_entry.py"]
+CMD []

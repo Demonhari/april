@@ -1,0 +1,109 @@
+"""Real-browser raster overlay controls and late-response isolation."""
+import json
+import unittest
+
+from tests.test_raster_preview import raster
+from tests.test_ui_workspace import BrowserHarness
+
+
+MOCK=r'''
+Object.assign(uiState.capabilities,{account_scope:"preview-account-a",interactive_preview:{available:true,reason:"Local Docker preview runtime ready",session:null}});
+uiState.messages=[{id:21,role:"assistant",body:"```html\n<button id='untrusted-preview-button'>Test</button>\n```",status:"complete",attachments:[],html:"<pre><code class='language-html'>&lt;button id='untrusted-preview-button'&gt;Test&lt;/button&gt;</code></pre>"}];
+window.previewTestRaster=PREVIEW_RASTER;
+let previewTestCounter=0,previewTestSequence=0;
+const priorPreviewApi=window.pywebview.api;
+window.pywebview.api=new Proxy(priorPreviewApi,{get:(target,name)=>{
+ if(!["open_interactive_preview","close_interactive_preview","preview_frame","preview_input"].includes(name))return target[name];
+ return async(...args)=>{
+  uiCalls.push({name,args,time:performance.now()});
+  if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
+  if(name==="open_interactive_preview"){
+   const session={session_id:"preview-session-"+(++previewTestCounter),active:true};uiState.capabilities.interactive_preview.session=session;return {value:structuredClone(session)};
+  }
+  if(name==="close_interactive_preview"){
+   if(args[0]&&uiState.capabilities.interactive_preview.session?.session_id!==args[0])return {error:"Stale preview"};
+   uiState.capabilities.interactive_preview.session=null;return {value:true};
+  }
+  if(name==="preview_frame")return {value:{...previewTestRaster,sequence:++previewTestSequence}};
+  if(name==="preview_input")return {value:{active:true}};
+ };
+}});
+'''.replace("PREVIEW_RASTER",json.dumps(raster()))
+
+
+class RasterPreviewBrowserTests(BrowserHarness):
+    EXTRA_MOCK=MOCK
+
+    def open_preview(self):
+        self.page.locator(".interactive-preview-open").click()
+        self.page.wait_for_function("document.getElementById('interactive-preview-dialog').open && !!document.getElementById('interactive-preview-image').getAttribute('src')")
+
+    def test_click_explicit_typing_keys_scroll_and_close_use_only_scoped_controls(self):
+        page=self.page;self.open_preview()
+        self.assertEqual(page.locator("#interactive-preview-dialog iframe, #interactive-preview-dialog script").count(),0)
+        self.assertEqual(page.locator("#untrusted-preview-button").count(),0)
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='open_interactive_preview').args"),["chat1",21,0])
+        page.locator("#interactive-preview-image").evaluate("image=>{const r=image.getBoundingClientRect();image.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width/4,clientY:r.top+r.height/2}));}")
+        page.wait_for_function("uiCalls.some(c=>c.name==='preview_input') && !document.getElementById('interactive-preview-text').disabled")
+        args=page.evaluate("uiCalls.find(c=>c.name==='preview_input').args")
+        self.assertEqual(args[0],"preview-session-1");self.assertEqual(args[1]["kind"],"click")
+        self.assertLessEqual(abs(args[1]["x"]-275),1);self.assertLessEqual(abs(args[1]["y"]-380),1)
+        value="<img src=x onerror=evil()>\nA name"
+        page.locator("#interactive-preview-text").fill(value)
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='preview_input'&&c.args[1].kind==='text')"))
+        page.locator("#interactive-preview-insert").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='preview_input'&&c.args[1].kind==='text') && !document.getElementById('interactive-preview-text').disabled")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='preview_input'&&c.args[1].kind==='text').args"),["preview-session-1",{"kind":"text","value":value}])
+        self.assertEqual(page.locator("#interactive-preview-text").input_value(),"")
+        page.locator("#interactive-preview-send-key").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='preview_input'&&c.args[1].kind==='press') && !document.getElementById('interactive-preview-scroll-down').disabled")
+        page.locator("#interactive-preview-scroll-down").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='preview_input'&&c.args[1].kind==='wheel')")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='preview_input'&&c.args[1].kind==='press').args[1]"),{"kind":"press","key":"Enter"})
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='preview_input'&&c.args[1].kind==='wheel').args[1]"),{"kind":"wheel","dx":0,"dy":500})
+        page.locator("#interactive-preview-close").click()
+        page.wait_for_function("!document.getElementById('interactive-preview-dialog').open && uiCalls.some(c=>c.name==='close_interactive_preview')")
+        self.assertIsNone(page.locator("#interactive-preview-image").get_attribute("src"))
+        frames=page.evaluate("uiCalls.filter(c=>c.name==='preview_frame').length")
+        page.wait_for_timeout(650)
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='preview_frame').length"),frames)
+        self.assertFalse(page.evaluate("uiCalls.some(c=>String(c.name).includes('clipboard')||c.name==='copy_text')"))
+
+    def test_missing_runtime_disables_preview_and_shows_setup_reason(self):
+        page=self.page
+        page.evaluate("uiState.capabilities.interactive_preview={available:false,reason:'Start local Docker and run ./scripts/setup_preview.sh',session:null};refreshState()")
+        page.wait_for_function("document.querySelector('.interactive-preview-open').disabled")
+        self.assertIn("setup_preview.sh",page.locator(".interactive-preview-open").get_attribute("title"))
+        page.locator("#capabilities").click()
+        self.assertIn("Start local Docker",page.locator("#interactive-preview-status").inner_text())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='open_interactive_preview')"))
+
+    def test_polling_is_bounded_and_keyboard_outside_overlay_does_not_send_controls(self):
+        page=self.page;self.open_preview();page.wait_for_timeout(1150)
+        times=page.evaluate("uiCalls.filter(c=>c.name==='preview_frame').map(c=>c.time)")
+        self.assertGreaterEqual(len(times),2)
+        self.assertTrue(all(later-earlier>=480 for earlier,later in zip(times,times[1:])),times)
+        page.evaluate("Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false});window.dispatchEvent(new Event('blur'))")
+        paused=page.evaluate("uiCalls.filter(c=>c.name==='preview_frame').length")
+        page.wait_for_timeout(650)
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='preview_frame').length"),paused)
+        page.evaluate("delete document.hasFocus;window.dispatchEvent(new Event('focus'))")
+        page.locator("#interactive-preview-close").click()
+        page.locator("#input").fill("Host composer")
+        page.locator("#input").press("ArrowLeft")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='preview_input')"))
+
+    def test_late_image_is_discarded_after_account_change(self):
+        page=self.page
+        page.evaluate("uiHoldActions=['preview_frame']")
+        page.locator(".interactive-preview-open").click()
+        page.wait_for_function("!!uiPendingActions.preview_frame")
+        page.evaluate("uiState.capabilities.account_scope='preview-account-b';uiState.capabilities.interactive_preview.session=null;refreshState()")
+        page.wait_for_function("!document.getElementById('interactive-preview-dialog').open")
+        page.evaluate("uiHoldActions=[];uiPendingActions.preview_frame({value:previewTestRaster})")
+        page.wait_for_function("!uiPendingActions.preview_frame")
+        self.assertIsNone(page.locator("#interactive-preview-image").get_attribute("src"))
+        self.assertEqual(page.locator("#interactive-preview-text").input_value(),"")
+
+
+if __name__=="__main__":unittest.main()
