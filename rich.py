@@ -1,0 +1,122 @@
+"""Validate model-authored data blocks and render only fixed safe components."""
+import json
+import math
+import re
+import xml.etree.ElementTree as ET
+from html import escape
+from artifacts import validate,ArtifactError
+
+BLOCK_GUIDANCE=(
+    "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
+    '{"title":"Revenue","labels":["Jan","Feb"],"values":[10,20],"type":"bar"} '
+    "or type line; values must be actual supplied or calculated data, not invented. "
+    "Use a fenced april-card JSON block with title and rows (array of [label,value] strings) "
+    "for useful compact summaries. For editable standalone drafts use a fenced april-draft "
+    'JSON block with title and body. For requested files, use a fenced april-artifact JSON block '
+    'with format (docx/pdf/md/txt), title and body; xlsx uses title and rectangular rows of plain '
+    'values; pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
+    "helpful or requested. Files are created only after the owner chooses Save; do not claim a "
+    "file was saved before that. Use $...$ or $$...$$ for equations. Do not output executable HTML."
+)
+def _payload(value):
+    return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
+
+def _chart(data):
+    if not isinstance(data,dict) or set(data)!={"title","labels","values","type"}:
+        return None
+    title,labels,values,kind=(data[k] for k in ("title","labels","values","type"))
+    if (not isinstance(title,str) or len(title)>160 or kind not in ("bar","line")
+        or not isinstance(labels,list) or not isinstance(values,list)
+        or not 1<=len(labels)==len(values)<=24
+        or any(not isinstance(x,str) or len(x)>60 for x in labels)
+        or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>1e100 for x in values)):
+        return None
+    low,high=min(0,min(values)),max(0,max(values))
+    if high==low:high=low+1
+    w,h=640,260
+    def y(value):return 20+(high-value)/(high-low)*200
+    step=570/len(labels)
+    svg=[f'<svg viewBox="0 0 {w} {h}" class="rich-chart" role="img" aria-label="{escape(title,quote=True)}">',
+         f'<path d="M45 {y(0):.2f} H615" stroke="currentColor" opacity=".35"/>']
+    coords=[]
+    for i,(label,value) in enumerate(zip(labels,values)):
+        x=45+step*(i+.5)
+        yy=y(value)
+        coords.append(f"{x:.2f},{yy:.2f}")
+        tip=escape(label+": "+str(value))
+        if kind=="bar":
+            svg.append(f'<rect class="chart-mark" x="{x-step*.32:.2f}" y="{min(yy,y(0)):.2f}" width="{step*.64:.2f}" height="{max(1,abs(yy-y(0))):.2f}" rx="3"><title>{tip}</title></rect>')
+        else:
+            svg.append(f'<circle class="chart-mark" cx="{x:.2f}" cy="{yy:.2f}" r="4"><title>{tip}</title></circle>')
+        if len(labels)<=10 or i%2==0:
+            svg.append(f'<text x="{x:.2f}" y="242" text-anchor="middle">{escape(label[:12])}</text>')
+    if kind=="line":
+        svg.append('<polyline class="chart-line" points="'+" ".join(coords)+'"/>')
+    svg.append("</svg>")
+    table="<table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>"+"".join(
+        "<tr><td>"+escape(label)+"</td><td>"+escape(str(value))+"</td></tr>" for label,value in zip(labels,values))+"</tbody></table>"
+    return '<section class="rich-card"><strong>'+escape(title)+'</strong>'+''.join(svg)+'<details><summary>View data</summary><div class="table-scroll">'+table+'</div></details></section>'
+
+def render_block(kind,source):
+    if len(source)>220000:
+        return None
+    try:
+        data=json.loads(source)
+        if kind=="april-chart":
+            return _chart(data)
+        if kind=="april-card":
+            if not isinstance(data,dict) or set(data)!={"title","rows"} or not isinstance(data["title"],str) or len(data["title"])>160 or not isinstance(data["rows"],list) or len(data["rows"])>15:
+                return None
+            rows=[]
+            for row in data["rows"]:
+                if not isinstance(row,list) or len(row)!=2 or any(not isinstance(s,str) or len(s)>600 for s in row):
+                    return None
+                rows.append("<div class='rich-row'><span>"+escape(row[0])+"</span><strong>"+escape(row[1])+"</strong></div>")
+            return '<section class="rich-card"><strong>'+escape(data["title"])+"</strong>"+"".join(rows)+"</section>"
+        if kind=="april-draft":
+            if not isinstance(data,dict) or set(data)!={"title","body"} or not isinstance(data["title"],str) or len(data["title"])>180 or not isinstance(data["body"],str) or len(data["body"])>120000:
+                return None
+            return '<section class="rich-card draft-block"><strong>'+escape(data["title"])+'</strong><textarea class="draft-text" rows="8">'+escape(data["body"])+'</textarea><div class="rich-actions"><button class="draft-copy">Copy draft</button><button class="draft-save">Save DOCX</button></div></section>'
+        if kind=="april-artifact":
+            spec=validate(data)
+            count=(str(len(spec["rows"]))+" rows" if spec["format"]=="xlsx" else
+                   str(len(spec["slides"]))+" slides" if spec["format"]=="pptx" else
+                   str(len(spec["body"]))+" characters")
+            return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
+    except (ArtifactError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
+        return None
+    return None
+
+MATH_TAGS=set("math mrow mi mn mo mtext mspace msup msub msubsup mfrac msqrt mroot munder mover munderover mtable mtr mtd mstyle mfenced mpadded mphantom menclose merror mmultiscripts mprescripts none".split())
+MATH_ATTRS=set("display mathvariant stretchy fence separator lspace rspace form accent accentunder width height depth columnalign rowalign columnspacing rowspacing linethickness notation mathsize scriptlevel displaystyle".split())
+def math_html(tex,options):
+    if len(tex)>2000:
+        return escape(tex)
+    try:
+        from latex2mathml.converter import convert
+        xml=convert(tex,display="block" if options.get("display_mode") else "inline")
+        if len(xml)>50000:
+            return escape(tex)
+        root=ET.fromstring(xml)
+        def scrub(node):
+            tag=node.tag.rsplit("}",1)[-1]
+            if tag not in MATH_TAGS:
+                raise ValueError("Unsupported MathML")
+            attrs="".join(" "+key+'="'+escape(value,quote=True)+'"' for key,value in node.attrib.items() if key in MATH_ATTRS)
+            return "<"+tag+attrs+">"+escape(node.text or "")+"".join(scrub(child)+escape(child.tail or "") for child in node)+"</"+tag+">"
+        return scrub(root)
+    except Exception:
+        return escape(tex)
+
+def highlighted(code,language):
+    if len(code)>100000 or not re.fullmatch(r"[A-Za-z0-9_+.#-]{1,35}",language):
+        return None
+    try:
+        from pygments import highlight
+        from pygments.lexers import get_lexer_by_name
+        from pygments.formatters import HtmlFormatter
+        lexer=get_lexer_by_name(language)
+        return '<pre><code class="language-'+escape(language,quote=True)+'">'+highlight(
+            code,lexer,HtmlFormatter(nowrap=True,classprefix="hl-"))+'</code></pre>\n'
+    except Exception:
+        return None

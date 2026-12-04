@@ -84,6 +84,19 @@ The Web search checkbox requests the hosted web-search tool only when selected;
 model/account policy may reject it. Thinking effort is optional. No paid fallback.
 Provider-returned web citation URLs are displayed in a source list.
 
+## Rich answers and file creation
+
+APRIL supports syntax-highlighted code, bounded MathML, static diagrams,
+data charts with a view-data toggle, summary cards, editable drafts and
+structured file proposals. Save reply exports plain text, Markdown, DOCX or
+PDF; requested structured artifacts can create XLSX and PPTX too. Every write
+uses the native Save dialog and explicit overwrite confirmation. Spreadsheets
+store strings as literal values, never formulas. These are basic local file
+formats, not an arbitrary code interpreter. The model may use the bounded
+calculator and descriptive-statistics tools without shell access. Read aloud
+uses the Mac system voice; system dictation can be used in the composer.
+There is no live voice conversation or microphone recording.
+
 ## Development
 
     ./verify.sh

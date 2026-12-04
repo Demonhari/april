@@ -55,14 +55,26 @@ MARKDOWN.renderer.rules["link_close"] = _link_close
 
 from diagram import flowchart_svg
 from attachments import message_text, replace_text
+from rich import render_block, math_html, highlighted, BLOCK_GUIDANCE
+from mdit_py_plugins.dollarmath import dollarmath_plugin
+MARKDOWN.use(dollarmath_plugin, renderer=math_html, allow_labels=False, allow_digits=False)
 _default_fence = MARKDOWN.renderer.rules["fence"]
 
 def _fence(tokens, index, options, env):
     token = tokens[index]
-    if token.info.strip().lower() == "mermaid":
+    kind=token.info.strip().lower()
+    if kind.startswith("april-"):
+        block=render_block(kind,token.content)
+        if block:
+            return block+"\n"
+    if kind == "mermaid":
         diagram = flowchart_svg(token.content)
         if diagram:
             return diagram + "\n"
+    if kind and kind!="mermaid" and not kind.startswith("april-"):
+        styled=highlighted(token.content,kind)
+        if styled:
+            return styled
     return _default_fence(tokens, index, options, env)
 
 MARKDOWN.renderer.rules["fence"] = _fence
@@ -83,7 +95,7 @@ RESPONSE_GUIDANCE = (
     "When helpful, show a clear architecture flowchart using a fenced mermaid flowchart TD with simple A[Label] --> B[Label] edges. "
     "Do not invent access, evidence, actions, test results, or capabilities. "
     "If you can answer or make progress, do so rather than asking an unnecessary follow-up question."
-)
+) + BLOCK_GUIDANCE
 
 def guided_prompt(prompt):
     if not prompt or not isinstance(prompt[-1], dict) or prompt[-1].get("role") != "user":
@@ -487,7 +499,8 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     """A small, bounded function-call loop, not an agent/workflow engine."""
     from github_read import (GITHUB_TOOLS, TOOL_INSTRUCTIONS, execute_github,
                              requested_repository, repository_context, is_overview_request)
-    execute = execute or execute_github
+    from local_tools import LOCAL_TOOLS, execute_tool
+    execute = execute or execute_tool
     options=options or {}
     personalization=options.get("personalization","")
     if options.get("context_trimmed"):
@@ -567,7 +580,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     for round_index in range(5):
         token = await account.access_token()
         items, total = await _stream_round(token, model, context, on_delta, transport,
-                                          GITHUB_TOOLS, options, on_activity)
+                                          [*GITHUB_TOOLS,*LOCAL_TOOLS], options, on_activity)
         calls = [item for item in items if item.get("type") == "function_call"]
         if not calls:
             if not total:
@@ -585,7 +598,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             seen.add(call_id)
             call_count += 1
             if on_activity:
-                on_activity("Reading GitHub repository…")
+                on_activity("Reading GitHub repository…" if call.get("name") in ("read_repository","github.read_repository") else "Using a local tool…")
             result = await execute(call)
             encoded = json.dumps(result, ensure_ascii=False)
             if len(encoded) > 65_000:

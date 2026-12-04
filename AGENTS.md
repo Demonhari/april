@@ -30,6 +30,11 @@ inspection as the first ChatGPT-like tool.
   Send files to the authorized model only when the user submits a turn; no
   Files API or credential forwarding. Web search and reasoning effort are
   optional and subject to the signed-in account/model's policy.
+- Rich response blocks are validated data-only components. Never execute
+  model-authored HTML, JS, Python or shell. File export is user initiated,
+  native-dialog scoped, bounded and never writes without a chosen destination.
+  Local computation is allowlisted arithmetic and statistics. Read aloud
+  is user-triggered native system speech only.
 - No local inference, agents, workflows, CLI execution, automation, external
   hosting, or persistent server. The loopback OAuth callback exists only
   during sign-in.

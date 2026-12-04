@@ -16,6 +16,9 @@ from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionE
 from chat import ChatError, Store, discover, render, chat_with_tools, external_url
 from clipboard import copy_text
 from workspace import WorkspaceStore
+from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
+from local_tools import calculate, ToolError
+from speech import Speaker
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
@@ -69,7 +72,7 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
@@ -80,6 +83,7 @@ class Bridge:
         self.temporary = WorkspaceStore(":memory:")
         self.pending_files = []
         self._window = None
+        self._speaker=Speaker()
         self.keys = MacOSKeychain()
         self.account = ChatGPTAccount(directory / "auth", credential_store=self.keys)
         self.guard = threading.RLock()
@@ -162,6 +166,7 @@ class Bridge:
 
     def disconnect(self):
         def action():
+            self.stop_speech()
             self.keys.delete(CredentialKey.CHATGPT_OAUTH)
             self.account.invalidate_model_cache()
             self._identity()
@@ -169,6 +174,48 @@ class Bridge:
 
     def copy_text(self, text):
         return copy_text(text)
+
+    def export_file(self,spec):
+        def action():
+            self._require()
+            import webview
+            spec_checked=validate(spec)
+            data=file_bytes(spec_checked)
+            enum=getattr(webview,"FileDialog",None)
+            mode=enum.SAVE if enum else webview.SAVE_DIALOG
+            selected=self._window.create_file_dialog(mode,save_filename=suggested_name(spec_checked))
+            if not selected:
+                return False
+            path=Path(selected if isinstance(selected,str) else selected[0])
+            suffix="."+spec_checked["format"]
+            if path.suffix.lower()!=suffix:
+                path=path.with_name(path.name+suffix)
+            overwrite=path.exists()
+            if overwrite and not self._window.create_confirmation_dialog("Replace file?", "Replace "+path.name+"?"):
+                return False
+            write_selected(path,data,overwrite)
+            return True
+        return self._action(action)
+
+    def calculate(self,expression):
+        try:
+            return {"value":calculate(expression)}
+        except ToolError as exc:
+            return {"error":str(exc)}
+
+    def speak_text(self,text):
+        try:
+            if self._speaker.speak(text):
+                return {"value":True}
+        except Exception:
+            pass
+        return {"error":"Read aloud is unavailable."}
+
+    def stop_speech(self):
+        try:
+            return {"value":self._speaker.stop()}
+        except Exception:
+            return {"error":"Could not stop speech."}
 
     def manage_usage(self):
         webbrowser.open(USAGE_URL)

@@ -29,7 +29,7 @@ class WorkspaceTests(unittest.TestCase):
         _,p,_=self.store.begin_turn("a",branch,continue_user=True)
         self.assertEqual(p[-1]["content"],"Edited")
         self.store.archive("a",chat,True)
-        self.assertEqual(self.store.list("a","unique")[0]["archived"],1)
+        self.assertEqual(next(row["archived"] for row in self.store.list("a","unique") if row["id"]==chat),1)
         with self.assertRaises(ChatError):
             self.store.fork("b",chat,rows[0]["id"])
     def test_preferences_and_recall(self):
