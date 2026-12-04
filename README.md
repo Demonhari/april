@@ -181,3 +181,38 @@ owner's Mac; passing offline tests is not proof of a working live account.
 Keep future capabilities modular, bounded and explicit about provider support.
 Live authenticated inference, the macOS native UI and system permission flows
 must be verified on the owner's Mac.
+
+
+## APRIL 1.5 — reviewed actions, local workspace and data analysis
+
+- **Folder** captures a bounded read-only snapshot of a selected folder (up to
+  100 supported text files, 1.5 MB, bounded depth and entries). The model can
+  list, search and read relative paths and line intervals on the next submitted
+  turn, including Work and Code. The snapshot is not persisted or reopened
+  automatically. Hidden paths, symlinks and common credential filenames are
+  excluded; this is not a complete secret scanner. Choose only folders safe
+  to share with your selected model. No filesystem writes or command execution.
+- **Connected apps → Enable reviewed actions** requests separate Google write
+  scopes or explicit local authorization for GitHub/Render. Existing
+  connections stay read-only for these actions until reauthorized. The model
+  can propose a data-only action for a selected app. Review exact JSON, approve
+  and confirm natively. Supported actions: plain-text Gmail send; personal
+  primary-calendar event creation without invitations; create a Google Doc
+  from text; deploy a pinned Render commit; create a GitHub pull request with
+  checked head/base refs; merge an open PR with the reviewed head SHA.
+  Provider permissions and branch rules still apply. The one-use, account-bound
+  review expires; writes are never automatically retried. A deployment receipt
+  confirms creation, not success. Check the provider before repeating an action
+  whose outcome could not be verified.
+- Local tools analyze bounded CSV columns, count missing/nonnumeric cells,
+  and fit least-squares regression with explicit prediction positions.
+  Opt-in project recall now ranks Unicode tokens, titles and exact phrases.
+- GitHub edit proposals still publish only fresh review branches. PR creation
+  and merge are separate reviewed actions; APRIL never force-pushes. Hosted image
+  generation, Code Interpreter, audio input and other unsupported tools are not
+  supplied by ChatGPT plan usage. Live voice, unrestricted computer/browser use,
+  Codex execution, always-on scheduling, cloud sharing and sync remain separate
+  work. No alternative billing, credential scraping or arbitrary commands.
+
+Run ./verify.sh before building with ./update.sh. Test native dialogs and
+reconnect each desired provider with the required scopes on the owner's Mac.

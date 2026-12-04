@@ -23,6 +23,8 @@ from local_tools import calculate, ToolError
 from speech import Speaker
 from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch_many, selected_providers
 from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
+from reviewed_actions import validate_action, execute_action, ActionQueue, ActionError, action_label
+from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
@@ -76,7 +78,7 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError, ActionError, WorkspaceError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
@@ -90,6 +92,9 @@ class Bridge:
         self._speaker=Speaker()
         self.connections=Connections()
         self.reviews=ReviewQueue()
+        self.action_reviews=ActionQueue()
+        self.pending_workspace=None
+        self.write_state={name:False for name in PROVIDERS}
         self.connection_state={name:False for name in PROVIDERS}
         self.keys = MacOSKeychain()
         self.account = ChatGPTAccount(directory / "auth", credential_store=self.keys)
@@ -108,6 +113,9 @@ class Bridge:
     def _identity(self):
         self.pending_files = []
         self.reviews.clear()
+        self.action_reviews.clear()
+        self.pending_workspace=None
+        self.write_state={name:False for name in PROVIDERS}
         if hasattr(self,"temporary"):
             self.temporary.db.close()
             self.temporary = WorkspaceStore(":memory:")
@@ -122,7 +130,9 @@ class Bridge:
                     raise ChatError("Invalid account identity. Sign in again.")
                 self.owner = subject
                 self.email = record.get("email") or "ChatGPT account"
-                try:self.connection_state=self.connections.status(subject)
+                try:
+                    self.connection_state=self.connections.status(subject)
+                    self.write_state=self.connections.write_status(subject)
                 except ConnectionError:self.error="Connected-app Keychain is unavailable."
         except Exception as exc:
             self.error = safe_error(exc)
@@ -228,13 +238,14 @@ class Bridge:
         except Exception:
             return {"error":"Could not stop speech."}
 
-    def connect_app(self,provider):
+    def connect_app(self,provider,allow_write=False):
         def action():
             owner=self._require()
-            if provider not in PROVIDERS:
-                raise ConnectionError("Unknown connected app.")
+            if provider not in PROVIDERS or type(allow_write) is not bool:
+                raise ConnectionError("Unknown connected app or permission mode.")
             if not self._window.create_confirmation_dialog("Connect "+PROVIDERS[provider] +"?",
-                    "APRIL requests read-only data. Only when you select this app for a message can its retrieved content be sent to the selected ChatGPT model. Responses may remain in local chat history."):
+                    ("APRIL requests read access and separately reviewed write actions. Each write requires its own approval. " if allow_write else "APRIL requests read-only data. ")+
+                    "Only when you select this app for a message can its retrieved content be sent to the selected ChatGPT model. Responses may remain in local chat history."):
                 return False
             if provider in GOOGLE_SCOPES:
                 import webview
@@ -242,12 +253,15 @@ class Bridge:
                 mode=enum.OPEN if enum else webview.OPEN_DIALOG
                 selected=self._window.create_file_dialog(mode,file_types=("Google OAuth client (*.json)",))
                 if not selected:return False
-                self.connections.connect_google(owner,provider,selected[0] if not isinstance(selected,str) else selected)
+                self.connections.connect_google(owner,provider,selected[0] if not isinstance(selected,str) else selected,allow_write)
             else:
                 token=native_token_prompt(provider)
                 if not token:return False
-                self.connections.connect_token(owner,provider,token)
+                self.connections.connect_token(owner,provider,token,allow_write)
+            self.action_reviews.clear()
+            self.reviews.clear()
             self.connection_state=self.connections.status(owner)
+            self.write_state=self.connections.write_status(owner)
             return True
         return self._action(action)
 
@@ -255,8 +269,32 @@ class Bridge:
         def action():
             self.connections.remove(self._require(),provider)
             if provider=="github":self.reviews.clear()
+            self.action_reviews.clear()
             self.connection_state=self.connections.status(self.owner)
+            self.write_state=self.connections.write_status(self.owner)
             return True
+        return self._action(action)
+
+    def prepare_external_action(self,spec):
+        def action():
+            owner=self._require()
+            checked=validate_action(spec)
+            if not self.write_state.get(checked["provider"]):
+                raise ActionError("Enable reviewed actions in Connected apps first.")
+            return self.action_reviews.add(owner,checked)
+        return self._action(action)
+
+    def approve_external_action(self,ident):
+        def action():
+            owner=self._require()
+            spec=self.action_reviews.take(owner,ident)
+            provider=spec["provider"]
+            if not self.write_state.get(provider):
+                raise ActionError("Reviewed actions are not enabled for this app.")
+            if not self._window.create_confirmation_dialog("Execute reviewed action?",
+                    action_label(spec)+" via "+PROVIDERS[provider]+". This sends the reviewed payload to the provider. No automatic retries."):
+                return False
+            return asyncio.run(execute_action(spec,self.connections.token(owner,provider)))
         return self._action(action)
 
     def prepare_git_change(self,spec):
@@ -336,6 +374,8 @@ class Bridge:
                     "projects":self.store.projects(self.owner) if self.owner else [],
                     "settings":self.store.settings(self.owner) if self.owner else None,
                     "connections":dict(self.connection_state),
+                    "write_connections":dict(self.write_state),
+                    "pending_workspace":snapshot_metadata(self.pending_workspace),
                     "reminders":self.store.reminders(self.owner) if self.owner else [],
                     "library":self.store.library_list(self.owner) if self.owner else [],
                     "work_items":self.store.work_list(self.owner) if self.owner else []}
@@ -386,6 +426,28 @@ class Bridge:
                 raise AttachmentError("Combined attachment request is too large.")
             self.pending_files=combined
             return metadata(combined)
+        return self._action(action)
+
+    def choose_workspace(self):
+        def action():
+            self._require()
+            if not self._window.create_confirmation_dialog("Select a read-only local workspace?",
+                    "APRIL captures a bounded in-memory text snapshot. Hidden paths, common credential names and symlinks are excluded, but other secrets may remain. Choose only a folder safe to share with the selected model. The snapshot is used for the next submitted turn only; no files are written."):
+                return False
+            import webview
+            enum=getattr(webview,"FileDialog",None)
+            mode=enum.FOLDER if enum else webview.FOLDER_DIALOG
+            selected=self._window.create_file_dialog(mode,allow_multiple=False)
+            if not selected:return False
+            self.pending_workspace=snapshot_folder(selected if isinstance(selected,str) else selected[0])
+            return snapshot_metadata(self.pending_workspace)
+        return self._action(action)
+
+    def clear_workspace(self):
+        def action():
+            self._require()
+            self.pending_workspace=None
+            return True
         return self._action(action)
 
     def capture_screen(self):
@@ -548,12 +610,16 @@ class Bridge:
                     raise ChatError("Invalid generation settings.")
                 options=dict(options)
                 options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
+                options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))
+                if text is not None and self.pending_workspace:
+                    options["workspace_snapshot"]=self.pending_workspace
                 if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
                 if text is not None:
                     self.pending_files=[]
+                    self.pending_workspace=None
                 options["context_trimmed"]=dropped
                 if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
@@ -587,6 +653,8 @@ class Bridge:
             async def token_supplier(provider):
                 return await asyncio.to_thread(self.connections.token,owner,provider)
             async def execute(call):
+                if workspace_call(call):
+                    return dispatch_workspace(options.get("workspace_snapshot"),call)
                 return await dispatch_many(call,providers,token_supplier)
             await chat_with_tools(self.account, model, prompt, delta, execute=execute,
                                   on_activity=activity, options=options)

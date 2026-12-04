@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 from local_tools import _function,execute_tool
+from reviewed_actions import WRITE_SCOPES
 
 SERVICE="local.april.chat.connected-apps"
 PROVIDERS={"github":"GitHub","render":"Render","gmail":"Gmail","drive":"Google Drive","calendar":"Google Calendar"}
@@ -53,16 +54,19 @@ class Connections:
     def status(self,owner):
         return {name:self.get(owner,name) is not None for name in PROVIDERS}
 
-    def connect_token(self,owner,provider,token):
+    def write_status(self,owner):
+        return {name:bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) for name in PROVIDERS}
+
+    def connect_token(self,owner,provider,token,allow_write=False):
         if provider not in ("github","render") or not isinstance(token,str) or not 10<=len(token)<=4096 or any(c.isspace() for c in token):
             raise ConnectionError("Invalid access token.")
         if provider=="github" and not token.startswith("github_pat_"):
             raise ConnectionError("Use a fine-grained GitHub personal access token.")
         endpoint="https://api.github.com/user" if provider=="github" else "https://api.render.com/v1/services"
         asyncio.run(_request(endpoint,token,{"limit":1} if provider=="render" else None))
-        self.set(owner,provider,{"token":token})
+        self.set(owner,provider,{"token":token,"allow_reviewed_writes":allow_write is True})
 
-    def connect_google(self,owner,provider,path):
+    def connect_google(self,owner,provider,path,allow_write=False):
         if provider not in GOOGLE_SCOPES:
             raise ConnectionError("Invalid Google connector.")
         try:
@@ -81,12 +85,13 @@ class Connections:
             raise ConnectionError("Choose a Google Cloud Desktop OAuth client JSON file.") from None
         try:
             from google_auth_oauthlib.flow import InstalledAppFlow
-            flow=InstalledAppFlow.from_client_config(config,[GOOGLE_SCOPES[provider]],autogenerate_code_verifier=True)
+            scopes=[GOOGLE_SCOPES[provider]]+([WRITE_SCOPES[provider]] if allow_write is True else [])
+            flow=InstalledAppFlow.from_client_config(config,scopes,autogenerate_code_verifier=True)
             credentials=flow.run_local_server(host="127.0.0.1",port=0,open_browser=True,
                 authorization_prompt_message="",success_message="Return to APRIL.",timeout_seconds=180,prompt="consent")
-            if not credentials.refresh_token or not credentials.has_scopes([GOOGLE_SCOPES[provider]]):
+            if not credentials.refresh_token or not set(scopes).issubset(set(credentials.granted_scopes or credentials.scopes or [])):
                 raise ValueError("required scope not granted")
-            self.set(owner,provider,{"google":json.loads(credentials.to_json())})
+            self.set(owner,provider,{"google":json.loads(credentials.to_json()),"allow_reviewed_writes":allow_write is True})
         except Exception:
             raise ConnectionError("Google authorization failed or was cancelled. Verify the OAuth app, enabled API and granted scope.") from None
 
@@ -105,10 +110,11 @@ class Connections:
             info=record["google"]
             if info.get("token_uri")!="https://oauth2.googleapis.com/token":
                 raise ValueError("invalid issuer")
-            credentials=Credentials.from_authorized_user_info(info,[GOOGLE_SCOPES[provider]])
+            scopes=[GOOGLE_SCOPES[provider]]+([WRITE_SCOPES[provider]] if record.get("allow_reviewed_writes") is True else [])
+            credentials=Credentials.from_authorized_user_info(info,scopes)
             if not credentials.valid:
                 credentials.refresh(Request())
-                self.set(owner,provider,{"google":json.loads(credentials.to_json())})
+                self.set(owner,provider,{**record,"google":json.loads(credentials.to_json())})
             if not credentials.token:
                 raise ValueError("missing token")
             return credentials.token
@@ -124,7 +130,7 @@ def native_token_prompt(provider):
     def prompt():
         alert=NSAlert.alloc().init()
         alert.setMessageText_("Connect "+PROVIDERS[provider])
-        alert.setInformativeText_("Enter a fine-grained token limited to selected repositories (Contents/Metadata read and optional Actions read; only grant Contents write if you want to approve branch edits)." if provider=="github" else "Enter your Render API key. APRIL uses it only for service, event and log reads.")
+        alert.setInformativeText_("Enter a fine-grained token limited to selected repositories (Contents/Metadata read and optional Actions read; only grant Contents write if you want to approve branch edits)." if provider=="github" else "Enter your Render API key. APRIL uses it for service, event and log reads and only separately enabled and approved deployments.")
         field=NSSecureTextField.alloc().initWithFrame_(((0,0),(420,24)))
         alert.setAccessoryView_(field)
         alert.addButtonWithTitle_("Connect")
@@ -185,7 +191,8 @@ async def _request(url,token,params=None,transport=None,plain=False,max_bytes=10
 def _tool(name,description,props):
     return _function(name,description,{p:{"type":"string"} for p in props})
 SCHEMAS={
-    "github":[_tool("list_repositories","List repositories authorized by the selected GitHub token.",[])],
+    "github":[_tool("list_repositories","List repositories authorized by the selected GitHub token.",[]),
+              _tool("list_pull_requests","List up to 30 open pull requests with head/base SHA and branches for an authorized repository.",["repository"])],
     "render":[_tool("list_services","List available Render services (no environment variables).",["name"]),
               _tool("service_events","Read recent deployment/service events.",["service_id"]),
               _tool("read_logs","Read up to 50 recent log entries for one workspace and service; logs may contain sensitive data.",["owner_id","service_id"])],
@@ -230,6 +237,14 @@ async def read_connected(provider,name,args,token,transport=None):
     if provider=="github" and name=="list_repositories" and args=={}:
         rows=await get("https://api.github.com/user/repos",{"per_page":50,"sort":"updated","affiliation":"owner,collaborator,organization_member"})
         return {"repositories":[_fields(x,("full_name","private","default_branch","html_url","updated_at")) for x in rows[:50] if isinstance(x,dict)],"limited":len(rows)>=50}
+    if provider=="github" and name=="list_pull_requests" and set(args)=={"repository"}:
+        repo=args["repository"]
+        if not isinstance(repo,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}",repo) or repo.split("/")[-1] in (".",".."):
+            raise ConnectionError("Invalid repository.")
+        rows=await get("https://api.github.com/repos/"+repo+"/pulls",{"state":"open","per_page":30})
+        return {"pull_requests":[{**_fields(row,("number","title","state","html_url")),
+                   "head":_fields(row.get("head",{}),("sha","ref")),
+                   "base":_fields(row.get("base",{}),("sha","ref"))} for row in rows[:30] if isinstance(row,dict)]}
     if provider=="render":
         base="https://api.render.com/v1/"
         if name=="list_services" and set(args)=={"name"}:

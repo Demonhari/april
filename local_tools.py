@@ -4,6 +4,7 @@ import json
 import math
 import operator
 import statistics
+from data_analysis import analyze_csv, linear_trend, DataError
 
 class ToolError(RuntimeError):
     pass
@@ -69,7 +70,10 @@ LOCAL_TOOLS=[{"type":"namespace","name":"april",
                        _function("summarize_numbers","Compute exact descriptive statistics for provided numeric values.",
                                  {"values":{"type":"array","items":{"type":"number"}}}),
                        _function("compare_numbers","Compare paired numeric series: changes, totals and Pearson correlation where defined.",
-                                 {"left":{"type":"array","items":{"type":"number"}},"right":{"type":"array","items":{"type":"number"}}})]}]
+                                 {"left":{"type":"array","items":{"type":"number"}},"right":{"type":"array","items":{"type":"number"}}}),
+                       _function("analyze_csv","Summarize bounded CSV data and count missing or nonnumeric cells.",{"text":{"type":"string"}}),
+                       _function("linear_trend","Fit least-squares regression to paired observations and estimate specified x positions.",
+                                 {k:{"type":"array","items":{"type":"number"}} for k in ("x","y","predict")})]}]
 
 async def execute_tool(call):
     from github_read import execute_github
@@ -93,6 +97,10 @@ async def execute_tool(call):
             return summarize(args["values"])
         if name=="compare_numbers" and set(args)=={"left","right"}:
             return compare_numbers(args["left"],args["right"])
+        if name=="analyze_csv" and set(args)=={"text"}:
+            return analyze_csv(args["text"])
+        if name=="linear_trend" and set(args)=={"x","y","predict"}:
+            return linear_trend(args["x"],args["y"],args["predict"])
         return {"error":"Unknown tool or arguments."}
-    except (ToolError,ValueError,TypeError,OverflowError,RecursionError) as exc:
-        return {"error":str(exc) if isinstance(exc,ToolError) else "Invalid tool arguments."}
+    except (ToolError,DataError,ValueError,TypeError,OverflowError,RecursionError) as exc:
+        return {"error":str(exc) if isinstance(exc,(ToolError,DataError)) else "Invalid tool arguments."}

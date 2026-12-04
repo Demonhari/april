@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from html import escape
 from artifacts import validate,ArtifactError
 from git_changes import validate_change,ChangeError
+from reviewed_actions import validate_action, action_label, ActionError
 
 BLOCK_GUIDANCE=(
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
@@ -98,6 +99,9 @@ def render_block(kind,source):
             if not isinstance(data,dict) or set(data)!={"title","when"} or not isinstance(data["title"],str) or len(data["title"])>200 or not isinstance(data["when"],str) or len(data["when"])>50:
                 return None
             return '<section class="rich-card"><strong>'+escape(data["title"])+'</strong><div class="caption">'+escape(data["when"])+' · local reminder</div><button class="reminder-add primary" data-spec="'+_payload(data)+'">Add reminder</button></section>'
+        if kind=="april-action":
+            spec=validate_action(data)
+            return '<section class="rich-card"><strong>'+escape(action_label(spec))+'</strong><div class="caption">External action proposal · not executed</div><button class="action-review primary" data-spec="'+_payload(spec)+'">Review action</button></section>'
         if kind=="april-github-edit":
             spec=validate_change(data)
             return '<section class="rich-card"><strong>Proposed GitHub changes</strong><div>'+escape(spec["repository"]+" · "+spec["branch"])+'</div><div class="caption">'+escape(str(len(spec["files"]))+" files · not yet applied")+'</div><button class="git-review primary" data-spec="'+_payload(spec)+'">Review exact diff</button></section>'
@@ -107,7 +111,7 @@ def render_block(kind,source):
                    str(len(spec["slides"]))+" slides" if spec["format"]=="pptx" else
                    str(len(spec["body"]))+" characters")
             return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
-    except (ArtifactError,ChangeError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
+    except (ArtifactError,ChangeError,ActionError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
         return None
     return None
 

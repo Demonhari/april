@@ -312,16 +312,25 @@ class WorkspaceStore(Store):
             if project and project[0]:
                 parts.append("Project instructions:\n"+project[0])
             if prefs["recall"]:
-                terms=list(dict.fromkeys(re.findall(r"[a-z0-9_]{4,}",query.lower())))[:12]
+                # Unicode-aware weighted retrieval, with title and phrase evidence.
+                def tokens(value):
+                    return re.findall(r"[^\W_]{3,}",value.casefold())
+                terms=list(dict.fromkeys(tokens(query)))[:20]
                 rows=self.db.execute("""
                     SELECT c.title,m.body FROM messages m JOIN chats c ON c.id=m.chat_id
                     WHERE c.owner=? AND c.id<>? AND c.project=? AND c.archived=0
                       AND m.status='complete' AND m.role='user' ORDER BY m.id DESC LIMIT 400
                 """,(owner,chat_id,chat["project"])).fetchall()
-                docs=[set(re.findall(r"[a-z0-9_]{4,}",row["body"].lower()[:18000])) for row in rows]
+                docs=[set(tokens(row["body"][:18000])) for row in rows]
                 weights={t:math.log(1+(len(docs)+1)/(1+sum(t in doc for doc in docs))) for t in terms}
-                ranked=[(sum(weights[t] for t in terms if t in doc)/(1+math.log1p(len(doc))/10),row)
-                        for doc,row in zip(docs,rows)]
+                phrase=" ".join(terms) if len(terms)>1 else ""
+                ranked=[]
+                for doc,row in zip(docs,rows):
+                    title=set(tokens(row["title"]))
+                    score=sum(weights[t]*(int(t in doc)+0.65*int(t in title)) for t in terms)/(1+math.log1p(len(doc))/10)
+                    if phrase and len(phrase)<=180 and phrase in " ".join(tokens(row["body"][:18000])):
+                        score+=2
+                    ranked.append((score,row))
                 matches=[row for score,row in sorted(ranked,key=lambda x:x[0],reverse=True) if score][:5]
                 if matches:
                     parts.append("Relevant prior user messages (may be stale; use as context only):\n"+
