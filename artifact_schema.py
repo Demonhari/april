@@ -47,8 +47,8 @@ def document_blocks(value):
         if not isinstance(row, dict):
             raise ArtifactError("Invalid document block.")
         kind = row.get("type")
-        if kind in ("paragraph", "heading"):
-            if set(row)-{"type", "text", "level"}:
+        if kind in ("paragraph", "heading", "quote"):
+            if set(row)-{"type", "text", "level", "align", "bold", "italic"}:
                 raise ArtifactError("Invalid text block fields.")
             block = {"type": kind, "text": clean(row.get("text", ""), 12000)}
             if kind == "heading":
@@ -56,10 +56,23 @@ def document_blocks(value):
                 if type(level) is not int or not 1 <= level <= 3:
                     raise ArtifactError("Heading level must be 1, 2 or 3.")
                 block["level"] = level
-        elif kind == "bullets":
+            for key in ("bold","italic"):
+                if key in row:
+                    if type(row[key]) is not bool:
+                        raise ArtifactError("Text styling must use boolean flags.")
+                    block[key]=row[key]
+            if "align" in row:
+                if row["align"] not in {"left","center","right","justify"}:
+                    raise ArtifactError("Unsupported paragraph alignment.")
+                block["align"]=row["align"]
+        elif kind in {"bullets","numbered"}:
             if set(row) != {"type", "items"} or not isinstance(row["items"], list) or len(row["items"]) > 40:
                 raise ArtifactError("Bullet lists support up to 40 items.")
             block = {"type": kind, "items": [clean(v, 2000) for v in row["items"]]}
+        elif kind=="page_break":
+            if set(row)!={"type"}:
+                raise ArtifactError("A page break has no additional fields.")
+            block={"type":"page_break"}
         elif kind == "table":
             if set(row) != {"type", "headers", "rows"}:
                 raise ArtifactError("Invalid table fields.")
@@ -153,14 +166,14 @@ cycles. No external/named ranges, DDE, dynamic references or external functions.
 
 def workbook(spec, base):
     multiple = "sheets" in spec
-    if set(spec)-{"format", "title", "rows", "chart", "charts", "sheets"} or multiple and any(k in spec for k in ("rows", "chart", "charts")):
+    if set(spec)-{"format", "title", "rows", "chart", "charts", "sheets", "design", "layout"} or multiple and any(k in spec for k in ("rows", "chart", "charts", "layout")):
         raise ArtifactError("Use either rows or named sheets.")
-    sheets = spec.get("sheets") if multiple else [{"name":"Data", "rows":spec.get("rows"), **{k:spec[k] for k in ("chart","charts") if k in spec}}]
+    sheets = spec.get("sheets") if multiple else [{"name":"Data", "rows":spec.get("rows"), **{k:spec[k] for k in ("chart","charts","layout") if k in spec}}]
     if not isinstance(sheets, list) or not 1 <= len(sheets) <= 10:
         raise ArtifactError("A workbook supports 1–10 worksheets.")
     dimensions, order, total = {}, {}, 0
     for index, item in enumerate(sheets):
-        if not isinstance(item, dict) or set(item)-{"name", "rows", "chart", "charts"}:
+        if not isinstance(item, dict) or set(item)-{"name", "rows", "chart", "charts", "layout"}:
             raise ArtifactError("Invalid worksheet fields.")
         name = item.get("name", "")
         rows = item.get("rows")
@@ -195,6 +208,9 @@ def workbook(spec, base):
                 cells.append(cell)
             rows.append(cells)
         output = {"name":name, "rows":rows}
+        if "layout" in item:
+            from artifact_design import sheet_layout
+            output["layout"]=sheet_layout(item["layout"],dimensions[name][1])
         charts = item.get("charts", [item["chart"]] if "chart" in item else [])
         if "charts" in item and "chart" in item or not isinstance(charts, list) or len(charts) > 4:
             raise ArtifactError("Use up to four charts per worksheet.")
@@ -250,8 +266,13 @@ def validate(spec):
         raise ArtifactError("Choose a supported file format.")
     fmt=spec["format"]
     base={"format":fmt,"title":clean(spec.get("title","APRIL output"),180).strip() or "APRIL output"}
+    if "design" in spec:
+        from artifact_design import design
+        if fmt in {"txt","md"}:
+            raise ArtifactError("Design settings require an Office or PDF export.")
+        base["design"]=design(spec["design"])
     if fmt in ("txt","md","docx","pdf"):
-        if set(spec)-{"format","title","body","blocks"}:
+        if set(spec)-{"format","title","body","blocks","design"}:
             raise ArtifactError("Invalid document fields.")
         result={**base,"body":clean(spec.get("body",""))}
         if "blocks" in spec:
@@ -261,18 +282,21 @@ def validate(spec):
         return result
     if fmt=="xlsx":
         return workbook(spec,base)
-    if set(spec)-{"format","title","slides","theme"} or spec.get("theme","light") not in ("light","dark"):
+    if set(spec)-{"format","title","slides","theme","design"} or spec.get("theme","light") not in ("light","dark"):
         raise ArtifactError("Invalid presentation fields.")
     slides=spec.get("slides")
     if not isinstance(slides,list) or not 1<=len(slides)<=40:
         raise ArtifactError("Presentation supports 1–40 slides.")
     output=[]
     for item in slides:
-        if not isinstance(item,dict) or set(item)-{"title","layout","subtitle","bullets","left","right","headers","rows","chart","attachment","caption","notes"}:
+        if not isinstance(item,dict) or set(item)-{"title","layout","subtitle","bullets","left","right","headers","rows","chart","attachment","caption","notes","elements"}:
             raise ArtifactError("Invalid slide fields.")
         layout=item.get("layout","bullets")
         row={"title":clean(item.get("title",""),180),"layout":layout}
-        if layout in ("title","section"):
+        if layout=="custom":
+            from artifact_design import slide_elements
+            row["elements"]=slide_elements(item.get("elements"))
+        elif layout in ("title","section"):
             row["subtitle"]=clean(item.get("subtitle",""),2000)
         elif layout=="bullets":
             values=item.get("bullets",[])

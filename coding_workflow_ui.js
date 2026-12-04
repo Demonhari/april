@@ -8,6 +8,9 @@
   const publishing = el("section", "section-card");
   publishing.innerHTML = '<h3>Publish the workspace changes</h3><p class="caption">Prepare an exact diff from saved files on disk. The selected remote branch must still match local HEAD. Review source-bound command receipts before publishing a new review branch.</p><div class="field-grid"><label>GitHub repository<input id="coding-publish-repo" placeholder="owner/repository" maxlength="201"></label><label>Base branch<input id="coding-publish-base" value="main" maxlength="120"></label></div><label class="stack-field">Commit message<input id="coding-publish-message" maxlength="180" placeholder="Describe the verified change"></label><div class="section-row"><button id="coding-publish-prepare" class="primary">Review workspace diff</button><button id="coding-publish-followup" hidden>Check CI and prepare PR</button></div><p id="coding-publish-result" class="note" role="status"></p>';
   body.append(publishing);
+  const history = el("section", "section-card");
+  history.innerHTML = '<h3>Published work</h3><p class="caption">Publication receipts remain available after restart. Check the exact published commit before continuing its PR or deployment workflow.</p><div class="section-row"><button id="coding-publications-refresh">Load publication history</button><button id="coding-publish-checks" hidden>Check reported CI now</button><button id="coding-setup-open">Open setup</button></div><div id="coding-publications"></div><div id="coding-publish-check-result" role="status"></div>';
+  body.append(history);
   const review = el("dialog", "workspace-dialog");
   review.id = "coding-publish-dialog";
   review.innerHTML = '<div class="dialog-head"><h2>Review actual workspace changes</h2><button id="coding-publish-close">Close</button></div><div class="dialog-body"><p id="coding-publish-meta" class="note"></p><div id="coding-publish-evidence"></div><details open><summary>Exact diff from disk</summary><pre id="coding-publish-diff" class="evidence-json" style="max-height:48vh;overflow:auto;white-space:pre;user-select:text"></pre></details><p class="caption">Approval rechecks local content and the remote base. A changed workspace invalidates this review. Publishing alone does not merge, deploy or certify tests.</p><button id="coding-publish-approve" class="primary">Approve and publish new branch</button></div>';
@@ -70,8 +73,40 @@
   $("coding-publish-followup").onclick = async () => {
     if (!published) return;
     const saved = generation;
-    const result = await action(() => api().code_publish_followup(published.id, model(), current));
-    if (result && stillCurrent(saved)) $("coding-dialog").close();
+    const target = published.chat_id || current;
+    const result = await action(() => api().code_publish_followup(published.id, model(), target), true);
+    if (result && stillCurrent(saved)) { if (target) select(target); $("coding-dialog").close(); }
+  };
+  $("coding-setup-open").onclick = () => { $("coding-dialog").close(); $("setup-open").click(); };
+  $("coding-publications-refresh").onclick = async () => {
+    const saved = generation, rows = await readAction(() => api().code_publications());
+    if (!Array.isArray(rows) || !stillCurrent(saved)) return;
+    const root = $("coding-publications"); root.replaceChildren();
+    for (const row of rows) {
+      const line = el("div", "connection-row"), info = el("div");
+      info.append(el("strong", "", row.repository + " · " + row.branch), el("p", "caption", row.commit + " · " + new Date(row.created * 1000).toLocaleString()));
+      const resume = el("button", "", "Select publication");
+      resume.onclick = () => { published = row; $("coding-publish-result").textContent = "Selected " + row.branch + " · " + row.commit; $("coding-publish-check-result").replaceChildren(); paint(); };
+      line.append(info, resume); root.append(line);
+    }
+    if (!rows.length) root.append(el("p", "caption", "No reviewed publications have been recorded for this account."));
+  };
+  let checking = false;
+  $("coding-publish-checks").onclick = async () => {
+    if (!published || checking) return;
+    const saved = generation, id = published.id;
+    checking = true; paint();
+    try {
+      const result = await readAction(() => api().code_publication_checks(id));
+      if (!result || !stillCurrent(saved) || published?.id !== id) return;
+      const root = $("coding-publish-check-result"); root.replaceChildren();
+      const names = {passed:"Reported checks passed",failed:"A reported check failed",pending:"Checks are still pending",incomplete:"Some check evidence is unavailable",not_reported:"No checks have been reported"};
+      root.append(el("p", "note", names[result.ci_state] || result.ci_state), el("p", "caption", "Commit " + result.commit + " · checked " + new Date(result.checked_at * 1000).toLocaleString()));
+      for (const check of result.checks || []) root.append(el("p", "caption", check.name + ": " + check.state));
+      for (const [kind, message] of Object.entries(result.errors || {})) root.append(el("p", "note", kind + ": " + message));
+      for (const pr of result.pull_requests || []) root.append(el("p", "caption", "PR #" + pr.number + " · " + pr.title + " · " + pr.state + (pr.matches_published_commit ? " · matches published commit" : " · branch changed since publication")));
+      root.append(el("p", "caption", result.note));
+    } finally { checking = false; paint(); }
   };
   function paint() {
     const cap = capabilities(), code = cap.coding || {}, who = state.connected ? cap.account_scope || state.email : null;
@@ -79,6 +114,7 @@
       generation++; identity = who; folder = code.folder; pending = published = null;
       review.close(); $("coding-publish-diff").textContent = ""; $("coding-publish-evidence").replaceChildren(); $("coding-publish-meta").textContent = "";
       $("coding-readiness-result").replaceChildren(); $("coding-publish-result").textContent = "";
+      $("coding-publications").replaceChildren(); $("coding-publish-check-result").replaceChildren();
       $("coding-publish-repo").value = ""; $("coding-publish-message").value = ""; $("coding-publish-base").value = "main";
     }
     const busy = localBusy || state.busy || !state.connected;
@@ -86,6 +122,10 @@
     $("coding-publish-approve").disabled = busy || !pending;
     $("coding-publish-followup").hidden = !published;
     $("coding-publish-followup").disabled = busy || !published || !state.models?.length;
+    $("coding-publications-refresh").disabled = localBusy || !state.connected;
+    $("coding-publish-checks").hidden = !published;
+    $("coding-publish-checks").disabled = checking || localBusy || !state.connected;
+    $("coding-setup-open").disabled = localBusy || !state.connected;
   }
   document.addEventListener("april:state", paint); paint();
 })();

@@ -31,6 +31,17 @@ TEMPLATES = {
         {"title": "Project review", "layout": "title", "subtitle": "Project · Owner · Date"},
         {"title": "Progress and evidence", "layout": "two_column", "left": ["Completed milestones", "Measured outcomes"], "right": ["Evidence and sources", "Open questions"]},
         {"title": "Next decisions", "layout": "table", "headers": ["Decision", "Owner", "By"], "rows": [["", "", ""]]}]},
+    "branded-report": {"name":"Branded report", "format":"docx", "title":"Research report",
+        "design":{"accent":"146C69","font":"Aptos","header":"PROJECT RESEARCH","footer":"Prepared for review","page_numbers":True},
+        "blocks":[{"type":"heading","text":"Executive finding","level":1},{"type":"paragraph","text":"State the finding and the evidence supporting it."},
+                  {"type":"quote","text":"Include a short attributed source quotation where useful."},{"type":"page_break"},
+                  {"type":"heading","text":"Evidence and recommendations","level":1},{"type":"numbered","items":["Describe the evidence and its limits.","Explain the recommended action."]}]},
+    "custom-story": {"name":"Editable custom slide layout","format":"pptx","title":"Product story","design":{"accent":"146C69","background":"F7FAF8","ink":"16372D","page_numbers":False},
+        "slides":[{"title":"Product story","layout":"custom","elements":[
+            {"type":"shape","shape":"rounded_rectangle","x":.6,"y":.6,"width":4,"height":6.2,"fill":"146C69"},
+            {"type":"text","x":.9,"y":1.3,"width":3.4,"height":2,"text":"A clear product story","font_size":32,"bold":True,"color":"FFFFFF"},
+            {"type":"text","x":5.2,"y":1.4,"width":7.2,"height":1.3,"text":"Show the outcome","font_size":36,"bold":True},
+            {"type":"text","x":5.2,"y":3,"width":7.2,"height":2.8,"text":"Describe the problem, the useful change and the evidence. Replace this text, add selected images, and keep every element editable.","font_size":24}]}]},
 }
 
 
@@ -65,10 +76,13 @@ def _blocks(blocks):
         if kind == "heading":
             level = block.get("level", 1)+1
             output.append('<h'+str(level)+'>'+escape(block["text"])+'</h'+str(level)+'>')
-        elif kind == "paragraph":
+        elif kind in {"paragraph","quote"}:
             output.append('<p>'+escape(block["text"]).replace('\n','<br>')+'</p>')
-        elif kind == "bullets":
-            output.append('<ul>'+''.join('<li>'+escape(item)+'</li>' for item in block["items"])+'</ul>')
+        elif kind in {"bullets","numbered"}:
+            tag="ol" if kind=="numbered" else "ul"
+            output.append('<'+tag+'>'+''.join('<li>'+escape(item)+'</li>' for item in block["items"])+ '</'+tag+'>')
+        elif kind=="page_break":
+            output.append('<hr><p class="caption">Page break</p>')
         elif kind == "table":
             output.append(_table(block["headers"], block["rows"]))
         elif kind == "image":
@@ -94,7 +108,11 @@ def preview(spec):
         for index, slide in enumerate(spec["slides"], 1):
             output.append('<article class="slide-preview"><span class="caption">Slide '+str(index)+'</span><h3>'+escape(slide["title"])+'</h3>')
             layout = slide["layout"]
-            if layout in {"title", "section"}:
+            if layout=="custom":
+                for element in slide["elements"]:
+                    label=element["text"] if element["type"]=="text" else "Selected image "+str(element["attachment"]+1) if element["type"]=="image" else element["shape"]
+                    output.append('<p>'+escape(label)+' <span class="caption">('+str(element["x"])+', '+str(element["y"])+') · '+str(element["width"])+' × '+str(element["height"])+' in</span></p>')
+            elif layout in {"title", "section"}:
                 output.append('<p>'+escape(slide["subtitle"])+'</p>')
             elif layout == "bullets":
                 output.append(_blocks([{"type": "bullets", "items": slide["bullets"]}]))

@@ -15,8 +15,10 @@ from coding_workflow import CodingWorkflow
 from git_workspace import capture_source
 from git_changes import ChangeError
 import storage_vault
+import setup_bootstrap
+from publication_checks import publication_checks
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 
 class ProductionCapabilitiesMixin:
@@ -53,7 +55,7 @@ class ProductionCapabilitiesMixin:
             owner = self._require()
             folder = self._pick("FOLDER")
             return self.code_workspace.enable(owner, folder, lambda message:
-                self._window.create_confirmation_dialog("Open coding workspace", message)) if folder else False
+                self._confirm_native("Open coding workspace", message)) if folder else False
         return self._action(action)
 
     def disable_code_workspace(self):
@@ -73,6 +75,45 @@ class ProductionCapabilitiesMixin:
 
     def code_git(self):
         return self._action(lambda: self.code_workspace.git(self._require()))
+
+    def enable_code_execution(self):
+        """Use the already selected folder, with the runtime's native grant review."""
+        def action():
+            owner = self._require()
+            folder = self.code_workspace._require(owner)
+            return self.execution.enable(owner, folder, lambda message:
+                self._confirm_native("Enable local work for this project?", message))
+        return self._action(action)
+
+    def export_runtime_bootstrap(self):
+        def action():
+            self._require()
+            plan = setup_bootstrap.runtime_plan()
+            if not self._confirm_native("Save runtime setup program?", setup_bootstrap.summary(plan)):
+                return False
+            path = self._pick("SAVE", save_filename="april-install-codex.py")
+            if path is None or not self._save_bytes(path, setup_bootstrap.program(plan)):
+                return False
+            return {"saved": True, "name": path.name,
+                    "next_step": "Run the saved program with Python 3.11+ in Terminal. Review its displayed command and type SET UP to install. Then return here and enable Local work."}
+        return self._action(action)
+
+    def export_dependency_bootstrap(self, allow_scripts=False):
+        def action():
+            owner = self._require()
+            plan = setup_bootstrap.dependency_plan(self.code_workspace, owner, allow_scripts)
+            if not self._confirm_native("Save dependency setup program?", setup_bootstrap.summary(plan)):
+                return False
+            # Rebuild after approval; a changed manifest invalidates this review.
+            current = setup_bootstrap.dependency_plan(self.code_workspace, owner, allow_scripts)
+            if any(current[key] != plan[key] for key in ("workspace", "identity", "manifests", "recipes")):
+                raise ChatError("The project changed during review. Prepare setup again.")
+            path = self._pick("SAVE", save_filename="april-setup-dependencies.py")
+            if path is None or not self._save_bytes(path, setup_bootstrap.program(plan)):
+                return False
+            return {"saved": True, "name": path.name, "manifest_hashes": plan["manifests"],
+                    "next_step": "Run the saved program with Python 3.11+ in Terminal. It checks the reviewed manifests and asks before downloading. Return here to check readiness and run a project test."}
+        return self._action(action)
 
     def code_readiness(self):
         def action():
@@ -134,7 +175,7 @@ class ProductionCapabilitiesMixin:
                 "\nMatching successful command receipts: "+str(proof["successful_commands"])+
                 "\nMatching failed command receipts: "+str(proof["failed_commands"])+
                 "\n\nPublish the exact diff shown in the review? This creates a fresh branch. Review the command details; exit code zero alone does not establish a passing test suite.")
-            if not self._window.create_confirmation_dialog("Publish reviewed workspace changes?",summary):return False
+            if not self._confirm_native("Publish reviewed workspace changes?",summary):return False
             receipt=self.ledger.receipt(owner,row["chat_id"],"github","publish_workspace","pending",
                 {"repository":prepared["repository"],"branch":prepared["new_branch"],"source_digest":row["source_digest"]},
                 {"note":"Approved exact workspace diff; awaiting GitHub."},ident)
@@ -149,7 +190,7 @@ class ProductionCapabilitiesMixin:
 
     def code_publish_followup(self,publish_id,model,chat_id=None):
         with self.guard:
-            if self.busy:return {"error":"Wait for the current work to finish."}
+            if self._exclusive_busy():return {"error":"Wait for the current setup action to finish."}
             try:
                 owner=self._require()
                 if not self.connection_state.get("github"):raise ChangeError("Reconnect GitHub to check the publication.")
@@ -165,6 +206,24 @@ class ProductionCapabilitiesMixin:
                     "\nLocal evidence: "+json.dumps(receipt["verification"],ensure_ascii=False)[:50000])
                 return self._start(target,prompt,model,{"mode":"code","connector":"github"})
             except (ChatError,RuntimeError) as exc:return {"error":str(exc)}
+
+    def code_publications(self):
+        return self._action(lambda: self.code_workflow.publications(self._require()), allow_during_work=True)
+
+    def code_publication_checks(self, publication_id):
+        def action():
+            owner = self._require()
+            receipt = self.code_workflow.publication(owner, publication_id)
+            record = self.connections.get(owner, "github")
+            if not record:
+                raise ChatError("Reconnect GitHub to check this publication.")
+            identity = record.get("connection_id")
+            token = self.connections.token(owner, "github")
+            result = asyncio.run(publication_checks(receipt, token))
+            if self.owner != owner or (self.connections.get(owner, "github") or {}).get("connection_id") != identity:
+                raise ChatError("The GitHub account changed. Check the current connection again.")
+            return result
+        return self._action(action, allow_during_work=True)
 
     def _code_verification_begin(self,owner,chat_id,task=None):
         try:
@@ -184,19 +243,19 @@ class ProductionCapabilitiesMixin:
     def code_remove_checkpoint(self, ident):
         def action():
             owner = self._require()
-            if not self._window.create_confirmation_dialog("Remove text checkpoint?", "This removes only the selected rollback copy. Workspace files stay unchanged."):
+            if not self._confirm_native("Remove text checkpoint?", "This removes only the selected rollback copy. Workspace files stay unchanged."):
                 return False
             return self.code_workspace.remove_checkpoint(owner, ident)
         return self._action(action)
 
     def code_rollback(self, ident):
         return self._action(lambda: self.code_workspace.rollback(self._require(), ident,
-            lambda message: self._window.create_confirmation_dialog("Review workspace rollback", message)))
+            lambda message: self._confirm_native("Review workspace rollback", message)))
 
     def run_code_task(self, chat_id, task, model):
         with self.guard:
-            if self.busy:
-                return {"error": "Wait for the current work to finish."}
+            if self._exclusive_busy():
+                return {"error": "Wait for the current setup action to finish."}
             try:
                 owner = self._require()
                 folder = self.code_workspace._require(owner)
@@ -205,7 +264,7 @@ class ProductionCapabilitiesMixin:
                     raise ChatError("Enable Local work for this same coding workspace first.")
                 if not isinstance(task, str) or not 1 <= len(task.strip()) <= 8000:
                     raise ChatError("Describe a command, test, build or analysis task under 8,000 characters.")
-                if not self._window.create_confirmation_dialog("Run in the coding sandbox?",
+                if not self._confirm_native("Run in the coding sandbox?",
                         str(folder)+"\n\n"+task+"\n\nThe selected Codex runtime can edit files and run commands inside its restricted workspace. Network access and sandbox escalation remain disabled."):
                     return {"value": False}
                 return self._start(chat_id, "Use the enabled execution runtime to perform this owner-requested workspace task. "
@@ -253,7 +312,7 @@ class ProductionCapabilitiesMixin:
             self._require()
             if storage_vault.status(self.store)["encrypted"]:
                 return storage_vault.status(self.store)
-            if not self._window.create_confirmation_dialog("Encrypt local history?",
+            if not self._confirm_native("Encrypt local history?",
                 "Replace APRIL's local SQLite history with authenticated AES-256-GCM encrypted snapshots. "
                 "The key stays in macOS Keychain. An encrypted recovery snapshot is kept. "
                 "This covers chats, library copies, documents, memory and work records; exported files and browser state use their own storage. "
@@ -331,7 +390,7 @@ class ProductionCapabilitiesMixin:
             names = {p["name"] for p in self.store.projects(owner)}
             if set(projects) - names:
                 raise ChatError("Select projects belonging to this account.")
-            if not self._window.create_confirmation_dialog("Enable automatic encrypted sync?",
+            if not self._confirm_native("Enable automatic encrypted sync?",
                 "While APRIL is open and idle, synchronize these projects every "+str(interval//60)+" minutes:\n\n"+
                 "\n".join(projects)+"\n\nThis uses the selected sync folder and this session's passphrase. "
                 "Incoming changes are merged using the existing conflict-copy rules. Deletions are not propagated. Sign-out or disconnect stops automatic sync."):

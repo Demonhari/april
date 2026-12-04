@@ -107,7 +107,8 @@ const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$
  browser:!!(capabilities().browser&&$("tool-browser").checked),images:!!(capabilities().images&&!state.temporary&&$("tool-images").checked),
  extensions:Array.from(selectedExtensions),skills:window.aprilSelectedSkills?window.aprilSelectedSkills():[],
  desktop:!!(capabilities().desktop?.enabled&&document.getElementById("tool-desktop")?.checked),parallel:$("tool-parallel").checked,
- research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value});
+ research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value,
+ ...(window.aprilAutoOptions?window.aprilAutoOptions():{})});
 function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
 const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365"};
@@ -117,8 +118,8 @@ function select(id){current=id;version++;snapshot="";activityDetails=null;refres
 function dialog(title,note,value){
  return new Promise(resolve=>{const d=$("modal");$("modal-title").textContent=title;$("modal-note").textContent=note;$("modal-input").hidden=value===null;$("modal-input").value=value||"";d.returnValue="cancel";d.onclose=()=>resolve(d.returnValue==="ok"?(value===null?true:$("modal-input").value):null);d.showModal();if(value!==null)$("modal-input").select();});
 }
-async function action(fn){
- if(localBusy||state.busy)return null;
+async function action(fn,allowWorking=false){
+ if(localBusy||(state.busy&&!allowWorking))return null;
  const generation=accountGeneration;let value=null;
  localBusy=true;uiError="";paintControls();
  try{const result=await fn();if(generation===accountGeneration){if(result&&result.error)uiError=result.error;else value=result?result.value:true;}}
@@ -128,7 +129,7 @@ async function action(fn){
 }
 function paintControls(){
  const busy=localBusy||state.busy,ready=state.connected&&state.models.length>0;
- $("new").disabled=!state.connected||busy;
+ $("new").disabled=!state.connected||localBusy;
  $("model").disabled=!ready||busy;
  $("refresh").disabled=!state.connected||busy;
  $("connect").hidden=state.connected;
@@ -153,6 +154,7 @@ function paintControls(){
  if($("reminders-dialog").open)paintReminders();
  $("share-chat").disabled=!state.connected||!current||busy;
  for(const id of ["temporary","attach","project-new","preferences","effort","web","connector","connected-apps","reminders","experience","speak-auto","library","work-board","capture-screen","workspace-folder","documents","project-knowledge","schedules","capabilities","project-sharing","turn-options"])$(id).disabled=!state.connected||busy;
+ $("temporary").disabled=!state.connected||localBusy;
  $("chat-mode").textContent=state.temporary?"Temporary · not saved":"";
  if(state.settings)document.body.dataset.theme=state.settings.theme;
  const key=JSON.stringify(state.projects||[]),sel=$("project-filter");
@@ -360,8 +362,8 @@ $("messages").addEventListener("click",async e=>{
  try{const result=await api().open_link(link.dataset.externalUrl);if(result.error){uiError=result.error;paintControls();}}
  catch(_){uiError="Unable to open link.";paintControls();}
 });
-$("new").onclick=async()=>{const id=await action(()=>api().new_chat(false,$("project-filter").value));if(id)select(id);};
-$("temporary").onclick=async()=>{const id=await action(()=>api().new_chat(true,""));if(id)select(id);};
+$("new").onclick=async()=>{const id=await action(()=>api().new_chat(false,$("project-filter").value),true);if(id)select(id);};
+$("temporary").onclick=async()=>{const id=await action(()=>api().new_chat(true,""),true);if(id)select(id);};
 $("archived").onclick=()=>{showArchived=!showArchived;paintHistory();};
 $("project-filter").onchange=paintHistory;
 $("search").oninput=refreshState;
@@ -480,7 +482,7 @@ $("reconnect").onclick=$("connect").onclick;
 $("disconnect").onclick=async()=>{if(await dialog("Sign out?","Local chats stay on your Mac. Revoke access in ChatGPT settings if desired.",null))await action(()=>api().disconnect());};
 $("stop-speech").onclick=()=>api().stop_speech();
 $("usage").onclick=()=>api().manage_usage();$("refresh").onclick=()=>action(()=>api().refresh_models());
-$("send").onclick=send;$("stop").onclick=()=>api().stop();
+$("send").onclick=send;$("stop").onclick=()=>api().stop(current);
 $("input").oninput=()=>{const t=$("input");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,160)+"px";paintControls();};
 $("input").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}};
 

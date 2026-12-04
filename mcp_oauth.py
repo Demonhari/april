@@ -128,7 +128,7 @@ def discover(endpoint, approve, transport=None, cancelled=None):
     # Initialize is a read-only protocol handshake and has no credentials.
     status, headers, _ = request("POST", endpoint,
         payload={"jsonrpc":"2.0","id":secrets.token_hex(16),"method":"initialize",
-                 "params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"april","version":"2.1"}}})
+                 "params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"april","version":"2.2"}}})
     challenge = headers.get("www-authenticate", "")[:8000] if status == 401 else ""
     metadata_match = re.search(r'\bresource_metadata\s*=\s*"([^"\\]+)"', challenge, re.I)
     scope_match = re.search(r'\bscope\s*=\s*"([^"\\]*)"', challenge, re.I)

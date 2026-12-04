@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import re
+import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -80,6 +81,24 @@ def _xml(archive, name):
     return ET.fromstring(raw)
 
 
+def slide_paths(archive):
+    """Presentation order is defined by relationships, not numbered filenames."""
+    root=_xml(archive,"ppt/presentation.xml")
+    relations=_xml(archive,"ppt/_rels/presentation.xml.rels")
+    mapping={row.get("Id"):row for row in relations}
+    output=[]
+    for node in root.findall(".//{http://schemas.openxmlformats.org/presentationml/2006/main}sldId"):
+        ident=node.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+        relation=mapping.get(ident)
+        if relation is None or relation.get("TargetMode")=="External":
+            raise IndexError("The presentation contains an unavailable slide relationship.")
+        target=posixpath.normpath(posixpath.join("ppt",relation.get("Target","")))
+        if not re.fullmatch(r"ppt/slides/slide[0-9]+\.xml",target) or target not in archive.namelist():
+            raise IndexError("The presentation contains an unsupported slide path.")
+        output.append(target)
+    return output
+
+
 def extract_text(data, suffix):
     """Return an honest index status. A failed index does not discard an attachment."""
     try:
@@ -121,8 +140,7 @@ def extract_text(data, suffix):
                         pieces.append("".join(t.text or "" for t in paragraph.findall(".//w:t", ns)))
                     units = len(pieces)
                 elif suffix == ".pptx":
-                    names = sorted((n for n in archive.namelist() if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", n)),
-                                   key=lambda n: int(re.search(r"slide([0-9]+)", n)[1]))
+                    names = slide_paths(archive)
                     truncated = len(names) > 100
                     for index, name in enumerate(names[:100], 1):
                         root = _xml(archive, name)

@@ -1,6 +1,12 @@
 # Registered provider connections
 
-APRIL 2.1 adds registered-provider OAuth alongside existing manual read tokens.
+APRIL supports registered-provider OAuth alongside existing manual read tokens.
+
+In APRIL 2.2, **Setup** provides provider-specific registration guidance and
+explicit **Check connection** actions. A check performs one fixed read, returns
+content-free health/timing information and records the current connection
+identity. Opening Setup alone does not send provider requests. A successful
+probe establishes that read only; it does not certify all scopes or write access.
 The application does not supply provider registrations or tenant approval.
 Register an app you control, save its configuration locally, then open
 **Connected apps → Provider sign-in → Sign in with registered app**. APRIL uses a

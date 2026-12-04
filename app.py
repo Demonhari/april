@@ -48,9 +48,10 @@ from desktop_capabilities import DesktopCapabilitiesMixin
 from desktop_tools import DesktopError, DESKTOP_TOOLS
 from media_workflow_capabilities import MediaWorkflowMixin, MEDIA_WORKFLOW_INSTRUCTIONS
 from integration_capabilities import IntegrationCapabilitiesMixin
-from artifact_review import ARTIFACT_TOOLS, inspect_export
+from artifact_review import ARTIFACT_TOOLS
 from remote_work_capabilities import RemoteWorkCapabilitiesMixin
 from preview_capabilities import PreviewCapabilitiesMixin
+from task_runtime import TaskRegistry, TaskDeadlineReached, automatic_continuation, remaining_seconds
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -129,14 +130,20 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         self.models = []
         self.busy = False
         self.error = ""
+        self._error_chat_id = None
         self.activity = ""
         self.loop = None
         self.task = None
         self.cancel = False
+        self.tasks = TaskRegistry()
+        self._native_review_lock = threading.RLock()
         self._init_capabilities(directory)
         self._identity()
 
     def _identity(self):
+        if self.owner:
+            from artifact_quality import clear_owner
+            clear_owner(self.owner)
         self._reset_capabilities()
         self.pending_files = []
         self.reviews.clear()
@@ -165,12 +172,26 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         except Exception as exc:
             self.error = safe_error(exc)
 
-    def _action(self, function):
+    def _exclusive_busy(self):
+        return self.busy and not self.tasks.active()
+
+    def _chat_busy(self, chat_id):
+        return bool(self.tasks.active(self.owner, chat_id))
+
+    def _confirm_native(self, title, message):
+        owner=self.owner
+        with self._native_review_lock:
+            if owner!=self.owner:return False
+            approved=self._window.create_confirmation_dialog(title,message)
+            return approved is True and owner==self.owner
+
+    def _action(self, function, allow_during_work=False):
         with self.guard:
-            if self.busy:
+            if self.busy and (not allow_during_work or self._exclusive_busy()):
                 return {"error": "Wait for the current action to finish."}
             try:
                 self.error = ""
+                self._error_chat_id = None
                 value = function()
                 return {"value": value}
             except Exception as exc:
@@ -246,7 +267,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             if path.suffix.lower()!=suffix:
                 path=path.with_name(path.name+suffix)
             overwrite=path.exists()
-            if overwrite and not self._window.create_confirmation_dialog("Replace file?", "Replace "+path.name+"?"):
+            if overwrite and not self._confirm_native("Replace file?", "Replace "+path.name+"?"):
                 return False
             write_selected(path,data,overwrite)
             return True
@@ -262,10 +283,12 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         try:
             with self.guard:
                 owner=self.owner
+                if self._voice_context or any("speech" in row.resources for row in self.tasks.active()):
+                    return {"error":"End the active voice session or spoken task before reading another message aloud."}
                 self._voice_session_kwargs()
             def can_start():
                 with self.guard:
-                    return self.owner==owner
+                    return self.owner==owner and not self._voice_context and not any("speech" in row.resources for row in self.tasks.active())
             if self._speaker.speak(text,can_start=can_start):
                 return {"value":True}
         except Exception:
@@ -285,7 +308,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 raise ConnectionError("Unknown connected app or permission mode.")
             if allow_write and provider not in {"github","render","gmail","drive","calendar"}:
                 raise ConnectionError("This connection supports read-only tools. Reviewed writes are unavailable.")
-            if not self._window.create_confirmation_dialog("Connect "+PROVIDERS[provider] +"?",
+            if not self._confirm_native("Connect "+PROVIDERS[provider] +"?",
                     ("APRIL requests read access and separately reviewed write actions. Each write requires its own approval. " if allow_write else "APRIL requests read-only data. ")+
                     "Only when you select this app for a message can its retrieved content be sent to the selected ChatGPT model. Responses may remain in local chat history."):
                 return False
@@ -339,7 +362,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             provider=spec["provider"]
             if not self.write_state.get(provider):
                 raise ActionError("Reviewed actions are not enabled for this app.")
-            if not self._window.create_confirmation_dialog("Execute reviewed action?",
+            if not self._confirm_native("Execute reviewed action?",
                     action_label(spec)+" via "+PROVIDERS[provider]+". This sends the reviewed payload to the provider. No automatic retries."):
                 return False
             receipt_id=None
@@ -378,7 +401,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 raise ChangeError("Connect GitHub first.")
             proposal=self.reviews.take(owner,proposal_id)
             context=self._review_context.pop(proposal_id,None)
-            if not self._window.create_confirmation_dialog("Publish reviewed branch?",
+            if not self._confirm_native("Publish reviewed branch?",
                 "Publish "+proposal["new_branch"]+" in "+proposal["repository"]+
                 " from "+proposal["base_sha"][:12]+"? This creates a commit on a new branch; it does not merge or run tests."):
                 return False
@@ -400,7 +423,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
     def add_reminder(self,title,when,repeat_days=0):
         def action():
             owner=self._require()
-            if not self._window.create_confirmation_dialog("Add local reminder?",
+            if not self._confirm_native("Add local reminder?",
                 "APRIL will show this reminder while it is open. It does not run scheduled tasks in the background."):
                 return False
             return self.store.add_reminder(owner,title,when,repeat_days)
@@ -454,6 +477,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
     def _read_state(self, chat_id=None, query=""):
         from background import tick
         self._tick_auto_sync()
+        self._tick_remote_imports()
         tick(self)
         with self.guard:
             messages=[]
@@ -471,9 +495,12 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                             row["html"]=render(row["body"])
                 except ChatError:
                     pass
+            task_view=self.tasks.view(self.owner,chat_id)
             return {"connected":bool(self.owner),"email":self.email,"models":self.models,
-                    "chats":chats,"messages":messages,"busy":self.busy,"error":self.error,
-                    "activity":self.activity,"current_valid":valid,"temporary":temporary,
+                    "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
+                    "global_busy":self.busy,"running_tasks":self.tasks.list(self.owner),
+                    "error":task_view["error"] or (self.error if self._error_chat_id in (None,chat_id) else ""),
+                    "activity":task_view["activity"] or (self.activity if self._exclusive_busy() else ""),"current_valid":valid,"temporary":temporary,
                     "pending_files":metadata(self.pending_files),
                     "projects":self.store.projects(self.owner) if self.owner else [],
                     "settings":self.store.settings(self.owner) if self.owner else None,
@@ -491,7 +518,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             if not isinstance(temporary,bool):
                 raise ChatError("Invalid chat type.")
             return (self.temporary if temporary else self.store).create(owner,"" if temporary else project)
-        return self._action(action)
+        return self._action(action,allow_during_work=True)
 
     def rename_chat(self, chat_id, title):
         return self._action(lambda:self._chat_store(self._require(),chat_id).rename(self.owner,chat_id,title))
@@ -536,7 +563,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
     def choose_workspace(self):
         def action():
             self._require()
-            if not self._window.create_confirmation_dialog("Select a read-only local workspace?",
+            if not self._confirm_native("Select a read-only local workspace?",
                     "APRIL captures a bounded in-memory text snapshot. Hidden paths, common credential names and symlinks are excluded, but other secrets may remain. Choose only a folder safe to share with the selected model. The snapshot is used for the next submitted turn only; no files are written."):
                 return False
             import webview
@@ -560,7 +587,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             self._require()
             if sys.platform!="darwin":raise ChatError("Screen capture requires macOS.")
             if len(self.pending_files)>=MAX_FILES:raise AttachmentError("Remove an attachment first.")
-            if not self._window.create_confirmation_dialog("Capture a selected screen region?",
+            if not self._confirm_native("Capture a selected screen region?",
                 "Use the native macOS selection tool. The image is attached locally and sent only if you submit a message. Cancel the selection with Esc."):
                 return False
             with tempfile.TemporaryDirectory(prefix="april-capture-") as folder:
@@ -584,7 +611,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         def action():
             owner=self._require()
             self.store.work_get(owner,ident)
-            if not self._window.create_confirmation_dialog("Remove task?","The associated chat is kept."):
+            if not self._confirm_native("Remove task?","The associated chat is kept."):
                 return False
             self.store.work_remove(owner,ident)
             return True
@@ -592,7 +619,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
 
     def run_work_item(self,ident,model,options):
         with self.guard:
-            if self.busy:return {"error":"Another action is running."}
+            if self._exclusive_busy():return {"error":"Another account or scheduled action is running."}
             try:
                 owner=self._require()
                 row=self.store.work_get(owner,ident)
@@ -606,7 +633,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                     return result if result.get("error") or not result.get("value") else {"value":row["chat_id"]}
                 options={**options,"mode":row["mode"]}
                 selected_providers(options.get("connector",""),self.connection_state)
-                if not self._window.create_confirmation_dialog("Run task?",
+                if not self._confirm_native("Run task?",
                     row["title"]+" will use your selected model and apps. It runs only while APRIL is open."):
                     return {"value":False}
                 resuming=row["status"] in ("stopped","failed","blocked","awaiting_approval","awaiting_review") and bool(row["chat_id"])
@@ -653,7 +680,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         def action():
             owner=self._require()
             row=self.store.library_file(owner,file_id)
-            if not self._window.create_confirmation_dialog("Remove library copy?",row["name"]+" will be removed from the local library, not from your Mac or previous chats."):
+            if not self._confirm_native("Remove library copy?",row["name"]+" will be removed from the local library, not from your Mac or previous chats."):
                 return False
             self.store.library_delete(owner,file_id)
             return True
@@ -667,7 +694,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             row=next((r for r in self.store.messages(owner,chat_id) if r["id"]==message_id and r["role"]=="user" and r["status"]=="complete"),None)
             if not row or not row["body"].strip() or len(row["body"])>1200:
                 raise ChatError("Choose a completed user message of at most 1,200 characters.")
-            if not self._window.create_confirmation_dialog("Remember this across chats?",row["body"]+"\n\nAdded to your local account memory notes and sent with future non-temporary chats."):
+            if not self._confirm_native("Remember this across chats?",row["body"]+"\n\nAdded to your local account memory notes and sent with future non-temporary chats."):
                 return False
             prefs=self.store.settings(owner)
             prefs["memory"]=(prefs["memory"]+"\n"+row["body"].strip()).strip()
@@ -705,11 +732,14 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             except Exception as exc:
                 return {"error":safe_error(exc)}
 
-    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None):
+    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None,_automation=None):
         with self.guard:
-            if self.busy:
-                return {"error":"A response is already running."}
+            if self._exclusive_busy():
+                return {"error":"An account or scheduled action is already running."}
+            if self._chat_busy(chat_id):
+                return {"error":"This chat is already working. Stop it or use another chat."}
             selected=mid=run_id=None
+            running=None
             try:
                 self.error=""
                 owner=self._require()
@@ -733,6 +763,11 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                     raise ChatError("Select a native app in Capabilities first.")
                 if options.get("images") and (selected is self.temporary or not self.images.connected(owner)):
                     raise ChatError("Use a saved conversation and connect Images separately first.")
+                if options.get("speak"):
+                    if self._voice_context and self._voice_context.get("chat_id")!=chat_id:
+                        raise ChatError("Another chat owns the active voice session. End it or turn off spoken replies for this task.")
+                    if self._speaker.speaking():
+                        raise ChatError("Speech is still playing. Stop playback or wait for it to finish before starting another spoken reply.")
                 installed={e["id"] for e in self.extensions.list(owner)}
                 if set(options.get("extensions",[]))-installed:
                     raise ChatError("Select an extension connected to this account.")
@@ -746,6 +781,12 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                     options["_continuation_segment"]=restored["segment"]
                     options["_resume_run_id"]=resume_run_id
                     if work_id is not None:self.store.work_begin(owner,work_id,chat_id)
+                if self._voice_context and self._voice_context.get("chat_id")==chat_id:
+                    options["_voice_generation"]=self._voice_context["generation"]
+                running=self.tasks.start(owner,chat_id,options)
+                options["_task_state"]=running
+                options["_automation"]=_automation or {"started":time.monotonic(),"segments":set()}
+                options["_progress_fingerprints"]=[]
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
                 if text is not None:
@@ -760,8 +801,6 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
                 options["_run_id"]=run_id
-                if self._voice_context:
-                    options["_voice_generation"]=self._voice_context["generation"]
                 self.busy,self.cancel=True,False
                 self.activity="Thinking…"
                 threading.Thread(target=self._worker,args=(selected,owner,chat_id,mid,model,prompt,options),daemon=True).start()
@@ -779,8 +818,9 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 if run_id:
                     try:ledger.finish(owner,run_id,"failed")
                     except Exception:pass
-                self.busy=False
-                self.activity=""
+                if running is not None:self.tasks.finish(running,"failed",safe_error(exc))
+                self.busy=bool(self.tasks.active())
+                if not self.busy:self.activity=""
                 self.error=safe_error(exc)
                 return {"error":self.error}
 
@@ -792,11 +832,20 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         run_id=options["_run_id"]
         task_checkpoint={}
         delegated_count=0
+        running=options["_task_state"]
         speech_stream=None
+        def require_current():
+            if running.cancelled or self.owner!=owner:
+                raise asyncio.CancelledError()
+            try:current_task=asyncio.current_task()
+            except RuntimeError:current_task=None
+            if current_task is not None and current_task.cancelling():raise asyncio.CancelledError()
+            if options.get("auto_continue") and remaining_seconds(options,options["_automation"])<=0:
+                raise TaskDeadlineReached()
         def can_speak():
             with self.guard:
                 generation=options.get("_voice_generation")
-                return self.owner==owner and not self.cancel and (generation is None or self._voice_matches(generation))
+                return self.owner==owner and not running.cancelled and (generation is None or self._voice_matches(generation))
         if options.get("speak"):
             try:
                 self._voice_session_kwargs()
@@ -806,22 +855,32 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         options["_on_pause"]=lambda payload:self._pause_work(owner,ledger,run_id,payload,options)
         async def work():
             with self.guard:
-                self.loop = asyncio.get_running_loop()
-                self.task = asyncio.current_task()
-                if self.cancel:
+                running.loop = asyncio.get_running_loop()
+                running.task = asyncio.current_task()
+                self.loop,self.task=running.loop,running.task
+                if running.cancelled:
                     raise asyncio.CancelledError()
             def delta(value):
+                require_current()
                 pieces.append(value)
                 selected.save(owner, chat_id, mid, "".join(pieces), "streaming")
                 if speech_stream is not None:speech_stream.feed(value)
             def activity(value):
                 with self.guard:
+                    running.activity=value
                     self.activity = value
             providers=options.get("providers",())
             async def token_supplier(provider):
-                return await asyncio.to_thread(self.connections.token,owner,provider)
+                require_current()
+                value=await asyncio.to_thread(self.connections.token,owner,provider)
+                require_current()
+                return value
             extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
             extra_tools+=ARTIFACT_TOOLS
+            if selected is self.store:
+                import knowledge_tools,memory_tools
+                extra_tools+=knowledge_tools.tools_for(selected,owner,chat_id)
+                extra_tools+=memory_tools.tools_for(selected,owner,chat_id)
             if options.get("browser"):extra_tools+=BROWSER_TOOLS
             if options.get("desktop"):extra_tools+=DESKTOP_TOOLS
             if options.get("images"):extra_tools+=IMAGE_TOOLS
@@ -836,15 +895,19 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             def record_tool(call,result):
                 label=(str(call.get("namespace") or "")+"."+str(call.get("name") or "")).strip(".")
                 ledger.step(owner,run_id,label,result,"failed" if isinstance(result,dict) and "error" in result else "complete")
+                if not (isinstance(result,dict) and result.get("error")):
+                    options["_progress_fingerprints"].append(hashlib.sha256(json.dumps([label,result],sort_keys=True,default=str).encode()).hexdigest())
             options["_on_tool_result"]=record_tool
             async def optional_request(invoke,provider,operation,payload):
                 receipt_id=None
                 active_task=asyncio.current_task()
                 def approve(title,message):
                     nonlocal receipt_id
-                    approved=self._window.create_confirmation_dialog(title,message)
+                    with self._native_review_lock:
+                        if running.cancelled or self.owner!=owner:return False
+                        approved=self._confirm_native(title,message)
                     with self.guard:
-                        if self.task is not active_task or self.cancel or self.owner!=owner:
+                        if running.task is not active_task or running.cancelled or self.owner!=owner:
                             return False
                         if approved is True:
                             receipt_id=ledger.receipt(owner,chat_id,provider,operation,"pending",payload,
@@ -865,16 +928,20 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                     outcome="cancelled" if result.get("cancelled") else result.get("status") or ("failed" if result.get("isError") or result.get("error") else "succeeded")
                     ledger.receipt_update(owner,receipt_id,outcome,{k:v for k,v in result.items() if k!="_image_inputs"})
                 return result
-            async def execute(call):
+            async def dispatch_call(call):
                 nonlocal task_checkpoint,delegated_count
                 namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
                 name=str(call.get("name","")).split(".")[-1]
-                if namespace in {"work","execution","browser","desktop","images","artifacts","extensions","research"}:
+                if namespace in {"work","execution","browser","desktop","images","artifacts","extensions","research","knowledge","memory"}:
                     try:
                         raw=call.get("arguments", "{}")
                         if not isinstance(raw,str) or len(raw)>(260000 if namespace=="artifacts" else 100000):raise ChatError("Tool arguments exceed the limit.")
                         args=json.loads(raw)
                         if not isinstance(args,dict):raise ChatError("Invalid tool arguments.")
+                        if namespace in {"knowledge","memory"} and selected is self.store:
+                            import knowledge_tools,memory_tools
+                            module=knowledge_tools if namespace=="knowledge" else memory_tools
+                            return await asyncio.to_thread(module.run_tool,selected,owner,chat_id,name,args)
                         if namespace=="work" and name=="checkpoint" and options.get("mode") in {"work","research","code"}:
                             result=ledger.checkpoint(owner,run_id,args)
                             task_checkpoint=args
@@ -884,11 +951,12 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                         if namespace=="desktop" and options.get("desktop") and self.desktop:
                             return await self.desktop.run(owner,call)
                         if namespace=="images" and options.get("images"):
-                            if name=="generate":
+                            if name in {"generate","apply_visual_edit"}:
                                 return await optional_request(lambda approve:self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),approve),"images",name,{"model":args.get("model")})
                             return await self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),lambda *_:False)
-                        if namespace=="artifacts" and name=="inspect_export":
-                            return await asyncio.to_thread(inspect_export,args,options.get("_turn_files",[]))
+                        if namespace=="artifacts" and name in {"inspect_export","review_export"}:
+                            from artifact_review import run_artifact_tool
+                            return await asyncio.to_thread(run_artifact_tool,name,args,options.get("_turn_files",[]),owner,chat_id)
                         if namespace=="extensions" and options.get("extensions"):
                             if name=="list_tools" and not args:
                                 return {"extensions":self.extensions.descriptions(owner,options["extensions"])}
@@ -917,7 +985,10 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                                 if len(review)>24000:
                                     ledger.step(owner,run_id,"Approval needs a smaller change",{"note":"The runtime approval was too large to review completely. Split it into smaller operations."},status="blocked",kind="execution")
                                     return False
-                                return await asyncio.to_thread(self._window.create_confirmation_dialog,"Review local work action",review)
+                                require_current()
+                                approved=await asyncio.to_thread(self._confirm_native,"Review local work action",review)
+                                require_current()
+                                return approved
                             checkpoint=self._code_checkpoint(owner,"Before coding run") if selected is self.store else None
                             if checkpoint:
                                 ledger.step(owner,run_id,"Text checkpoint",checkpoint,kind="execution")
@@ -970,10 +1041,32 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 if workspace_call(call):
                     return dispatch_workspace(options.get("workspace_snapshot"),call)
                 return await dispatch_many(call,providers,token_supplier)
+            async def execute(call):
+                require_current()
+                result=await dispatch_call(call)
+                # Some runtimes return an interrupted receipt after catching
+                # cancellation. Never let that reopen the outer model loop.
+                if asyncio.current_task().cancelling():raise asyncio.CancelledError()
+                require_current()
+                return result
             await chat_with_tools(self.account, model, prompt, delta, execute=execute,
                                   on_activity=activity, options=options)
+            if asyncio.current_task().cancelling():raise asyncio.CancelledError()
+            require_current()
         try:
-            asyncio.run(work())
+            async def bounded_work():
+                if options.get("auto_continue"):
+                    deadline=asyncio.timeout(remaining_seconds(options,options["_automation"]))
+                    try:
+                        async with deadline:await work()
+                    except TimeoutError:
+                        if deadline.expired():raise TaskDeadlineReached() from None
+                        raise
+                    if deadline.expired():raise TaskDeadlineReached()
+                else:
+                    await work()
+                require_current()
+            asyncio.run(bounded_work())
             status = "complete"
             if speech_stream is not None:
                 speech_stream.finish()
@@ -981,10 +1074,10 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 def can_start():
                     with self.guard:
                         generation=options.get("_voice_generation")
-                        return self.owner==owner and not self.cancel and (generation is None or self._voice_matches(generation))
+                        return self.owner==owner and not running.cancelled and (generation is None or self._voice_matches(generation))
                 try:
                     with self.guard:
-                        if self.owner==owner and not self.cancel:
+                        if self.owner==owner and not running.cancelled:
                             self._voice_session_kwargs()
                     self._speaker.speak("".join(pieces)[:12000],can_start=can_start)
                 except Exception:pass
@@ -992,6 +1085,10 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             status = "paused"
         except asyncio.CancelledError:
             status = "stopped"
+        except TaskDeadlineReached:
+            status="stopped"
+            running.cancelled=True
+            error="This task reached its selected time limit. Its partial result is saved; review it before starting more work."
         except Exception as exc:
             error = safe_error(exc)
         finally:
@@ -999,6 +1096,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 try:self._speaker.stop()
                 except Exception:pass
             with self.guard:
+                if running.cancelled:status="stopped"
                 try:
                     selected.save(owner, chat_id, mid, "".join(pieces), status)
                 except Exception as exc:
@@ -1009,26 +1107,55 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                     except Exception as exc:error=safe_error(exc)
                 try:ledger.finish(owner,run_id,proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                 except Exception as exc:error=safe_error(exc)
-                self.loop = self.task = None
-                self.activity = ""
-                self.busy = False
+                running.loop=running.task=None
+                self.tasks.finish(running,status,error)
+                remaining=self.tasks.active()
+                self.loop=remaining[0].loop if remaining else None
+                self.task=remaining[0].task if remaining else None
+                self.activity=remaining[0].activity if remaining else ""
+                self.busy=bool(remaining)
                 self.error = error
+                self._error_chat_id = chat_id
+                if status=="paused" and options.get("auto_continue") and self.owner==owner:
+                    try:
+                        from work_continuation import continuation_prompt,safe_options
+                        saved=ledger.continuation(owner,chat_id,run_id)
+                        blocked=task_checkpoint.get("status") in {"blocked","awaiting_approval","awaiting_review"}
+                        reason=automatic_continuation(options,saved["checkpoint"],options["_automation"],
+                            cancelled=running.cancelled,blocked=blocked)
+                        if reason is None:
+                            ledger.step(owner,run_id,"Continue authorized task",{"next_segment":saved["checkpoint"]["segment"]+1},kind="continuation")
+                            result=self._start(chat_id,continuation_prompt(saved["checkpoint"]),model,safe_options(options),
+                                work_id=options.get("work_id"),resume_run_id=run_id,_automation=options["_automation"])
+                            if result.get("error"):self.error=result["error"]
+                        else:
+                            ledger.step(owner,run_id,"Automatic continuation paused",{"reason":reason},kind="continuation")
+                    except Exception as exc:self.error=safe_error(exc)
             if options.get("_voice_generation") and status=="complete":
                 threading.Thread(target=self._resume_voice,args=(options["_voice_generation"],),daemon=True).start()
 
-    def stop(self):
+    def stop(self,chat_id=None):
         with self.guard:
-            self.cancel = True
-            if hasattr(self,"execution"):self.execution.cancel()
-            if self.loop is not None and self.task is not None:
-                try:
-                    self.loop.call_soon_threadsafe(self.task.cancel)
-                except RuntimeError:
-                    pass
+            if chat_id is not None:
+                try:self._chat_store(self._require(),chat_id)
+                except Exception as exc:return {"error":safe_error(exc)}
+            targets=self.tasks.active(self.owner,chat_id)
+            self.cancel = chat_id is None
+            if hasattr(self,"execution") and (chat_id is None or any("execute" in row.resources for row in targets)):
+                self.execution.cancel()
+            for row in targets:
+                row.cancelled=True
+                if row.loop is not None and row.task is not None:
+                    try:row.loop.call_soon_threadsafe(row.task.cancel)
+                    except RuntimeError:pass
+            if not targets and chat_id is None and self.loop is not None and self.task is not None:
+                try:self.loop.call_soon_threadsafe(self.task.cancel)
+                except RuntimeError:pass
         # Native speech may have queued complete sentences while the model is
         # still streaming. Stop playback immediately, without waiting for IO or
         # holding the bridge lock used by the speech session guard.
-        if hasattr(self,"_speaker"):self._speaker.stop()
+        if hasattr(self,"_speaker") and (chat_id is None or any("speech" in row.resources for row in targets)):
+            self._speaker.stop()
         return {"value": True}
 
 def main():

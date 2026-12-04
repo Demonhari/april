@@ -4,14 +4,16 @@ import json
 
 MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
-                        "extensions","skills","desktop","parallel","research_domains","research_plan"})
+                        "extensions","skills","desktop","parallel","research_domains","research_plan",
+                        "auto_continue","max_segments","max_minutes"})
 _STATEFUL_READS = {
     # Context selection is repeatable and still goes through each tool's own
     # grant/native-review checks. It does not write external application data.
-    "browser":{"snapshot","screenshot","tabs","downloads","frames","select_tab","select_frame"},
+    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame"},
     "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},
+    "memory":{"source_statements"},
 }
 
 
@@ -29,7 +31,7 @@ def safe_options(options):
 def call_identity(call):
     namespace = call.get("namespace") or str(call.get("name","")).split(".")[0]
     name = str(call.get("name","")).split(".")[-1]
-    if namespace not in {"browser","desktop","images","extensions","execution"} or name in _STATEFUL_READS.get(namespace,set()):
+    if namespace not in {"browser","desktop","images","extensions","execution","memory"} or name in _STATEFUL_READS.get(namespace,set()):
         return None
     raw = call.get("arguments")
     try:

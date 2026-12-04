@@ -74,7 +74,7 @@ class MemoryWorkCapabilitiesMixin:
         """Explicit user continuation; _start revalidates all original scopes."""
         from work_continuation import continuation_prompt
         with self.guard:
-            if self.busy:
+            if (self._exclusive_busy() if hasattr(self,"_exclusive_busy") else self.busy) or (hasattr(self,"_chat_busy") and self._chat_busy(chat_id)):
                 return {"error":"Another action is running."}
             try:
                 owner=self._require()
@@ -106,7 +106,7 @@ class MemoryWorkCapabilitiesMixin:
             owner = self._require()
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "records": self.store.memory_list(owner), "limit": 300,
-                    "method": "Conservative local extraction from explicit user preferences; suggestions require review."}
+                    "method": "English, Tamil and Tanglish self-statement extraction plus optional model-categorized exact quotes; suggestions require review."}
         return self._action(action)
 
     def set_auto_memory(self, enabled):
@@ -134,6 +134,64 @@ class MemoryWorkCapabilitiesMixin:
                 raise ChatError("Invalid summary refresh choice.")
             store = self._chat_store(owner, chat_id)
             return store.conversation_summary(owner, chat_id, refresh)
+        return self._action(action)
+
+    def project_knowledge_sources(self, chat_id):
+        def action():
+            from knowledge_tools import run_tool
+            owner=self._require()
+            return run_tool(self._chat_store(owner,chat_id),owner,chat_id,"sources",{})
+        return self._action(action)
+
+    def search_project_knowledge(self, chat_id, query, cursor="", file_id=""):
+        def action():
+            from knowledge_tools import run_tool
+            owner=self._require()
+            return run_tool(self._chat_store(owner,chat_id),owner,chat_id,"search",{"query":query,"cursor":cursor,"file_id":file_id})
+        return self._action(action)
+
+    def read_project_range(self, chat_id, file_id, unit, start, end, sheet=""):
+        def action():
+            from knowledge_tools import run_tool
+            owner=self._require()
+            return run_tool(self._chat_store(owner,chat_id),owner,chat_id,"read_range",
+                            {"file_id":file_id,"unit":unit,"start":start,"end":end,"sheet":sheet})
+        return self._action(action)
+
+    def start_artifact_review(self, chat_id, spec, message_id=None):
+        def action():
+            from artifact_quality import start_review,next_review
+            owner=self._require();store=self._chat_store(owner,chat_id)
+            rows=store.messages(owner,chat_id)
+            if message_id is not None and (type(message_id) is not int or not any(r["id"]==message_id and r["status"]=="complete" for r in rows)):
+                raise ChatError("Choose a completed response for file review.")
+            candidates=[r for r in rows if r["role"]=="user" and (message_id is None or r["id"]<message_id)]
+            assets=store._files(candidates[-1]["id"]) if candidates else []
+            ident=start_review(owner,chat_id,spec,assets)
+            return next_review(owner,chat_id,ident)
+        return self._action(action)
+
+    def next_artifact_review(self, chat_id, review_id):
+        def action():
+            from artifact_quality import next_review
+            owner=self._require();self._chat_store(owner,chat_id)._require(owner,chat_id)
+            return next_review(owner,chat_id,review_id)
+        return self._action(action)
+
+    def save_reviewed_artifact(self, chat_id, review_id):
+        def action():
+            from artifact_quality import reviewed_file
+            from artifacts import suggested_name
+            owner=self._require();self._chat_store(owner,chat_id)._require(owner,chat_id)
+            row=reviewed_file(owner,chat_id,review_id)
+            path=self._pick("SAVE",save_filename=suggested_name(row["spec"]))
+            if path is None:return False
+            if self._require()!=owner:raise ChatError("Account changed. Review the file again.")
+            current=reviewed_file(owner,chat_id,review_id)
+            if current["sha256"]!=row["sha256"]:raise ChatError("File review changed. Start again.")
+            suffix="."+row["spec"]["format"]
+            if path.suffix.lower()!=suffix:path=path.with_name(path.name+suffix)
+            return self._save_bytes(path,current["data"])
         return self._action(action)
 
     def set_work_dependencies(self, ident, depends_on):

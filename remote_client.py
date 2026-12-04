@@ -1,5 +1,7 @@
 """Explicit HTTPS connection to an owner's independently provisioned worker."""
 import asyncio
+import copy
+from contextlib import nullcontext
 import hashlib
 import ipaddress
 import json
@@ -66,18 +68,34 @@ class RemoteClient:
             except Exception:raise RemoteError("Worker Keychain access failed.") from None
             try:
                 value=json.loads(raw) if raw else None
-                if value is not None and (not isinstance(value,dict) or set(value)!={"endpoint","api_key","info"} or endpoint_url(value["endpoint"])!=value["endpoint"]):raise ValueError()
+                if value is not None and (not isinstance(value,dict) or set(value)-{"endpoint","api_key","info","connection_id"}
+                        or not {"endpoint","api_key","info"} <= set(value) or endpoint_url(value["endpoint"])!=value["endpoint"]):raise ValueError()
+                if value is not None and "connection_id" in value and not re.fullmatch(r"[0-9a-f]{32}",str(value["connection_id"])):raise ValueError()
             except (ValueError,TypeError,KeyError):raise RemoteError("The saved worker connection needs reconnecting.") from None
             self.cache[key]=value
         value=self.cache[key]
         if value is None:raise RemoteError("Connect an explicitly provisioned worker first.")
         return value
 
+    def connection_identity(self, owner, config=None):
+        config = config or self.config(owner)
+        # Legacy connections have no generated identity. Bind their saved opt-in
+        # locally to the credential without exposing or uploading that digest.
+        identity = config.get("connection_id") or hashlib.sha256(config["api_key"].encode()).hexdigest()
+        return hashlib.sha256(json.dumps([namespace(owner), config["endpoint"], identity]).encode()).hexdigest()
+
+    def _assert_connection(self, owner, config):
+        current = self.config(owner)
+        if (self.connection_identity(owner, current) != self.connection_identity(owner, config)
+                or current["api_key"] != config["api_key"]):
+            raise RemoteError("The worker connection changed. Review the current connection before importing.")
+
     def state(self,owner):
         if not owner:return {"connected":False}
         try:value=self.config(owner)
         except RemoteError:return {"connected":False,"owner_namespace":namespace(owner)}
-        return {"connected":True,"endpoint":value["endpoint"],"owner_namespace":namespace(owner),"info":value["info"]}
+        return {"connected":True,"endpoint":value["endpoint"],"owner_namespace":namespace(owner),"info":value["info"],
+                "connection_id":value.get("connection_id", "legacy")}
 
     async def request(self,owner,method,path,payload=None,*,config=None,transport=None):
         config=config or self.config(owner)
@@ -105,7 +123,7 @@ class RemoteClient:
     async def connect(self,owner,endpoint,api_key,transport=None):
         endpoint=endpoint_url(endpoint)
         if not isinstance(api_key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}",api_key):raise RemoteError("Enter the worker's random API key in the native secure field.")
-        config={"endpoint":endpoint,"api_key":api_key,"info":{}}
+        config={"endpoint":endpoint,"api_key":api_key,"info":{},"connection_id":uuid.uuid4().hex}
         info=await self.request(owner,"GET","/v1/status",config=config,transport=transport)
         if info.get("owner_namespace")!=namespace(owner) or info.get("read_only") is not True:
             raise RemoteError("This worker does not confirm the current account's read-only namespace.")
@@ -128,7 +146,7 @@ class RemoteClient:
         return True
 
     async def submit(self,owner,spec,*,schedule=None,transport=None):
-        config=self.config(owner);info=config["info"]
+        config=copy.deepcopy(self.config(owner));info=config["info"]
         checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"]})
         key=uuid.uuid4().hex
         payload={"job":checked,"request_key":key}
@@ -140,7 +158,8 @@ class RemoteClient:
             self.store.db.execute("INSERT INTO remote_requests(id,owner,endpoint,kind,created,state,payload_digest) VALUES(?,?,?,?,?,'pending',?)",
                 (key,owner,config["endpoint"],kind,time.time(),hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()))
         try:
-            result=await self.request(owner,"POST","/v1/"+("jobs" if kind=="job" else "schedules"),payload,transport=transport)
+            self._assert_connection(owner, config)
+            result=await self.request(owner,"POST","/v1/"+("jobs" if kind=="job" else "schedules"),payload,config=config,transport=transport)
             remote_id=_ident(result.get("id"))
         except Exception:
             with self.store.lock,self.store.db:self.store.db.execute("UPDATE remote_requests SET state='uncertain' WHERE id=? AND owner=?",(key,owner))
@@ -157,17 +176,25 @@ class RemoteClient:
     async def remove(self,owner,ident,transport=None):return await self.request(owner,"DELETE","/v1/jobs/"+_ident(ident),transport=transport)
     async def remove_schedule(self,owner,ident,transport=None):return await self.request(owner,"DELETE","/v1/schedules/"+_ident(ident),transport=transport)
 
-    async def import_result(self,owner,ident,transport=None):
-        ident=_ident(ident);config=self.config(owner);endpoint=config["endpoint"]
-        result=await self.request(owner,"GET","/v1/jobs/"+ident,transport=transport)
+    async def import_result(self,owner,ident,transport=None,*,config=None,ensure_current=None,commit_lock=None,completed_only=False):
+        ident=_ident(ident);config=copy.deepcopy(config or self.config(owner));endpoint=config["endpoint"]
+        self._assert_connection(owner, config)
+        if ensure_current:ensure_current()
+        result=await self.request(owner,"GET","/v1/jobs/"+ident,config=config,transport=transport)
         if result.get("id")!=ident or result.get("state") not in {"completed","failed","interrupted","cancelled"}:raise RemoteError("Wait for this job to finish before importing its result.")
+        if completed_only and result["state"] != "completed":raise RemoteError("Automatic import accepts only completed results.")
         spec=validate_job(result.get("spec"))
         text=result.get("result","")
         if not isinstance(text,str) or len(text)>250000:raise RemoteError("The remote result exceeds the import limit.")
+        if result["state"] == "completed" and not text.strip():raise RemoteError("The worker reported completion without a result.")
         status="complete" if result["state"]=="completed" else "failed"
         note=("Remote read-only task · "+endpoint+"\nJob: "+ident+" · "+result["state"]+"\n\n")
         if status!="complete":note+="This result is incomplete. Review it before continuing.\n\n"
-        with self.store.lock,self.store.db:
+        # Acquire the bridge account guard before the database lock, matching
+        # normal UI writes. Account switches cannot race the final import.
+        with commit_lock or nullcontext(), self.store.lock,self.store.db:
+            self._assert_connection(owner, config)
+            if ensure_current:ensure_current()
             old=self.store.db.execute("SELECT chat_id FROM remote_imports WHERE owner=? AND endpoint=? AND job_id=?",(owner,endpoint,ident)).fetchone()
             if old:return {"chat_id":old[0],"imported":False}
             chat_id=str(uuid.uuid4())

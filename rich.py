@@ -8,6 +8,7 @@ from artifacts import validate,ArtifactError
 from git_changes import validate_change,ChangeError
 from reviewed_actions import validate_action, action_label, ActionError
 from document_edits import validate_edit
+from artifact_design import GUIDANCE as ARTIFACT_DESIGN_GUIDANCE
 
 BLOCK_GUIDANCE=(
     "\nFor sortable/filterable data use an april-table or april-comparison JSON fence with title, headers (strings), rows (plain values), and optional description. "
@@ -40,7 +41,7 @@ BLOCK_GUIDANCE=(
     "Reminders require owner approval and are visible only while APRIL is open. "
     "For a user-requested actionable checklist use an april-checklist JSON block with title and items (array of strings). "
     "Do not output executable HTML."
-)
+)+"\n"+ARTIFACT_DESIGN_GUIDANCE
 def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
 

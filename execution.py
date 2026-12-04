@@ -75,7 +75,7 @@ def find_codex():
     if not candidate:
         # Finder-launched applications commonly have a minimal PATH.
         candidate = next((str(Path(root) / "codex") for root in
-            ("/opt/homebrew/bin", "/usr/local/bin")
+            (str(Path.home() / ".local" / "share" / "april-tools" / "bin"), "/opt/homebrew/bin", "/usr/local/bin")
             if os.access(Path(root) / "codex", os.X_OK)), None)
     if not candidate:
         return None
@@ -468,7 +468,10 @@ class CodexAgent:
     def _environment(self, home, token=None):
         env = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "LANG", "TMPDIR",
             "SYSTEMROOT", "WINDIR", "__CF_USER_TEXT_ENCODING") if key in os.environ}
-        env.setdefault("PATH", SAFE_PATH)
+        # A Finder-launched app can find the locally installed Codex entrypoint
+        # while /usr/bin/env still cannot find Homebrew's node interpreter.
+        env["PATH"] = os.pathsep.join(dict.fromkeys(part for part in
+            (env.get("PATH", "") + os.pathsep + SAFE_PATH).split(os.pathsep) if part))
         # This is Codex's documented app-owned state root, not the user's
         # existing ~/.codex profile. No login is performed in this root.
         env["CODEX_HOME"] = str(home)

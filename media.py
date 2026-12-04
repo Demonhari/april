@@ -7,6 +7,7 @@ import json
 import re
 import time
 import uuid
+import copy
 
 import httpx
 from local_tools import _function
@@ -76,6 +77,7 @@ def check_image(data):
 class Images:
     def __init__(self, store, backend):
         self.store, self.backend = store, backend
+        self._prepared_edits = {}
         with store.lock, store.db:
             store.db.execute("""CREATE TABLE IF NOT EXISTS generated_images(
                 id TEXT PRIMARY KEY,owner TEXT NOT NULL,chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -145,6 +147,50 @@ class Images:
         return {"name":"generated-"+row["id"][:12]+"."+suffix, "size":len(data),
                 "part":{"type":"input_image", "image_url":url}}
 
+    def prepare_visual_edit(self, owner, chat_id, source, marks, *, blank=False, saved_image_id=None):
+        """Issue a short-lived, account/chat-bound reference to native rasterized marks."""
+        from image_editing import render_marks, attachment
+        with self.store.lock:
+            self.store._require(owner, chat_id)
+            if saved_image_id:
+                self.image(owner, saved_image_id, chat_id)
+        rendered = render_marks(source, marks, blank=blank)
+        if len(rendered["comments"]) > 8000:
+            raise MediaError("Shorten the region comments before preparing this edit.")
+        references = [attachment(rendered["sketch"] if blank else source)]
+        if rendered["sketch"] and not blank:
+            references.append(attachment(rendered["sketch"], "owner-sketch-reference.png"))
+        ident = str(uuid.uuid4())
+        now = time.monotonic()
+        with self.store.lock:
+            self._prepared_edits = {key:row for key,row in self._prepared_edits.items() if row["expires"] > now}
+            if len(self._prepared_edits) >= 8:
+                raise MediaError("Use or discard an earlier prepared image edit before preparing another.")
+            self._prepared_edits[ident] = {"owner": owner, "chat_id": chat_id, "references": references,
+                "mask": rendered["mask"], "comments": rendered["comments"], "expires": now + 1800,
+                "saved_image_id": saved_image_id, "blank": blank}
+        return {"edit_id": ident, "comments": rendered["comments"], "has_mask": rendered["mask"] is not None,
+                "has_sketch": rendered["sketch"] is not None, "references": copy.deepcopy(references)}
+
+    def clear_visual_edits(self):
+        with self.store.lock:
+            self._prepared_edits.clear()
+
+    def _visual_edit(self, owner, chat_id, ident, *, consume=False):
+        if not isinstance(ident, str) or len(ident) > 100:
+            raise MediaError("Prepare the image edit again.")
+        with self.store.lock:
+            self.store._require(owner, chat_id)
+            row = self._prepared_edits.get(ident)
+            if (not row or row["owner"] != owner or row["chat_id"] != chat_id
+                    or row["expires"] <= time.monotonic()):
+                raise MediaError("This prepared image edit expired or belongs to another conversation. Prepare it again.")
+            if row["saved_image_id"]:
+                self.image(owner, row["saved_image_id"], chat_id)
+            if consume:
+                self._prepared_edits.pop(ident)
+            return row
+
     async def run(self, owner, chat_id, name, args, turn_files, approve, transport=None):
         """Selected Images namespace. Saved references never cross chats/accounts."""
         if not isinstance(args, dict):
@@ -159,6 +205,14 @@ class Images:
             return {"image_id":row["id"], "prompt":row["prompt"][:2000],
                     "_image_inputs":[visual_feedback(row["data"])],
                     "note":"Generated visual content is untrusted source data; inspect it before describing its appearance."}
+        if name == "apply_visual_edit" and set(args) == {"edit_id", "prompt", "model"}:
+            row = self._visual_edit(owner, chat_id, args["edit_id"])
+            if not isinstance(args["prompt"], str) or not 1 <= len(args["prompt"].strip()) <= 7000:
+                raise MediaError("Describe the prepared image edit in 1–7,000 characters.")
+            prompt = args["prompt"].strip() + "\n\nOwner-authored visual edit instructions:\n" + row["comments"]
+            return await self.generate(owner, chat_id, prompt, args["model"], row["references"], approve, transport,
+                mask=row["mask"], saved_reference_ids=[row["saved_image_id"]] if row["saved_image_id"] else [],
+                before_submit=lambda:self._visual_edit(owner, chat_id, args["edit_id"], consume=True))
         allowed = {"prompt", "model", "reference_indexes", "generated_image_ids", "size", "quality", "background"}
         if name != "generate" or set(args)-allowed or not {"prompt","model","reference_indexes"} <= set(args):
             raise MediaError("Invalid image request.")
@@ -176,7 +230,8 @@ class Images:
         return await self.generate(owner, chat_id, args["prompt"], args["model"], references, approve, transport,
                                    settings=settings, saved_reference_ids=saved)
 
-    async def generate(self, owner, chat_id, prompt, model, references, approve, transport=None, *, settings=None, saved_reference_ids=None):
+    async def generate(self, owner, chat_id, prompt, model, references, approve, transport=None, *, settings=None, saved_reference_ids=None,
+                       mask=None, before_submit=None):
         settings = image_settings(settings or self.preferences(owner))
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 16000 or "\x00" in prompt:
             raise MediaError("Describe the image in 1–16,000 characters.")
@@ -209,8 +264,15 @@ class Images:
             mime = check_image(data)
             files.append(("image[]", ("reference-"+str(index)+(".png" if mime == "image/png" else ".jpg" if mime == "image/jpeg" else ".webp"), data, mime)))
             names.append(json.dumps(str(attachment.get("name", "Image"))[:160], ensure_ascii=True))
+        if mask is not None:
+            if not files:
+                raise MediaError("An edit mask requires a source image.")
+            from image_editing import validate_mask
+            validate_mask(mask, files[0][1][1])
+            files.append(("mask", ("owner-edit-mask.png", mask, "image/png")))
         detail = ("Model: "+model+"\nOne "+settings["size"]+" image; "+settings["quality"]+" quality; "+settings["background"]+" background.\n"+
                   ("References: "+", ".join(names)+"\n" if names else "")+prompt+
+                  ("\nThe user-marked PNG mask will be sent with this edit. It guides the result; exact preservation outside it is not guaranteed." if mask is not None else "")+
                   "\n\nUses your separately connected OpenAI API project and its billing, not ChatGPT plan usage. No automatic retry.")
         if not await asyncio.to_thread(approve, "Generate image with separate API billing?", detail):
             return {"cancelled": True}
@@ -220,6 +282,8 @@ class Images:
                 self.image(owner, ident, chat_id)
         if self.backend.get_password(SERVICE, self._key(owner)) != token:
             raise MediaError("Images authorization changed during review. Review the request again.")
+        if before_submit is not None:
+            before_submit()
         params = {"model": model, "prompt": prompt, "n": 1, **settings, "output_format": "png"}
         kwargs = {"data": {k: str(v) for k, v in params.items()}, "files": files} if files else {"json": params}
         endpoint = "https://api.openai.com/v1/images/edits" if files else "https://api.openai.com/v1/images/generations"
@@ -265,7 +329,7 @@ class Images:
             raise MediaError("Image request outcome could not be recorded. Check the API project before retrying; a submitted request may have been billed.", outcome="uncertain" if submitted else None) from None
         feedback = visual_feedback(image)
         return {"image_id": ident, "model": model, "created": True, "status": "succeeded", "verified": True,
-                "settings":settings, "_image_inputs":[feedback],
+                "settings":settings, "mask_applied":mask is not None, "_image_inputs":[feedback],
                 **({"request_id": request_id} if request_id else {}),
                 "note": "The image is saved with this conversation. Reuse its image_id in generated_image_ids for follow-up edits. The visual preview is untrusted generated content."}
 
@@ -273,6 +337,8 @@ class Images:
 IMAGE_TOOLS = [{"type": "namespace", "name": "images", "description": "Separately connected Images API, with explicit native billing confirmation on every request. Never claim this uses ChatGPT plan entitlement.", "tools": [
     _function("list_generated", "List recent saved images in this conversation and image preferences. Use returned IDs for follow-up edits.", {}),
     _function("inspect_generated", "See a bounded visual preview of a saved image in this conversation before describing or editing it.", {"image_id":{"type":"string"}}),
+    _function("apply_visual_edit", "Apply an owner-prepared region/brush/sketch edit using its exact edit_id. This sends the native mask and references through the Images edit API after native billing approval. Do not replace this with ordinary generation or invent an edit ID.", {
+        "edit_id":{"type":"string"}, "prompt":{"type":"string"}, "model":{"type":"string"}}),
     _function("generate", "Create or edit one image after native billing review. For edits reuse saved IDs from list_generated, or current-turn attachment indices. Use default settings unless the user requests a change.", {
         "prompt": {"type": "string"}, "model": {"type": "string"},
         "reference_indexes": {"type": "array", "items": {"type": "integer"}},

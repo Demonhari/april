@@ -7,10 +7,11 @@ def generation_options(value):
     if value is None:
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
-               "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan"}
+               "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
+               "auto_continue", "max_segments", "max_minutes"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")
@@ -41,5 +42,9 @@ def generation_options(value):
     plan = value.get("research_plan", "")
     if not isinstance(plan, str) or len(plan) > 8000:
         raise ChatError("Keep the research plan under 8,000 characters.")
+    for name, default, minimum, maximum in (("max_segments", 4, 1, 12), ("max_minutes", 20, 1, 120)):
+        selected = value.get(name, default)
+        if type(selected) is not int or not minimum <= selected <= maximum:
+            raise ChatError("Choose " + name.replace("_", " ") + " between " + str(minimum) + " and " + str(maximum) + ".")
     return {**value, "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)),
             "research_domains": list(dict.fromkeys(d.lower() for d in domains)), "research_plan": plan}

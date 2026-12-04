@@ -66,7 +66,7 @@ async def enhanced_action(session, name, args):
         session._selected_frame = None if frame is session._page.main_frame else frame
         session._elements = {}
         return await session._snapshot()
-    if name not in {"press_key", "drag", "fill_fields"}:
+    if name not in {"press_key", "drag", "fill_fields", "fill_and_click"}:
         return None
 
     async def target(ident):
@@ -79,7 +79,7 @@ async def enhanced_action(session, name, args):
             raise BrowserError("A selected control changed or is sensitive. Take a fresh snapshot.")
         return handle, info
 
-    if name == "fill_fields":
+    if name in {"fill_fields","fill_and_click"}:
         operations = args.get("operations")
         if not isinstance(operations, list) or not 1 <= len(operations) <= 10:
             raise BrowserError("Review one to ten field changes together.")
@@ -99,14 +99,24 @@ async def enhanced_action(session, name, args):
             reviewed.append((ident, handle, info, kind, value))
         if sum(len(row[-1]) for row in reviewed)>16000:
             raise BrowserError("Split large field changes into reviewable batches of at most 16,000 characters.")
-        await session._confirm("Fill reviewed fields?", interaction_location(session) + "\n\n" + "\n\n".join(
+        activation=None
+        if name=="fill_and_click":
+            activation=await target(args.get("element"))
+            if activation[1].get("tag")!="button" and not (activation[1].get("tag") in {"div","span"} and activation[1].get("role")=="button"):
+                raise BrowserError("Finish a reviewed form batch with a current ordinary button.")
+        final_note=("\n\nThen click: "+(activation[1].get("label") or "Selected button")+
+                    "\nThis button may submit the exact values shown above or perform an external action." if activation else
+                    "\n\nThese field edits do not click a submit button. A website may save edits automatically.")
+        await session._confirm("Fill and activate reviewed form?" if activation else "Fill reviewed fields?", interaction_location(session) + "\n\n" + "\n\n".join(
             str(ident) + " · " + (info.get("label") or info["tag"]) + "\n" + value
-            for ident, _, info, _, value in reviewed) + "\n\nThese field edits do not click a submit button. A website may save edits automatically.")
+            for ident, _, info, _, value in reviewed) + final_note)
         # Validate the entire review before the first edit, and again before each
         # edit. Partial outcomes are reported and are never silently retried.
         for ident, *_ in reviewed:
             await target(ident)
+        if activation:await target(args["element"])
         applied = []
+        activated=False
         try:
             for ident, handle, _, kind, value in reviewed:
                 await target(ident)
@@ -115,12 +125,16 @@ async def enhanced_action(session, name, args):
                 else:
                     await handle.select_option(value=value)
                 applied.append(ident)
+            if activation:
+                button,_=await target(args["element"])
+                await button.click()
+                activated=True
         except Exception:
             session._elements = {}
             return {"error": "Field sequence stopped. Inspect the page before another action; no automatic retry.",
-                    "applied_controls": applied, "outcome": "partial_or_uncertain"}
+                    "applied_controls": applied, "activated":activated,"outcome": "partial_or_uncertain"}
         session._elements = {}
-        return {"applied_controls": applied, "snapshot": await session._snapshot()}
+        return {"applied_controls": applied, **({"activated":True} if activation else {}),"snapshot": await session._snapshot()}
 
     ident = args.get("element")
     handle, info = await target(ident)

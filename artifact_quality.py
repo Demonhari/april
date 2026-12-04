@@ -1,0 +1,141 @@
+"""Expiring, account/chat-scoped review of one immutable exported file.
+
+Render a bounded batch at a time; coverage grows only after real page images
+were returned. The same cached export can be saved through a native dialog.
+"""
+from collections import OrderedDict
+import hashlib
+import io
+import json
+import secrets
+import threading
+import time
+
+from artifacts import ArtifactError, validate, file_bytes
+
+MAX_CACHE_BYTES=80*1024*1024
+MAX_SESSIONS=8
+TTL=15*60
+_sessions=OrderedDict()
+_lock=threading.RLock()
+
+
+def _prune():
+    expired=[key for key,row in _sessions.items() if time.monotonic()-row["created"]>TTL]
+    for key in expired:_sessions.pop(key,None)
+
+
+def clear_owner(owner):
+    with _lock:
+        for key in [key for key,row in _sessions.items() if row["owner"]==owner]:_sessions.pop(key,None)
+
+
+def _get(owner,chat_id,ident):
+    _prune()
+    row=_sessions.get(ident)
+    if not row or row["owner"]!=owner or row["chat_id"]!=chat_id:
+        raise ArtifactError("The file review expired or belongs to another conversation. Start a fresh review.")
+    return row
+
+
+def _warnings(spec):
+    issues=[]
+    if spec["format"]=="pptx":
+        for number,slide in enumerate(spec["slides"],1):
+            if len(slide["title"])>100:issues.append({"page":number,"check":"Long slide title; verify wrapping."})
+            if slide["layout"]=="custom":
+                for element in slide["elements"]:
+                    if element["type"]=="text" and (element["font_size"]<14 or len(element["text"])/max(.1,element["width"]*element["height"])>100):
+                        issues.append({"page":number,"check":"Dense or small custom text; inspect legibility and clipping."})
+    return issues[:40]
+
+
+def start_review(owner,chat_id,spec,assets=None):
+    from artifact_review import MAX_FILE,_office_pdf
+    from pypdf import PdfReader
+    if not isinstance(owner,str) or not owner or not isinstance(chat_id,str) or not chat_id:
+        raise ArtifactError("Start a review from a signed-in conversation.")
+    spec=validate(spec)
+    if spec["format"] not in {"pdf","docx","xlsx","pptx"}:
+        raise ArtifactError("Choose an Office or PDF file review.")
+    raw=file_bytes(spec,assets)
+    if len(raw)>MAX_FILE:raise ArtifactError("File exceeds the 20 MiB review limit.")
+    pdf=raw if spec["format"]=="pdf" else _office_pdf(raw,spec["format"])
+    if not isinstance(pdf,bytes) or not pdf.startswith(b"%PDF-") or len(pdf)>MAX_FILE:
+        raise ArtifactError("Renderer returned an invalid bounded PDF.")
+    try:
+        document=PdfReader(io.BytesIO(pdf),strict=True)
+        if document.is_encrypted:raise ValueError()
+        count=len(document.pages)
+        if not 1<=count<=500:raise ValueError()
+    except Exception:
+        raise ArtifactError("The rendered file has an unsupported page count or encoding.") from None
+    important=[n for n,s in enumerate(spec.get("slides",[]),1) if s.get("layout") in {"table","chart","image","custom"} and n<=count]
+    order=list(dict.fromkeys([1,count,*important,*range(1,count+1)]))
+    row={"owner":owner,"chat_id":chat_id,"created":time.monotonic(),"raw":raw,"pdf":pdf,"spec":spec,
+         "sha256":hashlib.sha256(raw).hexdigest(),"page_count":count,"order":order,"rendered":[],"busy":False,"warnings":_warnings(spec)}
+    with _lock:
+        _prune()
+        owned=[key for key,item in _sessions.items() if item["owner"]==owner]
+        while len(owned)>=3:_sessions.pop(owned.pop(0),None)
+        while _sessions and (len(_sessions)>=MAX_SESSIONS or sum(len(s["raw"])+len(s["pdf"]) for s in _sessions.values())+len(raw)+len(pdf)>MAX_CACHE_BYTES):
+            _sessions.popitem(last=False)
+        ident=secrets.token_urlsafe(24);_sessions[ident]=row
+    return ident
+
+
+def next_review(owner,chat_id,ident):
+    from artifact_review import _rasterize
+    from media import visual_feedback
+    from pypdf import PdfReader
+    with _lock:
+        row=_get(owner,chat_id,ident)
+        if row["busy"]:raise ArtifactError("This file review is already rendering a batch.")
+        selected=[n for n in row["order"] if n not in row["rendered"]][:3]
+        row["busy"]=True
+    try:
+        if not selected:
+            output=[]
+        else:
+            doc=PdfReader(io.BytesIO(row["pdf"]),strict=True)
+            for n in selected:
+                content=doc.pages[n-1].get_contents()
+                if content is not None and len(content.get_data())>4*1024*1024:raise ArtifactError("A page expands beyond the review limit.")
+            output=[];size=0
+            for number,image in _rasterize(row["pdf"],selected):
+                if number not in selected or number in {item["number"] for item in output}:raise ArtifactError("Unexpected review page from renderer.")
+                url=visual_feedback(image);size+=len(url)
+                if size>12*1024*1024:raise ArtifactError("Review batch exceeds its image limit.")
+                output.append({"number":number,"data_url":url})
+            if len(output)!=len(selected):raise ArtifactError("The renderer did not return every selected page.")
+        with _lock:
+            if _get(owner,chat_id,ident) is not row:raise ArtifactError("The file review changed while rendering.")
+            row["rendered"].extend(selected)
+            remaining=[n for n in row["order"] if n not in row["rendered"]]
+            return {"review_id":ident,"title":row["spec"]["title"],"format":row["spec"]["format"],"sha256":row["sha256"],
+                    "page_count":row["page_count"],"pages":output,"rendered_pages":selected,"rendered_in_session":list(row["rendered"]),
+                    "remaining_pages":remaining,"next_review_id":ident if remaining else "","all_pages_rendered":not remaining,
+                    "layout_checks":row["warnings"],"note":"These images come from the same cached export. Rendering is evidence for visual inspection, not proof of correct layout. Inspect each batch; continue until remaining_pages is empty. The file can be saved byte-for-byte from this review for 15 minutes."}
+    finally:
+        with _lock:row["busy"]=False
+
+
+def reviewed_file(owner,chat_id,ident):
+    with _lock:
+        row=_get(owner,chat_id,ident)
+        return {"data":row["raw"],"spec":row["spec"],"sha256":row["sha256"],"remaining_pages":[n for n in row["order"] if n not in row["rendered"]]}
+
+
+def run_review(owner,chat_id,args,assets=None):
+    if not isinstance(args,dict) or set(args)!={"spec_json","review_id"} or not isinstance(args["spec_json"],str) or not isinstance(args["review_id"],str) or len(args["spec_json"])>240000 or len(args["review_id"])>100:
+        raise ArtifactError("Supply a bounded artifact specification or the previous review ID.")
+    ident=args["review_id"]
+    if ident:
+        if args["spec_json"]:raise ArtifactError("Continue a review with an empty spec_json; changed content needs a fresh review.")
+    else:
+        try:spec=json.loads(args["spec_json"])
+        except (ValueError,TypeError,RecursionError):raise ArtifactError("Artifact specification must be valid JSON.") from None
+        ident=start_review(owner,chat_id,spec,assets)
+    result=next_review(owner,chat_id,ident)
+    pages=result.pop("pages")
+    return {**result,"_image_inputs":[page["data_url"] for page in pages]}

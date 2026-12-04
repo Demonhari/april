@@ -139,6 +139,14 @@ class Speaker:
         self._settings=None
         self._reset_synth=False
         self._stream=None
+        self._output=None
+        self._pending_say=None
+
+    def set_output(self, output=None):
+        """Route spoken replies through the opted-in shared native audio engine."""
+        self.stop()
+        with self._lock:
+            self._output=output
 
     def reset_preferences(self):
         with self._lock:
@@ -197,11 +205,28 @@ class Speaker:
     def _say(self,text,can_start=None):
         if not isinstance(text,str) or not text.strip() or len(text)>100000:
             return False
-        from AppKit import NSSpeechSynthesizer
         with self._lock:
             self._generation+=1
             generation=self._generation
+            self._pending_say=generation
+            output,settings=self._output,self._settings
+        if output is not None:
+            def authorized():
+                with self._lock:
+                    if generation!=self._generation or self._output is not output:return False
+                if can_start is not None:
+                    try:
+                        if can_start() is not True:return False
+                    except Exception:return False
+                with self._lock:return generation==self._generation and self._output is output
+            try:
+                result=output.speak(text,settings,authorized)
+            finally:
+                with self._lock:
+                    if self._pending_say==generation:self._pending_say=None
+            return result
         def start():
+            from AppKit import NSSpeechSynthesizer
             with self._lock:
                 # Stop can run on another thread before AppKit drains this
                 # queued callback. Never revive playback after that stop.
@@ -230,7 +255,15 @@ class Speaker:
                     self._synth.setRate_(self._settings["rate"])
                     self._synth.setVolume_(self._settings["volume"])
                 return self._synth.startSpeakingString_(text)
-        return self._run(start)
+        try:
+            result=self._run(start)
+            if not result:
+                with self._lock:
+                    if generation==self._generation:self._generation+=1
+            return result
+        finally:
+            with self._lock:
+                if self._pending_say==generation:self._pending_say=None
 
     def stop(self):
         with self._lock:
@@ -238,8 +271,12 @@ class Speaker:
             self._stream = None
             self._generation+=1
             generation=self._generation
+            self._pending_say=None
+            output=self._output
         if stream:
             stream.cancel()
+        if output is not None:
+            return output.stop_playback()
         def stop():
             with self._lock:
                 # A later explicit Speak supersedes this queued stop too.
@@ -254,7 +291,26 @@ class Speaker:
         """Used to re-arm an opted-in voice session only after playback ends."""
         with self._lock:
             stream = self._stream
-        return bool(stream and stream.active) or self._native_speaking()
+            pending=self._pending_say is not None
+        return pending or bool(stream and stream.active) or self._native_speaking()
+
+    @property
+    def failure(self):
+        with self._lock:
+            stream=self._stream
+        return stream.error if stream is not None else ""
 
     def _native_speaking(self):
-        return self._run(lambda: self._synth is not None and self._synth.isSpeaking())
+        with self._lock:output,synth=self._output,self._synth
+        if output is not None:
+            return output.speaking()
+        if synth is None:return False
+        completed=[False]
+        def query():
+            result=self._synth is not None and self._synth.isSpeaking()
+            completed[0]=True
+            return result
+        result=self._run(query)
+        if not completed[0]:
+            raise RuntimeError("Native speech playback status could not be verified.")
+        return result

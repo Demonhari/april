@@ -173,4 +173,14 @@ def inspect_export(args,assets=None):
 from local_tools import _function
 ARTIFACT_TOOLS=[{"type":"namespace","name":"artifacts","description":"Render validated generated documents locally for visual inspection. No arbitrary file, program or network access; installed renderers are required.","tools":[
     _function("inspect_export","Inspect up to three pages of a proposed april-artifact export for layout problems before presenting the final version. Empty pages selects the first three available pages. Image references use current-turn attachments.",
-        {"spec_json":{"type":"string"},"pages":{"type":"array","items":{"type":"integer"}}})]}]
+        {"spec_json":{"type":"string"},"pages":{"type":"array","items":{"type":"integer"}}}),
+    _function("review_export","Review every page of one immutable export across batches of three. Start with spec_json and empty review_id. Continue with returned next_review_id and empty spec_json. First batch prioritizes first/last pages and content-heavy slides. Inspect returned images, fix issues in the spec and start a new review. Never claim coverage of remaining pages.",
+        {"spec_json":{"type":"string"},"review_id":{"type":"string"}})]}]
+
+
+def run_artifact_tool(name,args,assets=None,owner=None,chat_id=None):
+    if name=="inspect_export":return inspect_export(args,assets)
+    if name=="review_export":
+        from artifact_quality import run_review
+        return run_review(owner,chat_id,args,assets)
+    raise ArtifactError("Unsupported artifact review operation.")

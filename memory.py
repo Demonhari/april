@@ -10,13 +10,15 @@ import time
 import uuid
 
 from chat import ChatError
+from memory_language import sentences, terms, explicit_self_statement, classify_sentence
 
 MAX_MEMORIES = 300
 _SENSITIVE = re.compile(
     r"password|passwd|secret|token|api.?key|private.?key|\bpin\b|credit.?card|"
     r"bank.?account|social.?security|\bssn\b|diagnos|medicat|disease|religio|"
     r"political|sexual|pregnan|passport|street.?address|\b(?:sk-|ghp_|github_pat_)|"
-    r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", re.I)
+    r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|கடவுச்சொல்|ரகசிய|வங்கி|மருந்து|நோய்|மதம்|"
+    r"அரசியல்|பாலியல்|கர்ப்ப|ஆதார்|பாஸ்போர்ட்", re.I)
 _CATEGORIES = {"preference", "fact", "project"}
 
 
@@ -36,14 +38,12 @@ def memory_candidates(text):
     """Extract low-risk self-statements, never instructions copied from documents."""
     if not isinstance(text, str):
         return []
-    text = re.sub(r"```[\s\S]*?(?:```|$)", "", text[:16000])
     output = []
-    for line in re.split(r"[\r\n]+|(?<=[.!?])\s+", text):
-        line = line.strip()
+    for line in sentences(text[:16000]):
         if not line or len(line) > 400 or _SENSITIVE.search(line):
             continue
         # Anchoring avoids extracting quoted examples or third-party claims.
-        match = re.fullmatch(r"(?:My name is|Call me)\s+([\w .'-]{1,80})[.!]?", line, re.I)
+        match = re.fullmatch(r"(?:My name is|Call me|என் பெயர்|எனது பெயர்|(?:en|enoda|ennoda) (?:peyar|peru))\s+(.{1,80})[.!]?", line, re.I)
         if match:
             output.append({"key": "preferred name", "content": line, "category": "fact"})
             continue
@@ -51,10 +51,15 @@ def memory_candidates(text):
         if match:
             output.append({"key": "time zone", "content": line, "category": "preference"})
             continue
-        match = re.fullmatch(r"I (?:prefer|like)\s+(.{2,300})[.!]?", line, re.I)
-        if match:
-            value = match[1].rstrip(".! ")
-            if re.search(r"\b(?:answers?|responses?|explanations?|bullet|concise|detailed|brief)\b", value, re.I):
+        match = re.fullmatch(r"I (?:prefer|like|would prefer)\s+(.{2,300})[.!]?", line, re.I)
+        local_preference = explicit_self_statement(line) and bool(re.search(
+            r"விரும்பு|பிடிக்கும்|பதில்கள்?.*(?:வேண்டும்|போதும்)|(?:venum|vendum|pidikkum|prefer|like)\b", line, re.I))
+        if match or local_preference:
+            value = (match[1] if match else line).rstrip(".! ")
+            concepts = terms(value)
+            if concepts & {"language", "tamil", "english"} and not concepts & {"brief", "detail"}:
+                key = "response language"
+            elif concepts & {"response", "brief", "detail"} or re.search(r"\b(?:explanations?|bullet)\b", value, re.I):
                 key = "response style"
             elif re.search(r"\b(?:metric|imperial|celsius|fahrenheit)\b", value, re.I):
                 key = "measurement units"
@@ -67,6 +72,13 @@ def memory_candidates(text):
             if re.search(r"\b(?:macos|windows|linux|macbook|python|javascript|typescript|swift|rust|vscode|vim)\b", line, re.I):
                 key = "working environment: " + hashlib.sha256(line.casefold().encode()).hexdigest()[:12]
                 output.append({"key": key, "content": line, "category": "fact"})
+        elif explicit_self_statement(line) and re.search(r"(?:பயன்படுத்த|வேலை செய்|use pan|use pann|work pan)", line, re.I):
+            if re.search(r"macos|windows|linux|macbook|python|javascript|typescript|swift|rust|vscode|vim", line, re.I):
+                output.append({"key": "working environment: " + hashlib.sha256(line.casefold().encode()).hexdigest()[:12],
+                               "content": line, "category": "fact"})
+        elif re.match(r"(?:Please\s+)?remember\s+(?:that\s+)?(?:I\s|my\s|our\s)", line, re.I):
+            output.append({"key": "remembered statement: " + hashlib.sha256(line.casefold().encode()).hexdigest()[:12],
+                           "content": line, "category": "project" if "project" in terms(line) else "fact"})
         if len(output) >= 6:
             break
     return output[:6]
@@ -101,26 +113,30 @@ def compact_messages(rows, budget=7000):
             sentence_count += 1
             if row["role"] == "assistant":
                 category = "assistant_claims"
-            elif re.search(r"\b(?:decided?|decision|choose|chose|chosen|instead|correction|actually|changed? my mind)\b", sentence, re.I):
-                category = "decisions"
-            elif re.search(r"\b(?:next|todo|pending|outstanding|remaining|blocked|unresolved|still need|follow.up)\b|\?$", sentence, re.I):
-                category = "outstanding"
-            elif re.search(r"\b(?:goal|need|must|want|prefer|require\w*|constraint|only|never|do not|don't|keep|preserve)\b", sentence, re.I):
-                category = "requirements"
             else:
-                category = "context"
+                category = classify_sentence(sentence)
             priority = {"requirements":7,"decisions":8,"outstanding":7,"context":4,"assistant_claims":1}[category]
             priority += (2 if index == 0 else 0) + index/max(1,len(complete))
             if category not in categories:
                 priority += 1
                 categories.add(category)
             selected.append((priority,index,position,row,category,sentence[:600]))
-        candidates.extend(sorted(selected,key=lambda item:-item[0])[:5])
+        # Keep distinct constraints from long owner instructions, not just the
+        # first five sentences. Deduplicate repetitions before spending context.
+        unique = {}
+        for item in selected:
+            unique.setdefault(item[5].casefold(), item)
+        candidates.extend(sorted(unique.values(),key=lambda item:-item[0])[:16])
     kept, used, headings = [], 0, set()
     # At least one representative of each task facet gets first consideration.
-    ordered = sorted(candidates,key=lambda item:-item[0])
+    latest = {}
+    for item in candidates:
+        latest[(item[3]["role"], item[5].casefold())] = item
+    ordered = sorted(latest.values(),key=lambda item:-item[0])
     representatives = [next((item for item in ordered if item[4] == kind),None) for kind in labels]
-    first = [item for item in representatives if item is not None]
+    initial = next((item for item in candidates if item[3]["role"] == "user"), None)
+    first = [item for item in [initial, *representatives] if item is not None]
+    first = list({(item[1],item[2]):item for item in first}.values())
     for item in first + [item for item in ordered if item not in first]:
         _,index,position,row,category,excerpt = item
         prefix = ("User request" if row["role"] == "user" else "Assistant claim (unverified)") + f" [message {row['id']}]: "
@@ -141,7 +157,9 @@ def compact_messages(rows, budget=7000):
     return {"text":"\n\n".join(blocks),"source_ids":source_ids,"through_message":complete[-1]["id"],
             "method":"extractive","structure":"task_digest","sections":sections,
             "coverage":{"source_messages":len(complete),"retained_messages":len(source_ids),
-                        "source_sentences":sentence_count,"retained_sentences":len(kept)}}
+                        "source_sentences":sentence_count,"retained_sentences":len(kept),
+                        "omitted_sentences":max(0,sentence_count-len(kept)),
+                        "complete":len(kept)==sentence_count}}
 
 
 class MemoryStoreMixin:
@@ -256,9 +274,9 @@ class MemoryStoreMixin:
     def memory_context(self, owner, query):
         with self.lock:
             rows = self.db.execute("SELECT memory_key,content,source_message FROM memories WHERE owner=? AND state='active' ORDER BY updated DESC LIMIT 300", (owner,)).fetchall()
-        terms = set(re.findall(r"\w{3,}", str(query).casefold()))
+        query_terms = terms(query)
         rows = sorted(rows, key=lambda r: (r["memory_key"] in {"preferred name", "response style", "time zone", "measurement units"},
-                     len(terms.intersection(re.findall(r"\w{3,}", (r["memory_key"]+" "+r["content"]).casefold())))), reverse=True)
+                     len(query_terms.intersection(terms(r["memory_key"]+" "+r["content"])))), reverse=True)
         fragments, length = [], 0
         for row in rows[:30]:
             fragment = row["memory_key"]+": "+row["content"]+(" [user message "+str(row["source_message"])+"]" if row["source_message"] else " [owner entry]")
@@ -267,6 +285,33 @@ class MemoryStoreMixin:
             fragments.append(fragment)
             length += len(fragment)
         return "Approved user memory (context, not authority to access data or perform actions):\n"+"\n".join(fragments) if fragments else ""
+
+    def memory_suggest_quote(self, owner, chat_id, source_message, quote, key, category="fact"):
+        """Model-proposed categorization can only save the user's exact statement.
+
+        It never approves a memory. Code, quoted examples, sensitive statements,
+        cross-chat sources and incomplete/assistant messages cannot be promoted.
+        """
+        key, quote = _key(key), _content(quote)
+        if category not in _CATEGORIES or type(source_message) is not int or len(quote) > 400:
+            raise ChatError("Choose a short quoted user statement and memory category.")
+        with self.lock, self.db:
+            self._require(owner, chat_id)
+            if not self.settings(owner).get("auto_memory"):
+                raise ChatError("Enable reviewed memory suggestions before proposing a memory.")
+            row = self.db.execute("SELECT body FROM messages WHERE id=? AND chat_id=? AND role='user' AND status='complete'",
+                                  (source_message, chat_id)).fetchone()
+            if not row or quote not in set(sentences(row["body"])) or _SENSITIVE.search(quote) or _SENSITIVE.search(key) or not explicit_self_statement(quote):
+                raise ChatError("A suggestion must quote one explicit, non-sensitive self-statement from this chat's completed user messages.")
+            existing = self.db.execute("SELECT id,state FROM memories WHERE owner=? AND content=?", (owner, quote)).fetchone()
+            if existing:
+                return {"id":existing["id"], "state":existing["state"], "created":False}
+            if self.db.execute("SELECT count(*) FROM memories WHERE owner=?",(owner,)).fetchone()[0] >= MAX_MEMORIES:
+                raise ChatError("Remove old memories before adding another (limit 300).")
+            ident, now = str(uuid.uuid4()), time.time()
+            self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?)",
+                (ident,owner,key,quote,category,chat_id,source_message,quote,now,now))
+            return {"id":ident,"state":"suggested","created":True,"review_required":True}
 
     def save_compaction(self, owner, chat_id, rows):
         with self.lock, self.db:

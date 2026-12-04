@@ -77,14 +77,14 @@ class DesktopCapabilitiesMixin:
                     or time.monotonic() - self._desktop_candidates_at > 120):
                 raise ChatError("Refresh the list and choose one to four running apps.")
             applications = [self._desktop_candidates[ident] for ident in application_ids]
-            if not self._window.create_confirmation_dialog("Enable selected app access?",
+            if not self._confirm_native("Enable selected app access?",
                 "\n".join(app["name"] for app in applications) +
                 "\nAPRIL may inspect these selected apps when Desktop is selected for a message. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."):
                 return False
             adapter = AppleAccessibility()
             if not adapter.trusted(prompt=True):
                 raise ChatError("Enable APRIL in macOS Privacy & Security > Accessibility, then select the apps again.")
-            workspace = DesktopWorkspace(owner, applications, self._window.create_confirmation_dialog, adapter)
+            workspace = DesktopWorkspace(owner, applications, self._confirm_native, adapter)
             if self.desktop:
                 self.desktop.close()
             self.desktop = workspace
@@ -117,7 +117,7 @@ class DesktopCapabilitiesMixin:
             if allow_websockets:
                 message += "Live website connections (WebSockets) may communicate with the page's own approved origin; other origins remain blocked. "
             message += "APRIL does not access your existing Safari, Chrome or other browser profiles."
-            if not self._window.create_confirmation_dialog("Enable APRIL browser?", message):
+            if not self._confirm_native("Enable APRIL browser?", message):
                 return False
             if self.browser:
                 self.browser.close()
@@ -127,7 +127,7 @@ class DesktopCapabilitiesMixin:
                 if profile is None or profile._cleared:
                     profile = BrowserProfile(self.directory, owner, self.connections.backend)
                     self._browser_profiles[owner] = profile
-            self.browser = BrowserSession(owner, self._window.create_confirmation_dialog, allow_local,
+            self.browser = BrowserSession(owner, self._confirm_native, allow_local,
                 profile=profile, pick_upload=lambda: self._pick("OPEN"),
                 pick_download=lambda filename: self._pick("SAVE", save_filename=filename), allow_websockets=allow_websockets)
             return True
@@ -136,7 +136,7 @@ class DesktopCapabilitiesMixin:
     def clear_browser_profile(self):
         def action():
             owner = self._require()
-            if not self._window.create_confirmation_dialog("Forget browser sign-ins?", "The saved APRIL browser session for this ChatGPT account will be removed. Active APRIL browser tabs will close. Other browsers are unaffected."):
+            if not self._confirm_native("Forget browser sign-ins?", "The saved APRIL browser session for this ChatGPT account will be removed. Active APRIL browser tabs will close. Other browsers are unaffected."):
                 return False
             profile = self._browser_profiles.get(owner) or BrowserProfile(self.directory, owner, self.connections.backend)
             # Clear the shared object's persistence flag before closing so a

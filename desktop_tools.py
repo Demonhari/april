@@ -246,6 +246,12 @@ class DesktopSession:
             if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
                 raise DesktopError("Invalid desktop tool arguments.")
             return await asyncio.to_thread(self._perform, name, args)
+        except asyncio.CancelledError:
+            # Cancelling to_thread does not stop a native approval or its
+            # worker. Revoke before propagating cancellation so a later Yes
+            # cannot authorize the abandoned control action.
+            self.close()
+            raise
         except DesktopError as exc:
             return {"error": str(exc)}
         except Exception:
@@ -257,6 +263,8 @@ class DesktopSession:
         self._elements = {}
         self._windows = {}
         self._window = None
+        self._snapshot_id = ""
+        self._snapshot_time = 0
 
 
 class AppleAccessibility:

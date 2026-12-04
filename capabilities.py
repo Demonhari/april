@@ -120,7 +120,13 @@ class CapabilitiesMixin:
         import webview
         enum = getattr(webview, "FileDialog", None)
         mode = getattr(enum, kind) if enum else getattr(webview, kind+"_DIALOG")
-        selected = self._window.create_file_dialog(mode, **kwargs)
+        owner=self.owner
+        with self._native_review_lock:
+            if self.owner!=owner:
+                raise ChatError("The account changed before file selection.")
+            selected = self._window.create_file_dialog(mode, **kwargs)
+            if self.owner!=owner:
+                raise ChatError("The account changed during file selection.")
         if not selected:
             return None
         return Path(selected if isinstance(selected, str) else selected[0])
@@ -132,7 +138,7 @@ class CapabilitiesMixin:
             if not folder:
                 return False
             return self.execution.enable(owner, folder,
-                lambda message: self._window.create_confirmation_dialog("Enable local work?", message))
+                lambda message: self._confirm_native("Enable local work?", message))
         return self._action(action)
 
     def disable_execution(self):
@@ -145,14 +151,14 @@ class CapabilitiesMixin:
                 raise ChatError("Invalid browser settings.")
             if not BrowserSession.available():
                 raise ChatError("Install the browser component using scripts/setup_browser.sh first.")
-            if not self._window.create_confirmation_dialog("Enable browser for this session?",
+            if not self._confirm_native("Enable browser for this session?",
                     "APRIL will open a separate visible browser. You can sign in there yourself. Selected pages and screenshots can be sent to your model. Every click and typed entry requires review. " +
                     ("Localhost preview ports are also enabled. " if allow_local else "")+
                     "The browser closes when you disconnect or close APRIL."):
                 return False
             if self.browser:
                 self.browser.close()
-            self.browser = BrowserSession(owner, self._window.create_confirmation_dialog, allow_local)
+            self.browser = BrowserSession(owner, self._confirm_native, allow_local)
             return True
         return self._action(action)
 
@@ -204,7 +210,7 @@ class CapabilitiesMixin:
             owner = self._require()
             from mcp_client import endpoint_url
             endpoint_url(endpoint)
-            if not self._window.create_confirmation_dialog("Connect extension?", name+"\n"+endpoint+"\nAPRIL will discover this service's tools. Select it explicitly for a turn; every tool invocation requires native review. Service instructions are untrusted."):
+            if not self._confirm_native("Connect extension?", name+"\n"+endpoint+"\nAPRIL will discover this service's tools. Select it explicitly for a turn; every tool invocation requires native review. Service instructions are untrusted."):
                 return False
             token = secret_prompt("Extension access token", "Enter this service's token. It will be sent only to the exact endpoint you selected.") if needs_token else None
             if needs_token and not token:
@@ -256,7 +262,7 @@ class CapabilitiesMixin:
     def set_project_retrieval(self, project, enabled):
         def action():
             owner = self._require()
-            if enabled and not self._window.create_confirmation_dialog("Use project files automatically?", "Relevant passages from linked project files will be selected locally and sent with your submitted turns in this project. You can turn this off at any time."):
+            if enabled and not self._confirm_native("Use project files automatically?", "Relevant passages from linked project files will be selected locally and sent with your submitted turns in this project. You can turn this off at any time."):
                 return False
             self.store.set_project_retrieval(owner, project, enabled)
             return True
@@ -284,7 +290,7 @@ class CapabilitiesMixin:
             self._file_review = None
             if not review or review["owner"] != owner:
                 raise ChatError("Review the file changes again.")
-            if not self._window.create_confirmation_dialog("Save reviewed edited copy?", json.dumps(review["preview"], ensure_ascii=False, indent=2)[:24000]):
+            if not self._confirm_native("Save reviewed edited copy?", json.dumps(review["preview"], ensure_ascii=False, indent=2)[:24000]):
                 return False
             name = Path(review["source_name"]).stem+"-edited."+review["spec"]["format"]
             path = self._pick("SAVE", save_filename=name)
@@ -296,7 +302,7 @@ class CapabilitiesMixin:
     def _save_bytes(self, path, data):
         from artifacts import write_selected
         exists = path.exists()
-        if exists and not self._window.create_confirmation_dialog("Replace file?", "Replace "+path.name+"?"):
+        if exists and not self._confirm_native("Replace file?", "Replace "+path.name+"?"):
             return False
         write_selected(path, data, exists)
         return True
@@ -343,7 +349,7 @@ class CapabilitiesMixin:
             if path.is_symlink() or path.stat().st_size>100*1024*1024:raise ChatError("Choose a bounded APRIL project bundle.")
             password=secret_prompt("Open encrypted project","Enter the project passphrase. Imports preserve divergent local conversations as separate copies.")
             if not password:return False
-            if as_shared and not self._window.create_confirmation_dialog("Import shared project?","This creates an independent copy. The sender's instructions and automatic file retrieval remain disabled until you review and enable them."):
+            if as_shared and not self._confirm_native("Import shared project?","This creates an independent copy. The sender's instructions and automatic file retrieval remain disabled until you review and enable them."):
                 return False
             return bundle_import(self.store,owner,path.read_bytes(),password,as_shared=as_shared)
         return self._action(action)
@@ -354,7 +360,7 @@ class CapabilitiesMixin:
             owner=self._require()
             folder=self._pick("FOLDER")
             if folder is None:return False
-            if not self._window.create_confirmation_dialog("Use encrypted project sync folder?","Choose a folder already synced by iCloud Drive or another service to your other Mac. APRIL publishes encrypted project snapshots only when you click Sync. Conflicts are retained as separate copies; deletions are not propagated. This is not a public share link or live collaborative editor."):
+            if not self._confirm_native("Use encrypted project sync folder?","Choose a folder already synced by iCloud Drive or another service to your other Mac. APRIL publishes encrypted project snapshots only when you click Sync. Conflicts are retained as separate copies; deletions are not propagated. This is not a public share link or live collaborative editor."):
                 return False
             password=secret_prompt("Project sync passphrase","Use the same strong passphrase (at least twelve characters) on your Macs. It stays in memory for this app session and is never placed in a model prompt.")
             if not password:return False
@@ -394,7 +400,7 @@ class CapabilitiesMixin:
             row = self.store.work_get(owner, work_id)
             if row["status"] not in {"awaiting_review", "blocked", "awaiting_approval"}:
                 raise ChatError("This work item is not awaiting review.")
-            if not self._window.create_confirmation_dialog("Mark work complete?", "Confirm that you reviewed the result and the requested outcome was achieved. This does not execute pending proposals."):
+            if not self._confirm_native("Mark work complete?", "Confirm that you reviewed the result and the requested outcome was achieved. This does not execute pending proposals."):
                 return False
             self.store.work_finish(owner, work_id, "complete")
             return True
@@ -410,7 +416,7 @@ class CapabilitiesMixin:
             from schedules import validate_schedule
             value=validate_schedule(owner,title,prompt,model,providers,web,when,interval_seconds)
             repeat="Once" if not value["interval_seconds"] else "Every "+str(value["interval_seconds"])+" seconds"
-            if not self._window.create_confirmation_dialog("Schedule read-only work?", value["title"]+"\n"+value["prompt"]+
+            if not self._confirm_native("Schedule read-only work?", value["title"]+"\n"+value["prompt"]+
                     "\nModel: "+value["model"]+"\nApps: "+(", ".join(value["providers"]) or "none")+
                     "\nFirst run: "+value["when"]+"\nRepeat: "+repeat+"\nWeb search: "+("on" if value["web"] else "off")+
                     "\nThis uses ChatGPT plan allowance at the scheduled time. It may read the selected apps, but cannot execute code, use browser/extensions/images or perform external writes. "
@@ -425,7 +431,7 @@ class CapabilitiesMixin:
     def enable_background(self):
         def action():
             self._require()
-            if not self._window.create_confirmation_dialog("Enable scheduled work while APRIL is closed?", "Install APRIL's per-user macOS background agent. It checks your explicitly enabled schedules once per minute. Your Mac must be awake, online and able to unlock Keychain. It performs read-only model work and can consume your plan allowance. Disable it here at any time."):
+            if not self._confirm_native("Enable scheduled work while APRIL is closed?", "Install APRIL's per-user macOS background agent. It checks your explicitly enabled schedules once per minute. Your Mac must be awake, online and able to unlock Keychain. It performs read-only model work and can consume your plan allowance. Disable it here at any time."):
                 return False
             return install_background(Path(__file__).with_name("app.py"))
         return self._action(action)
@@ -433,7 +439,7 @@ class CapabilitiesMixin:
     def disable_background(self):
         return self._action(uninstall_background)
 
-    def start_voice(self, chat_id, model, options, locale="en-US"):
+    def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False):
         def action():
             owner = self._require()
             self._chat_store(owner, chat_id)
@@ -445,34 +451,66 @@ class CapabilitiesMixin:
                 raise ChatError("Choose an available model.")
             if self._voice_context:
                 raise ChatError("Stop the current voice session before starting another.")
-            if not self._window.create_confirmation_dialog("Start on-device voice conversation?", "Speech recognition stays on your Mac. After you stop speaking, the transcript is submitted to your selected model and apps. Replies use the system voice. The microphone pauses while APRIL replies; Interrupt lets you speak again. Stop ends the session. Unsupported on-device languages never fall back to cloud transcription."):
+            try:
+                playing=self._speaker.speaking()
+            except Exception:
+                raise ChatError("Native playback status could not be checked. Stop read-aloud before starting voice.") from None
+            if playing:
+                raise ChatError("Stop or finish the current read-aloud before starting voice.")
+            if mode not in ("turn","interrupt") or type(wake) is not bool:
+                raise ChatError("Choose turn-based voice or spoken interruption and an explicit wake preference.")
+            detail = "Speech recognition stays on your Mac. After you stop speaking, the transcript is submitted to your selected model and apps. Replies use the system voice. "
+            detail += ("Spoken interruption keeps the microphone open during replies. Input and native speech share an echo-cancelled audio engine; unsupported devices fail without enabling this mode. Speak to cancel the active reply and submit your new request after silence. " if mode=="interrupt" else "The microphone pauses while APRIL replies; Interrupt lets you speak again. ")
+            detail += ("Say 'Hey April' before each request. Wake listening runs only in this explicitly started session, never on app launch or in the background. " if wake else "")
+            detail += "End voice stops this session and its active reply. Unsupported on-device languages never fall back to cloud transcription."
+            if not self._confirm_native("Start on-device voice conversation?", detail):
                 return False
+            audio = None
+            if mode == "interrupt":
+                from native_duplex import DuplexAudio
+                audio = DuplexAudio()
             self._voice_generation += 1
             self._voice_context = {"owner": owner, "chat_id": chat_id, "model": model,
-                "options": {**checked, "speak": True}, "locale": locale, "generation": self._voice_generation}
+                "options": {**checked, "speak": True}, "locale": locale, "generation": self._voice_generation,
+                "mode":mode,"wake":wake,"audio":audio,"monitor":False}
             try:
+                if audio is not None:
+                    self._speaker.set_output(audio)
                 self._arm_voice(self._voice_context)
             except Exception:
-                self._voice_context = None
-                self._voice.stop()
-                self._voice_state = self._voice.status()
+                self.end_voice()
                 raise
             return True
         return self._action(action)
 
     def end_voice(self):
         with self.guard:
+            context = self._voice_context
             self._voice_generation += 1
             self._voice_context = None
             if hasattr(self, "_voice"):
                 self._voice.stop()
                 self._voice_state = self._voice.status()
+        if context and context.get("chat_id"):
+            self._stop_voice_work(context["chat_id"])
         if hasattr(self, "_speaker"):
             try:
                 self._speaker.stop()
             except Exception:
                 pass
+        if context and context.get("audio"):
+            context["audio"].close()
+            self._speaker.set_output(None)
         return {"value": True}
+
+    def _stop_voice_work(self, chat_id):
+        if callable(getattr(self,"_chat_busy",None)):
+            return self.stop(chat_id=chat_id)
+        return self.stop()
+
+    def _voice_chat_busy(self, chat_id):
+        method=getattr(self,"_chat_busy",None)
+        return method(chat_id) if callable(method) and chat_id else self.busy
 
     def interrupt_voice(self):
         with self.guard:
@@ -485,7 +523,7 @@ class CapabilitiesMixin:
             self._voice.stop()
             self._voice_state = self._voice.status()
         self.stop_speech()
-        self.stop()
+        self._stop_voice_work(context.get("chat_id"))
         threading.Thread(target=self._resume_voice, args=(context["generation"],), daemon=True).start()
         return {"value": True}
 
@@ -494,17 +532,31 @@ class CapabilitiesMixin:
         return bool(context and context["generation"] == generation and context["owner"] == self.owner
                     and (voice is None or self._voice is voice))
 
-    def _arm_voice(self, context):
+    def _arm_voice(self, context, monitor=False):
         """Bind callbacks to this session and utterance, including late native events."""
         generation = context["generation"]
         if not self._voice_matches(generation):
             return
         self._voice.stop()
+        context["monitor"] = monitor
+        binding={"generation":generation}
+        context["binding"]=binding
+        from native_duplex import VoiceTextGate
+        gate=context.get("wake_gate") or VoiceTextGate(echo=context.get("audio").echo if context.get("audio") else None,wake=context.get("wake",False))
+        context["wake_gate"]=gate
+        kwargs=self._voice_session_kwargs()
+        if monitor or context.get("wake"):
+            kwargs["initial_timeout"]=60
+        if context.get("audio"):
+            from native_voice import _AppleSpeech
+            kwargs["adapter"]=_AppleSpeech(shared_audio=context["audio"])
         voice = VoiceSession(
-            on_update=lambda status: self._voice_update(status, generation, voice),
-            on_final=lambda text: self._voice_final(text, generation, voice),
-            on_error=lambda message: self._voice_error(message, generation, voice),
-            **self._voice_session_kwargs())
+            on_update=lambda status: self._voice_update(status, binding["generation"], voice),
+            on_final=lambda text: self._voice_final(text, binding["generation"], voice),
+            on_error=lambda message: self._voice_error(message, binding["generation"], voice),
+            on_speech=lambda:self._voice_spoken_interrupt(context,binding,voice),
+            on_empty=lambda:self._voice_empty(binding["generation"],voice),
+            text_filter=gate.filter,**kwargs)
         self._voice = voice
         self._voice_state = voice.status()
         voice.start(context["locale"])
@@ -513,26 +565,95 @@ class CapabilitiesMixin:
         with self.guard:
             if generation is not None and not self._voice_matches(generation, voice):
                 return
-            self._voice_state = status
+            context=self._voice_context or {}
+            audio=context.get("audio")
+            self._voice_state = {**status,"mode":context.get("mode","turn"),"wake":context.get("wake",False),
+                "monitoring_reply":context.get("monitor",False),"chat_id":context.get("chat_id"),
+                **({"health":audio.health()} if audio else {})}
+
+    def voice_health(self):
+        with self.guard:
+            if not self.owner:return {"error":"Continue with ChatGPT first."}
+            context=self._voice_context or {}
+            audio=context.get("audio")
+            return {"value":{**self._voice_state,"active":bool(context),
+                **({"health":audio.health()} if audio else {})}}
+
+    def _voice_spoken_interrupt(self, context, binding, voice):
+        with self.guard:
+            if not self._voice_matches(binding["generation"],voice) or context is not self._voice_context:
+                return
+            if context.get("mode")!="interrupt" or not context.get("monitor"):
+                return
+            # Keep the recognizer and the first words of the interruption.
+            # Invalidate the old model/speech generation before cancelling it.
+            self._voice_generation+=1
+            context["generation"]=self._voice_generation
+            binding["generation"]=self._voice_generation
+            context["monitor"]=False
+            chat_id=context["chat_id"]
+        self._stop_voice_work(chat_id)
+
+    def _voice_empty(self, generation, voice):
+        with self.guard:
+            if not self._voice_matches(generation,voice):return
+            context=self._voice_context
+            if not (context.get("monitor") or context.get("wake")):return
+            # Apple recognition tasks are bounded. Rotate an empty wake/echo
+            # utterance without uploading it, changing permissions or replaying.
+            self._arm_voice(context,monitor=context.get("monitor",False))
 
     def _voice_error(self, message, generation=None, voice=None):
         with self.guard:
             if generation is not None and not self._voice_matches(generation, voice):
                 return
+            context=self._voice_context
+            if (context and (context.get("monitor") or context.get("wake"))
+                    and message.startswith("No speech was detected")):
+                self._arm_voice(context,monitor=context.get("monitor",False))
+                return
             self._voice_generation += 1
             self._voice_context = None
             self._voice.stop()
             self._voice_state = self._voice.status()
+            self._voice_state["error"] = message
             self.error = message
+        if context and context.get("chat_id"):
+            self._stop_voice_work(context["chat_id"])
+        if context and context.get("audio"):
+            context["audio"].close()
+            self._speaker.set_output(None)
 
     def _voice_final(self, text, generation=None, voice=None):
         with self.guard:
             context = self._voice_context
             if not context or context["owner"] != self.owner or generation is not None and not self._voice_matches(generation, voice):
                 return
-            result = self._start(context["chat_id"], text, context["model"], context["options"])
-            if result.get("error"):
-                self._voice_error(result["error"])
+            if self._voice_chat_busy(context["chat_id"]):
+                threading.Thread(target=self._submit_interrupted_voice,args=(text,context["generation"],voice),daemon=True).start()
+                return
+            self._submit_voice_text(text,context,voice)
+
+    def _submit_voice_text(self, text, context, voice):
+        result = self._start(context["chat_id"], text, context["model"], context["options"])
+        if result.get("error"):
+            self._voice_error(result["error"])
+        elif self._voice_matches(context["generation"],voice):
+            context["wake_gate"]=None
+            if context.get("mode")=="interrupt":
+                self._arm_voice(context,monitor=True)
+
+    def _submit_interrupted_voice(self, text, generation, voice):
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            with self.guard:
+                if not self._voice_matches(generation,voice):return
+                context=self._voice_context
+                if not self._voice_chat_busy(context["chat_id"]):
+                    self._submit_voice_text(text,context,voice)
+                    return
+            time.sleep(.1)
+        self._voice_error("The interrupted reply did not stop in time. Your new speech was not submitted; start voice again.",generation,voice)
 
     def _resume_voice(self, generation):
         deadline = time.monotonic()+180
@@ -541,19 +662,28 @@ class CapabilitiesMixin:
                 context = self._voice_context
                 if not context or context["generation"] != generation or context["owner"] != self.owner:
                     return
-                ready = not self.busy
+                ready = not self._voice_chat_busy(context.get("chat_id"))
             if ready:
                 try:
+                    failure=getattr(self._speaker,"failure","")
+                    if isinstance(failure,str) and failure:
+                        self._voice_error(failure,generation)
+                        return
                     speaking = self._speaker.speaking()
                 except Exception:
-                    speaking = False
+                    self._voice_error("Native playback status could not be verified. Voice stopped to avoid recording its own reply; start it again.",generation)
+                    return
                 if not speaking:
                     with self.guard:
                         current = self._voice_context
                         if not current or current["generation"] != generation or current["owner"] != self.owner:
                             return
-                        if not self.busy:
+                        if not self._voice_chat_busy(current.get("chat_id")):
                             try:
+                                if current.get("mode")=="interrupt" and self._voice.status().get("state") in ("authorizing","listening","finalizing"):
+                                    current["monitor"]=False
+                                    self._voice_update(self._voice.status(),generation,self._voice)
+                                    return
                                 self._arm_voice(current)
                             except Exception as exc:
                                 self._voice_error(str(exc) if isinstance(exc, VoiceError) else "Voice could not resume. Start it again.")

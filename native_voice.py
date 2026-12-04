@@ -28,11 +28,13 @@ class VoiceSession:
     """
     def __init__(self, on_update=None, on_final=None, on_error=None, *, adapter=None,
                  silence_seconds=1.6, initial_timeout=12, max_seconds=50,
-                 finalize_seconds=1.5, clock=time.monotonic):
+                 finalize_seconds=1.5, clock=time.monotonic, text_filter=None,
+                 on_speech=None, on_empty=None):
         self._adapter = adapter
         self._on_update = on_update
         self._on_final = on_final
         self._on_error = on_error
+        self._text_filter, self._on_speech, self._on_empty = text_filter, on_speech, on_empty
         self._silence = float(silence_seconds)
         self._initial_timeout = float(initial_timeout)
         self._max_seconds = float(max_seconds)
@@ -48,11 +50,15 @@ class VoiceSession:
         self._generation = 0
         self._started = self._last_speech = self._ending = 0
         self._wake = threading.Event()
+        self._first_transcript = self._completed_at = None
 
     def status(self):
         with self._lock:
             return {"available": sys.platform == "darwin" or self._adapter is not None,
-                "state": self._state, "text": self._text, "locale": self._locale}
+                "state": self._state, "text": self._text, "locale": self._locale,
+                "on_device":True,"silence_seconds":self._silence,
+                "first_transcript_ms":round((self._first_transcript-self._started)*1000) if self._first_transcript is not None else None,
+                "finalization_ms":round((self._completed_at-self._ending)*1000) if self._completed_at is not None and self._ending else None}
 
     def _notify(self):
         if self._on_update:
@@ -75,6 +81,7 @@ class VoiceSession:
             self._locale = locale
             self._started = self._last_speech = self._clock()
             self._ending = 0
+            self._first_transcript = self._completed_at = None
             self._wake.clear()
         self._notify()
         try:
@@ -105,10 +112,35 @@ class VoiceSession:
         with self._lock:
             if generation != self._generation or self._state == "idle":
                 return
+        if self._text_filter is not None:
+            try:
+                text = self._text_filter(text)
+            except Exception:
+                self._error(generation, "The voice input guard stopped this session. Start voice again.")
+                return
+            if not isinstance(text,str) or len(text)>100000:
+                self._error(generation, "The voice input guard returned invalid text.")
+                return
+            if not text.strip():
+                if final:
+                    self._complete(generation)
+                return
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
             changed = text.strip() != self._text
+            first = bool(text.strip()) and self._first_transcript is None
+            if first:
+                self._first_transcript = self._clock()
             self._text = text.strip()
             if changed:
                 self._last_speech = self._clock()
+        if first and self._on_speech:
+            try:
+                self._on_speech()
+            except Exception:
+                self._error(generation,"Spoken interruption could not safely stop the previous reply. Voice has ended.")
+                return
         self._notify()
         if final:
             self._complete(generation)
@@ -118,6 +150,7 @@ class VoiceSession:
             if generation != self._generation or self._state == "idle":
                 return
             text = self._text
+            self._completed_at = self._clock()
             self._generation += 1
             self._state = "idle"
             self._wake.set()
@@ -125,6 +158,8 @@ class VoiceSession:
         self._notify()
         if text and self._on_final:
             self._on_final(text)
+        elif not text and self._on_empty:
+            self._on_empty()
 
     def _error(self, generation, message):
         with self._lock:
@@ -292,7 +327,7 @@ def transcribe_audio_file(path, locale="en-US", *, timeout=180):
 
 class _AppleSpeech:
     """AVAudioEngine and Speech objects are created/cleaned on the AppKit thread."""
-    def __init__(self):
+    def __init__(self, *, shared_audio=None):
         try:
             import Speech
             import AVFoundation
@@ -308,6 +343,7 @@ class _AppleSpeech:
         self.audio_ended = False
         self._generation = 0
         self._active = False
+        self.shared_audio = shared_audio
 
     def start(self, locale, on_result, on_error, on_ready):
         self._generation += 1
@@ -339,11 +375,12 @@ class _AppleSpeech:
                 request.setShouldReportPartialResults_(True)
                 self.request = request
                 self.audio_ended = False
-                self.engine = self.audio.AVAudioEngine.alloc().init()
-                node = self.engine.inputNode()
-                audio_format = node.outputFormatForBus_(0)
-                if audio_format.sampleRate() <= 0 or audio_format.channelCount() <= 0:
-                    raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
+                if self.shared_audio is None:
+                    self.engine = self.audio.AVAudioEngine.alloc().init()
+                    node = self.engine.inputNode()
+                    audio_format = node.outputFormatForBus_(0)
+                    if audio_format.sampleRate() <= 0 or audio_format.channelCount() <= 0:
+                        raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
 
                 def result_handler(result, error):
                     if not valid():
@@ -364,16 +401,19 @@ class _AppleSpeech:
                         except Exception:
                             self.dispatch(fail, "The microphone stream was interrupted. Start voice again.")
 
-                node.installTapOnBus_bufferSize_format_block_(0, 1024, audio_format, receive)
-                self.tap_installed = True
-                self.engine.prepare()
-                started = self.engine.startAndReturnError_(None)
-                success = started[0] if isinstance(started, tuple) else started
-                if not success:
-                    raise VoiceError("APRIL could not start the microphone. Check its permission and audio input.")
-                self.observer = self.center.defaultCenter().addObserverForName_object_queue_usingBlock_(
-                    self.audio.AVAudioEngineConfigurationChangeNotification, self.engine,
-                    self.queue.mainQueue(), lambda _note: fail("Your audio device changed. Start voice again."))
+                if self.shared_audio is not None:
+                    self.shared_audio.start(receive,fail,request)
+                else:
+                    node.installTapOnBus_bufferSize_format_block_(0, 1024, audio_format, receive)
+                    self.tap_installed = True
+                    self.engine.prepare()
+                    started = self.engine.startAndReturnError_(None)
+                    success = started[0] if isinstance(started, tuple) else started
+                    if not success:
+                        raise VoiceError("APRIL could not start the microphone. Check its permission and audio input.")
+                    self.observer = self.center.defaultCenter().addObserverForName_object_queue_usingBlock_(
+                        self.audio.AVAudioEngineConfigurationChangeNotification, self.engine,
+                        self.queue.mainQueue(), lambda _note: fail("Your audio device changed. Start voice again."))
                 on_ready()
             except Exception as exc:
                 fail(str(exc) if isinstance(exc, VoiceError) else "Could not start on-device speech. Check microphone and speech permissions.")
@@ -412,6 +452,8 @@ class _AppleSpeech:
         self.dispatch(authorize)
 
     def _stop_audio(self):
+        if self.shared_audio is not None:
+            self.shared_audio.detach_input(self.request)
         if self.engine is not None:
             try:
                 self.engine.stop()

@@ -12,6 +12,9 @@ from media import SIZES, QUALITIES, BACKGROUNDS
 MEDIA_WORKFLOW_INSTRUCTIONS = """
 Images can list_generated and inspect_generated in this conversation. For a follow-up edit,
 reuse the saved image_id in generate.generated_image_ids; do not require an export/reupload.
+If the current message includes an owner-prepared visual edit ID, use images.apply_visual_edit
+with that exact ID, the user's changes and the selected image model. The native service owns
+the mask and sketch references; ordinary generate does not apply those marked regions.
 Image settings size/quality/background use 'default' unless requested otherwise.
 Office edit proposals support structural changes in addition to exact replacements:
 DOCX {operation:'append_blocks',blocks:[...]}, {operation:'insert_blocks',after_text:'exact paragraph',blocks:[...]},
@@ -32,10 +35,14 @@ class MediaWorkflowMixin:
     def _init_media_workflows(self):
         self._artifact_layout_review = None
         self._profile_import_review = None
+        self._image_editor = None
 
     def _reset_media_workflows(self):
         self._artifact_layout_review = None
         self._profile_import_review = None
+        self._image_editor = None
+        if hasattr(self, "images"):
+            self.images.clear_visual_edits()
 
     def _media_workflow_state(self):
         from artifact_review import availability
@@ -59,6 +66,54 @@ class MediaWorkflowMixin:
                 raise ChatError("Remove an attachment before reusing this generated image.")
             self.pending_files=combined
             return metadata(combined)
+        return self._action(action)
+
+    def open_image_editor(self, chat_id, image_id=None, blank=False):
+        def action():
+            owner = self._require()
+            self.store._require(owner, chat_id)
+            if type(blank) is not bool or blank and image_id is not None:
+                raise ChatError("Choose either an image or a new sketch.")
+            from image_editing import canonical_image, image_bytes
+            if image_id is not None:
+                source = self.images.image(owner, image_id, chat_id)["data"]
+            elif blank:
+                source = None
+            else:
+                from attachments import prepare_file
+                path = self._pick("OPEN", file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)",))
+                if path is None:
+                    return False
+                source = image_bytes(prepare_file(path))
+            native = canonical_image(source)
+            ident = str(uuid.uuid4())
+            self._image_editor = {"owner":owner,"chat_id":chat_id,"id":ident,"blank":blank,
+                                  "saved_image_id":image_id, **native}
+            return {"id":ident,"width":native["width"],"height":native["height"],"blank":blank,
+                    "data_url":"data:image/png;base64,"+base64.b64encode(native["data"]).decode("ascii")}
+        return self._action(action)
+
+    def prepare_image_edit(self, chat_id, editor_id, marks):
+        def action():
+            owner = self._require()
+            source = self._image_editor
+            if not source or source["id"] != editor_id or source["owner"] != owner or source["chat_id"] != chat_id:
+                raise ChatError("Open the image editor again in this conversation.")
+            prepared = self.images.prepare_visual_edit(owner, chat_id, source["data"], marks,
+                blank=source["blank"], saved_image_id=source["saved_image_id"])
+            instructions = ("Owner-prepared visual edit ID: " + prepared["edit_id"] +
+                ". Use images.apply_visual_edit with this exact ID for the requested image change. "
+                "The native service supplies the matching source, PNG mask and sketch references after billing approval.\n" + prepared["comments"])
+            note = {"name":"image-edit-instructions.txt","size":len(instructions.encode("utf-8")),
+                    "part":{"type":"input_text","text":instructions}}
+            combined = [*self.pending_files, *prepared["references"], note]
+            if len(combined) > MAX_FILES or attachment_size(combined) > MAX_REQUEST_BYTES:
+                with self.store.lock:
+                    self.images._prepared_edits.pop(prepared["edit_id"], None)
+                raise ChatError("Remove other attachments before adding this image edit.")
+            self.pending_files = combined
+            self._image_editor = None
+            return {"files":metadata(combined),"has_mask":prepared["has_mask"],"has_sketch":prepared["has_sketch"]}
         return self._action(action)
 
     def preview_exported_artifact(self,spec,chat_id=None,message_id=None,pages=None):
@@ -153,7 +208,7 @@ class MediaWorkflowMixin:
             if not review or review["owner"]!=owner or review["id"]!=ident:
                 raise ChatError("Review the account profile again before restoring it.")
             payload=review["payload"]
-            if not self._window.create_confirmation_dialog("Merge reviewed account profile?",
+            if not self._confirm_native("Merge reviewed account profile?",
                 "Merge the profile content shown in APRIL: "+str(len(payload["memories"]))+" memories and "+str(len(payload["skills"]))+
                 " reusable skills, plus custom instructions and appearance. Existing conflicts are preserved. No provider connection, permission or automatic task is imported."):
                 return False

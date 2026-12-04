@@ -40,8 +40,19 @@ def _read_authorized(call, providers):
     return provider in providers and name in {row["name"] for row in SCHEMAS.get(provider, ())}
 
 
-def _clear_busy(bridge, error):
+def _clear_busy(bridge, error, running=None, status="failed"):
     with bridge.guard:
+        if running is not None:
+            running.loop=running.task=None
+            bridge.tasks.finish(running,status,error)
+            remaining=bridge.tasks.active()
+            bridge.busy=bool(remaining)
+            bridge.loop=remaining[0].loop if remaining else None
+            bridge.task=remaining[0].task if remaining else None
+            bridge.activity=remaining[0].activity if remaining else ""
+            bridge.error=error
+            bridge._error_chat_id=running.chat_id
+            return
         bridge.busy = False
         bridge.loop = bridge.task = None
         bridge.activity = ""
@@ -61,12 +72,13 @@ def run_job(bridge, job):
     status = "failed"
     account, store, ledger, schedules = bridge.account, bridge.store, bridge.ledger, bridge.schedules
     providers = tuple(job["providers"])
+    running=job.get("_task_state")
 
     def current_owner():
         with bridge.guard:
             if bridge.owner != owner:
                 raise ScheduleError("The scheduled account changed. Review the task before enabling it again.")
-            if bridge.cancel:
+            if running.cancelled if running is not None else bridge.cancel:
                 raise asyncio.CancelledError()
 
     class ScopedAccount:
@@ -79,6 +91,8 @@ def run_job(bridge, job):
     try:
         current_owner()
         chat_id = store.create(owner)
+        if running is not None:
+            with bridge.guard:running.chat_id=chat_id
         store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
         schedules.attach_result(owner, ident, chat_id)
         mid, prompt, _ = store.begin_turn(owner, chat_id, job["prompt"])
@@ -94,6 +108,7 @@ def run_job(bridge, job):
             current_owner()
             with bridge.guard:
                 bridge.activity = "Scheduled · "+str(value)[:200]
+                if running is not None:running.activity=bridge.activity
         async def token(provider):
             current_owner()
             if provider not in providers:
@@ -120,6 +135,7 @@ def run_job(bridge, job):
             with bridge.guard:
                 bridge.loop = asyncio.get_running_loop()
                 bridge.task = asyncio.current_task()
+                if running is not None:running.loop,running.task=bridge.loop,bridge.task
                 current_owner()
             try:
                 await asyncio.wait_for(chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
@@ -154,7 +170,7 @@ def run_job(bridge, job):
             except Exception:
                 error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
         finally:
-            _clear_busy(bridge, error)
+            _clear_busy(bridge, error, running, status)
         if not error and should_notify:
             notify_finished(job["title"])
 
@@ -162,7 +178,11 @@ def run_job(bridge, job):
 def tick(bridge, immediate=False):
     with bridge.guard:
         now = time.monotonic()
-        if (not bridge.owner or bridge.busy or bridge._voice_context or
+        registry=getattr(bridge,"tasks",None)
+        active=registry.active() if registry is not None else []
+        exclusive=bridge.busy and not active
+        if (not bridge.owner or exclusive or bridge._voice_context or
+                registry is not None and (len(active)>=registry.maximum or any("scheduled" in row.resources for row in active)) or
                 not immediate and now-bridge._last_schedule_check < 30):
             return False
         bridge._last_schedule_check = now
@@ -173,6 +193,10 @@ def tick(bridge, immediate=False):
             return False
         if not job:
             return False
+        if registry is not None:
+            running=registry.start(bridge.owner,"scheduled:"+job["id"],{"_scheduled":True})
+            running.activity="Scheduled · "+job["title"]
+            job["_task_state"]=running
         bridge.busy, bridge.cancel = True, False
         bridge.activity = "Scheduled · "+job["title"]
     if immediate:
@@ -187,6 +211,6 @@ def tick(bridge, immediate=False):
             except Exception:
                 error += " Reopen APRIL to recover its paused state."
             finally:
-                _clear_busy(bridge, error)
+                _clear_busy(bridge, error,job.get("_task_state"))
             return False
     return True

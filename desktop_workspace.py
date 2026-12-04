@@ -36,6 +36,11 @@ class DesktopWorkspace:
             return {"error":"Another desktop action is running. Inspect its result before continuing."}
         try:
             return await self._run(owner,call)
+        except asyncio.CancelledError:
+            # App selection has its own blocking approval; revoke every grant
+            # as well as the active session when the owning task is stopped.
+            self.close()
+            raise
         finally:
             self._lock.release()
 

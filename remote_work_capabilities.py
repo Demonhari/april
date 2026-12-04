@@ -1,53 +1,68 @@
 """Native owner-reviewed controls for an optional independently hosted worker."""
 import asyncio
 import json
+import threading
+import time
 
 from chat import ChatError
 from native_secrets import secret_prompt
 from remote_client import RemoteClient,endpoint_url
 from remote_worker import RemoteError,validate_job
+from remote_poll import RemoteResultImporter
 
 
 class RemoteWorkCapabilitiesMixin:
     def _init_remote_work(self):
         self.remote_work=RemoteClient(self.store,self.connections.backend)
+        self.remote_importer = RemoteResultImporter(self.store)
+        self._remote_poll_generation = 0
+        self._remote_poll_running = False
 
     def _reset_remote_work(self):
+        self._remote_poll_generation = getattr(self, "_remote_poll_generation", 0) + 1
+        self._remote_poll_running = False
         if hasattr(self,"remote_work"):self.remote_work.cache.clear()
 
     def _remote_work_state(self):
-        return {"remote_worker":self.remote_work.state(self.owner)}
+        return {"remote_worker":{**self.remote_work.state(self.owner),
+                "auto_import":{**self.remote_importer.state(self.owner, self.remote_work), "running":self._remote_poll_running}}}
 
-    def _remote_action(self,fn):
+    def _remote_action(self,fn,allow_during_work=False):
         def action():
             try:return fn()
             except RemoteError as exc:raise ChatError(str(exc)) from None
-        return self._action(action)
+        return self._action(action,allow_during_work=allow_during_work)
 
     def connect_remote_worker(self,endpoint):
         def action():
             owner=self._require();url=endpoint_url(endpoint)
-            if not self._window.create_confirmation_dialog("Connect your hosted worker?",url+"\n\nThis independently hosted service will receive jobs you submit and store their results. Configure its ChatGPT-plan and read-only provider credentials separately on the server. Its API key stays in this Mac's Keychain. Hosting and plan usage may incur costs. Nothing is deployed by connecting."):
+            if not self._confirm_native("Connect your hosted worker?",url+"\n\nThis independently hosted service will receive jobs you submit and store their results. Configure its ChatGPT-plan and read-only provider credentials separately on the server. Its API key stays in this Mac's Keychain. Hosting and plan usage may incur costs. Nothing is deployed by connecting."):
                 return False
             token=secret_prompt("Worker API key","Enter the API key provisioned for this APRIL account's namespace on "+url)
             if not token:return False
-            return asyncio.run(self.remote_work.connect(owner,url,token))
+            result = asyncio.run(self.remote_work.connect(owner,url,token))
+            self._remote_poll_generation += 1
+            self._remote_poll_running = False
+            return result
         return self._remote_action(action)
 
     def disconnect_remote_worker(self):
         def action():
             owner=self._require()
-            if not self._window.create_confirmation_dialog("Disconnect this worker?","Remove its API key from this Mac. Already submitted remote jobs and schedules continue on the server; pause or cancel them first if desired."):return False
+            if not self._confirm_native("Disconnect this worker?","Remove its API key from this Mac. Already submitted remote jobs and schedules continue on the server; pause or cancel them first if desired."):return False
+            self.remote_importer.disable(owner)
+            self._remote_poll_generation += 1
+            self._remote_poll_running = False
             return self.remote_work.disconnect(owner)
         return self._remote_action(action)
 
-    def remote_worker_jobs(self):return self._remote_action(lambda:asyncio.run(self.remote_work.jobs(self._require())))
-    def remote_worker_schedules(self):return self._remote_action(lambda:asyncio.run(self.remote_work.schedules(self._require())))
+    def remote_worker_jobs(self):return self._remote_action(lambda:asyncio.run(self.remote_work.jobs(self._require())),allow_during_work=True)
+    def remote_worker_schedules(self):return self._remote_action(lambda:asyncio.run(self.remote_work.schedules(self._require())),allow_during_work=True)
 
     def submit_remote_job(self,spec):
         def action():
             owner=self._require();checked=validate_job(spec);endpoint=self.remote_work.config(owner)["endpoint"]
-            if not self._window.create_confirmation_dialog("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\nThe server runs with its configured credentials and plan allowance even when this Mac is asleep."):return False
+            if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\nThe server runs with its configured credentials and plan allowance even when this Mac is asleep."):return False
             return asyncio.run(self.remote_work.submit(owner,checked))
         return self._remote_action(action)
 
@@ -55,7 +70,7 @@ class RemoteWorkCapabilitiesMixin:
         def action():
             owner=self._require();checked=validate_job(spec);schedule={"first_run":first_run,"interval_seconds":interval_seconds}
             endpoint=self.remote_work.config(owner)["endpoint"]
-            if not self._window.create_confirmation_dialog("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\nThis repeats on the server until paused. Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
+            if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\nThis repeats on the server until paused. Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
             return asyncio.run(self.remote_work.submit(owner,checked,schedule=schedule))
         return self._remote_action(action)
 
@@ -63,30 +78,93 @@ class RemoteWorkCapabilitiesMixin:
         def action():
             owner=self._require()
             if type(enabled) is not bool:raise ChatError("Choose whether the remote schedule is enabled.")
-            if not self._window.create_confirmation_dialog("Change remote schedule?",("Enable" if enabled else "Pause")+" schedule "+str(ident)+" on the connected worker?"):return False
+            if not self._confirm_native("Change remote schedule?",("Enable" if enabled else "Pause")+" schedule "+str(ident)+" on the connected worker?"):return False
             return asyncio.run(self.remote_work.change_schedule(owner,ident,enabled))
         return self._remote_action(action)
 
     def cancel_remote_job(self,ident):
         def action():
             owner=self._require()
-            if not self._window.create_confirmation_dialog("Cancel remote job?","Cancel job "+str(ident)+"? Completed results remain available."):return False
+            if not self._confirm_native("Cancel remote job?","Cancel job "+str(ident)+"? Completed results remain available."):return False
             return asyncio.run(self.remote_work.cancel(owner,ident))
         return self._remote_action(action)
 
     def remove_remote_job(self,ident):
         def action():
             owner=self._require()
-            if not self._window.create_confirmation_dialog("Remove remote job receipt?","Delete completed job "+str(ident)+" and its result from the connected worker? Any conversation already imported into APRIL remains."):return False
+            if not self._confirm_native("Remove remote job receipt?","Delete completed job "+str(ident)+" and its result from the connected worker? Any conversation already imported into APRIL remains."):return False
             return asyncio.run(self.remote_work.remove(owner,ident))
         return self._remote_action(action)
 
     def remove_remote_schedule(self,ident):
         def action():
             owner=self._require()
-            if not self._window.create_confirmation_dialog("Remove remote schedule?","Remove schedule "+str(ident)+" and stop future runs? Jobs already queued or running keep their separate cancellation controls."):return False
+            if not self._confirm_native("Remove remote schedule?","Remove schedule "+str(ident)+" and stop future runs? Jobs already queued or running keep their separate cancellation controls."):return False
             return asyncio.run(self.remote_work.remove_schedule(owner,ident))
         return self._remote_action(action)
 
     def import_remote_result(self,ident):
-        return self._remote_action(lambda:asyncio.run(self.remote_work.import_result(self._require(),ident)))
+        def action():
+            owner = self._require(); generation = self._remote_poll_generation
+            def check():
+                if self.owner != owner or self._remote_poll_generation != generation:
+                    raise RemoteError("The account or worker connection changed.")
+            return asyncio.run(self.remote_work.import_result(owner, ident, ensure_current=check, commit_lock=self.guard))
+        return self._remote_action(action,allow_during_work=True)
+
+    def configure_remote_result_import(self, enabled, interval_seconds=300):
+        def action():
+            owner = self._require()
+            if type(enabled) is not bool or type(interval_seconds) is not int or not 60 <= interval_seconds <= 3600:
+                raise ChatError("Choose an interval between one minute and one hour.")
+            if enabled:
+                endpoint = self.remote_work.config(owner)["endpoint"]
+                if not self._confirm_native("Collect completed remote results automatically?",
+                        endpoint + "\n\nWhile APRIL is open and this account is signed in, check the latest 100 jobs every "
+                        + str(interval_seconds) + " seconds and import up to five completed results per check. "
+                        "Imported prompts and answers become local conversations for this account. Failed or partial results still need manual review. "
+                        "This does not submit new jobs, retry remote work or upload credentials. The existing worker API key authorizes only these reads."):
+                    return False
+            self._remote_poll_generation += 1
+            self._remote_poll_running = False
+            return self.remote_importer.configure(owner, self.remote_work, enabled, interval_seconds)
+        return self._remote_action(action)
+
+    def check_remote_results_now(self):
+        return self._remote_action(lambda:self._tick_remote_imports(force=True),allow_during_work=True)
+
+    def _tick_remote_imports(self, force=False):
+        """Start at most one bounded poll; never hold the UI guard over network."""
+        with self.guard:
+            if not self.owner or self._remote_poll_running or self._exclusive_busy():
+                return False
+            owner, generation = self.owner, self._remote_poll_generation
+            value = self.remote_importer.state(owner, self.remote_work)
+            if not value["enabled"] or not force and time.time() < value.get("next_check", 0):
+                return False
+            self._remote_poll_running = True
+        def check():
+            if self.owner != owner or self._remote_poll_generation != generation:
+                raise RemoteError("Automatic result collection stopped because the account or connection changed.")
+        def run():
+            try:
+                asyncio.run(self.remote_importer.poll(owner, self.remote_work, check, commit_lock=self.guard))
+            except Exception:
+                # Token/provider content is intentionally not logged. A changed
+                # account, stopped grant or closed database owns no late result.
+                with self.guard:
+                    if self.owner == owner and self._remote_poll_generation == generation:
+                        try:self.remote_importer.record_failure(owner, self.remote_work)
+                        except Exception:pass
+            finally:
+                with self.guard:
+                    if self._remote_poll_generation == generation:
+                        self._remote_poll_running = False
+        try:
+            threading.Thread(target=run, daemon=True, name="april-remote-result-check").start()
+        except Exception:
+            with self.guard:
+                if self._remote_poll_generation == generation:
+                    self._remote_poll_running = False
+            return False
+        return True

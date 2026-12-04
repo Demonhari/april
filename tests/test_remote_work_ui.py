@@ -7,7 +7,7 @@ REMOTE_MOCK=UPGRADE_MOCK+r'''
 uiState.capabilities.remote_worker={connected:false,owner_namespace:"a".repeat(64)};
 const remoteBase=window.pywebview.api;
 window.pywebview.api=new Proxy(remoteBase,{get:(target,name)=>{
- if(!["connect_remote_worker","remote_worker_jobs","remote_worker_schedules","submit_remote_job","import_remote_result"].includes(name))return target[name];
+ if(!["connect_remote_worker","remote_worker_jobs","remote_worker_schedules","submit_remote_job","import_remote_result","configure_remote_result_import","check_remote_results_now"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args});
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
@@ -16,6 +16,8 @@ window.pywebview.api=new Proxy(remoteBase,{get:(target,name)=>{
   if(name==="remote_worker_jobs")return {value:{jobs:[{id:"b".repeat(32),title:"Completed research",state:"completed"}]}};
   if(name==="remote_worker_schedules")return {value:{schedules:[]}};
   if(name==="import_remote_result")return {value:{chat_id:"remote-chat",imported:true}};
+  if(name==="configure_remote_result_import"){uiState.capabilities.remote_worker.auto_import={enabled:args[0],interval_seconds:args[1],last_checked:0,imported_count:0};return {value:uiState.capabilities.remote_worker.auto_import};}
+  if(name==="check_remote_results_now"){uiState.capabilities.remote_worker.auto_import={...uiState.capabilities.remote_worker.auto_import,last_checked:100,imported_count:1};return {value:true};}
   return {value:true};
  };
 }});
@@ -37,6 +39,21 @@ class RemoteWorkBrowserTests(BrowserHarness):
         self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='submit_remote_job')"))
         self.assertFalse(self.page.locator("#remote-work-web").is_checked())
         self.assertFalse(self.page.locator("#remote-work-providers input").is_checked())
+
+    def test_result_collection_requires_explicit_opt_in_and_does_not_submit_jobs(self):
+        self.connect()
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='configure_remote_result_import')"))
+        self.assertTrue(self.page.locator("#remote-import-check").is_disabled())
+        self.page.locator("#remote-import-interval").fill("2")
+        self.page.locator("#remote-import-enable").click()
+        self.page.wait_for_function("state.capabilities.remote_worker.auto_import?.enabled && !localBusy")
+        self.assertEqual(self.page.evaluate("uiCalls.find(c=>c.name==='configure_remote_result_import').args"), [True,120])
+        self.page.locator("#remote-import-check").click()
+        self.page.wait_for_function("state.capabilities.remote_worker.auto_import.imported_count===1 && !localBusy")
+        self.assertEqual(self.page.evaluate("current"), "chat1")
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='submit_remote_job')"))
+        self.page.locator("#remote-import-disable").click()
+        self.page.wait_for_function("!state.capabilities.remote_worker.auto_import.enabled && !localBusy")
 
     def test_explicit_task_scopes_and_result_import(self):
         self.connect()

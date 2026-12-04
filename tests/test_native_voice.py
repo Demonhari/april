@@ -266,6 +266,26 @@ class QueuedSpeechTests(unittest.TestCase):
         self.assertFalse(self.queued[0]())
         self.assertEqual(self.spoken, [])
 
+    def test_unavailable_native_runtime_releases_pending_playback(self):
+        self.speaker._run=lambda callback:callback()
+        with patch.dict("sys.modules", {"AppKit":None}):
+            with self.assertRaises(ImportError):
+                self.speaker.speak("Unavailable native runtime")
+        self.assertIsNone(self.speaker._pending_say)
+        self.assertFalse(self.speaker.speaking())
+
+    def test_native_start_timeout_invalidates_callback_before_it_can_later_play(self):
+        self.speaker._run=lambda callback:self.queued.append(callback) or False
+        self.assertFalse(self.speaker.speak("Do not play after a native queue timeout"))
+        self.assertFalse(self.queued[0]())
+        self.assertEqual(self.spoken,[])
+
+    def test_native_status_timeout_is_unknown_instead_of_silent(self):
+        self.speaker._synth=SimpleNamespace(isSpeaking=lambda:True)
+        self.speaker._run=lambda callback:False
+        with self.assertRaisesRegex(RuntimeError,"could not be verified"):
+            self.speaker.speaking()
+
 
 if __name__ == "__main__":
     unittest.main()

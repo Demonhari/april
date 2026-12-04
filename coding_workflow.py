@@ -167,3 +167,15 @@ class CodingWorkflow:
             row=self.store.db.execute("SELECT chat_id,payload FROM code_publications WHERE owner=? AND id=?",(owner,ident)).fetchone()
         if row is None:raise ChangeError("Publication receipt was not found for this account.")
         return {"chat_id":row["chat_id"],**json.loads(row["payload"])}
+
+    def publications(self, owner, folder=None):
+        with self.store.lock:
+            if folder is None:
+                rows = self.store.db.execute("SELECT created,chat_id,payload FROM code_publications WHERE owner=? ORDER BY created DESC LIMIT 30", (owner,)).fetchall()
+            else:
+                rows = self.store.db.execute("SELECT created,chat_id,payload FROM code_publications WHERE owner=? AND folder=? ORDER BY created DESC LIMIT 30", (owner, str(folder))).fetchall()
+        output = []
+        for row in rows:
+            value = json.loads(row["payload"])
+            output.append({key: value.get(key) for key in ("id", "repository", "branch", "base_branch", "commit", "url")} | {"created": row["created"], "chat_id": row["chat_id"]})
+        return output

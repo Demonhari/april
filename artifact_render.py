@@ -57,25 +57,53 @@ def render_file(spec, assets=None):
     if fmt in ("txt", "md"):
         return spec["body"].encode("utf-8")
     buf = io.BytesIO()
+    from artifact_design import DEFAULTS
+    design={**DEFAULTS,**spec.get("design",{})}
     if fmt == "docx":
         from docx import Document
-        from docx.shared import Inches, Pt
+        from docx.shared import Inches, Pt, RGBColor
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
         doc = Document()
-        doc.styles["Normal"].font.name = "Calibri"
-        doc.styles["Normal"].font.size = Pt(11)
+        background=OxmlElement("w:background");background.set(qn("w:color"),design["background"])
+        doc._element.insert(0,background)
+        doc.styles["Normal"].font.name = design["font"]
+        doc.styles["Normal"].font.size = Pt(design["body_size"])
+        doc.styles["Normal"].font.color.rgb=RGBColor.from_string(design["ink"])
+        section=doc.sections[0]
+        width,height=(8.27,11.69) if design["page_size"]=="A4" else (8.5,11)
+        if design["orientation"]=="landscape":width,height=height,width
+        section.page_width=Inches(width);section.page_height=Inches(height)
+        for name in ("left_margin","right_margin","top_margin","bottom_margin"):
+            setattr(section,name,Inches(design["margin"]))
+        section.header.paragraphs[0].text=design["header"]
+        footer=section.footer.paragraphs[0];footer.text=design["footer"]
+        if design["page_numbers"]:
+            run=footer.add_run(" · " if design["footer"] else "")
+            field=OxmlElement("w:fldSimple");field.set(qn("w:instr"),"PAGE");run._r.addnext(field)
+        for name in ("Title","Heading 1","Heading 2","Heading 3"):
+            doc.styles[name].font.color.rgb=RGBColor.from_string(design["accent"])
+            doc.styles[name].font.name=design["font"]
         doc.add_heading(spec["title"], 0)
         for block in _blocks(spec):
             kind = block["type"]
             if kind == "heading":
                 doc.add_heading(block["text"], block["level"])
-            elif kind == "paragraph":
-                doc.add_paragraph(block["text"])
-            elif kind == "bullets":
+            elif kind in {"paragraph","quote"}:
+                paragraph=doc.add_paragraph(block["text"],style="Quote" if kind=="quote" else None)
+                paragraph.alignment={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,"right":WD_ALIGN_PARAGRAPH.RIGHT,"justify":WD_ALIGN_PARAGRAPH.JUSTIFY}[block.get("align","left")]
+                for run in paragraph.runs:
+                    run.bold=block.get("bold",False);run.italic=block.get("italic",kind=="quote")
+            elif kind in {"bullets","numbered"}:
                 for item in block["items"]:
-                    doc.add_paragraph(item, style="List Bullet")
+                    doc.add_paragraph(item, style="List Bullet" if kind=="bullets" else "List Number")
+            elif kind=="page_break":
+                doc.add_page_break()
             elif kind == "table":
                 table = doc.add_table(rows=1, cols=len(block["headers"]))
                 table.style = "Table Grid"
+                repeat=OxmlElement("w:tblHeader");table.rows[0]._tr.get_or_add_trPr().append(repeat)
                 for cell, text in zip(table.rows[0].cells, block["headers"]):
                     cell.text = text
                     for run in cell.paragraphs[0].runs:
@@ -86,20 +114,23 @@ def render_file(spec, assets=None):
                 doc.add_paragraph()
             elif kind == "image":
                 data, size = selected_image(assets, block["attachment"])
-                width = min(6.2, size[0]/max(size[1],1)*5.5)
-                doc.add_picture(io.BytesIO(data), width=Inches(width))
+                image_width = min(width-2*design["margin"], size[0]/max(size[1],1)*5.5)
+                doc.add_picture(io.BytesIO(data), width=Inches(image_width))
                 if block["caption"]:
                     doc.add_paragraph(block["caption"], style="Caption")
         doc.save(buf)
     elif fmt == "pdf":
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
-        from reportlab.lib.styles import getSampleStyleSheet
-        from reportlab.lib.pagesizes import A4
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.pagesizes import A4, letter, landscape
         from reportlab.lib import colors
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
         styles = getSampleStyleSheet()
-        for path in ("/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        serif=design["font"] in {"Georgia","Times New Roman"}
+        family="Georgia" if design["font"]=="Georgia" else "Times New Roman" if serif else "Arial"
+        fallback="DejaVuSerif.ttf" if serif else "DejaVuSans.ttf"
+        for path in ("/System/Library/Fonts/Supplemental/"+family+".ttf", "/usr/share/fonts/truetype/dejavu/"+fallback):
             if Path(path).is_file():
                 try:
                     pdfmetrics.registerFont(TTFont("AprilBody",path))
@@ -108,19 +139,32 @@ def render_file(spec, assets=None):
                     break
                 except Exception:
                     pass
+        styles["BodyText"].fontSize=design["body_size"];styles["BodyText"].leading=design["body_size"]*1.4
+        for style in styles.byName.values():style.textColor=colors.HexColor("#"+design["ink"])
+        for name in ("Title","Heading1","Heading2","Heading3"):
+            styles[name].textColor=colors.HexColor("#"+design["accent"])
         story = [Paragraph(escape(spec["title"]),styles["Title"]), Spacer(1,16)]
-        width = A4[0]-100
+        pagesize=A4 if design["page_size"]=="A4" else letter
+        if design["orientation"]=="landscape":pagesize=landscape(pagesize)
+        margin=design["margin"]*72
+        width = pagesize[0]-2*margin
         def para(value,style="BodyText"):
             return Paragraph(escape(_cell(value)).replace("\n","<br/>"),styles[style])
         for block in _blocks(spec):
             kind=block["type"]
             if kind=="heading":
                 story.append(para(block["text"],"Heading"+str(block["level"])))
-            elif kind=="paragraph":
-                story.extend([para(block["text"]),Spacer(1,6)])
-            elif kind=="bullets":
-                for item in block["items"]:
-                    story.extend([Paragraph(escape(item),styles["BodyText"],bulletText="•"),Spacer(1,4)])
+            elif kind in {"paragraph","quote"}:
+                value=escape(block["text"]).replace("\n","<br/>")
+                if block.get("bold"):value="<b>"+value+"</b>"
+                if block.get("italic",kind=="quote"):value="<i>"+value+"</i>"
+                style=ParagraphStyle("Styled",parent=styles["BodyText"],alignment={"left":0,"center":1,"right":2,"justify":4}[block.get("align","left")],leftIndent=18 if kind=="quote" else 0)
+                story.extend([Paragraph(value,style),Spacer(1,6)])
+            elif kind in {"bullets","numbered"}:
+                for number,item in enumerate(block["items"],1):
+                    story.extend([Paragraph(escape(item),styles["BodyText"],bulletText="•" if kind=="bullets" else str(number)+"."),Spacer(1,4)])
+            elif kind=="page_break":
+                story.append(PageBreak())
             elif kind=="table":
                 values=[[para(v) for v in block["headers"]]]+[[para(v) for v in row] for row in block["rows"]]
                 table=Table(values,colWidths=[width/len(block["headers"])]*len(block["headers"]),repeatRows=1,hAlign="LEFT")
@@ -136,7 +180,14 @@ def render_file(spec, assets=None):
                 if block["caption"]:
                     story.append(para(block["caption"],"Caption" if "Caption" in styles else "BodyText"))
                 story.append(Spacer(1,12))
-        SimpleDocTemplate(buf,pagesize=A4,title=spec["title"],leftMargin=50,rightMargin=50,topMargin=50,bottomMargin=50).build(story)
+        def furniture(canvas,doc):
+            canvas.saveState();canvas.setFillColor(colors.HexColor("#"+design["background"]));canvas.rect(0,0,*pagesize,stroke=0,fill=1)
+            canvas.setFillColor(colors.HexColor("#"+design["ink"]));canvas.setFont(styles["BodyText"].fontName,9)
+            if design["header"]:canvas.drawString(margin,pagesize[1]-margin*.55,design["header"])
+            footer=design["footer"]+(" · " if design["footer"] and design["page_numbers"] else "")+(str(doc.page) if design["page_numbers"] else "")
+            if footer:canvas.drawString(margin,margin*.5,footer)
+            canvas.restoreState()
+        SimpleDocTemplate(buf,pagesize=pagesize,title=spec["title"],leftMargin=margin,rightMargin=margin,topMargin=margin,bottomMargin=margin).build(story,onFirstPage=furniture,onLaterPages=furniture)
     elif fmt=="xlsx":
         _workbook(spec,buf)
     elif fmt=="pptx":
@@ -150,8 +201,10 @@ def _workbook(spec,buf):
     from openpyxl.utils import get_column_letter
     from openpyxl.chart import BarChart,LineChart,PieChart,ScatterChart,Reference,Series
     book=Workbook()
+    from artifact_design import DEFAULTS
+    design={**DEFAULTS,**spec.get("design",{})}
     book.remove(book.active)
-    sheets=spec.get("sheets",[{"name":"Data",**{k:spec[k] for k in ("rows","chart","charts") if k in spec}}])
+    sheets=spec.get("sheets",[{"name":"Data",**{k:spec[k] for k in ("rows","chart","charts","layout") if k in spec}}])
     for item in sheets:
         ws=book.create_sheet(item["name"])
         for ri,row in enumerate(item["rows"],1):
@@ -162,14 +215,21 @@ def _workbook(spec,buf):
                     cell.data_type="s"
                 if isinstance(value,dict) and "number_format" in value:
                     cell.number_format=value["number_format"]
+                cell.font=Font(name=design["font"],size=design["body_size"],color=design["ink"])
+                cell.fill=PatternFill("solid",fgColor=design["background"])
                 if ri==1:
-                    cell.font=Font(bold=True,color="FFFFFF")
-                    cell.fill=PatternFill("solid",fgColor="28485E")
+                    cell.font=Font(name=design["font"],size=design["body_size"],bold=True,color="FFFFFF")
+                    cell.fill=PatternFill("solid",fgColor=design["accent"])
                 cell.alignment=Alignment(vertical="top",wrap_text=True)
-        ws.freeze_panes="A2"
-        ws.auto_filter.ref=ws.dimensions
+        layout=item.get("layout",{})
+        ws.freeze_panes=layout.get("freeze_panes","A2")
+        if layout.get("autofilter",True):ws.auto_filter.ref=ws.dimensions
+        ws.sheet_properties.pageSetUpPr.fitToPage=True;ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0
+        ws.page_setup.orientation=layout.get("orientation",design["orientation"])
+        ws.print_title_rows="1:1"
+        if layout.get("tab_color"):ws.sheet_properties.tabColor=layout["tab_color"]
         for ci in range(1,ws.max_column+1):
-            ws.column_dimensions[get_column_letter(ci)].width=min(46,max(12,max(len(str(ws.cell(ri,ci).value or "")) for ri in range(1,min(ws.max_row,100)+1))+2))
+            ws.column_dimensions[get_column_letter(ci)].width=layout["column_widths"][ci-1] if "column_widths" in layout else min(46,max(12,max(len(str(ws.cell(ri,ci).value or "")) for ri in range(1,min(ws.max_row,100)+1))+2))
         charts=item.get("charts",[item["chart"]] if "chart" in item else [])
         for index,chart_spec in enumerate(charts):
             chart={"bar":BarChart,"line":LineChart,"pie":PieChart,"scatter":ScatterChart}[chart_spec["type"]]()
@@ -202,9 +262,11 @@ def _presentation(spec,buf,assets):
     deck.slide_width=Inches(13.333)
     deck.slide_height=Inches(7.5)
     dark=spec.get("theme")=="dark"
-    ink=RGBColor.from_string("F2F5F8" if dark else "162B3A")
+    from artifact_design import DEFAULTS
+    design={**DEFAULTS,**spec.get("design",{})}
+    ink=RGBColor.from_string(design["ink"] if "design" in spec else "F2F5F8" if dark else "162B3A")
     muted=RGBColor.from_string("B9C8D5" if dark else "4F6474")
-    accent=RGBColor.from_string("38B6B2")
+    accent=RGBColor.from_string(design["accent"])
     def text(slide,value,x,y,w,h,size=24,bold=False,color=None):
         box=slide.shapes.add_textbox(Inches(x),Inches(y),Inches(w),Inches(h))
         frame=box.text_frame
@@ -213,7 +275,7 @@ def _presentation(spec,buf,assets):
         for index,line in enumerate(value.split("\n")):
             paragraph=frame.paragraphs[0] if index==0 else frame.add_paragraph()
             paragraph.text=line
-            paragraph.font.name="Aptos"
+            paragraph.font.name=design["font"]
             paragraph.font.size=Pt(size)
             paragraph.font.bold=bold
             paragraph.font.color.rgb=color or ink
@@ -221,11 +283,25 @@ def _presentation(spec,buf,assets):
         return box
     for number,row in enumerate(spec["slides"],1):
         slide=deck.slides.add_slide(deck.slide_layouts[6])
-        fill=slide.background.fill;fill.solid();fill.fore_color.rgb=RGBColor.from_string("101E2B" if dark else "FFFFFF")
+        fill=slide.background.fill;fill.solid();fill.fore_color.rgb=RGBColor.from_string(design["background"] if "design" in spec else "101E2B" if dark else "FFFFFF")
         bar=slide.shapes.add_shape(MSO_SHAPE.RECTANGLE,0,0,deck.slide_width,Inches(.12))
         bar.fill.solid();bar.fill.fore_color.rgb=accent;bar.line.fill.background()
         layout=row["layout"]
-        if layout in ("title","section"):
+        if layout=="custom":
+            from pptx.enum.text import PP_ALIGN
+            for element in row["elements"]:
+                x,y,w,h=(element[key] for key in ("x","y","width","height"))
+                if element["type"]=="text":
+                    box=text(slide,element["text"],x,y,w,h,element["font_size"],element["bold"],RGBColor.from_string(element["color"]))
+                    for para in box.text_frame.paragraphs:
+                        para.font.italic=element["italic"];para.alignment={"left":PP_ALIGN.LEFT,"center":PP_ALIGN.CENTER,"right":PP_ALIGN.RIGHT}[element["align"]]
+                elif element["type"]=="shape":
+                    shape=slide.shapes.add_shape({"rectangle":MSO_SHAPE.RECTANGLE,"rounded_rectangle":MSO_SHAPE.ROUNDED_RECTANGLE,"ellipse":MSO_SHAPE.OVAL}[element["shape"]],Inches(x),Inches(y),Inches(w),Inches(h))
+                    shape.fill.solid();shape.fill.fore_color.rgb=RGBColor.from_string(element["fill"]);shape.line.color.rgb=RGBColor.from_string(element["line"])
+                else:
+                    raw,size=selected_image(assets,element["attachment"]);scale=min(w/size[0],h/size[1]);iw,ih=size[0]*scale,size[1]*scale
+                    slide.shapes.add_picture(io.BytesIO(raw),Inches(x+(w-iw)/2),Inches(y+(h-ih)/2),width=Inches(iw),height=Inches(ih))
+        elif layout in ("title","section"):
             text(slide,row["title"],.8,2.0,11.7,1.7,42,True)
             text(slide,row.get("subtitle",""),.85,4.0,11.5,1.7,24,color=muted)
         else:
@@ -266,7 +342,9 @@ def _presentation(spec,buf,assets):
                 slide.shapes.add_picture(io.BytesIO(raw),Inches((13.333-w)/2),Inches(1.65),width=Inches(w),height=Inches(h))
                 if row["caption"]:
                     text(slide,row["caption"],.8,6.3,11.7,.55,14,color=muted)
-        text(slide,str(number),12.3,7.0,.5,.3,10,color=muted)
+        if design["page_numbers"]:text(slide,str(number),12.3,7.0,.5,.3,10,color=muted)
+        if design["footer"]:text(slide,design["footer"],.65,7.0,11.2,.3,9,color=muted)
+        if design["header"]:text(slide,design["header"],.65,.16,12,.22,8,color=muted)
         if row.get("notes"):
             slide.notes_slide.notes_text_frame.text=row["notes"]
     deck.save(buf)

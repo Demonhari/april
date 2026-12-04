@@ -18,8 +18,9 @@ SQLite records queued, running, completed, failed, interrupted and cancelled
 jobs. A restart marks unfinished runs interrupted; it does not silently replay
 them. Recurring schedules pause after failures or interruptions. Request IDs
 deduplicate the same submission; uncertain client requests are not automatically
-replayed. Remote results are imported explicitly into local conversations and
-deduplicated by owner, server and job ID. Incomplete remote output is stored as
+replayed. Remote results can be imported explicitly, or completed results can be
+collected after a separate opt-in while APRIL is open. Imports are deduplicated
+by owner, server and job ID. Incomplete remote output is stored as
 incomplete local assistant history.
 
 ## Provision credentials explicitly
@@ -102,6 +103,15 @@ reviews its first-run time and interval (minimum five minutes). Jobs continue on
 the server when the Mac sleeps or APRIL closes, subject to server availability,
 token validity and plan allowance. Use **Refresh** to see receipts, cancel jobs,
 pause schedules, remove completed remote records and import results into chat.
+Choose **Enable automatic import** to collect finished jobs without
+refreshing the panel. Choose an interval from one minute to one hour; **Check
+now** starts a bounded pass immediately. Each pass reads the latest one hundred
+jobs and imports at most five completed results within forty-five seconds.
+Previously imported jobs are skipped. Transient errors back off; authorization
+failures pause collection. Pausing, reconnecting or signing out invalidates any
+in-flight import before its database commit. This setting never submits jobs,
+retries execution or uploads native credentials, and it works only while APRIL
+is running. Older unimported jobs remain available through manual import.
 Disconnecting removes the local API key; it does not cancel already authorized
 server work. There is no push-notification service in this release.
 

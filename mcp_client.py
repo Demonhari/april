@@ -200,7 +200,7 @@ class MCPConnection:
         if self.initialized:
             return
         result = await self.request("initialize", {"protocolVersion": self.protocol, "capabilities": {},
-                                    "clientInfo": {"name": "april", "version": "2.0"}})
+                                    "clientInfo": {"name": "april", "version": "2.2"}})
         if not isinstance(result, dict) or result.get("protocolVersion") not in PROTOCOLS or not isinstance(result.get("capabilities"), dict) or "tools" not in result["capabilities"]:
             raise ExtensionError("This MCP protocol version is not supported.")
         self.protocol = result["protocolVersion"]

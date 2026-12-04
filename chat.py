@@ -525,6 +525,8 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     providers=tuple(options.get("providers",(provider,) if provider else ()))
     mode=options.get("mode","chat")
     budget=tool_budget(mode,bool(options.get("_delegation_child")))
+    budget={**budget,"automatic_continuation":bool(options.get("auto_continue")),
+            "max_segments":options.get("max_segments",budget["max_segments"])}
     extra_tools=connection_tools_many(providers)+(WORKSPACE_TOOLS if options.get("workspace_snapshot") else [])+list(options.get("_extra_tools",[]))
     github_tools=GITHUB_TOOLS
     if "github" in providers:
@@ -539,8 +541,12 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     personalization=options.get("personalization","")
     personalization+=("\nThis work segment allows "+str(budget["round_limit"])+" model rounds, "+
         str(budget["call_limit"])+" tool calls and "+str(budget["evidence_limit"])+
-        " tool-evidence characters. Save a progress checkpoint before nearing these limits when work.checkpoint is available. "
-        "Continuation is an explicit user action with the same selected capabilities; it does not grant new permissions.")
+        " tool-evidence characters. Save a progress checkpoint before nearing these limits when work.checkpoint is available. "+
+        ("The owner enabled automatic continuation within the same task and selected capabilities, for at most "+
+         str(options.get("max_segments",4))+" segments and "+str(options.get("max_minutes",20))+" minutes. "
+         "Checkpoint progress; stop for missing input, approvals, uncertain actions or lack of progress."
+         if options.get("auto_continue") else
+         "Continuation is an explicit user action with the same selected capabilities; it does not grant new permissions."))
     if "github" in providers:
         personalization+=(
             "\nIf the user asks for a code change, read the relevant existing files and exact branch HEAD first. Verify absence before proposing new files. "
@@ -657,7 +663,8 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         callback=options.get("_on_pause")
         if callback:
             callback(checkpoint)
-            on_delta("\n\n**Work paused.** This segment reached its tool budget; progress is saved. Open **Context → Continue saved work** to resume with the same selected capabilities. Pending actions were not run.")
+            on_delta("\n\n**Segment saved.** APRIL will continue within your selected task limits when the same permissions remain available. Check Activity for progress or a reason to pause." if options.get("auto_continue") else
+                     "\n\n**Work paused.** This segment reached its tool budget; progress is saved. Open **Context → Continue saved work** to resume with the same selected capabilities. Pending actions were not run.")
             raise ToolBudgetReached(checkpoint)
         raise ChatError("Tool lookup limit reached. Saved evidence is retained; ask a narrower question to continue.")
     for round_index in range(rounds):
@@ -724,7 +731,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                     raw_images=result.pop("_image_inputs",[])
                     # Private visual inputs are honored only for explicitly
                     # enabled built-in handlers; extensions cannot spoof them.
-                    artifact_visual=(namespace=="artifacts" and str(call.get("name","")).split(".")[-1]=="inspect_export"
+                    artifact_visual=(namespace=="artifacts" and str(call.get("name","")).split(".")[-1] in {"inspect_export","review_export"}
                         and any(tool.get("type")=="namespace" and tool.get("name")=="artifacts" for tool in options.get("_extra_tools",[]) if isinstance(tool,dict)))
                     if ((namespace in {"browser","desktop","images"} and options.get(namespace)) or artifact_visual) and isinstance(raw_images,list):
                         image_inputs=raw_images

@@ -31,7 +31,7 @@
   options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["all", "All memories"]]);
   const reload = button("Reload", loadMemories), memoryControls = el("div", "section-row"); memoryControls.append(filter, reload);
   const memoryCount = el("div", "caption"), records = el("div"); records.id = "memory-records";
-  memory.body.append(autoLabel, el("p", "caption", "Local extraction recognizes a small set of names, response preferences, time zones and software choices. It skips obvious credentials, sensitive topics, quoted text and code. You can add any other memory yourself."), memoryCount, memoryControls, records);
+  memory.body.append(autoLabel, el("p", "caption", "English, Tamil and Tanglish self-statements can become suggestions. The model may categorize exact quotes from your messages; it cannot add invented facts. Suggestions preserve the original wording and source. Credentials, sensitive topics, quoted examples and code are excluded. Review each suggestion before it is used."), memoryCount, memoryControls, records);
   const editor = el("section", "section-card"), editorTitle = el("h3", "", "Add memory");
   const key = input("memory-key", "input", 120), content = input("memory-content", "textarea", 2000), category = el("select"); category.id = "memory-category";
   options(category, [["fact", "Fact"], ["preference", "Preference"], ["project", "Project"]]);
@@ -122,6 +122,94 @@
     if (!refresh) { recovery.replaceChildren(); recoveryPlan = null; }
   }
 
+  const evidence = makeDialog("project-evidence-dialog", "Project evidence");
+  let evidenceChat = null, evidenceCursor = "", evidenceQuery = "", evidenceFile = "", evidenceRange = null;
+  const evidenceOpen = button("Evidence", async () => {
+    evidenceChat = current; evidenceCursor = ""; evidenceRange = null; evidenceResults.replaceChildren();
+    evidence.node.showModal(); const scope = accountScope(), chat = evidenceChat;
+    const result = await action(() => api().project_knowledge_sources(chat));
+    if (!result || scope !== accountScope() || chat !== evidenceChat) return;
+    evidenceFiles.replaceChildren(); options(evidenceFiles, [["", "All linked files"]]);
+    for (const file of result.files || []) options(evidenceFiles, [[file.id, file.name + (file.index_truncated ? " · partial index" : "")]]);
+    evidenceNote.textContent = result.project + " · " + (result.files || []).length + " linked files. " + result.note;
+    paint();
+  });
+  evidenceOpen.id = "project-evidence-open"; $("activity-open").parentElement.append(evidenceOpen);
+  const evidenceFiles = el("select"), evidenceSearch = input("evidence-query", "input", 12000), evidenceResults = el("div"), evidenceNote = el("p", "note");
+  evidenceFiles.id = "evidence-file"; evidenceFiles.setAttribute("aria-label", "Project file"); evidenceResults.id = "evidence-results";
+  const searchEvidence = async (more = false) => {
+    const scope = accountScope(), chat = evidenceChat;
+    if (!more) { evidenceQuery = evidenceSearch.value; evidenceFile = evidenceFiles.value; evidenceCursor = ""; evidenceResults.replaceChildren(); }
+    const result = await action(() => api().search_project_knowledge(chat, evidenceQuery, more ? evidenceCursor : "", evidenceFile));
+    if (!result || scope !== accountScope() || chat !== evidenceChat) return;
+    evidenceCursor = result.next_cursor || "";
+    for (const row of result.matches || []) {
+      const card = el("section", "section-card"); card.append(el("strong", "", row.citation), el("pre", "evidence-json", row.text)); evidenceResults.append(card);
+    }
+    evidenceNote.textContent = (result.method || "Search") + " · " + (result.total_matches || 0) + " distinct matching passages. " + (evidenceCursor ? "More passages are available." : "No more indexed matches; read original ranges for material outside the index.");
+    paint();
+  };
+  const evidenceFind = button("Search passages", () => searchEvidence(false)), evidenceMore = button("More passages", () => searchEvidence(true)); evidenceMore.id = "evidence-more";
+  const evidenceActions = el("div", "section-row"); evidenceActions.append(evidenceFind, evidenceMore);
+  evidence.body.append(evidenceNote, field("Source", evidenceFiles), field("Question or terms", evidenceSearch), evidenceActions, evidenceResults);
+  const rangeUnit = el("select"), rangeStart = input("evidence-range-start"), rangeEnd = input("evidence-range-end"), rangeSheet = input("evidence-range-sheet", "input", 100);
+  rangeUnit.id = "evidence-range-unit"; options(rangeUnit, [["pages", "PDF pages"], ["slides", "Presentation slides"], ["paragraphs", "Document paragraphs"], ["rows", "Spreadsheet rows"], ["lines", "Text lines"]]);
+  for (const item of [rangeStart, rangeEnd]) { item.type = "number"; item.min = "1"; item.max = "100000"; } rangeStart.value = "1"; rangeEnd.value = "3";
+  const rangeText = el("pre", "evidence-json"), rangeNote = el("p", "caption"); rangeText.id = "evidence-range-text";
+  const readRange = button("Read original range", async () => {
+    const scope = accountScope(), chat = evidenceChat, file = evidenceFiles.value;
+    const result = await action(() => api().read_project_range(chat, file, rangeUnit.value, Number(rangeStart.value), Number(rangeEnd.value), rangeSheet.value));
+    if (!result || scope !== accountScope() || chat !== evidenceChat) return;
+    evidenceRange = result; rangeText.textContent = result.text || "Worksheets: " + (result.sheets || []).join(", ");
+    rangeNote.textContent = result.requires_sheet ? "Enter an exact worksheet name and read again." : result.start + "–" + result.end + " of " + result.total_units + " " + result.unit + ". " + result.coverage + (result.truncated ? " Some requested content was truncated." : "");
+    paint();
+  }); readRange.id = "evidence-read-range";
+  const rangeNext = button("Next range", () => { if (!evidenceRange?.next_start) return; const count = Math.max(1, Number(rangeEnd.value) - Number(rangeStart.value) + 1); rangeStart.value = String(evidenceRange.next_start); rangeEnd.value = String(Math.min(evidenceRange.total_units, evidenceRange.next_start + count - 1)); readRange.click(); });
+  const useEvidence = button("Ask about this range", () => {
+    if (!evidenceRange?.text) return;
+    $("input").value = "Read the original " + evidenceRange.unit + " " + evidenceRange.start + "–" + evidenceRange.end + " in project file " + evidenceRange.name + " (file ID " + evidenceRange.file_id + ")" + (evidenceRange.sheet ? ", sheet " + evidenceRange.sheet : "") + ". Use the knowledge tools and explain the key findings with source references.";
+    $("input").dispatchEvent(new Event("input")); evidence.node.close(); $("input").focus();
+  });
+  const rangeActions = el("div", "section-row"); rangeActions.append(readRange, rangeNext, useEvidence);
+  evidence.body.append(el("h3", "", "Read beyond the index"), el("p", "caption", "Choose one linked file. Read up to 20 pages/slides, 100 paragraphs, 250 rows or 200 lines per request. This reads the stored original bytes without changing the file."), field("Range type", rangeUnit), field("First", rangeStart), field("Last", rangeEnd), field("Worksheet (for spreadsheet rows)", rangeSheet), rangeActions, rangeNote, rangeText);
+  evidenceFiles.onchange = () => { evidenceCursor = ""; evidenceRange = null; rangeText.textContent = rangeNote.textContent = ""; paint(); };
+  evidenceSearch.oninput = () => { evidenceCursor = ""; paint(); };
+
+  const fileReview = makeDialog("artifact-review-dialog", "Review the exported file");
+  let reviewChat = null, reviewId = "", reviewRemaining = [], reviewGeneration = 0;
+  const reviewNote = el("p", "note"), reviewPages = el("div"), reviewChecks = el("div"); reviewPages.id = "artifact-review-pages";
+  const showReview = result => {
+    reviewId = result.review_id; reviewRemaining = result.remaining_pages || []; reviewPages.replaceChildren(); reviewChecks.replaceChildren();
+    reviewNote.textContent = (result.rendered_in_session || []).length + " / " + result.page_count + " pages rendered from one file · " + (reviewRemaining.length ? reviewRemaining.length + " pages remaining." : "Every page has been rendered in this review.") + " Check each image for layout and content. File fingerprint " + result.sha256.slice(0,12) + ".";
+    for (const item of result.layout_checks || []) reviewChecks.append(el("p", "caption", "Slide " + item.page + ": " + item.check));
+    for (const page of result.pages || []) {
+      const figure = el("figure"), picture = el("img"); picture.className = "image-preview"; picture.alt = "Rendered page " + page.number; picture.src = page.data_url;
+      figure.append(el("figcaption", "caption", "Page " + page.number), picture); reviewPages.append(figure);
+    }
+    paint();
+  };
+  const reviewNext = button("Render next pages", async () => {
+    const scope = accountScope(), chat = reviewChat, generation = reviewGeneration;
+    const result = await action(() => api().next_artifact_review(chat,reviewId));
+    if (result && scope === accountScope() && chat === reviewChat && generation === reviewGeneration) showReview(result);
+  }); reviewNext.id = "artifact-review-next";
+  const reviewSave = button("Save this exact file", async () => { await action(() => api().save_reviewed_artifact(reviewChat,reviewId)); }, "primary"); reviewSave.id = "artifact-review-save";
+  const reviewActions = el("div", "section-row"); reviewActions.append(reviewNext,reviewSave); fileReview.body.append(reviewNote,reviewActions,reviewChecks,reviewPages);
+  const priorResponseDecorator = window.aprilDecorateResponse;
+  window.aprilDecorateResponse = (body,message) => {
+    if (priorResponseDecorator) priorResponseDecorator(body,message);
+    for (const saveButton of body.querySelectorAll(".artifact-save")) {
+      let spec; try { spec = JSON.parse(saveButton.dataset.spec); } catch (_) { continue; }
+      if (!["pdf","docx","xlsx","pptx"].includes(spec.format)) continue;
+      const open = button("Review full file", async () => {
+        const scope = accountScope(), chat = current, generation = ++reviewGeneration; reviewChat = chat; reviewId = ""; reviewRemaining = []; reviewPages.replaceChildren(); reviewChecks.replaceChildren(); reviewNote.textContent = "Preparing the exact export and its rendered pages…"; fileReview.node.showModal();
+        const result = await action(() => api().start_artifact_review(chat,spec,message.id));
+        if (result && scope === accountScope() && chat === reviewChat && generation === reviewGeneration) showReview(result);
+      }); open.classList.add("artifact-full-review"); open.disabled = message.status !== "complete" || isBusy(); saveButton.after(open);
+    }
+  };
+  fileReview.node.addEventListener("close", () => { ++reviewGeneration; reviewId = ""; reviewChat = null; reviewRemaining = []; reviewPages.replaceChildren(); });
+
   const dependencies = makeDialog("dependencies-dialog", "Task prerequisites"), dependencyChoices = el("div"), dependencyNote = el("p", "note"); dependencyChoices.id = "dependency-choices";
   const dependencySave = button("Save prerequisites", async () => {
     const selected = Array.from(dependencyChoices.querySelectorAll("input:checked")).map(node => node.value);
@@ -175,13 +263,15 @@
     if (scope !== identity) {
       identity = scope;
       if (memory.node.open && $("modal").open) $("modal").close("cancel");
-      for (const view of [memory, summary, dependencies, monitor]) if (view.node.open) view.node.close();
+      for (const view of [memory, summary, dependencies, monitor, evidence, fileReview]) if (view.node.open) view.node.close();
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
       dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
       records.replaceChildren(); memoryCount.textContent = "";
       summaryText.textContent = summaryMeta.textContent = ""; recovery.replaceChildren();
       dependencyChoices.replaceChildren(); dependencyNote.textContent = "";
       match.value = ""; monitorTitle.textContent = ""; monitorHistory.replaceChildren();
+      evidenceChat = evidenceRange = null; evidenceCursor = evidenceQuery = evidenceFile = ""; evidenceFiles.replaceChildren(); evidenceResults.replaceChildren(); evidenceSearch.value = rangeSheet.value = ""; rangeText.textContent = rangeNote.textContent = evidenceNote.textContent = "";
+      ++reviewGeneration; reviewId = ""; reviewChat = null; reviewRemaining = []; reviewPages.replaceChildren(); reviewChecks.replaceChildren(); reviewNote.textContent = "";
     }
     const busy = isBusy(); memoryOpen.disabled = busy; summaryOpen.disabled = busy || !current;
     for (const node of root.querySelectorAll("button, input, textarea, select")) {
@@ -189,6 +279,9 @@
       node.disabled = busy;
     }
     continueSaved.disabled = busy || !recoveryPlan?.can_continue || !state.models.length;
+    evidenceOpen.disabled = busy || !current; evidenceMore.disabled = busy || !evidenceCursor;
+    readRange.disabled = busy || !evidenceFiles.value; rangeNext.disabled = busy || !evidenceRange?.next_start || !evidenceFiles.value; useEvidence.disabled = busy || !evidenceRange?.text;
+    reviewNext.disabled = busy || !reviewId || !reviewRemaining.length; reviewSave.disabled = busy || !reviewId;
     for (const error of root.querySelectorAll("[data-memory-error]")) error.textContent = uiError || state.error || "";
     const ready = (state.work_items || []).filter(job => job.ready || !job.dependencies?.length && ["queued", "failed", "stopped", "blocked"].includes(job.status));
     nextWork.disabled = busy || !state.models.length || !ready.length; workNote.textContent = ready.length + " ready · prerequisites require reviewed completion";

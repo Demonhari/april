@@ -1,14 +1,15 @@
-# APRIL 2.1 — personal macOS work assistant
+# APRIL 2.2 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 workflow release connects tested local source to reviewed
-publication, adds saved work continuation, richer document retrieval and editing,
-image reuse, streaming speech, isolated interactive previews, registered provider
-sign-in and an optional independently hosted read-only worker.
+The December 2026 interaction release adds concurrent tasks, bounded automatic
+continuation, guided runtime/provider setup, spoken interruption, visual image
+editing, progressive source retrieval and exact-file review. Tested source stays
+connected to reviewed publication, and an independently hosted read-only worker
+can deliver completed results automatically while APRIL is open.
 Some capabilities need an optional runtime, a macOS permission, or a
 separate service connection. APRIL does not inherit every hosted ChatGPT feature
 or import ChatGPT conversations, memory, projects, or entitlements.
@@ -65,19 +66,19 @@ provides ad-hoc-signed test artifacts.
 | --- | --- |
 | Repository investigation | Pinned nested traversal, literal source search, continuing file ranges, issues, PR conversations/reviews, changed-file patches, branches and CI evidence |
 | Memory and context | Opt-in reviewed memories and task digests preserving user requirements, decisions, corrections and outstanding work; assistant claims remain attributed and unverified |
-| Work and research | Dependency checks, bounded research, durable pause/continue at tool limits, scope revalidation and protection against replaying prior stateful calls |
-| Coding workspace | Selected-folder editor, conflict checks, checkpoints, readiness diagnostics and real command evidence tied to captured source; exact local diffs can publish a reviewed branch with PR/CI follow-up |
+| Work and research | Four independent tasks, automatic continuation with elapsed-time/segment limits, scoped cancellation, durable checkpoints and protection against replaying prior stateful calls |
+| Coding workspace | Selected-folder editor, standalone reviewed setup, conflict checks, checkpoints, real command evidence, publication history and exact-commit PR/CI checks |
 | Writing | Saved drafts, revision history, conflict checks, selected-passage revision, restore and side-by-side rendered Markdown preview |
-| File creation/editing | Structural DOCX/XLSX/PPTX edits, reusable templates and real exported-page rendering with bounded visual feedback to the model |
-| Knowledge | Persistent PDF/Office passage indexes, multiple passages per source, coverage/hash metadata, selected-page OCR and optional native semantic reranking |
-| Voice | Streamed sentence playback through native speech, explicit stop/interrupt, on-device recognition and selected short-audio transcription |
+| File creation/editing | Reusable design settings, editable custom slides, worksheet layouts, structural Office edits and progressive review/save of one exact export |
+| Knowledge | Source-bound passage pagination, original ranges beyond initial excerpts, coverage/hash metadata, selected-page OCR and optional native semantic reranking |
+| Voice | On-device recognition, native streamed replies, optional spoken interruption with shared native echo cancellation, session wake gating and audio health |
 | Desktop | Up to four explicitly granted Mac apps with reviewed switching, expiring Accessibility controls and reviewed window captures |
-| Browser | Eight tabs, selected frames, rich text editors, reviewed keys/drag and exact batches of up to ten field edits, alongside uploads/downloads and optional remembered sign-ins |
-| Images | Separately billed generation/editing with stored-image references, settings, account/chat isolation and model visual inspection |
-| Provider actions | Registered Slack/Notion/Dropbox/Microsoft OAuth, supported refresh, richer reads and fixed one-use reviewed writes; existing manual tokens remain read-only |
+| Browser | Eight tabs, frames, paginated controls/text, reviewed field-and-button workflows and screenshot-bound canvas clicks, uploads/downloads and optional remembered sign-ins |
+| Images | Region masks, image/blank sketches and separately billed generation/editing with account/chat-bound references, native review and model visual inspection |
+| Provider actions | Guided provider setup, live read probes, registered OAuth, supported refresh and one-use reviewed writes; manual tokens remain read-only |
 | Extensions and skills | Streamable HTTP MCP, bearer or registered-public-client OAuth/PKCE, per-tool allowlists, reviewed calls and reusable per-turn instruction skills |
 | Interactive responses | Fixed data components plus an explicit HTML/JavaScript preview in an isolated local container; APRIL displays rendered pixels and forwards bounded controls |
-| Scheduled work | Local schedules/monitors and an optional independently provisioned hosted read-only worker with durable jobs, schedules, authenticated event triggers and result import |
+| Scheduled work | Concurrent local scheduled reads and an optional independently provisioned read-only worker with durable jobs, schedules, event triggers and opt-in completed-result import |
 | Sharing and sync | Encrypted project bundles including generated images, conflict-preserving folder sync and separately reviewed encrypted profile backup/import |
 | Privacy and maintenance | Optional AES-GCM local history vault, failure recovery, content-free diagnostics, release checks and signing/notarization scripts |
 
@@ -121,7 +122,9 @@ each provider's settings.
 
 **Memory** lets you add, edit, approve, reject or remove structured memories.
 Automatic suggestion extraction is off by default and conservatively recognizes
-explicit user preferences; suggestions do not enter prompts until approved.
+explicit user preferences, including Tamil/Tanglish phrasing. Optional model
+categorization must quote an exact completed user statement; suggestions do not
+enter prompts until approved. Unicode matching preserves combining marks.
 Conflicting values must be resolved, and source/revision information is retained.
 **Context** shows a deterministic extractive digest of completed conversation
 messages. It preserves source IDs and role labels; an old assistant statement
@@ -142,7 +145,15 @@ to selected read sources, with its own smaller limit. Research supports optional
 web-search domain filters and an owner-written plan. Account/model support and
 plan limits still apply.
 
-At a tool limit, saved work pauses with its evidence and remaining tool names.
+**Keep working** in Tools & options enables continuation with the same selected
+tools, defaults to four segments/twenty minutes, and supports at most twelve
+segments/two hours. The deadline also interrupts in-flight work. Changed grants,
+uncertain outcomes, repeated evidence and review/input requests pause it.
+**Running tasks** shows up to four independent chats or scheduled reads and
+stops only the selected task. Conflicting use of the same browser, coding
+workspace, app session, extension or speech output must wait.
+
+At a tool limit, saved work stores its evidence and remaining tool names.
 **Continue saved work** resumes from the checkpoint after rechecking the original
 account, provider connections, project and capability grants. It does not replay
 pending raw tool calls or prior stateful requests. In-memory folder/attachment
@@ -174,8 +185,11 @@ APRIL starts an isolated app-server using the current APRIL ChatGPT token. It
 does not read an existing Codex login, inherit API keys or load the owner's
 Codex configuration, plugins, hooks or connected apps. The selected folder is
 the writable workspace, with restricted reads and network access disabled.
-Dependencies must already be available locally. Publication uses separately
-reviewed provider actions, not shell access to remote services.
+Dependencies must be prepared before execution. **Setup** exports a reviewed
+standalone program for official Codex installation or source-pinned npm/Python
+dependencies. Run it separately in Terminal after reviewing its exact commands.
+Exporting does not install packages or grant the coding runtime network access.
+Publication uses separately reviewed provider actions.
 
 The runtime supports editing, builds/tests and local data analysis, streams
 actual tool evidence, preserves an execution thread per conversation, accepts
@@ -209,8 +223,10 @@ coding runs create before/after text checkpoints. Temporary runs do not create
 database-backed checkpoints.
 
 **Readiness** checks the runtime protocol and local project setup and displays
-appropriate dependency commands; it does not run package installation with
-network access. **Review local changes for GitHub** captures the actual eligible
+appropriate dependency setup; runtime package installation remains disabled.
+**Publication history** restores saved receipts and refreshes checks/PR evidence
+for the exact published commit, displaying missing permissions and incomplete
+checks. **Review local changes for GitHub** captures the actual eligible
 disk changes and displays their diff plus matching command receipts. Local HEAD
 must match the selected remote base. Publication rechecks source after approval,
 creates a fresh `april/review-*` branch, and records the resulting commit/tree.
@@ -230,13 +246,14 @@ executing model-supplied HTML or JavaScript.
 
 Structured exports support:
 
-- DOCX and PDF headings, paragraphs, bullet lists, tables and selected image
-  attachments.
+- DOCX and PDF headings, paragraphs, bullet/numbered lists, quotations, page
+  breaks, tables and selected image attachments, with reusable font/color/page
+  settings, margins, headers/footers and page numbers.
 - XLSX workbooks with up to ten worksheets, typed number formats, bounded
   aggregate formulas, and bar/line/pie/scatter charts. Ordinary string cells stay
   literal. Formula references are restricted to previously supplied content.
-- PPTX title, section, bullet, two-column, table, chart and image layouts, with
-  optional speaker notes and light/dark themes.
+- PPTX title, section, bullet, two-column, table, chart and image layouts, plus
+  positioned editable text/shapes/images, speaker notes and reusable themes.
 - Reviewed exact text replacement, DOCX block insertion/paragraph styles, XLSX
   sheet creation/row appends/formatting, and PPTX slide order/notes/addition/guarded
   deletion. The owner selects the original and saves a separate edited copy.
@@ -251,6 +268,10 @@ rasterizer; Office formats also require installed LibreOffice. Selected pages ca
 be attached for follow-up review, and the model can inspect up to three pages per
 `artifacts.inspect_export` call. The result records the file hash, page count and
 coverage; it never claims unrendered pages were inspected.
+**Review full file** caches one exact export and renders successive batches.
+**Save this exact file** saves those cached bytes. Rendered-page coverage and
+model image-delivery limits are separate; neither alone proves visual quality.
+Sessions expire after fifteen minutes.
 
 The local file library indexes bounded text from PDFs and Office files. Selected
 ordinary images can use Apple Vision OCR locally. **Scanned PDF OCR** in the file
@@ -276,12 +297,19 @@ installed macOS Natural Language sentence embeddings. Unsupported languages or
 frameworks fall back visibly to keyword retrieval; no embedding model is
 silently downloaded.
 
+**Evidence** adds more distinct passages using source-bound cursors and reads
+original page/slide/paragraph/row/line ranges beyond the initial index. Original
+document reads stay within 8 MiB, with up to twenty pages/slides, one hundred
+paragraphs, two hundred fifty rows or two hundred lines per call. Hashes, ranges,
+truncation and remaining coverage are explicit. Files must remain linked to the
+same opted-in project throughout parsing.
+
 ## Voice, desktop and browser
 
 Start Voice to authorize an on-device speech session. The Mac must support
 on-device recognition for the selected locale. Audio is not sent for cloud
 transcription. After a pause, the transcript is submitted to the selected model
-and apps, the microphone pauses, and completed reply sentences begin playing
+and apps. In default turn-based mode the microphone pauses, and reply sentences begin playing
 through the system voice while text is still arriving. Fenced code is not read.
 Interrupt
 stops the response/playback and returns to listening; Stop ends the session.
@@ -293,8 +321,17 @@ threshold. **Send speech now** finishes the current utterance. **Transcribe audi
 opens a native file picker for an ordinary supported audio file up to 50 MB and
 five minutes, performs on-device transcription, and places text in the composer
 for review. It is not submitted automatically. Input/output routing follows macOS
-Sound settings, including connected AirPods. There is no wake-word listener or
-cloud/full-duplex audio fallback.
+Sound settings, including connected AirPods.
+
+Choose **Spoken interruption** before starting voice to keep listening during
+replies through one native voice-processing audio engine. Input and synthesized
+PCM output share that engine for echo cancellation. Detected playback echoes are
+suppressed; actual interruption words are preserved. Unsupported voice
+processing or a changed audio device stops the session with an explicit error.
+Choose turn-based mode if needed; there is no cloud-audio fallback. Optional
+**Wait for “Hey April”** applies only inside a started session. **Check voice
+audio** reports native processing, input level and timing. These checks do not
+replace a real Mac microphone/speaker test.
 
 **Desktop** lists running native apps; select up to four and grant macOS Accessibility
 permission. Turn options must enable Desktop for each request. APRIL can inspect
@@ -314,10 +351,15 @@ separate visible Chromium context; sign into sites there yourself.
 It can read bounded page text, capture a viewport and interact with current
 control IDs after native review. Password, OTP, card and token fields are
 excluded. New sites require approval. Clicks, keys and drag actions are reviewed;
-up to ten exact ordinary field edits can share a single review, with no submit
-click in that batch. Partial or uncertain edits are reported and never replayed
+up to ten exact ordinary field edits can share a single review, optionally
+including one final existing button whose action is shown in that review.
+Partial or uncertain edits are reported and never replayed
 automatically. Selected frames and rich text editors are supported, with control
 and origin revalidation. Browser content remains untrusted model input.
+Additional snapshot/text ranges reach content beyond the initial excerpt. A
+canvas-only fallback requires an unchanged screenshot less than ninety seconds
+old, an approved main page, a point outside forms and native review. It does not
+enable arbitrary visual credential entry or unrestricted desktop mouse input.
 
 Up to eight tabs can be listed, opened, selected and closed, with explicit scroll,
 reload and back operations. Uploads use a native-picked ordinary file (up to
@@ -373,6 +415,14 @@ or exported, reused as edit references, or attached to the next message without
 auto-sending. Size, quality and background are included in the exact approval.
 The model can inspect bounded image feedback for the current conversation.
 Temporary chats cannot create billed image requests.
+
+**Edit region / sketch** opens a local drawing surface for a stored or selected
+image; **Blank sketch** starts from an empty canvas. Paint a region mask or draw
+the desired composition, then prepare it for the next turn. Preparation creates
+account/chat-bound source, sketch and mask assets without making a paid request.
+Submitting the message and approving the exact Images request sends actual PNG
+mask/reference bytes. Image model capability and separate API entitlement still
+apply.
 
 Extensions connect only to an explicitly entered Streamable HTTP MCP endpoint.
 Tool discovery is shown before use; select the desired connections for a turn.

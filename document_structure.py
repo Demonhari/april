@@ -7,6 +7,22 @@ from artifact_schema import document_blocks, plain, NUMBER_FORMATS
 
 def validate_operation(fmt, change):
     op = change.get("operation")
+    if fmt=="xlsx" and op=="worksheet_layout":
+        from artifact_design import sheet_layout
+        if set(change)!={"operation","sheet","columns","layout"} or type(change["columns"]) is not int or not 1<=change["columns"]<=50:
+            raise ArtifactError("Worksheet layout needs the exact current column count and a layout.")
+        return {**change,"sheet":clean(change["sheet"],31),"layout":sheet_layout(change["layout"],change["columns"])}
+    if fmt in {"docx","pptx"} and op=="format_text":
+        from artifact_design import number,color,FONTS
+        expected={"operation","text","expected_occurrences","font","font_size","bold","italic","color","align"} | ({"slide","expected_title"} if fmt=="pptx" else set())
+        if set(change)!=expected or type(change["expected_occurrences"]) is not int or not 1<=change["expected_occurrences"]<=100 or change["font"] not in FONTS or type(change["bold"]) is not bool or type(change["italic"]) is not bool or change["align"] not in {"left","center","right","justify"}:
+            raise ArtifactError("Text formatting needs exact text, occurrence count and supported style values.")
+        result={**change,"text":clean(change["text"],6000),"font_size":number(change["font_size"],8,72,"Text size"),"color":color(change["color"])}
+        if fmt=="pptx":
+            if type(change["slide"]) is not int or not 1<=change["slide"]<=100:
+                raise ArtifactError("Choose an existing slide.")
+            result["expected_title"]=clean(change["expected_title"],4000)
+        return result
     if fmt == "docx" and op in {"append_blocks", "insert_blocks"}:
         expected = {"operation","blocks"} | ({"after_text"} if op=="insert_blocks" else set())
         if set(change)!=expected:
@@ -66,12 +82,18 @@ def _docx_blocks(document,blocks,after=None):
     for block in blocks:
         kind=block["type"]
         nodes=[]
-        if kind in {"paragraph","heading"}:
-            item=document.add_paragraph(block["text"],style="Heading "+str(block.get("level",1)) if kind=="heading" else None)
+        if kind in {"paragraph","heading","quote"}:
+            item=document.add_paragraph(block["text"],style="Heading "+str(block.get("level",1)) if kind=="heading" else "Quote" if kind=="quote" else None)
+            from docx.enum.text import WD_ALIGN_PARAGRAPH
+            item.alignment={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,"right":WD_ALIGN_PARAGRAPH.RIGHT,"justify":WD_ALIGN_PARAGRAPH.JUSTIFY}[block.get("align","left")]
+            for run in item.runs:
+                run.bold=block.get("bold",False);run.italic=block.get("italic",kind=="quote")
             nodes.append(item._p)
-        elif kind=="bullets":
+        elif kind in {"bullets","numbered"}:
             for item in block["items"]:
-                nodes.append(document.add_paragraph(item,style="List Bullet")._p)
+                nodes.append(document.add_paragraph(item,style="List Bullet" if kind=="bullets" else "List Number")._p)
+        elif kind=="page_break":
+            nodes.append(document.add_page_break()._p)
         else:
             table=document.add_table(rows=1,cols=len(block["headers"]))
             table.style="Table Grid"
@@ -109,7 +131,14 @@ def apply_operation(document,fmt,change):
         if len(matches)!=change["expected_occurrences"]:
             raise ArtifactError("Paragraph style occurrence count differs from the proposal.")
         for paragraph in matches:
-            paragraph.style=change["style"]
+            if op=="format_text":
+                from docx.shared import Pt,RGBColor
+                from docx.enum.text import WD_ALIGN_PARAGRAPH
+                paragraph.alignment={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,"right":WD_ALIGN_PARAGRAPH.RIGHT,"justify":WD_ALIGN_PARAGRAPH.JUSTIFY}[change["align"]]
+                for run in paragraph.runs:
+                    run.font.name=change["font"];run.font.size=Pt(change["font_size"]);run.bold=change["bold"];run.italic=change["italic"];run.font.color.rgb=RGBColor.from_string(change["color"])
+            else:
+                paragraph.style=change["style"]
         return {**change,"paragraphs_changed":len(matches)}
     if fmt=="xlsx":
         if op=="add_sheet":
@@ -120,6 +149,17 @@ def apply_operation(document,fmt,change):
             if change["sheet"] not in document.sheetnames:
                 raise ArtifactError("The requested worksheet does not exist.")
             sheet=document[change["sheet"]]
+        if op=="worksheet_layout":
+            if sheet.max_column!=change["columns"]:
+                raise ArtifactError("Worksheet column count differs from the proposal.")
+            from openpyxl.utils import get_column_letter
+            layout=change["layout"]
+            for index,width in enumerate(layout.get("column_widths",[]),1):sheet.column_dimensions[get_column_letter(index)].width=width
+            if "freeze_panes" in layout:sheet.freeze_panes=layout["freeze_panes"]
+            if "autofilter" in layout:sheet.auto_filter.ref=sheet.dimensions if layout["autofilter"] else None
+            if "orientation" in layout:sheet.page_setup.orientation=layout["orientation"]
+            if "tab_color" in layout:sheet.sheet_properties.tabColor=layout["tab_color"]
+            return dict(change)
         if op in {"add_sheet","append_rows"}:
             current=0 if sheet.max_row==1 and sheet.max_column==1 and sheet["A1"].value is None else sheet.max_row
             if op=="append_rows" and current!=change["expected_rows"]:
@@ -177,6 +217,18 @@ def apply_operation(document,fmt,change):
     slide=document.slides[change["slide"]-1]
     if _slide_title(slide)!=change["expected_title"]:
         raise ArtifactError("The slide title differs from the proposal. Review the source again.")
+    if op=="format_text":
+        from pptx.util import Pt
+        from pptx.dml.color import RGBColor
+        from pptx.enum.text import PP_ALIGN
+        paragraphs=[p for shape in slide.shapes if shape.has_text_frame for p in shape.text_frame.paragraphs if p.text==change["text"]]
+        if len(paragraphs)!=change["expected_occurrences"]:
+            raise ArtifactError("Slide text occurrence count differs from the proposal.")
+        for paragraph in paragraphs:
+            paragraph.alignment={"left":PP_ALIGN.LEFT,"center":PP_ALIGN.CENTER,"right":PP_ALIGN.RIGHT,"justify":PP_ALIGN.JUSTIFY}[change["align"]]
+            for font in [paragraph.font,*[run.font for run in paragraph.runs]]:
+                font.name=change["font"];font.size=Pt(change["font_size"]);font.bold=change["bold"];font.italic=change["italic"];font.color.rgb=RGBColor.from_string(change["color"])
+        return {**change,"paragraphs_changed":len(paragraphs)}
     if op=="slide_notes":
         before=slide.notes_slide.notes_text_frame.text
         slide.notes_slide.notes_text_frame.text=change["text"]

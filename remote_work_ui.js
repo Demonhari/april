@@ -11,7 +11,10 @@
     <section class="section-card"><div class="section-row"><h3 class="grow">Remote jobs and receipts</h3><button id="remote-work-refresh">Refresh</button></div><div id="remote-work-jobs"></div></section>
     <section class="section-card"><h3>Remote schedules</h3><div id="remote-work-schedules"></div></section></div>`;
   document.body.append(panel);
-  let identity = null, endpoint = null, generation = 0;
+  const collection = el("section", "section-card");
+  collection.innerHTML = '<h3>Collect completed results</h3><p class="caption">While APRIL is open, optionally check this worker for completed jobs and bring the results into local Remote conversations. Your current conversation stays open. This never starts new remote work.</p><label>Check every minutes<input id="remote-import-interval" type="number" min="1" max="60" value="5"></label><div class="section-row"><button id="remote-import-enable">Enable automatic import</button><button id="remote-import-disable">Pause imports</button><button id="remote-import-check">Check now</button></div><p id="remote-import-status" class="note" role="status"></p>';
+  panel.querySelector('.dialog-body').insertBefore(collection, panel.querySelector('.dialog-body > .section-card:nth-of-type(2)'));
+  let identity = null, endpoint = null, connection = null, generation = 0;
   const cap = () => capabilities().remote_worker || {};
   const same = saved => saved === generation && state.connected;
   const spec = () => ({title: $("remote-work-title").value.trim(), prompt: $("remote-work-prompt").value.trim(), model: $("remote-work-model").value,
@@ -21,10 +24,17 @@
   $("remote-work-connect").onclick = () => action(() => api().connect_remote_worker($("remote-work-endpoint").value.trim()));
   $("remote-work-disconnect").onclick = () => action(() => api().disconnect_remote_worker());
   $("remote-work-copy-owner").onclick = () => cap().owner_namespace && api().copy_text(cap().owner_namespace);
+  $("remote-import-enable").onclick = async () => {
+    const interval = Number($("remote-import-interval").value) * 60;
+    if (!Number.isInteger(interval) || interval < 60 || interval > 3600) { $("remote-import-status").textContent = "Choose an interval between one minute and one hour."; return; }
+    await action(() => api().configure_remote_result_import(true, interval));
+  };
+  $("remote-import-disable").onclick = () => action(() => api().configure_remote_result_import(false, cap().auto_import?.interval_seconds || 300));
+  $("remote-import-check").onclick = () => action(() => api().check_remote_results_now(), true);
   async function refresh() {
     if (!cap().connected) return;
     const saved = generation;
-    const jobs = await action(() => api().remote_worker_jobs());
+    const jobs = await readAction(() => api().remote_worker_jobs());
     if (!jobs || !same(saved)) return;
     const root = $("remote-work-jobs"); root.replaceChildren();
     for (const job of jobs.jobs || []) {
@@ -45,7 +55,7 @@
       root.append(card);
     }
     if (!(jobs.jobs || []).length) root.append(el("p", "caption", "No remote jobs are recorded for this account."));
-    const schedules = await action(() => api().remote_worker_schedules());
+    const schedules = await readAction(() => api().remote_worker_schedules());
     if (!schedules || !same(saved)) return;
     const scheduleRoot = $("remote-work-schedules"); scheduleRoot.replaceChildren();
     for (const item of schedules.schedules || []) {
@@ -73,12 +83,13 @@
   };
   function paint() {
     const value = cap(), who = state.connected ? capabilities().account_scope || state.email : null, busy = localBusy || state.busy || !state.connected;
-    if (who !== identity || value.endpoint !== endpoint) {
-      generation++; identity = who; endpoint = value.endpoint;
+    if (who !== identity || value.endpoint !== endpoint || value.connection_id !== connection) {
+      generation++; identity = who; endpoint = value.endpoint; connection = value.connection_id;
       for (const id of ["remote-work-title", "remote-work-prompt", "remote-work-first"]) $(id).value = "";
       for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       $("remote-work-model").dataset.key = "";
+      $("remote-import-interval").value = String((value.auto_import?.interval_seconds || 300) / 60);
     }
     $("remote-work-state").textContent = value.connected ? "Connected to " + value.endpoint + " · read-only tasks" : "No worker connected. Provision a service first; connecting does not deploy one.";
     $("remote-work-owner").textContent = value.owner_namespace || "Sign in to see your owner namespace.";
@@ -92,6 +103,15 @@
     open.disabled = busy; $("remote-work-connect").disabled = busy; $("remote-work-disconnect").disabled = busy || !value.connected;
     $("remote-work-copy-owner").disabled = busy || !value.owner_namespace;
     for (const id of ["remote-work-submit", "remote-work-schedule", "remote-work-refresh"]) $(id).disabled = busy || !value.connected;
+    $("remote-work-refresh").disabled = localBusy || !state.connected || !value.connected;
+    const importing = value.auto_import || {};
+    $("remote-import-enable").disabled = busy || !value.connected;
+    $("remote-import-enable").textContent = importing.enabled ? "Review new import interval" : "Enable automatic import";
+    $("remote-import-disable").disabled = busy || !importing.enabled;
+    $("remote-import-check").disabled = localBusy || !state.connected || !importing.enabled || importing.running;
+    $("remote-import-status").textContent = importing.running ? "Checking completed results…" : importing.last_error ||
+      (importing.enabled ? "Automatic import enabled · " + (importing.imported_count || 0) + " results collected" +
+       (importing.last_checked ? " · last checked " + new Date(importing.last_checked * 1000).toLocaleString() : " · first check is due") : "Automatic import is off.");
     $("remote-work-web").disabled = busy || !value.info?.allow_web;
     if (!state.connected) panel.close();
   }

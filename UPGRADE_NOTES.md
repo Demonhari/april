@@ -1,130 +1,138 @@
-# APRIL 2.1 workflow upgrade
+# APRIL 2.2 — continuous work and richer interaction
 
-This release connects the capabilities added in APRIL 2.0 into longer, reviewable
-workflows. The application remains a personal macOS client using official ChatGPT
-sign-in, account-scoped local history and explicitly enabled capabilities.
+APRIL 2.2 closes the local workflow gaps identified in the December comparison:
+independent tasks, automatic continuation, reviewed setup, spoken interruption,
+visual image editing, progressive document retrieval, richer editable files,
+browser workflows, live connection checks and automatic remote-result import.
+It keeps official ChatGPT sign-in, account-scoped history, native review and
+explicit per-task tool grants.
 
-## Implemented changes
+## Changes in this release
 
-| Area | What now works | Setup or practical limit |
+| Area | Implemented behavior | Practical boundary |
 | --- | --- | --- |
-| Tested source → publication | Capture actual eligible disk changes, show the exact diff, associate command receipts with the same before/after source digest, revalidate after native approval and publish a fresh review branch. Follow up with PR and CI evidence for the published commit. | Select the same coding/execution folder and connect GitHub. Local HEAD must match the remote base. Up to 100 text files / 4 MB; safe project dotfiles and executable modes are supported. Exclusions and missing test evidence stay visible. |
-| Runtime readiness | Detect compatible Codex protocol and local project manifests/dependencies; show concrete setup commands. | The official runtime must enforce restricted reads, disabled network and no escalation. Dependencies are installed separately by the owner; readiness does not bypass the sandbox. |
-| Long work continuation | Tool limits produce a durable paused checkpoint instead of losing the run. Continue the same task/chat after validating original scopes and restoring available selected materials. | Limits still apply to each segment. Pending raw calls are not replayed. Previous stateful request fingerprints prevent accidental repeat execution. Lost in-memory grants must be selected again. |
-| Knowledge retrieval | Persistent source-hashed passage index; up to three passages per file and eight total; lexical retrieval and optional native semantic reranking, offsets/location and extraction-coverage metadata. | This is retrieval over bounded local extracts, not unlimited document ingestion. OCR remains explicitly selected and must be checked. |
-| Task memory | Extractive digests preserve user requirements, decisions, corrections and outstanding work, alongside provenance. | Prior assistant statements remain separately labelled unverified. Memory suggestions still need review. |
-| Image iteration | List, inspect and reuse saved image IDs from the current account/chat; attach an image to the next message without sending; approve size/quality/background and reference choices. | Requires a separate Images API credential and billing approval. Bounded JPEG feedback lets the model inspect generated output. Images do not become a text API fallback. |
-| Export quality loop | Render actual PDF/DOCX/XLSX/PPTX bytes; display chosen pages and attach them for review. The model can request up to three rendered pages with file hash and coverage metadata. | Office layout rendering requires installed LibreOffice. PDF needs an installed local rasterizer. An unavailable renderer reports that limitation. No visual claim is made for pages not rendered. |
-| Structural Office edits | DOCX paragraph/block insertion and styles; XLSX sheet creation, row appends and formatting; PPTX slide order, notes, addition and guarded deletion. | Native-selected input, exact reviewed operations, current-file checks and a separate output copy. Complex Office features may not round-trip perfectly. |
-| Streaming speech | Speak complete prose sentences while the text response is arriving; skip fenced code and clear queued/native playback on Stop or Interrupt. | On-device recognition and system voices remain. The mic is paused during replies; spoken barge-in, echo cancellation, wake words and full-duplex cloud audio are not implemented. |
-| Browser workflows | Selected embedded frames, rich text editors, control-local keys, drag actions and batches of up to ten exact ordinary field changes. | Native action review, origin checks, sensitive-field exclusions and post-approval revalidation remain. Batches do not click Submit; websites may autosave, and partial outcomes are explicit. |
-| Native app workflows | Grant one to four running apps and switch between them with review. Switching invalidates old snapshots. | Accessibility and screenshot permissions are still needed. No arbitrary global mouse/keyboard input or access to unselected apps. |
-| Provider OAuth and actions | Registered-provider Slack/Notion/Dropbox/Microsoft sign-in, PKCE for public clients, supported token refresh and content-free connection status. Richer fixed reviewed actions and their read prerequisites. | Requires real provider app registration/consent. Manual tokens remain read-only. See [PROVIDER_SETUP.md](PROVIDER_SETUP.md). |
-| Interactive generated HTML | Explicitly open a stored, completed HTML block in an isolated local container with an opaque iframe, restrictive CSP and Chromium's sandbox. APRIL displays rendered pixels and forwards bounded preview controls. | Requires a local Docker engine and an explicitly built preview image (`./scripts/setup_preview.sh`). No host mounts, ports, credentials, IP networking, account bridge, saved site storage, uploads or downloads. Fails closed if isolation is unavailable; 15-minute lifetime. |
-| Remote read-only work | Executable HTTPS worker/client integration, SQLite queue, durable receipts, schedules, authenticated fixed event triggers, cancellation and explicit result import. | Independently provision hosting, credentials and persistent storage. No deployment is performed by installing APRIL. Manually provisioned tokens need rotation; see [REMOTE_WORKER.md](REMOTE_WORKER.md). |
-| Encrypted transfer | Project bundles include generated images. Separate profile export/import includes approved memories, instructions, appearance and reusable skills, with native review and conflict preservation. | Transfers no tokens or permission grants. Folder sync still uses a service/folder the owner configured. No live coediting, public-share hosting or automatic cross-device account service. |
+| Independent work | Up to four chats or scheduled reads run concurrently. Running tasks shows each task and stops only the selected chat. | A browser, coding workspace, native-app session, extension connection or speech output cannot be shared by conflicting tasks. |
+| Automatic continuation | Work, Code and Research can continue from durable checkpoints with the same reviewed scopes. Choose segment and elapsed-time limits; defaults are four segments and twenty minutes. | Individual segments retain the existing tool budgets. The maximum is twelve segments / two hours. Uncertain actions, changed grants, repeated evidence and review/input requirements pause the task. No automatic restart after closing APRIL. |
+| Runtime and dependencies | Setup exports a fixed, reviewable standalone Python program for the official Codex CLI or source-pinned npm/Python dependency preparation. It explains prerequisites and supports enabling execution for the selected coding folder. | Export does not install anything. Run the reviewed program separately in Terminal. Its network/package-script permissions never become runtime permissions. Custom package managers still need their own setup. |
+| Publication follow-up | Persisted publications can be reopened and checked against their exact commit, with status/check/workflow evidence and PR links. | Missing API permissions or incomplete checks remain visibly incomplete. Publication, PR creation, merge and deployment keep their native review boundaries. |
+| Voice | Optional spoken interruption uses one native voice-processing audio graph for microphone input and synthesized PCM output. It keeps interruption words, rejects detected playback echoes and supports session-only “Hey April” gating. Audio health reports the active route, input level and timing. | Requires supported Apple Speech and native voice processing. Unavailable processing fails closed; choose turn-based mode explicitly. No always-on wake service, uploaded microphone stream or cloud-audio fallback. Live audio quality requires a Mac test. |
+| Image editing | Paint an edit region, sketch over a selected image, or start a blank sketch. Prepared edits are bound to the account/chat and become explicit next-turn attachments. Masked requests send actual source PNG and mask bytes. | Drawing does not submit a request. Generation/editing still needs a separate Images connection and exact native billing approval; model behavior may vary. |
+| Memory | Unicode-aware matching, Tamil/Tanglish patterns and optional model categorization grounded in exact completed user-message quotes. Digests retain more distinct task constraints and state omitted coverage. | Suggestions remain pending until approved. This is bounded contextual recall, not permanent recall of every prior message or unreviewed personal inference. |
+| Project knowledge | Search additional distinct passages with source-bound cursors. Read original PDF pages, DOCX paragraphs, XLSX rows, PPTX slides and text lines beyond the initial excerpt. Evidence UI exposes hashes and ranges. | Original document bytes remain limited to 8 MiB. Each read is bounded; OCR and extraction limits remain explicit. A completed range read is not a claim that the whole document was read. |
+| Editable files | Reusable font/palette/page settings, document headers/footers, numbered lists, quotations, page breaks, worksheet layout and positioned editable slide text/shapes/images. | Data schemas remain validated. Formula and library-format limitations remain; custom scripts/macros are not executed. |
+| Exact-file review | Export once, render successive page batches and save the same cached bytes. First/last and demanding layouts receive priority. Coverage reports actual rendered and remaining pages. | Rendering alone is not visual quality verification. Model image-budget omissions are separately reported. PDF needs a rasterizer; Office rendering also needs LibreOffice. Reviews expire after fifteen minutes. |
+| Browser | Paginate controls beyond the first snapshot and page through longer text. Review exact field values plus one final button together. Use an unchanged screenshot for a reviewed canvas-only click. | New origins, sensitive-field exclusions and revalidation remain. Canvas clicks are limited to the approved main page, outside forms, within a ninety-second screenshot lifetime. Partial outcomes are never replayed automatically. |
+| Provider setup | Guided setup and explicit live read probes for GitHub, Render, Gmail, Drive, Calendar, Slack, Notion, Dropbox and Microsoft. Results are content-free and bound to the current connection identity. | A successful probe establishes that one read succeeded, not that every scope, resource or write will work. Provider registration/consent is external. |
+| Hosted results | Opt into bounded polling and idempotent import of completed jobs from your independently connected worker while APRIL is open. Sign-out, reconnection and changed settings invalidate in-flight imports. | No hosting, credentials or paid service is provisioned. The remote worker remains authenticated, account-namespaced and read-only. |
 
-## Coding: evidence stays attached to source
+## Work controls
 
-Open **Coding workspace**, choose a local project, and use **Readiness** to see
-which runtime and dependency prerequisites are available. Run builds/tests with
-the separately enabled restricted execution runtime for that folder. APRIL
-records actual command exit codes and output and captures the eligible source
-digest before and after the command.
+Open **Tools & options** in Work, Code or Research and choose **Keep working**.
+Automatic continuation starts another segment only after saving the current
+checkpoint and revalidating account, project, provider identities, runtime grants
+and selected attachments. The selected deadline covers in-flight work as well as
+the gap between segments. A deadline preserves partial output as incomplete
+history. A manual Continue action remains available for a saved checkpoint.
 
-Use **Review local changes for GitHub** to choose the repository, base and commit
-message. The review shows disk-derived contents, exclusions and matching command
-receipts. After native approval, source and remote base are checked again before
-branch publication. The resulting commit/tree is recorded for PR/CI follow-up.
-A successful command does not establish that it was the right test or that it
-covered every file. Missing or mismatched verification is stated explicitly.
-Merging and deployment remain independently reviewed operations.
+The Running tasks panel provides chat-scoped cancellation. Ordinary text chats
+and scheduled reads may proceed independently; conflicting use of the same
+native resource is rejected with a clear wait/disable message. Native
+confirmation dialogs are serialized so separate tasks cannot present competing
+reviews at once. Account and connection changes still wait for active work.
 
-Relevant modules: `coding_workflow.py`, `git_workspace.py`, `git_changes.py`,
-`coding_paths.py`, `production_capabilities.py` and `coding_workflow_ui.js`.
+## Setup and publication
 
-## Continue work without replaying uncertain actions
+**Setup** distinguishes stored configuration, runtime readiness and actual
+provider checks. It makes no network probe merely by opening the panel. Select
+the connected apps to check, then request a fresh read.
 
-The work ledger stores a checkpoint at a tool budget boundary. **Context →
-Continue saved work** and the work item's Run button resume the original chat and
-task. APRIL verifies account, project, provider-connection identity and selected
-execution/browser/desktop/extension grants. Reconnecting a different external
-account or revoking/regranting a runtime invalidates the old scope.
+Dependency setup captures the current manifest hashes and selected-folder
+identity. The exported program checks them again, sanitizes inherited environment
+variables and shows the exact installation commands before asking the operator
+to proceed. npm lifecycle scripts and Python source builds are disabled unless
+explicitly selected. Setup is a standalone operation with ordinary user
+permissions, separate from APRIL's restricted coding runtime.
 
-The continuation includes evidence summaries, outstanding tool names and
-fingerprints of stateful requests already attempted. Raw pending requests are
-not executed on resume. Incomplete assistant prose remains incomplete history;
-it is not converted into verified evidence. File bytes and folder snapshots that
-were intentionally kept only in memory cannot be reconstructed after restart.
+The coding runtime still requires its supported readable-root sandbox, disabled
+network and no escalation. It cannot silently use the setup program to expand
+its access. Publication captures exact eligible local changes and matching
+command evidence, rechecks them after native approval and creates a fresh
+`april/review-*` branch. History and live CI checks now survive reopening the
+publication panel. Creating a PR, merging and deploying remain distinct reviewed
+operations.
 
-Relevant modules: `work_continuation.py`, `work_engine.py`, `chat.py`,
-`memory_work_capabilities.py` and `memory_work_ui.js`.
+## Voice and image sessions
 
-## Fixed reviewed provider actions
+Turn-based voice remains the default. Select **Spoken interruption** before
+starting voice to use the shared native audio engine. This mode requires the
+device's voice-processing path; changing audio devices ends the session instead
+of continuing with unverified audio routing. The microphone remains local.
+Echo suppression is conservative and can miss quiet speech; the explicit
+Interrupt control remains available. **Wait for “Hey April”** applies only to the
+started session and stops when that session ends.
 
-The model can propose these actions as validated data. It cannot invoke their
-mutation endpoints as function tools. A fresh, account-bound review and native
-confirmation is required for each operation.
+Image marks stay local until you prepare them and submit the next turn. The
+prepared edit has an opaque owner/chat-bound identifier, source hashes and real
+mask/sketch assets. The Images request displays prompt, model, references and
+settings for native approval. Generated images remain available for reuse,
+inspection and native export. ChatGPT text sign-in does not supply API image
+billing.
 
-| Provider | Added operations | Change check |
-| --- | --- | --- |
-| Gmail | Create draft; add/remove labels | Exact message and label IDs; draft creation does not send mail |
-| Google Docs | Replace document-wide exact text | Current revision, occurrence count, required revision at write and provider-confirmed changed count |
-| Google Sheets | Update a selected range with literal values | SHA-256 of full raw current values before write; receipt states that the API has no atomic revision condition |
-| Google Calendar | Update or delete selected event | Current etag and conditional `If-Match`; no invitation notifications added by these operations |
-| Slack | Post exact message or thread reply | Exact channel ID/text/thread timestamp; no automatic unfurling |
-| Notion | Append paragraphs to selected page | Preflight edit-time comparison; receipt states the lack of an atomic revision condition |
-| Dropbox | Create or revise a text file | Conflict-safe add or provider-enforced expected revision |
-| Microsoft 365 | Send mail; create calendar event | Exact recipients/content/time; send acceptance is explicitly distinguished from delivery |
+## Evidence and file review
 
-Reads now expose the information needed to prepare these proposals: Gmail labels,
-Docs revisions and text across tabs, complete-value hashes for Sheets, event
-etags and bounded revision-checked OneDrive content. Download URLs remain native,
-and the Graph bearer is never sent to the file-storage endpoint. Existing GitHub,
-Render, Google send/reply/create and selected-calendar invitation flows remain.
+The **Evidence** panel supplements the initial project excerpt with explicit
+source selection, more passages and original ranges. Cursors invalidate when
+their account/project/query or indexed source changes. The source is checked
+again after parsing; a range cannot leak from a removed project link or switched
+account. Reordered PowerPoint slides are read in presentation order.
+
+**Review full file** caches one export and rasterizes bounded batches. **Next
+pages** continues the same file, and **Save this exact file** writes those cached
+bytes through a native destination picker. Export hashes and actual page
+coverage remain visible. The model must also honor any image-input omissions
+reported by the chat transport. All rendered pages and all visually inspected
+pages are different claims.
+
+## Remote-result delivery
+
+The remote worker still runs only after independent provisioning described in
+[REMOTE_WORKER.md](REMOTE_WORKER.md). Automatic import is a separate opt-in bound
+to the specific saved worker connection. Polling reads at most the latest one
+hundred job records and imports at most five completed results per pass, with a
+forty-five-second request budget. It cannot submit work, retry a job, cancel
+remote work, refresh server credentials or deploy infrastructure.
+
+Imported results are deduplicated by account, endpoint and job ID. Incomplete
+results imported manually remain incomplete history. Local polling resumes only
+while APRIL is running and the matching connection/preference is still valid.
 
 ## Updating and validation
 
-Pull main and run `./run.sh`, or rebuild with `./install.sh`. Database additions
-are additive. Existing account history, image records and local projects remain.
-Old Google connections must reconnect for the expanded compose/modify/Docs/Sheets
-write scopes. Other optional capabilities activate only when explicitly configured.
+Quit APRIL, update the checkout and run `./run.sh`, or use `./update.sh` to rebuild.
+The app version is **2.2.0**. Schema additions are additive; this release does not
+delete existing chats, images, projects, credentials or the legacy branch.
 
-Packaging now repairs dynamically linked source builds of cryptography by
-rebuilding the exact installed version with static OpenSSL. Dependency ranges
-and supported Python versions are unchanged. Source rebuilding requires the Xcode
-command-line tools, Rust and OpenSSL headers/static libraries; install
-`openssl@3 rust` with Homebrew, or set `OPENSSL_DIR` to the matching OpenSSL prefix.
-The builder otherwise discovers it with `brew --prefix openssl@3`. Statically
-linked wheels are retained. The finished app must pass its normal imports and
-TLS trust, AES-GCM, Scrypt and JWT smoke checks before a build is accepted.
+Run `./verify.sh` for the offline suite. CI additionally requires runnable
+Chromium for the composed UI, exercises the actual isolated preview container,
+and builds Intel and Apple Silicon applications with packaged cryptography,
+native framework imports and code-signature checks. Targeted new tests cover
+real concurrent threads, deadline cancellation, scoped automatic continuation,
+stale browser reviews, image mask bytes, native audio callback contracts,
+progressive source reads, quote-grounded memories, immutable export coverage,
+provider probes and remote-import races.
 
-Interactive previews use an optional local container because real Intel and
-Apple Silicon CI showed that Chromium cannot initialize its own sandbox inside
-the former macOS Seatbelt wrapper. The direct launcher is disabled. The replacement
-keeps Chromium's sandbox, denies IP sockets, disables container networking and
-exposes only rendered images and bounded user controls to APRIL. Image setup is
-explicit; opening a preview does not pull images or start a remote service.
+[ON_MAC_ACCEPTANCE.md](ON_MAC_ACCEPTANCE.md) gives the remaining live acceptance
+steps. Offline tests do not certify real provider grants, paid image entitlement,
+audio-device behavior or model quality. The existing cryptography build repair,
+restricted container preview and independent signing/notarization workflow are
+retained.
 
-Run `./verify.sh` for the offline suite. CI additionally requires a runnable
-Chromium browser, exercises the real isolated preview container, compiles Python,
-checks shell scripts and builds both Apple Silicon and Intel applications with
-packaged crypto and code-signature checks. Tests cover stale
-source, changed approvals, credential isolation/refresh races, continuation,
-image/profile transfer, real reviewed payloads, remote lifecycle and UI behavior.
+## External and product boundaries
 
-Real provider authorization, plan-supported inference, Mac Keychain prompts,
-Accessibility, microphone/audio routing and OS sandbox enforcement still need a
-live check on the owner's Mac. Native Apple signing/notarization requires real
-Developer ID credentials. Source tests and ad-hoc build signatures do not replace
-that distribution step.
-
-## Remaining boundaries
-
-The release adds the local workflows and optional service implementation above.
-It does not supply OpenAI's hosted ChatGPT-only entitlements, an Apple identity,
-provider app registrations, configured cloud infrastructure, mobile clients,
-public project URLs or live collaborative editing. It retains bounded retrieval,
-tool execution and Office formats, and it does not claim unrestricted human-level
-computer control or reliable full-duplex voice. These limits are shown where they
-affect an action instead of being represented as completed capabilities.
+A code update cannot grant hosted ChatGPT-only entitlements, provider application
+registrations, cloud credentials, microphone/Accessibility permissions, Apple
+Developer ID or hosting subscriptions. These require the owner's real accounts
+and environment. APRIL remains a personal macOS application with optional
+read-only remote work and encrypted folder/project transfer. This release does
+not create mobile clients, a public sharing service, a synchronized hosted
+account system or a live collaborative editor.
