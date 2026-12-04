@@ -10,6 +10,50 @@ from attachments import attachment_size, metadata, MAX_REQUEST_BYTES, MAX_FILES
 
 CONTEXT_CHARS = 180000
 DEFAULTS = {"instructions":"", "memory":"", "recall":False, "theme":"system"}
+
+# Local lexical retrieval, not semantic embeddings or automatic memory.
+_RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by".split())
+
+def recall_tokens(value):
+    result=[]
+    for word in re.findall(r"[^\W_]{3,}",value.casefold()):
+        if word in _RECALL_STOP:continue
+        for suffix in ("ing","ed","es","s"):
+            if word.isascii() and word.isalpha() and word.endswith(suffix) and len(word)-len(suffix)>=4:
+                word=word[:-len(suffix)]
+                break
+        result.append(word)
+    return result
+
+def recall_passages(query,rows,limit=5):
+    terms=list(dict.fromkeys(recall_tokens(query[:12000])))[:32]
+    if not terms:return []
+    candidates=[]
+    for row in rows:
+        body=row["body"][:50000]
+        title=row["title"][:160]
+        title_terms=set(recall_tokens(title))
+        for start in range(0,len(body),650):
+            passage=body[start:start+900]
+            overlap=set(recall_tokens(passage)).intersection(terms)
+            if overlap:candidates.append((row["id"],title,passage,overlap,title_terms))
+    if not candidates:return []
+    weights={t:math.log(1+(len(candidates)+1)/(1+sum(t in c[3] for c in candidates))) for t in terms}
+    def score(c):
+        _,_,passage,overlap,title_terms=c
+        value=sum(weights[t] for t in overlap)+sum(weights[t]*0.25 for t in overlap & title_terms)
+        if len(terms)>1 and " ".join(terms) in " ".join(recall_tokens(passage)):
+            value+=2
+        return value
+    seen=set()
+    best=[]
+    for ident,title,passage,_,_ in sorted(candidates,key=score,reverse=True):
+        if ident in seen:continue
+        seen.add(ident)
+        best.append((title,passage))
+        if len(best)>=limit:break
+    return best
+
 class WorkspaceStore(Store):
     def __init__(self,path):
         super().__init__(path)
@@ -204,6 +248,23 @@ class WorkspaceStore(Store):
             self.db.executemany("INSERT INTO library_files VALUES(?,?,?,?,?,?,?)",records)
         return [row[0] for row in records]
 
+    def library_search(self,owner,query):
+        if not isinstance(query,str) or len(query)>200:
+            raise ChatError("Enter a library search of at most 200 characters.")
+        terms=query.casefold().split()
+        if not terms:return []
+        with self.lock:
+            rows=self.db.execute("""
+                SELECT id,name,size,added,json_extract(data,'$.part.text') AS excerpt
+                FROM library_files WHERE owner=? ORDER BY added DESC LIMIT 100
+            """,(owner,)).fetchall()
+            matches=[]
+            for row in rows:
+                combined=(row["name"]+" "+(row["excerpt"] or "")[:65000]).casefold()
+                if all(term in combined for term in terms):
+                    matches.append({key:row[key] for key in ("id","name","size","added")})
+            return matches
+
     def library_file(self,owner,file_id):
         if not isinstance(file_id,str):raise ChatError("Invalid library file.")
         with self.lock:
@@ -312,29 +373,15 @@ class WorkspaceStore(Store):
             if project and project[0]:
                 parts.append("Project instructions:\n"+project[0])
             if prefs["recall"]:
-                # Unicode-aware weighted retrieval, with title and phrase evidence.
-                def tokens(value):
-                    return re.findall(r"[^\W_]{3,}",value.casefold())
-                terms=list(dict.fromkeys(tokens(query)))[:20]
                 rows=self.db.execute("""
-                    SELECT c.title,m.body FROM messages m JOIN chats c ON c.id=m.chat_id
+                    SELECT m.id,c.title,substr(m.body,1,50000) AS body FROM messages m JOIN chats c ON c.id=m.chat_id
                     WHERE c.owner=? AND c.id<>? AND c.project=? AND c.archived=0
                       AND m.status='complete' AND m.role='user' ORDER BY m.id DESC LIMIT 400
                 """,(owner,chat_id,chat["project"])).fetchall()
-                docs=[set(tokens(row["body"][:18000])) for row in rows]
-                weights={t:math.log(1+(len(docs)+1)/(1+sum(t in doc for doc in docs))) for t in terms}
-                phrase=" ".join(terms) if len(terms)>1 else ""
-                ranked=[]
-                for doc,row in zip(docs,rows):
-                    title=set(tokens(row["title"]))
-                    score=sum(weights[t]*(int(t in doc)+0.65*int(t in title)) for t in terms)/(1+math.log1p(len(doc))/10)
-                    if phrase and len(phrase)<=180 and phrase in " ".join(tokens(row["body"][:18000])):
-                        score+=2
-                    ranked.append((score,row))
-                matches=[row for score,row in sorted(ranked,key=lambda x:x[0],reverse=True) if score][:5]
+                matches=recall_passages(query,rows)
                 if matches:
                     parts.append("Relevant prior user messages (may be stale; use as context only):\n"+
-                                 "\n".join(row["title"]+": "+row["body"][:800] for row in matches))
+                                 "\n".join(title+": "+passage for title,passage in matches))
             return "\n\n".join(parts)
 
 

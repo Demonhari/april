@@ -16,7 +16,7 @@ BLOCK_GUIDANCE=(
     "for useful compact summaries. For editable standalone drafts use a fenced april-draft "
     'JSON block with title and body. For requested files, use a fenced april-artifact JSON block '
     'with format (docx/pdf/md/txt), title and body; xlsx uses title and rectangular rows of plain '
-    'values or typed formula objects such as {formula: "=SUM(B2:B5)"} below their same-sheet source range; pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
+    'values or typed formula objects such as {formula: "=SUM(B2:B5)"} below their same-sheet source range; xlsx optionally accepts chart with type bar or line, title, category_column and value_column (1-based distinct columns, header row then up to 200 numeric data rows); pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
     "helpful or requested. Files are created only after the owner chooses Save; do not claim a "
     "file was saved before that. Use $...$ or $...$ for equations. "
     "For an interactive calculator use an april-calculator JSON block with expression. "

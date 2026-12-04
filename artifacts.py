@@ -29,7 +29,7 @@ def validate(spec):
         return {**base,"body":clean(spec.get("body",""))}
     if fmt=="xlsx":
         rows=spec.get("rows")
-        if set(spec)-{"format","title","rows"} or not isinstance(rows,list) or not 1<=len(rows)<=2000:
+        if set(spec)-{"format","title","rows","chart"} or not isinstance(rows,list) or not 1<=len(rows)<=2000:
             raise ArtifactError("Spreadsheet needs 1–2,000 rows.")
         width=None
         output=[]
@@ -66,7 +66,22 @@ def validate(spec):
                 else:
                     raise ArtifactError("Spreadsheet cells must be plain values.")
             output.append(cells)
-        return {**base,"rows":output}
+        result={**base,"rows":output}
+        if "chart" in spec:
+            chart=spec["chart"]
+            if (not isinstance(chart,dict) or set(chart)!={"type","title","category_column","value_column"}
+                    or chart["type"] not in ("bar","line")
+                    or type(chart["category_column"]) is not int or type(chart["value_column"]) is not int
+                    or not 1<=chart["category_column"]<=width or not 1<=chart["value_column"]<=width
+                    or chart["category_column"]==chart["value_column"] or not 2<=len(output)<=201):
+                raise ArtifactError("Chart needs distinct columns and 1–200 data rows.")
+            cat=chart["category_column"]-1
+            val=chart["value_column"]-1
+            if any(type(row[val]) not in (int,float) or type(row[cat]) not in (str,int,float)
+                   for row in output[1:]):
+                raise ArtifactError("Chart needs numeric values and plain category labels.")
+            result["chart"]={**chart,"title":clean(chart["title"],160)}
+        return result
     slides=spec.get("slides")
     if set(spec)-{"format","title","slides"} or not isinstance(slides,list) or not 1<=len(slides)<=30:
         raise ArtifactError("Presentation needs 1–30 slides.")
@@ -116,6 +131,14 @@ def file_bytes(spec):
         ws.auto_filter.ref=ws.dimensions
         for i in range(1,ws.max_column+1):
             ws.column_dimensions[get_column_letter(i)].width=min(46,max(12,max(len(str(ws.cell(j,i).value or "")) for j in range(1,min(ws.max_row,100)+1))+2))
+        if "chart" in spec:
+            from openpyxl.chart import BarChart, LineChart, Reference
+            chart_spec=spec["chart"]
+            chart=BarChart() if chart_spec["type"]=="bar" else LineChart()
+            chart.title=chart_spec["title"]
+            chart.add_data(Reference(ws,min_col=chart_spec["value_column"],min_row=1,max_row=ws.max_row),titles_from_data=True)
+            chart.set_categories(Reference(ws,min_col=chart_spec["category_column"],min_row=2,max_row=ws.max_row))
+            ws.add_chart(chart,get_column_letter(ws.max_column+2)+"2")
         book.save(buf)
     elif fmt=="pptx":
         from pptx import Presentation

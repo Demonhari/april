@@ -4,7 +4,7 @@ import json
 import math
 import operator
 import statistics
-from data_analysis import analyze_csv, linear_trend, DataError
+from data_analysis import analyze_csv, linear_trend, grouped_csv, DataError
 
 class ToolError(RuntimeError):
     pass
@@ -72,6 +72,8 @@ LOCAL_TOOLS=[{"type":"namespace","name":"april",
                        _function("compare_numbers","Compare paired numeric series: changes, totals and Pearson correlation where defined.",
                                  {"left":{"type":"array","items":{"type":"number"}},"right":{"type":"array","items":{"type":"number"}}}),
                        _function("analyze_csv","Summarize bounded CSV data and count missing or nonnumeric cells.",{"text":{"type":"string"}}),
+                       _function("grouped_csv","Group CSV rows by a named column and compute counts, totals, mean, median and quartiles of a numeric column.",
+                                 {k:{"type":"string"} for k in ("text","group_column","value_column")}),
                        _function("linear_trend","Fit least-squares regression to paired observations and estimate specified x positions.",
                                  {k:{"type":"array","items":{"type":"number"}} for k in ("x","y","predict")})]}]
 
@@ -99,6 +101,8 @@ async def execute_tool(call):
             return compare_numbers(args["left"],args["right"])
         if name=="analyze_csv" and set(args)=={"text"}:
             return analyze_csv(args["text"])
+        if name=="grouped_csv" and set(args)=={"text","group_column","value_column"}:
+            return grouped_csv(args["text"],args["group_column"],args["value_column"])
         if name=="linear_trend" and set(args)=={"x","y","predict"}:
             return linear_trend(args["x"],args["y"],args["predict"])
         return {"error":"Unknown tool or arguments."}

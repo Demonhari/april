@@ -216,3 +216,30 @@ must be verified on the owner's Mac.
 
 Run ./verify.sh before building with ./update.sh. Test native dialogs and
 reconnect each desired provider with the required scopes on the owner's Mac.
+
+## APRIL 1.6 — stronger local retrieval and bounded work
+
+- Opt-in same-project recall ranks overlapping passages by normalized terms,
+  rarity and title evidence, returning matching excerpts even near the end of
+  long messages. This remains lexical retrieval, not semantic embeddings or
+  automatic memory formation. Other accounts, archived chats, temporary chats
+  and other projects remain excluded.
+- File library search matches filenames and stored plain-text excerpts locally;
+  search does not transmit file contents or attach files automatically.
+- Reusable assistant starting templates for software engineering, research,
+  writing and data analysis are editable project instructions, not hosted GPTs.
+- Work and Research include explicit verification guidance, per-round progress,
+  and per-turn reuse of identical successful read-only tool results. This is
+  still a bounded tool loop, not a general-purpose execution agent.
+- The grouped CSV tool returns per-group counts, totals, medians and quartiles.
+  Structured Excel exports optionally add a native bar or line chart with
+  validated category and numeric value columns.
+- Hosted image generation/editing, audio/transcription, Code Interpreter,
+  cloud sync/sharing, MCP, native computer control, Codex app-server and
+  always-on automation are **not** implemented. The documented Sign in with
+  ChatGPT route does not grant the hosted tools. The existing no-arbitrary-
+  execution and explicit-review restrictions are unchanged. No paid API key
+  or alternate credential source was introduced.
+
+Run `./verify.sh` before `./update.sh`. Test native UI and live authorized
+inference on the owner's Mac; offline CI is not live verification.

@@ -526,6 +526,9 @@ class Bridge:
             return True
         return self._action(action)
 
+    def search_library(self,query):
+        return self._action(lambda:self.store.library_search(self._require(),query))
+
     def attach_library(self,file_id):
         def action():
             owner=self._require()
