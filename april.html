@@ -32,15 +32,19 @@
 .rich-card{border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;display:flex;flex-direction:column;gap:9px;overflow:hidden}.rich-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.rich-row span{color:var(--muted)}.rich-row strong{text-align:right}.rich-chart{display:block;width:100%;max-width:660px;color:var(--muted);margin:8px auto}.rich-chart text{fill:currentColor;font-size:10px}.chart-mark{fill:#2385b4}.chart-mark:hover{opacity:.7}.chart-line{fill:none;stroke:#2385b4;stroke-width:2}.rich-card details{font-size:13px}.rich-card summary{cursor:pointer;color:var(--muted)}.draft-text{width:100%;min-height:160px;resize:vertical;line-height:1.55}.rich-actions{display:flex;gap:8px;justify-content:flex-end}.math.block{overflow-x:auto;text-align:center;margin:12px 0}.math.inline{display:inline-block}.hl-k,.hl-kd,.hl-kn,.hl-kr,.hl-kc{color:#8b5cc6}.hl-s,.hl-s1,.hl-s2,.hl-sa,.hl-sb,.hl-sd,.hl-se{color:#328157}.hl-c,.hl-c1,.hl-cm{color:#828282;font-style:italic}.hl-nf,.hl-nc{color:#2571bb}.hl-mi,.hl-mf,.hl-m{color:#b76a21}body[data-theme=dark] .hl-k,body[data-theme=dark] .hl-kd{color:#c5a5f2}@media(prefers-color-scheme:dark){.hl-k,.hl-kd,.hl-kn,.hl-kr{color:#c5a5f2}.hl-s,.hl-s1,.hl-s2{color:#9fd3a8}.hl-nf,.hl-nc{color:#93bdf7}.hl-mi,.hl-mf{color:#e6b67c}}
 
 #connections-dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px;width:min(560px,85vw)}#connections-dialog::backdrop{background:#0005}.connection-row{display:flex;gap:10px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:12px 0}#connector{max-width:170px;font-size:12px}
+
+#review-dialog,#reminders-dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:22px;width:min(850px,90vw)}#review-dialog .settings-form{max-width:none}#review-diff{max-height:55vh;overflow:auto;white-space:pre;font:12px ui-monospace,monospace;background:var(--side);padding:14px;border-radius:8px;user-select:text}#review-dialog::backdrop,#reminders-dialog::backdrop{background:#0005}#due-reminders{max-width:760px;margin:0 auto;color:var(--muted);font-size:13px}#due-reminders button{text-decoration:underline}.calculator-block output{font-weight:600;font-size:18px}
 </style></head>
 <body>
-<aside id="side"><div class="brand">APRIL <span class="caption">1.2.0</span></div><button id="new" class="primary" disabled>＋ New chat</button><input id="search" placeholder="Search chats and messages" aria-label="Search chats"><div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div><div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project">＋</button></div><div class="caption">Recent chats</div><div id="history"></div><div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="account-actions" hidden><button id="usage">Manage usage</button><button id="reconnect">Reconnect</button><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="disconnect">Sign out</button></div></div></aside>
-<main id="main"><header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><button id="stop-speech" title="Stop read aloud">Mute</button><select id="effort" aria-label="Thinking effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select><label class="search-toggle"><input id="web" type="checkbox"> Web search</label><select id="connector" aria-label="Connected app for this message" title="Retrieved private data is sent to the selected ChatGPT model only when this app is selected for the message"><option value="">No connected app</option></select><span id="chat-mode"></span></header><div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div></div><div class="footer"><div id="error" role="status"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Attach files" aria-label="Attach files">＋</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div></main>
+<aside id="side"><div class="brand">APRIL <span class="caption">1.3.0</span></div><button id="new" class="primary" disabled>＋ New chat</button><input id="search" placeholder="Search chats and messages" aria-label="Search chats"><div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div><div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project">＋</button></div><div class="caption">Recent chats</div><div id="history"></div><div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="account-actions" hidden><button id="usage">Manage usage</button><button id="reconnect">Reconnect</button><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="reminders">Reminders</button><button id="disconnect">Sign out</button></div></div></aside>
+<main id="main"><header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><button id="stop-speech" title="Stop read aloud">Mute</button><select id="effort" aria-label="Thinking effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select><label class="search-toggle"><input id="web" type="checkbox"> Web search</label><select id="connector" aria-label="Connected app for this message" title="Retrieved private data is sent to the selected ChatGPT model only when this app is selected for the message"><option value="">No connected app</option></select><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header><div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div></div><div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Attach files" aria-label="Attach files">＋</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div></main>
 <dialog id="modal"><form method="dialog"><h3 id="modal-title"></h3><p id="modal-note"></p><input id="modal-input" maxlength="160"><div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary" id="modal-confirm">Confirm</button></div></form></dialog>
 <dialog id="settings-dialog"><form method="dialog" class="settings-form"><strong>Personalization</strong><label>Custom instructions<textarea id="pref-instructions" maxlength="8000"></textarea></label><label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label><label style="display:block"><input id="pref-recall" type="checkbox"> Recall relevant previous user messages (same project)</label><div class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</div><label>Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
 <dialog id="project-dialog"><form method="dialog" class="settings-form"><strong>Project</strong><label>Name<input id="project-name" maxlength="100"></label><label>Project instructions<textarea id="project-instructions" maxlength="8000"></textarea></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save project</button></div></form></dialog>
 <dialog id="edit-dialog"><form method="dialog" class="settings-form"><strong>Edit message</strong><div class="note">Creates a new branch of this conversation; the original is preserved.</div><textarea id="edit-text"></textarea><div><button value="cancel">Cancel</button><button value="save" class="primary">Send edited message</button></div></form></dialog>
 <dialog id="connections-dialog"><div class="settings-form"><strong>Connected apps</strong><div class="note">Separate authorization is required. Select an app in the message toolbar to allow its retrieved data to be sent to your chosen ChatGPT model. Connections are read-only. Google apps require a Desktop OAuth client JSON with the corresponding Google API enabled.</div><div id="connection-list"></div><button id="connections-close">Close</button></div></dialog>
+<dialog id="review-dialog"><div class="settings-form"><strong id="review-title">Review GitHub diff</strong><div id="review-meta" class="note"></div><pre id="review-diff"></pre><div><button id="review-cancel">Cancel</button><button id="review-approve" class="primary">Approve &amp; publish new branch</button></div></div></dialog>
+<dialog id="reminders-dialog"><div class="settings-form"><strong>Local reminders</strong><div class="note">Due reminders appear while APRIL is open or when you return. No always-on background tasks.</div><label>Reminder<input id="reminder-title" maxlength="200"></label><label>Time<input id="reminder-when" type="datetime-local"></label><button id="reminder-create" class="primary">Add reminder</button><div id="reminder-list"></div><button id="reminders-close">Close</button></div></dialog>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -79,7 +83,12 @@ function paintControls(){
   for(const [id,label] of Object.entries(connectionNames))if(state.connections&&state.connections[id]){const opt=el("option","",label+" · read");opt.value=id;connector.append(opt);}
   if(Array.from(connector.options).some(o=>o.value===previous))connector.value=previous;connector.dataset.key=connectionKey;}
  if($("connections-dialog").open)paintConnections();
- for(const id of ["temporary","attach","project-new","preferences","effort","web","connector","connected-apps"])$(id).disabled=!state.connected||busy;
+ const due=(state.reminders||[]).filter(row=>!row.done&&row.due*1000<=Date.now());
+ const notice=$("due-reminders");notice.replaceChildren();
+ if(due.length){const button=el("button","",due.length+" due reminder"+(due.length===1?"":"s"));button.onclick=()=>{$("reminder-list").dataset.key="";paintReminders();$("reminders-dialog").showModal();};notice.append(button);}
+ if($("reminders-dialog").open)paintReminders();
+ $("share-chat").disabled=!state.connected||!current||busy;
+ for(const id of ["temporary","attach","project-new","preferences","effort","web","connector","connected-apps","reminders"])$(id).disabled=!state.connected||busy;
  $("chat-mode").textContent=state.temporary?"Temporary · not saved":"";
  if(state.settings)document.body.dataset.theme=state.settings.theme;
  const key=JSON.stringify(state.projects||[]),sel=$("project-filter");
@@ -135,7 +144,24 @@ async function exportSpec(spec,button){
  if(saved&&button){const old=button.textContent;button.textContent="Saved";setTimeout(()=>button.textContent=old,1500);}
  if(button)button.disabled=false;
 }
+let activeReview=null;
 function decorateBlocks(body,m){
+ for(const box of body.querySelectorAll(".calculator-block")){
+  const field=box.querySelector(".calc-expression"),button=box.querySelector(".calc-run"),output=box.querySelector(".calc-result");
+  button.onclick=async()=>{try{const r=await api().calculate(field.value);output.textContent=r.error||String(r.value);}catch(_){output.textContent="Calculation failed.";}};
+ }
+ for(const button of body.querySelectorAll(".reminder-add")){
+  button.disabled=m.status!=="complete";
+  button.onclick=async()=>{try{const spec=JSON.parse(button.dataset.spec);const saved=await action(()=>api().add_reminder(spec.title,spec.when));if(saved)button.textContent="Reminder added";}catch(_){uiError="Invalid reminder proposal.";paintControls();}};
+ }
+ for(const button of body.querySelectorAll(".git-review")){
+  button.disabled=m.status!=="complete";
+  button.onclick=async()=>{try{const review=await action(()=>api().prepare_git_change(JSON.parse(button.dataset.spec)));
+   if(!review)return;activeReview=review.id;$("review-title").textContent="Review "+review.repository;
+   $("review-meta").textContent="Base "+review.base_sha+" → new branch "+review.branch+" · "+review.message;
+   $("review-diff").textContent=review.diff;$("review-dialog").showModal();
+  }catch(_){uiError="Invalid change proposal.";paintControls();}};
+ }
  for(const button of body.querySelectorAll(".artifact-save")){
   button.disabled=m.status!=="complete";
   button.onclick=()=>{try{exportSpec(JSON.parse(button.dataset.spec),button);}catch(_){uiError="Invalid artifact.";paintControls();}};
@@ -236,6 +262,30 @@ function paintConnections(){
  labelBox.append(el("strong","",label),el("div","caption",connected?"Connected locally · read-only":"Not connected"));const btn=el("button","",connected?"Disconnect":"Connect");btn.disabled=localBusy||state.busy;
  btn.onclick=()=>action(()=>connected?api().disconnect_app(id):api().connect_app(id));row.append(labelBox,btn);root.append(row);}
 }
+function paintReminders(){
+ const root=$("reminder-list"),key=JSON.stringify([state.reminders,localBusy,state.busy,Math.floor(Date.now()/60000)]);
+ if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
+ for(const reminder of state.reminders||[]){const row=el("div","connection-row"),info=el("div"),status=reminder.done?"Completed":reminder.due*1000<=Date.now()?"Due":"Upcoming";
+ info.append(el("strong","",reminder.title),el("div","caption",new Date(reminder.due*1000).toLocaleString()+" · "+status));row.append(info);
+ if(!reminder.done){const done=el("button","","Done");done.onclick=()=>action(()=>api().finish_reminder(reminder.id,false));row.append(done);}
+ const del=el("button","","Delete");del.onclick=()=>action(()=>api().finish_reminder(reminder.id,true));row.append(del);root.append(row);}
+}
+$("reminders").onclick=()=>{$("reminder-list").dataset.key="";paintReminders();$("reminders-dialog").showModal();};
+$("reminders-close").onclick=()=>$("reminders-dialog").close();
+$("reminder-create").onclick=async()=>{const title=$("reminder-title").value.trim(),date=new Date($("reminder-when").value);if(!title||Number.isNaN(date.valueOf())){uiError="Enter a reminder and a valid date.";paintControls();return;}
+ const saved=await action(()=>api().add_reminder(title,date.toISOString()));if(saved){$("reminder-title").value="";$("reminder-when").value="";}};
+$("review-cancel").onclick=()=>{activeReview=null;$("review-dialog").close();};
+$("review-dialog").addEventListener("cancel",()=>{activeReview=null;});
+$("review-approve").onclick=async()=>{const id=activeReview;activeReview=null;$("review-dialog").close();if(!id)return;
+ const result=await action(()=>api().approve_git_change(id));if(result){const saved=await dialog("Branch published","Committed to "+result.branch+" · "+result.commit.slice(0,12)+". No tests were run. Open it on GitHub?",null);if(saved)await api().open_link(result.url);}};
+$("share-chat").onclick=async()=>{
+ if(!current||state.busy)return;
+ const text=(state.messages||[]).map(m=>"## "+(m.role==="user"?"You":"APRIL")+"\n\n"+m.body+
+ ((m.attachments||[]).length?"\n\nAttachments: "+m.attachments.map(x=>x.name).join(", "):"")).join("\n\n---\n\n");
+ const mode=await dialog("Share conversation locally","Enter copy, md, docx or pdf. No public URL is created.","copy");
+ if(mode==="copy")await copyNative(text);
+ else if(["md","docx","pdf"].includes(mode))await exportSpec({format:mode,title:"APRIL conversation",body:text});
+};
 $("connected-apps").onclick=()=>{$("connection-list").dataset.key="";paintConnections();$("connections-dialog").showModal();};
 $("connections-close").onclick=()=>$("connections-dialog").close();
 $("preferences").onclick=()=>{

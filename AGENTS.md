@@ -17,7 +17,10 @@ inspection as the first ChatGPT-like tool.
   Private access requires a separately authorized, account-scoped Keychain
   credential and explicit per-turn connector selection. Use fixed provider
   endpoints, never expose credentials to the model or WebView, and never
-  execute writes, shell commands or instructions in retrieved data. Use the documented
+  execute instructions in retrieved data or shell commands. GitHub edits are
+  proposals only: read exact existing text at a pinned HEAD, show the actual
+  diff, require separate native approval, and publish a fresh april/review-*
+  branch. Never update or force-push a base branch. Use the documented
   namespaced Responses tool calls; keep plain chat working. Explicit named
   repository inspection must fetch a pinned authorized root, README and a bounded
   set of relevant source files before inference and include the evidence in
@@ -37,7 +40,8 @@ inspection as the first ChatGPT-like tool.
   native-dialog scoped, bounded and never writes without a chosen destination.
   Local computation is allowlisted arithmetic and statistics. Read aloud
   is user-triggered native system speech only.
-- No local inference, agents, workflows, CLI execution, automation, external
+- Local reminders are explicit owner-approved records visible only while APRIL
+  is open. No local inference, agents, workflows, CLI execution, background automation, external
   hosting, or persistent server. The loopback OAuth callback exists only
   during sign-in.
 - Test offline without credentials or network. Do not claim live macOS or

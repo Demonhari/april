@@ -114,9 +114,26 @@ you want that. GitHub can list authorized repositories and inspect private ones
 if scoped permission exists. Render can list services, events and recent logs;
 log redaction is best effort. Gmail supports search and individual plain-text
 message reads, Drive filename search and text/Docs/first-sheet CSV reads, and
-Calendar primary-calendar event reads. None of these adapters sends email,
-modifies repositories, deploys services or changes calendars. Provider quotas
+Calendar primary-calendar event reads. None of the read tools sends email,
+deploys services or changes calendars. GitHub edits use a separate review flow. Provider quotas
 and model function-tool selection still apply. Live credentials are not included.
+
+## Reviewed changes and local reminders (1.3)
+
+With a fine-grained GitHub token granting Contents write on the chosen repo,
+APRIL can propose replacement content for up to five existing ordinary text
+files. Review exact diff reads the real base branch and files and computes the
+diff locally. The owner must approve the immutable, one-time proposal and a
+native confirmation. Publication creates a fresh april/review-* branch with a
+commit; it never updates main, merges, force-pushes, deletes files, executes
+code or claims tests passed. The base must still match the reviewed commit.
+Use repository CI and merge the branch yourself if appropriate.
+
+Share exports or copies the current conversation locally, not to a public URL.
+Reminders are owner-scoped and appear due while APRIL is open or when reopened;
+there is no always-on scheduler. Calculator blocks evaluate bounded arithmetic.
+No live voice, external-write tools (except reviewed GitHub branch creation),
+arbitrary code execution, native computer use or hosted image generation.
 
 ## Development
 

@@ -1,0 +1,188 @@
+"""Exact-diff, owner-approved GitHub edits. Writes only new APRIL branches."""
+import base64
+import difflib
+import json
+import re
+import secrets
+import time
+from urllib.parse import quote
+import httpx
+from github_read import _validate, GitHubReadError
+
+SHA=re.compile(r"[0-9a-f]{40}")
+BRANCH=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*")
+class ChangeError(RuntimeError):
+    pass
+
+def validate_change(spec):
+    if not isinstance(spec,dict) or set(spec)!={"repository","branch","base_sha","message","files"}:
+        raise ChangeError("A change needs repository, branch, base SHA, commit message and files.")
+    repo,branch,sha,msg,files=(spec[k] for k in ("repository","branch","base_sha","message","files"))
+    if not isinstance(sha,str) or not SHA.fullmatch(sha) or not isinstance(branch,str) or len(branch)>120 or not BRANCH.fullmatch(branch) or ".." in branch or branch.endswith(".lock"):
+        raise ChangeError("Use the actual branch and full reviewed commit SHA.")
+    if not isinstance(msg,str) or not msg.strip() or len(msg)>180 or "\n" in msg or "\r" in msg:
+        raise ChangeError("Commit message must be a single line of at most 180 characters.")
+    if not isinstance(files,list) or not 1<=len(files)<=5:
+        raise ChangeError("Propose changes to one to five existing text files.")
+    result=[]
+    seen=set()
+    total=0
+    for row in files:
+        if not isinstance(row,dict) or set(row)!={"path","body"}:
+            raise ChangeError("Each file needs a path and full replacement body.")
+        path,body=row["path"],row["body"]
+        try:
+            checked_repo,checked_path,_=_validate({"repository":repo,"path":path,"ref":sha})
+        except GitHubReadError as exc:
+            raise ChangeError(str(exc)) from None
+        if not path or any(p.startswith(".") for p in path.split("/")) or path in seen:
+            raise ChangeError("Hidden, duplicate and sensitive paths are not supported.")
+        if not isinstance(body,str) or not body.strip() or "\x00" in body or len(body)>64000 or body.count("\n")>3000:
+            raise ChangeError("Replacement must be nonempty UTF-8 text within 64,000 characters and 3,000 lines.")
+        try:total+=len(body.encode("utf-8"))
+        except UnicodeError:raise ChangeError("Replacement contains invalid Unicode.") from None
+        if total>120000:
+            raise ChangeError("Combined replacement content exceeds 120 KB.")
+        seen.add(path)
+        result.append({"path":checked_path,"body":body})
+    return {"repository":checked_repo,"branch":branch,"base_sha":sha,"message":msg.strip(),"files":result}
+
+class GitClient:
+    def __init__(self,repository,token,transport=None):
+        self.base="https://api.github.com/repos/"+repository
+        self.client=httpx.AsyncClient(transport=transport,trust_env=False,follow_redirects=False,
+            timeout=httpx.Timeout(30,connect=10),headers={"Authorization":"Bearer "+token,
+                "Accept":"application/vnd.github+json","User-Agent":"APRIL-reviewed-edits"})
+    async def __aenter__(self):return self
+    async def __aexit__(self,*args):await self.client.aclose()
+    async def request(self,method,path,body=None):
+        try:
+            async with self.client.stream(method,self.base+path,json=body) as response:
+                if response.status_code not in (200,201):
+                    raise ChangeError("GitHub rejected the request (HTTP "+str(response.status_code)+"). Check token permissions and repository rules.")
+                data=bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data)>1500000:
+                        raise ChangeError("GitHub response exceeds the safe review limit.")
+                return json.loads(data)
+        except (httpx.HTTPError,ValueError,TypeError):
+            raise ChangeError("GitHub request failed.") from None
+    async def head(self,branch):
+        row=await self.request("GET","/git/ref/heads/"+quote(branch,safe="/"))
+        value=row.get("object",{}).get("sha")
+        if not isinstance(value,str) or not SHA.fullmatch(value):
+            raise ChangeError("GitHub did not return a valid branch head.")
+        return value
+    async def tree(self,sha):
+        row=await self.request("GET","/git/commits/"+sha)
+        value=row.get("tree",{}).get("sha")
+        if not isinstance(value,str) or not SHA.fullmatch(value):
+            raise ChangeError("GitHub did not return a valid commit tree.")
+        return value
+    async def existing(self,tree,path):
+        mode=None
+        for index,part in enumerate(path.split("/")):
+            data=await self.request("GET","/git/trees/"+tree)
+            if data.get("truncated"):
+                raise ChangeError("Repository tree is too large for an exact review.")
+            row=next((item for item in data.get("tree",[]) if item.get("path")==part),None)
+            if not row or not isinstance(row.get("sha"),str) or not SHA.fullmatch(row["sha"]):
+                raise ChangeError("Only existing committed files can be changed.")
+            tree=row["sha"]
+            last=index==len(path.split("/"))-1
+            if not last and row.get("type")!="tree":
+                raise ChangeError("Invalid file path.")
+            if last:
+                mode=row.get("mode")
+                if row.get("type")!="blob" or mode not in ("100644","100755"):
+                    raise ChangeError("Only regular text files can be changed.")
+        blob=await self.request("GET","/git/blobs/"+tree)
+        try:
+            if blob.get("encoding")!="base64" or blob.get("size",64001)>64000:
+                raise ValueError()
+            raw=base64.b64decode("".join(blob["content"].split()),validate=True)
+            if len(raw)>64000 or b"\x00" in raw:
+                raise ValueError()
+            text=raw.decode("utf-8")
+        except (ValueError,TypeError,KeyError,UnicodeError):
+            raise ChangeError("Existing file is not supported UTF-8 text.") from None
+        if text.count("\n")>3000:
+            raise ChangeError("Existing file exceeds the review limit.")
+        return text,mode
+
+async def prepare_change(spec,token,transport=None):
+    spec=validate_change(spec)
+    async with GitClient(spec["repository"],token,transport) as api:
+        if await api.head(spec["branch"])!=spec["base_sha"]:
+            raise ChangeError("The base branch moved. Inspect the latest commit and propose again.")
+        tree=await api.tree(spec["base_sha"])
+        files=[]
+        diffs=[]
+        for row in spec["files"]:
+            old,mode=await api.existing(tree,row["path"])
+            if old==row["body"]:
+                continue
+            diff="".join(difflib.unified_diff(old.splitlines(keepends=True),row["body"].splitlines(keepends=True),
+                fromfile="a/"+row["path"],tofile="b/"+row["path"]))
+            if not diff:
+                raise ChangeError("No reviewable diff.")
+            files.append({**row,"mode":mode})
+            diffs.append(diff)
+        if not files:
+            raise ChangeError("No changes to review.")
+        diff="\n".join(diffs)
+        if len(diff)>240000:
+            raise ChangeError("Diff is too large to review in APRIL.")
+        return {**spec,"files":files,"tree":tree,"diff":diff,"new_branch":"april/review-"+secrets.token_hex(8)}
+
+def _sha(row):
+    value=row.get("sha")
+    if not isinstance(value,str) or not SHA.fullmatch(value):
+        raise ChangeError("GitHub did not confirm the new Git object.")
+    return value
+
+async def apply_change(prepared,token,transport=None):
+    """Called only after the bridge consumes an exact, user-confirmed proposal."""
+    async with GitClient(prepared["repository"],token,transport) as api:
+        if await api.head(prepared["branch"])!=prepared["base_sha"]:
+            raise ChangeError("The base branch moved. No branch was published.")
+        if await api.tree(prepared["base_sha"])!=prepared["tree"]:
+            raise ChangeError("Reviewed tree no longer matches.")
+        entries=[]
+        for row in prepared["files"]:
+            blob=_sha(await api.request("POST","/git/blobs",
+                {"content":base64.b64encode(row["body"].encode("utf-8")).decode("ascii"),"encoding":"base64"}))
+            entries.append({"path":row["path"],"mode":row["mode"],"type":"blob","sha":blob})
+        tree=_sha(await api.request("POST","/git/trees",{"base_tree":prepared["tree"],"tree":entries}))
+        commit=_sha(await api.request("POST","/git/commits",{"message":prepared["message"],"tree":tree,"parents":[prepared["base_sha"]]}))
+        if await api.head(prepared["branch"])!=prepared["base_sha"]:
+            raise ChangeError("The base branch moved during preparation. No branch was published.")
+        ref="refs/heads/"+prepared["new_branch"]
+        published=await api.request("POST","/git/refs",{"ref":ref,"sha":commit})
+        if published.get("ref")!=ref or published.get("object",{}).get("sha")!=commit:
+            raise ChangeError("GitHub did not confirm publication. Check the branch list.")
+        return {"branch":prepared["new_branch"],"commit":commit,
+            "url":"https://github.com/"+prepared["repository"]+"/tree/"+prepared["new_branch"]}
+
+class ReviewQueue:
+    def __init__(self):
+        self.pending={}
+    def clear(self):
+        self.pending.clear()
+    def add(self,owner,proposal):
+        self.pending={key:value for key,value in self.pending.items() if value[1]>time.monotonic()}
+        if len(self.pending)>=8:
+            self.pending.pop(next(iter(self.pending)))
+        key=secrets.token_urlsafe(24)
+        self.pending[key]=(owner,time.monotonic()+600,proposal)
+        return {"id":key,"repository":proposal["repository"],"base_sha":proposal["base_sha"],
+                "branch":proposal["new_branch"],"diff":proposal["diff"],"message":proposal["message"]}
+    def take(self,owner,key):
+        if not isinstance(key,str):
+            raise ChangeError("Invalid proposal.")
+        row=self.pending.get(key)
+        if not row or row[0]!=owner or row[1]<=time.monotonic():
+            raise ChangeError("Proposal expired or belongs to a different account.")
+        self.pending.pop(key)
+        return row[2]

@@ -5,6 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 from html import escape
 from artifacts import validate,ArtifactError
+from git_changes import validate_change,ChangeError
 
 BLOCK_GUIDANCE=(
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
@@ -16,7 +17,10 @@ BLOCK_GUIDANCE=(
     'with format (docx/pdf/md/txt), title and body; xlsx uses title and rectangular rows of plain '
     'values; pptx uses title and slides (array of {title,bullets}). Only emit these blocks when '
     "helpful or requested. Files are created only after the owner chooses Save; do not claim a "
-    "file was saved before that. Use $...$ or $$...$$ for equations. Do not output executable HTML."
+    "file was saved before that. Use $...$ or $...$ for equations. "
+    "For an interactive calculator use an april-calculator JSON block with expression. "
+    "For a reminder request use an april-reminder JSON block with title and when (RFC3339 including time zone). "
+    "Reminders require owner approval and are visible only while APRIL is open. Do not output executable HTML."
 )
 def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
@@ -77,13 +81,24 @@ def render_block(kind,source):
             if not isinstance(data,dict) or set(data)!={"title","body"} or not isinstance(data["title"],str) or len(data["title"])>180 or not isinstance(data["body"],str) or len(data["body"])>120000:
                 return None
             return '<section class="rich-card draft-block"><strong>'+escape(data["title"])+'</strong><textarea class="draft-text" rows="8">'+escape(data["body"])+'</textarea><div class="rich-actions"><button class="draft-copy">Copy draft</button><button class="draft-save">Save DOCX</button></div></section>'
+        if kind=="april-calculator":
+            if not isinstance(data,dict) or set(data)!={"expression"} or not isinstance(data["expression"],str) or len(data["expression"])>256:
+                return None
+            return '<section class="rich-card calculator-block"><strong>Calculator</strong><input class="calc-expression" value="'+escape(data["expression"],quote=True)+'" maxlength="256"><button class="calc-run primary">Calculate</button><output class="calc-result"></output></section>'
+        if kind=="april-reminder":
+            if not isinstance(data,dict) or set(data)!={"title","when"} or not isinstance(data["title"],str) or len(data["title"])>200 or not isinstance(data["when"],str) or len(data["when"])>50:
+                return None
+            return '<section class="rich-card"><strong>'+escape(data["title"])+'</strong><div class="caption">'+escape(data["when"])+' · local reminder</div><button class="reminder-add primary" data-spec="'+_payload(data)+'">Add reminder</button></section>'
+        if kind=="april-github-edit":
+            spec=validate_change(data)
+            return '<section class="rich-card"><strong>Proposed GitHub changes</strong><div>'+escape(spec["repository"]+" · "+spec["branch"])+'</div><div class="caption">'+escape(str(len(spec["files"]))+" files · not yet applied")+'</div><button class="git-review primary" data-spec="'+_payload(spec)+'">Review exact diff</button></section>'
         if kind=="april-artifact":
             spec=validate(data)
             count=(str(len(spec["rows"]))+" rows" if spec["format"]=="xlsx" else
                    str(len(spec["slides"]))+" slides" if spec["format"]=="pptx" else
                    str(len(spec["body"]))+" characters")
             return '<section class="rich-card artifact-block"><strong>'+escape(spec["title"])+'</strong><div class="caption">'+escape(spec["format"].upper()+" · "+count)+'</div><button class="artifact-save primary" data-spec="'+_payload(spec)+'">Save file</button></section>'
-    except (ArtifactError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
+    except (ArtifactError,ChangeError,ValueError,TypeError,OverflowError,RecursionError,KeyError):
         return None
     return None
 

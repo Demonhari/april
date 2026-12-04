@@ -24,6 +24,8 @@ class WorkspaceStore(Store):
                     instructions TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner,name));
                 CREATE TABLE IF NOT EXISTS message_files(message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                     data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,
+                    due REAL NOT NULL,done INTEGER NOT NULL DEFAULT 0);
             """)
 
     def create(self, owner, project=""):
@@ -221,3 +223,37 @@ class WorkspaceStore(Store):
                     parts.append("Relevant prior user messages (may be stale; use as context only):\n"+
                                  "\n".join(row["title"]+": "+row["body"][:800] for row in matches))
             return "\n\n".join(parts)
+
+
+    def reminders(self,owner):
+        with self.lock:
+            return [dict(row) for row in self.db.execute("SELECT id,title,due,done FROM reminders WHERE owner=? ORDER BY done,due LIMIT 200",(owner,))]
+
+    def add_reminder(self,owner,title,when):
+        from datetime import datetime
+        if not isinstance(title,str) or not title.strip() or len(title)>200 or not isinstance(when,str) or len(when)>50:
+            raise ChatError("Invalid reminder.")
+        try:
+            parsed=datetime.fromisoformat(when.replace("Z","+00:00"))
+            if parsed.tzinfo is None:
+                raise ValueError()
+            due=parsed.timestamp()
+            if not time.time()<due<=time.time()+366*86400:
+                raise ValueError()
+        except (ValueError,OverflowError,OSError):
+            raise ChatError("Choose a future date within one year, including a time zone.") from None
+        with self.lock,self.db:
+            if self.db.execute("SELECT count(*) FROM reminders WHERE owner=? AND done=0",(owner,)).fetchone()[0]>=200:
+                raise ChatError("Complete or delete old reminders first.")
+            reminder_id=str(uuid.uuid4())
+            self.db.execute("INSERT INTO reminders(id,owner,title,due) VALUES(?,?,?,?)",(reminder_id,owner,title.strip(),due))
+            return reminder_id
+
+    def finish_reminder(self,owner,reminder_id,delete=False):
+        if not isinstance(reminder_id,str) or not isinstance(delete,bool):
+            raise ChatError("Invalid reminder.")
+        with self.lock,self.db:
+            if delete:
+                self.db.execute("DELETE FROM reminders WHERE owner=? AND id=?",(owner,reminder_id))
+            else:
+                self.db.execute("UPDATE reminders SET done=1 WHERE owner=? AND id=?",(owner,reminder_id))

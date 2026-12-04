@@ -124,7 +124,7 @@ def native_token_prompt(provider):
     def prompt():
         alert=NSAlert.alloc().init()
         alert.setMessageText_("Connect "+PROVIDERS[provider])
-        alert.setInformativeText_("Enter a fine-grained token limited to selected repositories (Contents and Metadata read, Actions read if needed)." if provider=="github" else "Enter your Render API key. APRIL uses it only for service, event and log reads.")
+        alert.setInformativeText_("Enter a fine-grained token limited to selected repositories (Contents/Metadata read and optional Actions read; only grant Contents write if you want to approve branch edits)." if provider=="github" else "Enter your Render API key. APRIL uses it only for service, event and log reads.")
         field=NSSecureTextField.alloc().initWithFrame_(((0,0),(420,24)))
         alert.setAccessoryView_(field)
         alert.addButtonWithTitle_("Connect")

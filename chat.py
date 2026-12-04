@@ -511,7 +511,20 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         github_tools=copy.deepcopy(GITHUB_TOOLS)
         github_tools[0]["description"]="Read authorized GitHub repositories through the selected scoped connection."
         github_tools[0]["tools"][0]["description"]="Read an authorized owner/repo root, committed file or directory. Use pinned refs. Read-only."
+    tool_instructions=TOOL_INSTRUCTIONS
+    if provider=="github":
+        tool_instructions=tool_instructions.replace("You have no private GitHub access or write tools.",
+            "You can read repositories allowed by the selected GitHub credential. You cannot write through function tools.")
     personalization=options.get("personalization","")
+    if provider=="github":
+        personalization+=(
+            "\nIf the user asks for a code change, read the relevant existing files and exact branch HEAD first. "
+            "Then propose a fenced april-github-edit JSON block with repository (owner/repo), branch, "
+            "base_sha (full verified commit SHA), message (one line) and files (1-5 objects with path and full replacement body). "
+            "Never invent a SHA or omit unchanged portions of a file. Do not claim changes have been committed: "
+            "APRIL requires the owner to review the exact diff and approve publication to a new branch."
+        )
+
     if provider:
         personalization+="\nThe user enabled the "+provider+" connector for this turn. Use its read tools for relevant requests and cite returned evidence. Do not claim access when a tool was not used."
     if options.get("context_trimmed"):
@@ -585,7 +598,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         return
     # Only read public GitHub content; no account credentials or local paths
     # enter the tool. Other requests may use the model-selected tool.
-    context = [{"role": "developer", "content": TOOL_INSTRUCTIONS}, *personalize(guided_prompt(prompt))]
+    context = [{"role": "developer", "content": tool_instructions}, *personalize(guided_prompt(prompt))]
     call_count = 0
     seen = set()
     for round_index in range(5):

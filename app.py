@@ -20,6 +20,7 @@ from artifacts import validate, file_bytes, suggested_name, write_selected, Arti
 from local_tools import calculate, ToolError
 from speech import Speaker
 from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch
+from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
@@ -73,7 +74,7 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError, ChangeError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
@@ -86,6 +87,7 @@ class Bridge:
         self._window = None
         self._speaker=Speaker()
         self.connections=Connections()
+        self.reviews=ReviewQueue()
         self.connection_state={name:False for name in PROVIDERS}
         self.keys = MacOSKeychain()
         self.account = ChatGPTAccount(directory / "auth", credential_store=self.keys)
@@ -103,6 +105,7 @@ class Bridge:
 
     def _identity(self):
         self.pending_files = []
+        self.reviews.clear()
         if hasattr(self,"temporary"):
             self.temporary.db.close()
             self.temporary = WorkspaceStore(":memory:")
@@ -249,9 +252,46 @@ class Bridge:
     def disconnect_app(self,provider):
         def action():
             self.connections.remove(self._require(),provider)
+            if provider=="github":self.reviews.clear()
             self.connection_state=self.connections.status(self.owner)
             return True
         return self._action(action)
+
+    def prepare_git_change(self,spec):
+        def action():
+            owner=self._require()
+            if not self.connection_state.get("github"):
+                raise ChangeError("Connect GitHub with a fine-grained token first.")
+            token=self.connections.token(owner,"github")
+            proposal=asyncio.run(prepare_change(spec,token))
+            return self.reviews.add(owner,proposal)
+        return self._action(action)
+
+    def approve_git_change(self,proposal_id):
+        def action():
+            owner=self._require()
+            if not self.connection_state.get("github"):
+                raise ChangeError("Connect GitHub first.")
+            proposal=self.reviews.take(owner,proposal_id)
+            if not self._window.create_confirmation_dialog("Publish reviewed branch?",
+                "Publish "+proposal["new_branch"]+" in "+proposal["repository"]+
+                " from "+proposal["base_sha"][:12]+"? This creates a commit on a new branch; it does not merge or run tests."):
+                return False
+            token=self.connections.token(owner,"github")
+            return asyncio.run(apply_change(proposal,token))
+        return self._action(action)
+
+    def add_reminder(self,title,when):
+        def action():
+            owner=self._require()
+            if not self._window.create_confirmation_dialog("Add local reminder?",
+                "APRIL will show this reminder while it is open. It does not run scheduled tasks in the background."):
+                return False
+            return self.store.add_reminder(owner,title,when)
+        return self._action(action)
+
+    def finish_reminder(self,reminder_id,delete=False):
+        return self._action(lambda:self.store.finish_reminder(self._require(),reminder_id,delete))
 
     def manage_usage(self):
         webbrowser.open(USAGE_URL)
@@ -293,7 +333,8 @@ class Bridge:
                     "pending_files":metadata(self.pending_files),
                     "projects":self.store.projects(self.owner) if self.owner else [],
                     "settings":self.store.settings(self.owner) if self.owner else None,
-                    "connections":dict(self.connection_state)}
+                    "connections":dict(self.connection_state),
+                    "reminders":self.store.reminders(self.owner) if self.owner else []}
 
     def new_chat(self, temporary=False, project=""):
         def action():
