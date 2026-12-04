@@ -195,7 +195,7 @@ def _docker_args(runtime, name, cidfile, profile_path, probe=False):
     command = [runtime["docker"], "--config", str(config_directory), "--host", runtime["endpoint"], "run", "--rm", "--init", "--interactive",
         "--pull=never", "--name", name, "--cidfile", str(cidfile), "--network", "none", "--read-only",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=" + str(profile_path),
-        "--user", "1000:1000", "--memory", "1g", "--cpus", "2", "--pids-limit", "256", "--shm-size", "256m",
+        "--user", "1000:1000", "--memory", "1g", "--cpus", "2", "--pids-limit", "256", "--ipc", "private", "--shm-size", "256m",
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=700,uid=1000,gid=1000",
         "--log-driver", "none", "--hostname", "april-preview", "--workdir", "/tmp",
         "--env", "HOME=/tmp/home", "--env", "XDG_CACHE_HOME=/tmp/cache", "--env", "TMPDIR=/tmp",

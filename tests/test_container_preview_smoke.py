@@ -1,8 +1,8 @@
 """Real, credential-free container/browser verification after explicit setup.
 
-CI builds the fixed local image with scripts/setup_preview.sh and requires this
-suite. Ordinary offline development may skip only when no engine is installed
-or running; an installed engine with a broken image/runtime is a test failure.
+The dedicated CI job builds the fixed local image with scripts/setup_preview.sh
+and requires this suite. Ordinary offline discovery does not provision or run
+containers. Once explicitly enabled, missing engines/images are test failures.
 """
 import base64
 import io
@@ -43,17 +43,15 @@ class ContainerPreviewSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         required=os.environ.get("APRIL_REQUIRE_CONTAINER_PREVIEW")=="1"
+        if not required:
+            raise unittest.SkipTest("Real container smoke requires explicit APRIL_REQUIRE_CONTAINER_PREVIEW=1")
         if not shutil.which("docker"):
-            if required:
-                raise RuntimeError("The required preview smoke test needs a real local Docker engine.")
-            raise unittest.SkipTest("A local Docker engine is not installed")
+            raise RuntimeError("The required preview smoke test needs a real local Docker engine.")
         import container_preview as preview
         try:
             preview._local_engine()
         except preview.PreviewError as exc:
-            if required:
-                raise RuntimeError("The required local Docker engine is unavailable: "+str(exc)) from exc
-            raise unittest.SkipTest("A local Docker engine is not running") from exc
+            raise RuntimeError("The required local Docker engine is unavailable: "+str(exc)) from exc
         cls.module=preview
         # No implicit image download/build. A present engine with missing or
         # invalid runtime must fail and explain the explicit setup requirement.
