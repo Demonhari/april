@@ -1,0 +1,320 @@
+"""Opt-in, per-account read-only connectors; secrets never reach the model or WebView."""
+import asyncio
+import base64
+import hashlib
+import json
+import re
+import threading
+from datetime import datetime,timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+from local_tools import _function,execute_tool
+
+SERVICE="local.april.chat.connected-apps"
+PROVIDERS={"github":"GitHub","render":"Render","gmail":"Gmail","drive":"Google Drive","calendar":"Google Calendar"}
+GOOGLE_SCOPES={
+    "gmail":"https://www.googleapis.com/auth/gmail.readonly",
+    "drive":"https://www.googleapis.com/auth/drive.readonly",
+    "calendar":"https://www.googleapis.com/auth/calendar.readonly",
+}
+MAX_RESULT=60000
+ID=re.compile(r"[A-Za-z0-9_-]{1,150}")
+class ConnectionError(RuntimeError):
+    pass
+
+def _account_key(owner,provider):
+    if not isinstance(owner,str) or not owner or provider not in PROVIDERS:
+        raise ConnectionError("Invalid account or connector.")
+    return hashlib.sha256(owner.encode()).hexdigest()+":"+provider
+
+class Connections:
+    def __init__(self,backend=None):
+        if backend is None:
+            from keyring.backends.macOS import Keyring
+            backend=Keyring()
+        self.backend=backend
+    def get(self,owner,provider):
+        try:
+            raw=self.backend.get_password(SERVICE,_account_key(owner,provider))
+            return json.loads(raw) if raw else None
+        except Exception:
+            raise ConnectionError("Connected-app Keychain access failed.") from None
+    def set(self,owner,provider,record):
+        try:
+            self.backend.set_password(SERVICE,_account_key(owner,provider),json.dumps(record))
+        except Exception:
+            raise ConnectionError("Could not securely store the connection.") from None
+    def remove(self,owner,provider):
+        if self.get(owner,provider) is not None:
+            try:self.backend.delete_password(SERVICE,_account_key(owner,provider))
+            except Exception:raise ConnectionError("Could not disconnect this app.") from None
+    def status(self,owner):
+        return {name:self.get(owner,name) is not None for name in PROVIDERS}
+
+    def connect_token(self,owner,provider,token):
+        if provider not in ("github","render") or not isinstance(token,str) or not 10<=len(token)<=4096 or any(c.isspace() for c in token):
+            raise ConnectionError("Invalid access token.")
+        if provider=="github" and not token.startswith("github_pat_"):
+            raise ConnectionError("Use a fine-grained GitHub personal access token.")
+        endpoint="https://api.github.com/user" if provider=="github" else "https://api.render.com/v1/services"
+        asyncio.run(_request(endpoint,token,{"limit":1} if provider=="render" else None))
+        self.set(owner,provider,{"token":token})
+
+    def connect_google(self,owner,provider,path):
+        if provider not in GOOGLE_SCOPES:
+            raise ConnectionError("Invalid Google connector.")
+        try:
+            with Path(path).open("rb") as handle:raw=handle.read(32769)
+            if len(raw)>32768:
+                raise ValueError("config too large")
+            cfg=json.loads(raw)
+            info=cfg["installed"]
+            if (not isinstance(info,dict) or not str(info.get("client_id","")).endswith(".apps.googleusercontent.com")
+                or info.get("auth_uri") not in ("https://accounts.google.com/o/oauth2/auth","https://accounts.google.com/o/oauth2/v2/auth")
+                or info.get("token_uri")!="https://oauth2.googleapis.com/token"):
+                raise ValueError("not a Google desktop OAuth client")
+            # Accept only the fixed Google endpoints and desktop client fields.
+            config={"installed":{key:info[key] for key in ("client_id","client_secret","auth_uri","token_uri")}}
+        except Exception:
+            raise ConnectionError("Choose a Google Cloud Desktop OAuth client JSON file.") from None
+        try:
+            from google_auth_oauthlib.flow import InstalledAppFlow
+            flow=InstalledAppFlow.from_client_config(config,[GOOGLE_SCOPES[provider]],autogenerate_code_verifier=True)
+            credentials=flow.run_local_server(host="127.0.0.1",port=0,open_browser=True,
+                authorization_prompt_message="",success_message="Return to APRIL.",timeout_seconds=180,prompt="consent")
+            if not credentials.refresh_token or not credentials.has_scopes([GOOGLE_SCOPES[provider]]):
+                raise ValueError("required scope not granted")
+            self.set(owner,provider,{"google":json.loads(credentials.to_json())})
+        except Exception:
+            raise ConnectionError("Google authorization failed or was cancelled. Verify the OAuth app, enabled API and granted scope.") from None
+
+    def token(self,owner,provider):
+        record=self.get(owner,provider)
+        if not record:
+            raise ConnectionError("Connect this app in Connected apps first.")
+        if provider not in GOOGLE_SCOPES:
+            token=record.get("token")
+            if not isinstance(token,str) or not token:
+                raise ConnectionError("Reconnect this app.")
+            return token
+        try:
+            from google.oauth2.credentials import Credentials
+            from google.auth.transport.requests import Request
+            info=record["google"]
+            if info.get("token_uri")!="https://oauth2.googleapis.com/token":
+                raise ValueError("invalid issuer")
+            credentials=Credentials.from_authorized_user_info(info,[GOOGLE_SCOPES[provider]])
+            if not credentials.valid:
+                credentials.refresh(Request())
+                self.set(owner,provider,{"google":json.loads(credentials.to_json())})
+            if not credentials.token:
+                raise ValueError("missing token")
+            return credentials.token
+        except Exception:
+            raise ConnectionError("Google connection expired. Reconnect the app.") from None
+
+def native_token_prompt(provider):
+    """Native secure field; neither JavaScript nor model input receives the token."""
+    if provider not in ("github","render"):
+        raise ConnectionError("Invalid token provider.")
+    from AppKit import NSAlert,NSSecureTextField,NSAlertFirstButtonReturn
+    from PyObjCTools import AppHelper
+    def prompt():
+        alert=NSAlert.alloc().init()
+        alert.setMessageText_("Connect "+PROVIDERS[provider])
+        alert.setInformativeText_("Enter a fine-grained token limited to selected repositories (Contents and Metadata read, Actions read if needed)." if provider=="github" else "Enter your Render API key. APRIL uses it only for service, event and log reads.")
+        field=NSSecureTextField.alloc().initWithFrame_(((0,0),(420,24)))
+        alert.setAccessoryView_(field)
+        alert.addButtonWithTitle_("Connect")
+        alert.addButtonWithTitle_("Cancel")
+        alert.window().setInitialFirstResponder_(field)
+        value=str(field.stringValue()).strip() if alert.runModal()==NSAlertFirstButtonReturn else None
+        field.setStringValue_("")
+        return value
+    if threading.current_thread() is threading.main_thread():
+        return prompt()
+    done=threading.Event()
+    out=[None]
+    def run():
+        try:out[0]=prompt()
+        except Exception:out[0]=None
+        finally:done.set()
+    AppHelper.callAfter(run)
+    done.wait()
+    return out[0]
+
+def _redact(text):
+    # Best effort only: the user must not request sensitive raw logs or secrets.
+    text=str(text)
+    text=re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*","Bearer [redacted]",text)
+    text=re.sub(r"\b(?:github_pat_|gh[pousr]_|sk-|rnd_)[A-Za-z0-9_-]{10,}","[redacted]",text)
+    text=re.sub(r"(?i)(\b(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\b\s*[:=]\s*)[^\s,;]+",r"\1[redacted]",text)
+    return text
+
+async def _request(url,token,params=None,transport=None,plain=False,max_bytes=1000000):
+    # Only fixed service origins; never arbitrary URLs, redirects or credentials in queries.
+    origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/")
+    if not any(url.startswith(origin) for origin in origins):
+        raise ConnectionError("Unapproved service endpoint.")
+    try:
+        async with httpx.AsyncClient(transport=transport,timeout=httpx.Timeout(25,connect=10),
+                                    trust_env=False,follow_redirects=False) as client:
+            async with client.stream("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"*/*","User-Agent":"APRIL-connected-apps"}) as response:
+                if response.status_code==401:
+                    raise ConnectionError("Connection expired or invalid. Reconnect the app.")
+                if response.status_code==403:
+                    raise ConnectionError("Service denied this read. Check the granted permissions.")
+                if response.status_code==429:
+                    raise ConnectionError("Service rate limit reached.")
+                if response.status_code!=200:
+                    raise ConnectionError("Service read failed (HTTP "+str(response.status_code)+").")
+                raw=bytearray()
+                async for chunk in response.aiter_bytes():
+                    raw.extend(chunk)
+                    if len(raw)>max_bytes:
+                        raise ConnectionError("Result exceeds the safe read limit.")
+                if plain:return _redact(raw.decode("utf-8",errors="replace"))[:45000]
+                return json.loads(raw)
+    except httpx.HTTPError:
+        raise ConnectionError("Connected app is unavailable.") from None
+    except (ValueError,UnicodeError):
+        raise ConnectionError("Service returned invalid data.") from None
+
+def _tool(name,description,props):
+    return _function(name,description,{p:{"type":"string"} for p in props})
+SCHEMAS={
+    "github":[_tool("list_repositories","List repositories authorized by the selected GitHub token.",[])],
+    "render":[_tool("list_services","List available Render services (no environment variables).",["name"]),
+              _tool("service_events","Read recent deployment/service events.",["service_id"]),
+              _tool("read_logs","Read up to 50 recent log entries for one workspace and service; logs may contain sensitive data.",["owner_id","service_id"])],
+    "gmail":[_tool("search_mail","Search Gmail using a bounded Gmail query; return message IDs and snippets.",["query"]),
+             _tool("read_mail","Read one Gmail message by ID, plain text only.",["message_id"])],
+    "drive":[_tool("search_files","Search Google Drive filenames.",["name"]),
+             _tool("read_file_text","Read an authorized Google Doc or text/CSV file by Drive ID.",["file_id"])],
+    "calendar":[_tool("list_events","List primary-calendar events within a timezone-aware RFC3339 range of up to 31 days.",["start","end"])],
+}
+def connection_tools(provider):
+    return [{"type":"namespace","name":"connected","description":PROVIDERS[provider]+" read-only tools enabled for this turn.","tools":SCHEMAS[provider]}] if provider in SCHEMAS else []
+
+def _id(value):
+    if not isinstance(value,str) or not ID.fullmatch(value):
+        raise ConnectionError("Invalid resource identifier.")
+    return value
+def _text(value,limit=500):
+    if not isinstance(value,str) or len(value)>limit or "\x00" in value:
+        raise ConnectionError("Invalid text filter.")
+    return value
+
+def _fields(row,fields):
+    return {key:row.get(key) for key in fields if isinstance(row,dict) and key in row}
+def _mail_text(payload):
+    stack=[payload]
+    result=[]
+    while stack and len(result)<12:
+        part=stack.pop()
+        if not isinstance(part,dict):continue
+        if part.get("mimeType")=="text/plain":
+            data=(part.get("body") or {}).get("data","")
+            if isinstance(data,str) and len(data)<100000:
+                try:result.append(base64.urlsafe_b64decode(data+"="*(-len(data)%4)).decode("utf-8",errors="replace"))
+                except ValueError:pass
+        children=part.get("parts",[])
+        if isinstance(children,list):stack.extend(reversed(children[:30]))
+    return _redact("\n".join(result))[:35000]
+
+async def read_connected(provider,name,args,token,transport=None):
+    async def get(url,params=None,plain=False,max_bytes=1000000):
+        return await _request(url,token,params,transport,plain,max_bytes)
+    if provider=="github" and name=="list_repositories" and args=={}:
+        rows=await get("https://api.github.com/user/repos",{"per_page":50,"sort":"updated","affiliation":"owner,collaborator,organization_member"})
+        return {"repositories":[_fields(x,("full_name","private","default_branch","html_url","updated_at")) for x in rows[:50] if isinstance(x,dict)],"limited":len(rows)>=50}
+    if provider=="render":
+        base="https://api.render.com/v1/"
+        if name=="list_services" and set(args)=={"name"}:
+            query=_text(args["name"],100)
+            rows=await get(base+"services",{"limit":30,**({"name":query} if query else {})})
+            return {"services":[_fields(row.get("service",{}),("id","name","type","ownerId","branch","suspended","updatedAt","dashboardUrl")) for row in rows[:30] if isinstance(row,dict)]}
+        if name=="service_events" and set(args)=={"service_id"}:
+            rows=await get(base+"services/"+_id(args["service_id"])+"/events",{"limit":20})
+            return {"events":_redact(json.dumps(rows,ensure_ascii=False))[:45000]}
+        if name=="read_logs" and set(args)=={"owner_id","service_id"}:
+            result=await get(base+"logs",{"ownerId":_id(args["owner_id"]),"resource":_id(args["service_id"]),"limit":50,"direction":"backward"})
+            logs=result.get("logs",[]) if isinstance(result,dict) else []
+            return {"logs":[{"timestamp":str(row.get("timestamp",""))[:100],"message":_redact(row.get("message",""))[:1500]} for row in logs[:50] if isinstance(row,dict)],"has_more":bool(result.get("hasMore")) if isinstance(result,dict) else False,"warning":"Log redaction is best effort; results are excerpts."}
+    if provider=="gmail":
+        base="https://gmail.googleapis.com/gmail/v1/users/me/messages"
+        async def mail(mid,full=False):
+            row=await get(base+"/"+_id(mid),{"format":"full" if full else "metadata"})
+            payload=row.get("payload",{})
+            headers={str(x.get("name","")).lower():_redact(x.get("value",""))[:400] for x in payload.get("headers",[]) if isinstance(x,dict) and str(x.get("name","")).lower() in ("subject","from","to","date")}
+            result={"id":mid,"headers":headers,"snippet":_redact(row.get("snippet",""))[:600]}
+            if full:result["body"]=_mail_text(payload) or result["snippet"]
+            return result
+        if name=="search_mail" and set(args)=={"query"}:
+            rows=await get(base,{"q":_text(args["query"],300),"maxResults":10})
+            messages=rows.get("messages",[])
+            return {"messages":[await mail(x["id"]) for x in messages[:10] if isinstance(x,dict) and isinstance(x.get("id"),str)],"more":bool(rows.get("nextPageToken"))}
+        if name=="read_mail" and set(args)=={"message_id"}:
+            return await mail(args["message_id"],True)
+    if provider=="drive":
+        base="https://www.googleapis.com/drive/v3/files"
+        if name=="search_files" and set(args)=={"name"}:
+            value=_text(args["name"],200).replace("\\","\\\\").replace("'","\\'")
+            rows=await get(base,{"q":"trashed=false"+(" and name contains '"+value+"'" if value else ""),
+                "fields":"nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)","pageSize":25,"orderBy":"modifiedTime desc"})
+            return {"files":rows.get("files",[])[:25],"more":bool(rows.get("nextPageToken"))}
+        if name=="read_file_text" and set(args)=={"file_id"}:
+            url=base+"/"+_id(args["file_id"])
+            meta=await get(url,{"fields":"id,name,mimeType,webViewLink,capabilities(canDownload)"})
+            if not meta.get("capabilities",{}).get("canDownload"):
+                raise ConnectionError("This file cannot be downloaded by this account.")
+            mime=meta.get("mimeType")
+            if mime=="application/vnd.google-apps.document":
+                body=await get(url+"/export",{"mimeType":"text/plain"},True,1000000)
+            elif mime=="application/vnd.google-apps.spreadsheet":
+                body=await get(url+"/export",{"mimeType":"text/csv"},True,1000000)
+            elif isinstance(mime,str) and mime.startswith("text/"):
+                body=await get(url,{"alt":"media"},True,1000000)
+            else:
+                raise ConnectionError("This reader supports Google Docs, first-sheet CSV exports and text files.")
+            return {"file":_fields(meta,("id","name","mimeType","webViewLink")),"excerpt":body,"limited":len(body)>=45000}
+    if provider=="calendar" and name=="list_events" and set(args)=={"start","end"}:
+        try:
+            start=datetime.fromisoformat(_text(args["start"],40).replace("Z","+00:00"))
+            end=datetime.fromisoformat(_text(args["end"],40).replace("Z","+00:00"))
+            if start.tzinfo is None or end.tzinfo is None or not timedelta(0)<end-start<=timedelta(days=31):
+                raise ValueError()
+        except ValueError:
+            raise ConnectionError("Provide timezone-aware start/end dates within 31 days.") from None
+        rows=await get("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+            {"timeMin":start.isoformat(),"timeMax":end.isoformat(),"singleEvents":"true","orderBy":"startTime","maxResults":50,
+             "fields":"nextPageToken,items(id,summary,start,end,status,htmlLink,location)"})
+        return {"events":rows.get("items",[])[:50],"more":bool(rows.get("nextPageToken"))}
+    raise ConnectionError("Unknown or unauthorized connected-app tool.")
+
+async def dispatch(call,provider,token_supplier=None):
+    name,namespace=call.get("name"),call.get("namespace")
+    try:
+        if name in ("read_repository","github.read_repository") and namespace in (None,"github"):
+            if provider=="github" and token_supplier:
+                from github_read import execute_github
+                return await execute_github(call,token=await token_supplier())
+            return await execute_tool(call)
+        if namespace=="connected" or isinstance(name,str) and name.startswith("connected."):
+            if not token_supplier or provider not in SCHEMAS:
+                raise ConnectionError("No connected app is enabled for this turn.")
+            name=name.removeprefix("connected.") if isinstance(name,str) else ""
+            if name not in {row["name"] for row in SCHEMAS[provider]}:
+                raise ConnectionError("This tool is not enabled for the selected app.")
+            raw=call.get("arguments")
+            if not isinstance(raw,str) or len(raw)>4000:
+                raise ConnectionError("Invalid tool arguments.")
+            args=json.loads(raw)
+            if not isinstance(args,dict):
+                raise ConnectionError("Invalid tool arguments.")
+            return await read_connected(provider,name,args,await token_supplier())
+        return await execute_tool(call)
+    except (ConnectionError,ValueError,TypeError,KeyError,AttributeError):
+        return {"error":"Connected-app read failed or was not authorized. Check the connection and requested resource."}

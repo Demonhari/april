@@ -19,6 +19,7 @@ from workspace import WorkspaceStore
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
 from local_tools import calculate, ToolError
 from speech import Speaker
+from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
@@ -72,7 +73,7 @@ def sign_in(account):
             account.pending = None
 
 def safe_error(exc):
-    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError)):
+    if isinstance(exc, (ChatError, ChatGPTConnectionError, CredentialStoreError, AttachmentError, ArtifactError, ToolError, ConnectionError)):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
@@ -84,6 +85,8 @@ class Bridge:
         self.pending_files = []
         self._window = None
         self._speaker=Speaker()
+        self.connections=Connections()
+        self.connection_state={name:False for name in PROVIDERS}
         self.keys = MacOSKeychain()
         self.account = ChatGPTAccount(directory / "auth", credential_store=self.keys)
         self.guard = threading.RLock()
@@ -104,6 +107,7 @@ class Bridge:
             self.temporary.db.close()
             self.temporary = WorkspaceStore(":memory:")
         self.owner = self.email = None
+        self.connection_state={name:False for name in PROVIDERS}
         self.models = []
         try:
             record = self.account.read()
@@ -113,6 +117,8 @@ class Bridge:
                     raise ChatError("Invalid account identity. Sign in again.")
                 self.owner = subject
                 self.email = record.get("email") or "ChatGPT account"
+                try:self.connection_state=self.connections.status(subject)
+                except ConnectionError:self.error="Connected-app Keychain is unavailable."
         except Exception as exc:
             self.error = safe_error(exc)
 
@@ -217,6 +223,36 @@ class Bridge:
         except Exception:
             return {"error":"Could not stop speech."}
 
+    def connect_app(self,provider):
+        def action():
+            owner=self._require()
+            if provider not in PROVIDERS:
+                raise ConnectionError("Unknown connected app.")
+            if not self._window.create_confirmation_dialog("Connect "+PROVIDERS[provider] +"?",
+                    "APRIL requests read-only data. Only when you select this app for a message can its retrieved content be sent to the selected ChatGPT model. Responses may remain in local chat history."):
+                return False
+            if provider in GOOGLE_SCOPES:
+                import webview
+                enum=getattr(webview,"FileDialog",None)
+                mode=enum.OPEN if enum else webview.OPEN_DIALOG
+                selected=self._window.create_file_dialog(mode,file_types=("Google OAuth client (*.json)",))
+                if not selected:return False
+                self.connections.connect_google(owner,provider,selected[0] if not isinstance(selected,str) else selected)
+            else:
+                token=native_token_prompt(provider)
+                if not token:return False
+                self.connections.connect_token(owner,provider,token)
+            self.connection_state=self.connections.status(owner)
+            return True
+        return self._action(action)
+
+    def disconnect_app(self,provider):
+        def action():
+            self.connections.remove(self._require(),provider)
+            self.connection_state=self.connections.status(self.owner)
+            return True
+        return self._action(action)
+
     def manage_usage(self):
         webbrowser.open(USAGE_URL)
 
@@ -256,7 +292,8 @@ class Bridge:
                     "activity":self.activity,"current_valid":valid,"temporary":temporary,
                     "pending_files":metadata(self.pending_files),
                     "projects":self.store.projects(self.owner) if self.owner else [],
-                    "settings":self.store.settings(self.owner) if self.owner else None}
+                    "settings":self.store.settings(self.owner) if self.owner else None,
+                    "connections":dict(self.connection_state)}
 
     def new_chat(self, temporary=False, project=""):
         def action():
@@ -346,11 +383,14 @@ class Bridge:
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
                 options=options or {}
-                if (not isinstance(options,dict) or set(options)-{"web","effort"} or
+                if (not isinstance(options,dict) or set(options)-{"web","effort","connector"} or
                         not isinstance(options.get("web",False),bool) or
                         options.get("effort","auto") not in ("auto","low","medium","high","xhigh")):
                     raise ChatError("Invalid generation settings.")
                 options=dict(options)
+                provider=options.get("connector","")
+                if provider and (provider not in PROVIDERS or not self.connection_state.get(provider)):
+                    raise ConnectionError("Connect the selected app first.")
                 selected=self._chat_store(owner,chat_id)
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
                     self.pending_files if text is not None else [],continue_user)
@@ -384,7 +424,13 @@ class Bridge:
             def activity(value):
                 with self.guard:
                     self.activity = value
-            await chat_with_tools(self.account, model, prompt, delta, on_activity=activity, options=options)
+            provider=options.get("connector","")
+            async def token_supplier():
+                return await asyncio.to_thread(self.connections.token,owner,provider)
+            async def execute(call):
+                return await dispatch(call,provider,token_supplier if provider else None)
+            await chat_with_tools(self.account, model, prompt, delta, execute=execute,
+                                  on_activity=activity, options=options)
         try:
             asyncio.run(work())
             status = "complete"

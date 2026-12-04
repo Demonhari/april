@@ -97,6 +97,27 @@ calculator and descriptive-statistics tools without shell access. Read aloud
 uses the Mac system voice; system dictation can be used in the composer.
 There is no live voice conversation or microphone recording.
 
+## Connected apps (1.2)
+
+Open Connected apps to authorize GitHub (fine-grained PAT) or Render (API key)
+using a native secure field. Gmail, Google Drive and Google Calendar use
+a separately registered Google Desktop OAuth client JSON; enable each Google API,
+configure consent/test users, and select the file when connecting. Tokens and
+refresh credentials are stored in a separate Keychain service keyed by APRIL's
+verified account subject. Disconnect removes local credentials; revoke provider
+grants in provider settings if desired.
+
+Select one connected app in the toolbar for the turn. The selected GPT model can
+request its bounded read-only tools. Retrieved private data goes to the model
+and answers may be saved in local history; do not select a connector unless
+you want that. GitHub can list authorized repositories and inspect private ones
+if scoped permission exists. Render can list services, events and recent logs;
+log redaction is best effort. Gmail supports search and individual plain-text
+message reads, Drive filename search and text/Docs/first-sheet CSV reads, and
+Calendar primary-calendar event reads. None of these adapters sends email,
+modifies repositories, deploys services or changes calendars. Provider quotas
+and model function-tool selection still apply. Live credentials are not included.
+
 ## Development
 
     ./verify.sh

@@ -79,7 +79,7 @@ def _validate(args):
 async def _get(client, endpoint, params=None):
     async with client.stream("GET", "https://api.github.com" + endpoint, params=params) as response:
         if response.status_code == 404:
-            raise GitHubReadError("Public repository, ref or path not found. Private repositories are not connected.")
+            raise GitHubReadError("Public repository, ref or path not found. Private repositories require a separately authorized connection.")
         if response.status_code in (403, 429):
             raise GitHubReadError("GitHub public access is rate-limited or unavailable.")
         if response.status_code != 200:
@@ -113,7 +113,7 @@ async def _repository_status(client, endpoint, repo, head, ref):
         default_branch = None
     result = {
         "default_branch": default_branch,
-        "visibility": "public",  # This is an anonymous public-only reader.
+        "visibility": ("private" if metadata.get("private") is True else "public" if metadata.get("private") is False else "unknown") if isinstance(metadata,dict) else "unknown",
         "access": "read_only",
         "branches": None,
         "branches_truncated": False,
@@ -153,14 +153,14 @@ async def _repository_status(client, endpoint, repo, head, ref):
     return result
 
 
-async def read_repository(args, transport=None):
-    """Read only from the public GitHub REST API, using a separate anonymous client."""
+async def read_repository(args, transport=None, token=None):
+    """Read GitHub REST data anonymously or through an explicitly selected scoped token."""
     repo, path, ref = _validate(args)
     endpoint = "/repos/" + repo
     async with httpx.AsyncClient(
         transport=transport, timeout=httpx.Timeout(20, connect=10), trust_env=False,
         follow_redirects=False, headers={"Accept": "application/vnd.github+json",
-        "User-Agent": "APRIL-public-repository-reader"},
+        "User-Agent": "APRIL-repository-reader", **({"Authorization":"Bearer "+token} if token else {})},
     ) as client:
         head = ref
         commits = []
@@ -218,7 +218,7 @@ async def read_repository(args, transport=None):
         return {**evidence, "url": base + "/blob/" + head + "/" + quote(path, safe="/"),
                 "content": text[:MAX_FILE], "truncated": len(text) > MAX_FILE}
 
-async def execute_github(call):
+async def execute_github(call,token=None):
     """The model can select exactly one allowlisted function; it cannot execute commands."""
     name, namespace = call.get("name"), call.get("namespace")
     if not ((name == "read_repository" and namespace in (None, "github")) or
@@ -228,7 +228,7 @@ async def execute_github(call):
         arguments = call.get("arguments")
         if not isinstance(arguments, str) or len(arguments) > 2000:
             raise GitHubReadError("Invalid tool arguments.")
-        return await read_repository(json.loads(arguments))
+        return await read_repository(json.loads(arguments),token=token)
     except GitHubReadError as exc:
         return {"error": str(exc)}
     except (ValueError, TypeError, httpx.HTTPError):

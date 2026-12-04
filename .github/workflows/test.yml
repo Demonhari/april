@@ -11,5 +11,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - run: python -m compileall -q app.py chat.py github_read.py clipboard.py diagram.py workspace.py attachments.py rich.py artifacts.py local_tools.py speech.py april_common services tests
+      - run: python -m compileall -q app.py chat.py github_read.py clipboard.py diagram.py workspace.py attachments.py rich.py artifacts.py local_tools.py speech.py connections.py april_common services tests
       - run: ./verify.sh

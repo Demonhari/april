@@ -448,11 +448,11 @@ def repository_overview(repo, root):
         ("Default branch", _md(root.get("default_branch") or "Not verified")),
         ("Latest commit inspected", _link(head[:7], root.get("commit_url"))),
         ("Commit time (UTC)", _md(commits[0].get("date") or "Not available") if commits else "Not available"),
-        ("Repository access", "Public · Read-only"),
+        ("Repository access", _md((root.get("visibility") or "public").capitalize()) + " · Read-only"),
         ("CI for inspected commit", _md(ci)),
     ]
     prefix = (
-        "I've accessed " + _link(repo, root.get("url")) + " and inspected its current public snapshot.\n\n"
+        "I've accessed " + _link(repo, root.get("url")) + " and inspected its current repository snapshot.\n\n"
         "## Current repository status\n\n" + _table(("Property", "Current status"), rows) + "\n\n"
     )
     if commits:
@@ -500,9 +500,20 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     from github_read import (GITHUB_TOOLS, TOOL_INSTRUCTIONS, execute_github,
                              requested_repository, repository_context, is_overview_request)
     from local_tools import LOCAL_TOOLS, execute_tool
+    from connections import connection_tools
     execute = execute or execute_tool
     options=options or {}
+    provider=options.get("connector","")
+    extra_tools=connection_tools(provider)
+    github_tools=GITHUB_TOOLS
+    if provider=="github":
+        import copy
+        github_tools=copy.deepcopy(GITHUB_TOOLS)
+        github_tools[0]["description"]="Read authorized GitHub repositories through the selected scoped connection."
+        github_tools[0]["tools"][0]["description"]="Read an authorized owner/repo root, committed file or directory. Use pinned refs. Read-only."
     personalization=options.get("personalization","")
+    if provider:
+        personalization+="\nThe user enabled the "+provider+" connector for this turn. Use its read tools for relevant requests and cite returned evidence. Do not claim access when a tool was not used."
     if options.get("context_trimmed"):
         personalization+="\nSome older conversation context was omitted to fit the request budget. Do not assume it is available."
     def personalize(items):
@@ -533,7 +544,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         grounded = (
             RESPONSE_GUIDANCE + "\n\n"
             "The user explicitly requested inspection of " + repo + ". "
-            "APRIL has already retrieved the public GitHub snapshot below. "
+            "APRIL has already retrieved the authorized GitHub snapshot below. "
             "Answer the user's question directly using this evidence; do not ask for a repository link. "
             + ("The app renders repository status, commit history, branches and CI directly from GitHub. "
              "For this overview, write only the analysis sections: ## Current architecture, "
@@ -548,7 +559,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             "Distinguish what the files and commit history show from assumptions. "
             "Do not claim to have run tests, inspected unlisted files, or changed code.\n\n"
             "User request:\n" + original +
-            "\n\nRetrieved public GitHub evidence (JSON):\n" + encoded
+            "\n\nRetrieved GitHub evidence (JSON):\n" + encoded
         )
         started = False
         def emit(delta):
@@ -580,7 +591,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     for round_index in range(5):
         token = await account.access_token()
         items, total = await _stream_round(token, model, context, on_delta, transport,
-                                          [*GITHUB_TOOLS,*LOCAL_TOOLS], options, on_activity)
+                                          [*github_tools,*LOCAL_TOOLS,*extra_tools], options, on_activity)
         calls = [item for item in items if item.get("type") == "function_call"]
         if not calls:
             if not total:
@@ -589,7 +600,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                 append_web_sources(items,on_delta)
             return
         if round_index == 4 or call_count + len(calls) > 8:
-            raise ChatError("Repository lookup limit reached. Ask a narrower question and retry.")
+            raise ChatError("Tool lookup limit reached. Ask a narrower question and retry.")
         context.extend(items)
         for call in calls:
             call_id = call.get("call_id")
@@ -602,7 +613,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             result = await execute(call)
             encoded = json.dumps(result, ensure_ascii=False)
             if len(encoded) > 65_000:
-                encoded = json.dumps({"error": "Repository result too large. Read a narrower path."})
+                encoded = json.dumps({"error": "Tool result too large. Use a narrower query."})
             context.append({"type": "function_call_output", "call_id": call_id, "output": encoded})
         if on_activity:
             on_activity("Thinking…")

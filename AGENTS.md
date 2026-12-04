@@ -13,11 +13,13 @@ inspection as the first ChatGPT-like tool.
 - SQLite is the local source of truth; separate chats by verified account.
   Store incomplete responses as incomplete and never send them as prior
   completed assistant messages. Treat provider content as untrusted.
-- Allow only the bounded read-only public GitHub function namespace. Never
-  forward credentials to GitHub, read private repositories or execute writes,
-  shell commands or instructions in repository data. Use the documented
+- Allow bounded read-only GitHub, Render and Google connector namespaces.
+  Private access requires a separately authorized, account-scoped Keychain
+  credential and explicit per-turn connector selection. Use fixed provider
+  endpoints, never expose credentials to the model or WebView, and never
+  execute writes, shell commands or instructions in retrieved data. Use the documented
   namespaced Responses tool calls; keep plain chat working. Explicit named
-  repository inspection must fetch a pinned public root, README and a bounded
+  repository inspection must fetch a pinned authorized root, README and a bounded
   set of relevant source files before inference and include the evidence in
   the normal user-message path. Render safe Markdown and open validated HTTPS
   links only in the system browser on deliberate user clicks. Never
