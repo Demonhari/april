@@ -13,6 +13,7 @@
   }
   const palette = makeDialog("command-dialog", "Find an action or conversation", '<input id="command-query" placeholder="Search actions and recent chats…" aria-label="Search actions"><div id="command-results" class="command-results"></div>');
   const quick = makeDialog("quick-dialog", "Quick chat", '<p class="caption">Start a new text conversation with the selected model.</p><textarea id="quick-text" maxlength="16000" placeholder="Ask APRIL…" aria-label="Quick message"></textarea><div class="dialog-actions"><button id="quick-send" class="primary">Send · Command-Enter</button></div><p id="quick-status" class="caption" role="status"></p>');
+  let quickSession = 0;
   const commandOpen = el("button", "", "Search actions"); commandOpen.id = "command-open"; commandOpen.title = "Command-K";
   document.querySelector("header").append(commandOpen);
   const commands = [
@@ -28,6 +29,7 @@
   ];
   function openQuick() {
     if (!state.connected) return;
+    quickSession++;
     for (const node of document.querySelectorAll("dialog[open]")) node.close();
     $("quick-status").textContent = ""; quick.showModal(); $("quick-text").focus();
   }
@@ -67,11 +69,14 @@
   window.addEventListener("april:quick-chat", openQuick);
   $("quick-send").onclick = async () => {
     const text = $("quick-text").value.trim(); if (!text || localBusy || !state.models?.length) return;
-    const generation = accountGeneration;
-    const id = await action(() => api().new_chat(false, ""), true); if (!id || generation !== accountGeneration) return;
-    const value = await action(() => api().send(id, text, model(), {mode: "chat", effort: "auto"}), true);
-    if (value && generation === accountGeneration) { $("quick-text").value = ""; quick.close(); select(id); }
-    else $("quick-status").textContent = uiError || "The new chat is saved. Check the selected model and try again.";
+    const generation = accountGeneration, session = quickSession, selectedModel = model();
+    const id = await action(() => api().quick_chat(text, selectedModel), true);
+    if (generation !== accountGeneration || session !== quickSession || !quick.open) return;
+    if (id) {
+      if ($("quick-text").value.trim() === text) { $("quick-text").value = ""; quick.close(); }
+      else $("quick-status").textContent = "Your response started in a new chat. Your edited quick message is still here.";
+      select(id);
+    } else $("quick-status").textContent = uiError || "Quick chat could not start. Check the selected model and try again.";
   };
   const access = el("section", "section-card");
   access.innerHTML = '<h3>Quick access</h3><p class="caption">Command-K finds actions and recent conversations. Enable Option-Space to open quick chat from another app for this session.</p><button id="quick-access-toggle">Enable Option-Space</button><p id="quick-access-status" class="note"></p>';

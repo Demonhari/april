@@ -28,7 +28,8 @@ still need a separate service or cannot be supplied by a desktop code update.
 - **Command-K** opens action/conversation search; **Command-Shift-N** starts a
   conversation and **Command-L** focuses the composer. Enable **Option-Space**
   in Capabilities for session-only global quick chat. It registers one shortcut
-  without monitoring typed keys or reading the clipboard.
+  without monitoring typed keys or reading the clipboard. Quick chat sends only
+  its own text; files and folder snapshots queued in the main composer stay there.
 - **Data analysis** opens immutable CSV, TSV or XLSX snapshots up to 32 MiB,
   100,000 rows, 100 columns and one million cells. Query filters, descriptive
   statistics, groups, histograms, correlations and paginated rows locally.

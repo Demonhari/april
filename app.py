@@ -725,6 +725,22 @@ class Bridge(ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecyc
             return self.send_followup(chat_id,text)
         return self._start(chat_id,text,model,options)
 
+    def quick_chat(self, text, model):
+        """Start a projectless text turn without consuming the main composer."""
+        def action():
+            owner=self._require()
+            if not isinstance(text,str) or not text.strip() or len(text)>16000:
+                raise ChatError("Enter a quick message of 1 to 16,000 characters.")
+            if model not in {row["slug"] for row in self.models}:
+                raise ChatError("Choose an available model.")
+            chat_id=self.store.create(owner)
+            result=self._start(chat_id,text,model,{"mode":"chat","effort":"auto"},
+                               _turn_materials=([],None))
+            if result.get("error"):
+                raise ChatError(result["error"])
+            return chat_id
+        return self._action(action,allow_during_work=True)
+
     def retry(self, chat_id, model, options=None):
         return self._start(chat_id,None,model,options)
 
@@ -744,7 +760,7 @@ class Bridge(ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecyc
             except Exception as exc:
                 return {"error":safe_error(exc)}
 
-    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None,_automation=None):
+    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None,_automation=None,*,_turn_materials=None):
         with self.guard:
             if self._exclusive_busy():
                 return {"error":"An account or scheduled action is already running."}
@@ -762,11 +778,17 @@ class Bridge(ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecyc
                 options["_model_capabilities"]=selected_model
                 options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
                 options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))
-                if text is not None and self.pending_workspace:
-                    options["workspace_snapshot"]=self.pending_workspace
+                # Only internal callers can supply separate turn materials.
+                # Quick chat must neither read nor consume the main composer.
+                composer_materials=_turn_materials is None
+                files,workspace=(self.pending_files,self.pending_workspace) if composer_materials else _turn_materials
+                turn_files=list(files) if text is not None else []
+                turn_workspace=workspace if text is not None else None
+                if turn_workspace:
+                    options["workspace_snapshot"]=turn_workspace
                 if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
-                if text is not None and any(row.get("artifact_review_chat_id") and row["artifact_review_chat_id"]!=chat_id for row in self.pending_files):
+                if any(row.get("artifact_review_chat_id") and row["artifact_review_chat_id"]!=chat_id for row in turn_files):
                     raise ChatError("Prepared artifact feedback belongs to another conversation. Return to its review chat or remove those attachments before sending.")
                 ledger=self._ledger_for(selected)
                 if resume_run_id is not None:
@@ -789,7 +811,7 @@ class Bridge(ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecyc
                     raise ChatError("Select an extension connected to this account.")
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 if resume_run_id is None:
-                    options["_turn_files"]=list(self.pending_files) if text is not None else []
+                    options["_turn_files"]=turn_files
                     options["_datasets"]=self._datasets.snapshots(owner,options.get("datasets",[]))
                 options["_resume_scope"]=self._continuation_scope(owner,options)
                 if resume_run_id is not None:
@@ -805,8 +827,8 @@ class Bridge(ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecyc
                 options["_automation"]=_automation or {"started":time.monotonic(),"segments":set()}
                 options["_progress_fingerprints"]=[]
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
-                    self.pending_files if text is not None else [],continue_user,model=selected_model)
-                if text is not None:
+                    turn_files,continue_user,model=selected_model)
+                if text is not None and composer_materials:
                     self.pending_files=[]
                     self.pending_workspace=None
                 options["context_trimmed"]=dropped

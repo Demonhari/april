@@ -5,7 +5,7 @@ EXPERIENCE_MOCK = r'''
 const datasetId="a".repeat(32);
 const experienceBase=window.pywebview.api;
 window.pywebview.api=new Proxy(experienceBase,{get:(target,name)=>{
- if(!["choose_dataset","close_dataset","query_dataset","export_dataset_result","choose_video","attach_video_frames","discard_video_review","configure_quick_access"].includes(name))return target[name];
+ if(!["choose_dataset","close_dataset","query_dataset","export_dataset_result","choose_video","attach_video_frames","discard_video_review","configure_quick_access","quick_chat"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args});
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
@@ -16,6 +16,7 @@ window.pywebview.api=new Proxy(experienceBase,{get:(target,name)=>{
   if(name==="choose_video")return {value:{id:"review",name:"clip.mp4",duration:10,sha256:"c".repeat(64),note:"Audio and unsampled events are excluded.",frames:[{time:2.1,requested_time:2.5,image_url:"data:image/png;base64,iVBORw0KGgo="},{time:7.1,requested_time:7.5,image_url:"data:image/png;base64,iVBORw0KGgo="}]}};
   if(name==="attach_video_frames"){uiState.pending_files=[{name:"clip manifest",size:100},{name:"frame",size:200}];return {value:{attached:1}};}
   if(name==="configure_quick_access"){uiState.capabilities.quick_access={available:true,enabled:args[0]};return {value:uiState.capabilities.quick_access};}
+  if(name==="quick_chat")return {value:"quick-chat"};
   return {value:true};
  };
 }});
@@ -66,12 +67,55 @@ class ExperienceBrowserTests(BrowserHarness):
         self.assertEqual(self.page.evaluate("uiCalls.find(c=>c.name==='attach_video_frames').args"), ["review",[1]])
         self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='send')"))
 
-    def test_quick_chat_starts_with_explicit_text_only_options(self):
-        self.page.evaluate("document.getElementById('tool-execute').checked=true;window.dispatchEvent(new CustomEvent('april:quick-chat'));")
+    def test_quick_chat_uses_isolated_native_turn_and_preserves_main_composer(self):
+        self.page.evaluate("""() => {
+            document.getElementById('tool-execute').checked=true;
+            document.getElementById('input').value='My main draft';
+            uiState.pending_files=[{name:'main-notes.txt',size:20}];
+            uiState.pending_workspace={name:'Main folder',count:1,limited:false};
+            window.dispatchEvent(new CustomEvent('april:quick-chat'));
+        }""")
         self.page.locator("#quick-text").fill("Explain the result")
         self.page.locator("#quick-send").click()
-        self.page.wait_for_function("uiCalls.some(c=>c.name==='send') && !localBusy")
-        self.assertEqual(self.page.evaluate("uiCalls.find(c=>c.name==='send').args[3]"), {"mode":"chat", "effort":"auto"})
+        self.page.wait_for_function("current==='quick-chat' && !localBusy")
+        self.assertEqual(self.page.evaluate("uiCalls.find(c=>c.name==='quick_chat').args"), ["Explain the result", "model1"])
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>['send','new_chat','remove_file','clear_workspace'].includes(c.name))"))
+        self.assertEqual(self.page.locator("#input").input_value(), "My main draft")
+        self.assertEqual(self.page.evaluate("state.pending_files[0].name"), "main-notes.txt")
+        self.assertEqual(self.page.evaluate("state.pending_workspace.name"), "Main folder")
+
+    def test_quick_chat_failure_and_late_completion_keep_current_quick_draft(self):
+        self.page.evaluate("uiHoldActions.push('quick_chat');window.dispatchEvent(new CustomEvent('april:quick-chat'));")
+        self.page.locator("#quick-text").fill("First question")
+        self.page.locator("#quick-send").click()
+        self.page.wait_for_function("!!uiPendingActions.quick_chat")
+        self.page.evaluate("uiPendingActions.quick_chat({error:'The model is unavailable.'})")
+        self.page.wait_for_function("!localBusy")
+        self.assertEqual(self.page.locator("#quick-text").input_value(), "First question")
+        self.assertIn("unavailable", self.page.locator("#quick-status").inner_text())
+        self.page.locator("#quick-send").click()
+        self.page.wait_for_function("!!uiPendingActions.quick_chat")
+        self.page.locator("#quick-dialog .dialog-head button").click()
+        self.page.evaluate("window.dispatchEvent(new CustomEvent('april:quick-chat'))")
+        self.page.locator("#quick-text").fill("Newer question")
+        self.page.evaluate("uiPendingActions.quick_chat({value:'old-quick-chat'})")
+        self.page.wait_for_function("!localBusy")
+        self.assertTrue(self.page.locator("#quick-dialog").evaluate("node=>node.open"))
+        self.assertEqual(self.page.locator("#quick-text").input_value(), "Newer question")
+        self.assertEqual(self.page.evaluate("current"), "chat1")
+
+    def test_quick_chat_late_success_cannot_select_a_previous_accounts_chat(self):
+        self.page.evaluate("uiHoldActions.push('quick_chat');window.dispatchEvent(new CustomEvent('april:quick-chat'));")
+        self.page.locator("#quick-text").fill("Previous account question")
+        self.page.locator("#quick-send").click()
+        self.page.wait_for_function("!!uiPendingActions.quick_chat")
+        self.page.evaluate("uiState.capabilities.account_scope='other';uiState.email='other@example.invalid';refreshState();")
+        self.page.wait_for_function("state.capabilities.account_scope==='other'")
+        self.page.evaluate("uiPendingActions.quick_chat({value:'old-account-chat'})")
+        self.page.wait_for_function("!localBusy")
+        self.assertNotEqual(self.page.evaluate("current"), "old-account-chat")
+        self.assertEqual(self.page.locator("#quick-text").input_value(), "")
+        self.assertFalse(self.page.locator("#quick-dialog").evaluate("node=>node.open"))
 
     def test_late_video_selection_after_close_is_discarded_by_exact_review_id(self):
         self.page.evaluate("uiHoldActions.push('choose_video')")

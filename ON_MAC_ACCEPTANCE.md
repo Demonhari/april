@@ -1,6 +1,6 @@
 # APRIL 2.4 live acceptance
 
-These checks establish behavior that offline tests and unsigned CI builds cannot
+These checks establish behavior that offline tests and ad-hoc-signed CI builds cannot
 establish. Run them on the intended Mac and account after updating the checkout.
 Record the commit, macOS version, architecture, audio device, model and observed
 result. Do not record tokens, private provider responses or microphone audio in
@@ -13,6 +13,9 @@ the repository. A skipped check remains unverified.
    Option-Space, switch to another app and invoke it. Verify quick chat appears,
    a response streams into a new conversation, and the shortcut unregisters on
    sign-out/quit. If another app owns it, verify the explicit conflict message.
+   Queue a file and folder snapshot in the main composer, then send a quick chat.
+   Verify the quick conversation contains only its text, and the queued materials
+   remain available for a later explicit Send from the main composer.
 2. Open a known CSV with over 2,000 rows. Check its complete row count, filtered
    sum and group totals against an independent known result. Browse multiple
    pages and save JSON; verify the SHA matches the selected original. Change the
