@@ -125,6 +125,8 @@ class MCPConnection:
         if self.initialized:
             headers["MCP-Protocol-Version"] = self.protocol
         submitted = False
+        from mcp_content import MAX_RESPONSE_BYTES
+        response_limit = MAX_RESPONSE_BYTES if method == "tools/call" else 512000
         try:
           async with httpx.AsyncClient(transport=self.transport, timeout=90, follow_redirects=False, trust_env=False) as client:
             submitted = method == "tools/call"
@@ -143,7 +145,7 @@ class MCPConnection:
                     decoder = codecs.getincrementaldecoder("utf-8")()
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
-                        if size > 512000:
+                        if size > response_limit:
                             raise ExtensionError("MCP result exceeds the response limit.", outcome="uncertain" if submitted else None)
                         buffer += decoder.decode(chunk)
                         while "\n" in buffer:
@@ -168,7 +170,7 @@ class MCPConnection:
                 chunks, total = [], 0
                 async for chunk in response.aiter_bytes():
                     total += len(chunk)
-                    if total > 512000:
+                    if total > response_limit:
                         raise ExtensionError("MCP result exceeds the response limit.", outcome="uncertain" if submitted else None)
                     chunks.append(chunk)
                 item = _loads(b"".join(chunks))
@@ -422,9 +424,10 @@ class Extensions:
                 or ("isError" in result and type(result["isError"]) is not bool)):
             raise ExtensionError("The extension returned an invalid tool result. Check the service before retrying.", outcome="uncertain")
         failed = result.get("isError") is True
-        safe = _loads(bounded(result, 44000, secrets=(token, client.session)))
+        from mcp_content import normalize_result
+        normalized = normalize_result(result, secrets=(token, client.session))
         return {"server": row["name"], "tool": name, "status": "failed" if failed else "succeeded",
-                "verified": True, "untrusted": True, "result": safe,
+                "verified": True, "untrusted": True, **normalized,
                 **({"error": "The extension reported a tool failure. Check provider state before repeating a write."} if failed else {})}
 
 

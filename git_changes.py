@@ -2,6 +2,7 @@
 import base64
 import copy
 import difflib
+import hashlib
 import json
 import re
 import secrets
@@ -17,6 +18,10 @@ MAX_CHANGE_FILES=100
 MAX_CHANGE_FILE_BYTES=300000
 MAX_CHANGE_BYTES=4000000
 MAX_CHANGE_DIFF=8000000
+MAX_NATIVE_FILE_BYTES=8*1024*1024
+MAX_NATIVE_CHANGE_BYTES=32*1024*1024
+MAX_NATIVE_REVIEW_BYTES=64*1024*1024
+MAX_NATIVE_BLOB_RESPONSE=12*1024*1024
 class ChangeError(RuntimeError):
     pass
 
@@ -72,6 +77,63 @@ def validate_change(spec):
         result.append(normalized)
     return {"repository":checked_repo,"branch":branch,"base_sha":sha,"message":msg.strip(),"files":result}
 
+def _blob_sha(raw):
+    return hashlib.sha1(b"blob "+str(len(raw)).encode("ascii")+b"\0"+raw).hexdigest()
+
+def _content_kind(raw):
+    try:
+        if b"\0" in raw:raise ValueError()
+        raw.decode("utf-8", "strict")
+    except (ValueError,UnicodeError):return "binary"
+    return "text" if len(raw)<=MAX_CHANGE_FILE_BYTES else "large_text"
+
+def _source_bytes(row):
+    """Validate the trusted disk capture again before uploading its exact bytes."""
+    try:
+        if "body" in row and "content_base64" not in row:
+            if not isinstance(row["body"],str):raise ValueError()
+            raw=row["body"].encode("utf-8", "strict")
+            if len(raw)>MAX_CHANGE_FILE_BYTES or b"\0" in raw:raise ValueError()
+        elif "content_base64" in row and "body" not in row:
+            encoded=row["content_base64"]
+            if not isinstance(encoded,str) or len(encoded)>4*((MAX_NATIVE_FILE_BYTES+2)//3):raise ValueError()
+            raw=base64.b64decode(encoded,validate=True)
+        else:raise ValueError()
+        if len(raw)>MAX_NATIVE_FILE_BYTES or type(row.get("bytes")) is not int or row["bytes"]!=len(raw):raise ValueError()
+        if row.get("sha256")!=hashlib.sha256(raw).hexdigest() or row.get("blob_sha")!=_blob_sha(raw):raise ValueError()
+        if row.get("content_kind")!=_content_kind(raw):raise ValueError()
+    except (ValueError,TypeError,KeyError,UnicodeError):
+        raise ChangeError("Captured file content, size or hash is invalid. Prepare a fresh source review.") from None
+    return raw
+
+def _source_spec(source,repository,branch,message):
+    """Native-only input; never register this schema as a model mutation tool."""
+    if not isinstance(source,dict) or not isinstance(source.get("changes"),list):
+        raise ChangeError("Publication needs an actual local source capture.")
+    skeleton=[]
+    for row in source["changes"]:
+        if not isinstance(row,dict) or row.get("operation") not in ("create","replace","delete"):
+            raise ChangeError("Captured source contains an invalid file operation.")
+        operation=row["operation"]
+        keys={"path","operation"}
+        if operation!="create":keys|={"base_blob_sha","base_mode"}
+        if operation!="delete":keys|={"mode","sha256","bytes","blob_sha","content_kind"}
+        valid_keys=(keys,) if operation=="delete" else (keys|{"body"},keys|{"content_base64"})
+        if set(row) not in valid_keys:raise ChangeError("Captured source fields are invalid.")
+        if operation!="create" and (not isinstance(row["base_blob_sha"],str) or not SHA.fullmatch(row["base_blob_sha"]) or row["base_mode"] not in ("100644","100755")):
+            raise ChangeError("Captured base file identity is invalid.")
+        skeleton.append({"path":row["path"],"operation":operation,
+            **({"body":"","mode":row["mode"]} if operation!="delete" else {})})
+    # Reuse the existing repository/path/branch/message policy, while keeping its
+    # public, text-only validator unchanged. Payload bytes stay native-only.
+    spec=validate_change({"repository":repository,"branch":branch,"base_sha":source.get("head"),
+        "message":message,"files":skeleton})
+    total=0
+    for row in source["changes"]:
+        if row["operation"]!="delete":total+=len(_source_bytes(row))
+        if total>MAX_NATIVE_CHANGE_BYTES:raise ChangeError("Combined captured source exceeds the 32 MiB publication limit.")
+    return {**spec,"files":copy.deepcopy(source["changes"])}
+
 class GitClient:
     def __init__(self,repository,token,transport=None):
         self.base="https://api.github.com/repos/"+repository
@@ -80,7 +142,7 @@ class GitClient:
                 "Accept":"application/vnd.github+json","User-Agent":"APRIL-reviewed-edits"})
     async def __aenter__(self):return self
     async def __aexit__(self,*args):await self.client.aclose()
-    async def request(self,method,path,body=None):
+    async def request(self,method,path,body=None,*,response_limit=1500000):
         try:
             async with self.client.stream(method,self.base+path,json=body) as response:
                 if response.status_code not in (200,201):
@@ -88,7 +150,7 @@ class GitClient:
                 data=bytearray()
                 async for chunk in response.aiter_bytes():
                     data.extend(chunk)
-                    if len(data)>1500000:
+                    if len(data)>response_limit:
                         raise ChangeError("GitHub response exceeds the safe review limit.")
                 return json.loads(data)
         except (httpx.HTTPError,ValueError,TypeError):
@@ -136,6 +198,37 @@ class GitClient:
             raise ChangeError("Existing file is not supported UTF-8 text.") from None
         return text,mode
 
+    async def existing_bytes(self,tree,path,allow_missing=False):
+        """Read a pinned ordinary blob and verify its Git identity and exact size."""
+        parts=path.split("/")
+        entry=None
+        for index,part in enumerate(parts):
+            data=await self.request("GET","/git/trees/"+tree)
+            if not isinstance(data,dict) or data.get("truncated") or not isinstance(data.get("tree"),list):
+                raise ChangeError("Repository tree is unavailable for an exact source review.")
+            entries=[item for item in data["tree"] if isinstance(item,dict) and item.get("path")==part]
+            if not entries and allow_missing:return None
+            if len(entries)!=1:raise ChangeError("The pinned source path is missing or ambiguous.")
+            entry=entries[0]
+            if not isinstance(entry.get("sha"),str) or not SHA.fullmatch(entry["sha"]):
+                raise ChangeError("The pinned file has an invalid Git identity.")
+            tree=entry["sha"]
+            if index<len(parts)-1:
+                if entry.get("type")!="tree" or entry.get("mode")!="040000":
+                    raise ChangeError("The source path traverses a non-directory Git object.")
+            elif entry.get("type")!="blob" or entry.get("mode") not in ("100644","100755"):
+                raise ChangeError("Native publication supports ordinary files only.")
+        blob=await self.request("GET","/git/blobs/"+tree,response_limit=MAX_NATIVE_BLOB_RESPONSE)
+        try:
+            if not isinstance(blob,dict) or blob.get("encoding")!="base64" or type(blob.get("size")) is not int or not 0<=blob["size"]<=MAX_NATIVE_FILE_BYTES:raise ValueError()
+            if not isinstance(blob.get("content"),str):raise ValueError()
+            raw=base64.b64decode("".join(blob["content"].split()),validate=True)
+            if len(raw)!=blob["size"] or _blob_sha(raw)!=tree or blob.get("sha",tree)!=tree:raise ValueError()
+            if "size" in entry and (type(entry["size"]) is not int or entry["size"]!=len(raw)):raise ValueError()
+        except (ValueError,TypeError,UnicodeError):
+            raise ChangeError("Pinned GitHub blob bytes, size or hash could not be verified within the 8 MiB limit.") from None
+        return raw,entry["mode"],tree
+
 async def prepare_change(spec,token,transport=None):
     spec=validate_change(spec)
     async with GitClient(spec["repository"],token,transport) as api:
@@ -175,6 +268,67 @@ async def prepare_change(spec,token,transport=None):
             raise ChangeError("Diff is too large to review in APRIL.")
         return {**spec,"files":files,"tree":tree,"diff":diff,"new_branch":"april/review-"+secrets.token_hex(8)}
 
+def _source_diff(row,old,raw,old_mode,mode):
+    operation,path=row["operation"],row["path"]
+    create,delete=operation=="create",operation=="delete"
+    kinds={_content_kind(old),_content_kind(raw)}
+    if kinds=={"text"}:
+        diff="".join(difflib.unified_diff(old.decode("utf-8").splitlines(keepends=True),raw.decode("utf-8").splitlines(keepends=True),
+            fromfile="/dev/null" if create else "a/"+path,tofile="/dev/null" if delete else "b/"+path))
+        if create:diff="new file mode "+mode+"\npath "+path+"\n"+diff
+        elif delete:diff="deleted file mode "+old_mode+"\npath "+path+"\n"+diff
+        elif mode!=old_mode:diff="old mode "+old_mode+"\nnew mode "+mode+"\npath "+path+"\n"+diff
+        return diff,"text_diff"
+    kind="binary_summary" if "binary" in kinds else "large_text_summary"
+    label="Binary content" if kind=="binary_summary" else "Large UTF-8 text content"
+    lines=[label+" summary (no textual diff)","path "+path,"operation "+operation]
+    for title,value,value_mode,absent in (("old",old,old_mode,create),("new",raw,mode,delete)):
+        if absent:lines.append(title+": absent")
+        else:lines.append(title+": mode "+value_mode+"; "+str(len(value))+" bytes; SHA-256 "+hashlib.sha256(value).hexdigest()+"; Git blob "+_blob_sha(value))
+    lines.append("Approval publishes only the exact bytes identified by these hashes. Inspect the local file to review its content.")
+    return "\n".join(lines)+"\n",kind
+
+async def prepare_source_change(source,repository,branch,message,token,transport=None):
+    """Prepare actual-disk files for native review; CodingWorkflow is the caller.
+
+    This separate path accepts the bounded, hash-bearing capture_source output.
+    Model-authored proposals continue through validate_change/prepare_change and
+    cannot opt into native binary payloads or the larger limits.
+    """
+    spec=_source_spec(source,repository,branch,message)
+    async with GitClient(spec["repository"],token,transport) as api:
+        if await api.head(spec["branch"])!=spec["base_sha"]:
+            raise ChangeError("The base branch moved. Inspect the latest commit and prepare the source again.")
+        tree=await api.tree(spec["base_sha"])
+        files,diffs,review_bytes=[],[],0
+        for row in spec["files"]:
+            operation=row["operation"]
+            found=await api.existing_bytes(tree,row["path"],allow_missing=operation=="create")
+            if operation=="create" and found is not None:
+                raise ChangeError("A captured new file cannot overwrite a committed file.")
+            old,old_mode,old_blob=found if found is not None else (b"","100644",None)
+            if operation!="create" and (old_blob!=row["base_blob_sha"] or old_mode!=row["base_mode"]):
+                raise ChangeError("The pinned remote file identity or mode differs from the local base.")
+            raw=b"" if operation=="delete" else _source_bytes(row)
+            mode=old_mode if operation=="delete" else row["mode"]
+            review_bytes+=len(old)+len(raw)
+            if review_bytes>MAX_NATIVE_REVIEW_BYTES:
+                raise ChangeError("Combined old and new source exceeds the 64 MiB comparison limit.")
+            if operation=="replace" and old==raw and old_mode==mode:continue
+            diff,kind=_source_diff(row,old,raw,old_mode,mode)
+            if not diff:raise ChangeError("No reviewable source change.")
+            files.append({**row,"mode":mode,"review_kind":kind,
+                "base_bytes":len(old) if found is not None else None,
+                "base_sha256":hashlib.sha256(old).hexdigest() if found is not None else None})
+            diffs.append(diff)
+            if sum(map(len,diffs))>MAX_CHANGE_DIFF:
+                raise ChangeError("Diff is too large to review in APRIL.")
+        if not files:raise ChangeError("No changes to review.")
+        if await api.head(spec["branch"])!=spec["base_sha"]:
+            raise ChangeError("The base branch moved during source preparation. Prepare a fresh review.")
+        return {**spec,"files":files,"tree":tree,"diff":"\n".join(diffs),
+            "source_capture":True,"new_branch":"april/review-"+secrets.token_hex(8)}
+
 def _sha(row):
     value=row.get("sha")
     if not isinstance(value,str) or not SHA.fullmatch(value):
@@ -183,6 +337,13 @@ def _sha(row):
 
 async def apply_change(prepared,token,transport=None,validate_local=None):
     """Called only after the bridge consumes an exact, user-confirmed proposal."""
+    native=prepared.get("source_capture") is True
+    if native:
+        if validate_local is None:raise ChangeError("Native source publication needs a live workspace identity check.")
+        total=0
+        for row in prepared["files"]:
+            if row["operation"]!="delete":total+=len(_source_bytes(row))
+        if total>MAX_NATIVE_CHANGE_BYTES:raise ChangeError("Captured publication exceeds its 32 MiB limit.")
     async with GitClient(prepared["repository"],token,transport) as api:
         if await api.head(prepared["branch"])!=prepared["base_sha"]:
             raise ChangeError("The base branch moved. No branch was published.")
@@ -195,8 +356,11 @@ async def apply_change(prepared,token,transport=None,validate_local=None):
             if operation in ("delete","rename"):
                 entries.append({"path":row["path"],"mode":row["mode"],"type":"blob","sha":None})
             if operation=="delete":continue
+            raw=_source_bytes(row) if native else row["body"].encode("utf-8")
             blob=_sha(await api.request("POST","/git/blobs",
-                {"content":base64.b64encode(row["body"].encode("utf-8")).decode("ascii"),"encoding":"base64"}))
+                {"content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}))
+            if native and blob!=row["blob_sha"]:
+                raise ChangeError("GitHub did not confirm the exact captured blob. No branch was published.")
             entries.append({"path":row.get("new_path",row["path"]),"mode":row["mode"],"type":"blob","sha":blob})
         tree=_sha(await api.request("POST","/git/trees",{"base_tree":prepared["tree"],"tree":entries}))
         commit=_sha(await api.request("POST","/git/commits",{"message":prepared["message"],"tree":tree,"parents":[prepared["base_sha"]]}))

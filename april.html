@@ -98,7 +98,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 const $ = id => document.getElementById(id);
 let current=null, state={chats:[],messages:[],models:[],busy:false,connected:false}, localBusy=false, version=0, snapshot="", uiError="", chosenModel="";
 let showArchived=false;
-let accountScope, accountGeneration=0;
+let accountScope, accountGeneration=0, followupSubmitting=false;
 const api=()=>window.pywebview.api;
 const selectedExtensions=new Set();
 const capabilities=()=>state.capabilities||{};
@@ -129,6 +129,7 @@ async function action(fn,allowWorking=false){
 }
 function paintControls(){
  const busy=localBusy||state.busy,ready=state.connected&&state.models.length>0;
+ const followup=!!(state.busy&&current&&(state.running_tasks||[]).some(task=>task.chat_id===current&&!task.stopping&&task.accepting_input!==false));
  $("new").disabled=!state.connected||localBusy;
  $("model").disabled=!ready||busy;
  $("refresh").disabled=!state.connected||busy;
@@ -137,8 +138,11 @@ function paintControls(){
  $("account-actions").hidden=!state.connected;
  $("reconnect").disabled=busy;$("disconnect").disabled=busy;
  $("identity").textContent=state.connected?state.email+" · Using ChatGPT plan":"Not connected";
- $("input").disabled=!ready||busy;
- $("send").disabled=!ready||busy||(!$("input").value.trim()&&!(state.pending_files||[]).length);
+ $("input").disabled=!ready||localBusy||(state.busy&&!followup);
+ $("input").placeholder=followup?"Add a correction or follow-up…":"Message APRIL";
+ $("send").disabled=!ready||localBusy||followupSubmitting||(state.busy&&!followup)||(!$("input").value.trim()&&!(state.pending_files||[]).length);
+ $("send").title=followup?"Send follow-up":"Send message";
+ $("send").setAttribute("aria-label",$("send").title);
  const connectionKey=JSON.stringify(state.connections||{}),connector=$("connector");
  if(connector.dataset.key!==connectionKey){const previous=connector.value;connector.replaceChildren(el("option","","No connected app"));connector.firstChild.value="";
   for(const [id,label] of Object.entries(connectionNames))if(state.connections&&state.connections[id]){const opt=el("option","",label+" · read");opt.value=id;connector.append(opt);}
@@ -164,10 +168,10 @@ function paintControls(){
  const chips=$("attachments");chips.replaceChildren();
  if(state.pending_workspace){const w=state.pending_workspace,chip=el("div","file-chip",w.name+" · "+w.count+" text files"+(w.limited?" · bounded":""));const remove=el("button","","×");remove.disabled=busy;remove.onclick=()=>action(()=>api().clear_workspace());chip.append(remove);chips.append(chip);}
  for(const [i,file] of (state.pending_files||[]).entries()){const chip=el("div","file-chip",file.name);const remove=el("button","","×");remove.disabled=busy;remove.onclick=()=>action(()=>api().remove_file(i));chip.append(remove);chips.append(chip);}
- $("send").hidden=state.busy&&state.messages.some(m=>m.status==="streaming");
- $("stop").hidden=!$("send").hidden;
+ $("send").hidden=!!(state.busy&&!followup&&state.messages.some(m=>m.status==="streaming"));
+ $("stop").hidden=!state.busy||!state.messages.some(m=>m.status==="streaming");
  $("hint").textContent=state.connected?(ready?"Ask anything to get started.":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
- $("error").textContent=uiError||state.error||((busy&&!$("send").hidden)?"Connecting or loading…":"");
+ $("error").textContent=uiError||state.error||((busy&&!followup&&!$("send").hidden)?"Connecting or loading…":"");
  $("activity-open").disabled=!state.connected||!current;
  $("voice-open").disabled=!state.connected||(!capabilities().voice?.active&&busy);
  paintTurnOptions();paintVoice();paintGeneratedImages();
@@ -343,7 +347,16 @@ async function refreshState(){
  finally{polling=false;if(again){again=false;refreshState();}}
 }
 async function send(){
- const text=$("input").value.trim();if((!text&&!(state.pending_files||[]).length)||localBusy||state.busy)return;
+ const text=$("input").value.trim();if((!text&&!(state.pending_files||[]).length)||localBusy||followupSubmitting)return;
+ if(state.busy){
+  if(!text||!current)return;
+  const chat=current,generation=accountGeneration;followupSubmitting=true;paintControls();
+  try{
+   const accepted=await directAction(()=>api().send_followup(chat,text));
+   if(accepted&&current===chat&&generation===accountGeneration&&$("input").value.trim()===text)$("input").value="";
+  }finally{followupSubmitting=false;paintControls();}
+  return;
+ }
  await action(async()=>{if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
   const result=await api().send(current,text,model(),genOptions());if(!result.error){$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }

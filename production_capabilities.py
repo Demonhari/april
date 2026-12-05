@@ -18,7 +18,7 @@ import storage_vault
 import setup_bootstrap
 from publication_checks import publication_checks
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 
 class ProductionCapabilitiesMixin:
@@ -222,6 +222,7 @@ class ProductionCapabilitiesMixin:
             result = asyncio.run(publication_checks(receipt, token))
             if self.owner != owner or (self.connections.get(owner, "github") or {}).get("connection_id") != identity:
                 raise ChatError("The GitHub account changed. Check the current connection again.")
+            self._coding_lifecycle_store().record_ci(owner, receipt, result)
             return result
         return self._action(action, allow_during_work=True)
 

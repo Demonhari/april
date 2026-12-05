@@ -1,9 +1,10 @@
 """Validate only user-set generation choices; internal callbacks never come from UI."""
 import re
 from chat import ChatError
+from model_capabilities import EFFORTS, validate_effort
 
 
-def generation_options(value):
+def generation_options(value, model=None):
     if value is None:
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
@@ -15,8 +16,11 @@ def generation_options(value):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")
-    if not isinstance(effort, str) or effort not in {"auto", "low", "medium", "high", "xhigh"}:
+    if not isinstance(effort, str) or effort not in {"auto", *EFFORTS}:
         raise ChatError("Invalid thinking effort.")
+    if model is not None:
+        try:validate_effort(model,effort)
+        except ValueError as exc:raise ChatError(str(exc)) from None
     mode = value.get("mode", "chat")
     if not isinstance(mode, str) or mode not in {"chat", "work", "code", "research"}:
         raise ChatError("Invalid experience.")

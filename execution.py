@@ -92,6 +92,17 @@ class _Grant:
     generation: int
 
 
+@dataclass(frozen=True, repr=False)
+class _SteeringTarget:
+    """Internal runtime identity; never send this object to the WebView."""
+    owner: str
+    generation: int
+    rpc: object
+    thread: str
+    turn: str
+    loop: object
+
+
 class _Jsonl:
     """One reader owns stdout; responses and server requests can interleave."""
     def __init__(self, process, notification, server_request, stopped):
@@ -448,21 +459,61 @@ class CodexAgent:
                 if fd is not None:
                     os.close(fd)
 
-    async def steer(self, owner, text):
-        self._require(owner)
-        text = _text(text, "direction")
+    def steering_target(self, owner):
+        """Capture the active turn, or None while starting/finishing local work."""
+        grant = self._require(owner)
         with self._lock:
-            rpc, thread, turn, loop = self._rpc, self._thread, self._turn, self._loop
-        if not rpc or not thread or not turn or self._cancel.is_set():
-            raise ExecutionError("There is no active local turn to steer.")
-        # The run task remains the sole stdout reader. Event-loop callers can
-        # enqueue an independent request without racing its read loop.
-        request = rpc.external_request("turn/steer", {"threadId": thread, "expectedTurnId": turn,
-            "input": [{"type": "text", "text": text}]})
-        if asyncio.get_running_loop() is loop:
-            await request
-        else:
-            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, loop))
+            if (self._grant is not grant or not self._running or self._cancel.is_set()
+                    or not self._rpc or not self._thread or not self._turn
+                    or not self._loop or not self._loop.is_running()):
+                return None
+            return _SteeringTarget(owner, self._generation, self._rpc, self._thread,
+                self._turn, self._loop)
+
+    def _steering_matches(self, owner, target):
+        """Caller holds _lock; compare identities, never pick a newer runtime."""
+        return (isinstance(target, _SteeringTarget) and target.owner == owner
+            and self._grant is not None and self._grant.owner == owner
+            and self._generation == target.generation and self._running
+            and not self._cancel.is_set() and self._rpc is target.rpc
+            and self._loop is target.loop and self._thread == target.thread
+            and self._turn == target.turn and target.loop.is_running())
+
+    async def steer(self, owner, text, *, expected=None):
+        text = _text(text, "direction")
+        current = self.steering_target(owner)
+        target = current if expected is None else expected
+
+        async def dispatch():
+            # A thread-safe enqueue can wait while the runtime ends. Recheck
+            # on its own loop and keep the captured RPC/thread/turn throughout.
+            with self._lock:
+                if not self._steering_matches(owner, target):
+                    raise ExecutionError("The local turn changed before that direction could be delivered.")
+                request = target.rpc.external_request("turn/steer", {
+                    "threadId": target.thread, "expectedTurnId": target.turn,
+                    "input": [{"type": "text", "text": text}]})
+            # The run task is still the sole stdout reader. Never hold a
+            # native lock while waiting for the provider's acknowledgement.
+            return await request
+
+        with self._lock:
+            if target is None:
+                raise ExecutionError("There is no active local turn to steer.")
+            if not self._steering_matches(owner, target):
+                raise ExecutionError("The local turn changed before that direction could be delivered.")
+            request = dispatch()
+            same_loop = asyncio.get_running_loop() is target.loop
+            try:
+                pending = (target.loop.create_task(request) if same_loop else
+                    asyncio.run_coroutine_threadsafe(request, target.loop))
+            except RuntimeError:
+                request.close()
+                raise ExecutionError("The local turn ended before that direction could be delivered.") from None
+        try:
+            await asyncio.wait_for(pending if same_loop else asyncio.wrap_future(pending), 35)
+        except asyncio.TimeoutError:
+            raise ExecutionError("The local agent did not acknowledge that direction.") from None
         return True
 
     def _environment(self, home, token=None):
@@ -543,7 +594,7 @@ class CodexAgent:
         token = _text(token, "ChatGPT access token", 32_000)
         if thread_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", thread_id):
             raise ExecutionError("Invalid saved local thread.")
-        if effort is not None and effort not in ("minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if effort is not None and effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
             raise ExecutionError("Invalid reasoning effort.")
         with self._lock:
             if self._running:
@@ -598,8 +649,9 @@ class CodexAgent:
                 turn = params.get("turn", {})
                 if isinstance(turn.get("id"), str):
                     active_turns[tid] = turn["id"]
-                    if tid == self._thread:
-                        self._turn = turn["id"]
+                    with self._lock:
+                        if tid == self._thread:
+                            self._turn = turn["id"]
             elif method == "item/agentMessage/delta" and tid == self._thread:
                 delta = params.get("delta")
                 if isinstance(delta, str):
@@ -684,9 +736,10 @@ class CodexAgent:
                 env=self._environment(home, token), stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 limit=MAX_LINE, start_new_session=True)
-            self._process = process
             rpc = _Jsonl(process, notification, server_request, lambda: not current())
-            self._rpc = rpc
+            with self._lock:
+                self._process = process
+                self._rpc = rpc
             await rpc.request("initialize", {"clientInfo": {"name": "APRIL", "title": "APRIL", "version": "1.6.0"}})
             await rpc.send({"method": "initialized", "params": {}})
             config = await rpc.request("config/read", {"cwd": str(grant.workspace), "includeLayers": False})
@@ -702,7 +755,8 @@ class CodexAgent:
             thread = result.get("thread", {}).get("id")
             if not isinstance(thread, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", thread):
                 raise ExecutionError("Codex did not return a valid local thread.")
-            self._thread = thread
+            with self._lock:
+                self._thread = thread
             known_threads.add(thread)
             await emit("thread", thread_id=thread)
             policy = {"type": "workspaceWrite", "writableRoots": [str(grant.workspace)],
@@ -717,7 +771,8 @@ class CodexAgent:
             turn = (await rpc.request("turn/start", params)).get("turn", {})
             if not isinstance(turn.get("id"), str):
                 raise ExecutionError("Codex did not return a valid local turn.")
-            self._turn = turn["id"]
+            with self._lock:
+                self._turn = turn["id"]
             active_turns[thread] = turn["id"]
             if turn.get("status") in ("completed", "failed", "interrupted"):
                 completed = turn
@@ -740,8 +795,13 @@ class CodexAgent:
         except (OSError, RuntimeError):
             raise ExecutionError("Could not start the local Codex runtime. Check its installation and workspace access.") from None
         finally:
-            if self._rpc is not None:
-                for future in self._rpc.waiters.values():
+            # Close steering before awaiting process teardown, so a queued
+            # delivery cannot open a new waiter after these are failed.
+            with self._lock:
+                rpc = self._rpc
+                self._turn = None
+            if rpc is not None:
+                for future in rpc.waiters.values():
                     if not future.done():
                         future.set_exception(ExecutionError("The local turn ended before applying that direction."))
             if process is not None:

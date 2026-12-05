@@ -14,12 +14,13 @@ import httpx
 
 from local_tools import _function
 from work_engine import bounded
+from connector_documents import RANGE_PROPERTIES
 
 PROVIDERS = {"slack":"Slack", "notion":"Notion", "dropbox":"Dropbox", "microsoft":"Microsoft 365"}
 TOKEN_HELP = {
     "slack":"Enter a Slack user OAuth token (xoxp- or xoxe.xoxp-). Grant search:read for search, channels:read/groups:read/im:read/mpim:read for lists, and the corresponding *:history scopes for message history. APRIL only reads; do not grant write scopes. Access depends on workspace membership and app policy.",
     "notion":"Enter a Notion internal integration token with Read content capability. Share only the pages you want this integration to access. APRIL uses Notion-Version 2025-09-03 and only reads pages and blocks.",
-    "dropbox":"Enter a Dropbox scoped access token with account_info.read, files.metadata.read and files.content.read. Choose App Folder access when possible. APRIL only lists/searches metadata and reads bounded UTF-8 files. Expired tokens must be reconnected.",
+    "dropbox":"Enter a Dropbox scoped access token with account_info.read, files.metadata.read and files.content.read. Choose App Folder access when possible. APRIL reads selected bounded text, PDF, Office and raster image files. Expired tokens must be reconnected.",
     "microsoft":"Enter a Microsoft Graph delegated access token for graph.microsoft.com with User.Read and only the reads you need: Mail.Read, Calendars.Read, Files.Read. APRIL accesses /me only. This manual-token connection does not refresh tokens; reconnect when they expire. No application secrets or write permissions are needed.",
 }
 NOTION_VERSION = "2025-09-03"
@@ -40,15 +41,21 @@ SCHEMAS = {
         _function("list_folder","List up to 50 entries in an authorized Dropbox folder, non-recursively. Empty path means root; empty cursor starts.",{"path":S,"cursor":S}),
         _function("search_files","Search Dropbox filenames with explicit continuation. Empty cursor starts.",{"query":S,"cursor":S}),
         _function("read_file_text","Read a selected ordinary UTF-8 text file, at most 256 KiB, after checking metadata and pinning its revision.",{"path":S}),
+        _function("read_file_content","Read one revision-pinned Dropbox PDF, Office, raster image or text file up to 8 MiB; returns SHA-256 and extraction coverage.",{"path":S}),
+        _function("read_file_range","Read a bounded original document range from Dropbox using the SHA-256 from its earlier content read. Use an empty sheet except for XLSX.",{"path":S,**RANGE_PROPERTIES}),
     ],
     "microsoft":[
         _function("profile","Read the connected Microsoft user's basic profile.",{}),
         _function("search_mail","Search the connected user's mail, or list recent mail with an empty query. Empty page_token starts.",{"query":S,"page_token":S}),
-        _function("read_mail","Read one selected Microsoft mail message as plain text.",{"message_id":S}),
+        _function("read_mail","Read one selected Microsoft mail message as plain text. Use list_mail_attachments and read_attachment_content for selected attached files.",{"message_id":S}),
         _function("list_events","Read the user's default calendar over an explicit timezone-aware range of at most 31 days. Empty page_token starts.",{"start":S,"end":S,"page_token":S}),
         _function("list_files","List the user's OneDrive folder metadata. Empty folder_id means root; empty page_token starts.",{"folder_id":S,"page_token":S}),
         _function("read_file_metadata","Read a selected OneDrive item's metadata only; signed download URLs are not exposed or followed.",{"file_id":S}),
-        _function("read_file_content","Read one selected OneDrive text, PDF or Office file up to 8 MiB with revision checks. Signed download URLs stay native and never receive the OAuth bearer.",{"file_id":S}),
+        _function("read_file_content","Read one selected OneDrive text, PDF, Office or raster image file up to 8 MiB with revision checks. Signed download URLs stay native and never receive the OAuth bearer.",{"file_id":S}),
+        _function("read_file_range","Read a bounded OneDrive document range using the prior source SHA-256; use an empty sheet except for XLSX.",{"file_id":S,**RANGE_PROPERTIES}),
+        _function("list_mail_attachments","List up to 50 attachment metadata records for one selected message; empty page_token starts. Does not read attachment content.",{"message_id":S,"page_token":S}),
+        _function("read_attachment_content","Read a selected Microsoft mail file attachment up to 8 MiB: PDF, Office, raster image or text. Validates parent message and revision; item/reference attachments are not followed.",{"message_id":S,"attachment_id":S}),
+        _function("read_attachment_range","Read a bounded original range from a Microsoft mail attachment using its earlier SHA-256. Use an empty sheet except for XLSX.",{"message_id":S,"attachment_id":S,**RANGE_PROPERTIES}),
     ],
 }
 
@@ -103,11 +110,11 @@ def _route(provider,path,method):
         return method=="POST" and path in {"users/get_current_account","files/list_folder","files/list_folder/continue","files/search_v2","files/search/continue_v2","files/get_metadata","files/download"}
     if provider=="microsoft":
         return method=="GET" and (path in {"me","me/messages","me/calendar/calendarView","me/drive/root/children"}
-            or bool(re.fullmatch(r"me/messages/[A-Za-z0-9_%!=.-]{1,1600}|me/drive/items/[A-Za-z0-9_%!=.-]{1,1600}(?:/children)?",path)))
+            or bool(re.fullmatch(r"me/messages/[A-Za-z0-9_%!=.-]{1,1600}(?:/attachments(?:/[A-Za-z0-9_%!=.-]{1,1600}(?:/\$value)?)?)?|me/drive/items/[A-Za-z0-9_%!=.-]{1,1600}(?:/children)?",path)))
     return False
 
 
-async def _request(provider,path,token,*,method="GET",params=None,body=None,transport=None,plain=False,download_args=None):
+async def _request(provider,path,token,*,method="GET",params=None,body=None,transport=None,plain=False,download_args=None,binary=False):
     if not _route(provider,path,method):
         raise ExtraConnectionError("Unapproved read endpoint for this connector.")
     if not isinstance(token,str) or not token or not token.isascii() or any(ord(c)<33 or ord(c)>126 for c in token) or len(token)>16384:
@@ -124,7 +131,9 @@ async def _request(provider,path,token,*,method="GET",params=None,body=None,tran
         base="https://content.dropboxapi.com/2/"
         headers["Dropbox-API-Arg"]=json.dumps(download_args,ensure_ascii=True,separators=(",",":"))
         headers.pop("Content-Type",None); headers["Accept"]="application/octet-stream"; content=b""
-    limit=262144 if plain else 1000000
+    if binary and not (provider=="dropbox" and path=="files/download" or provider=="microsoft" and path.endswith("/$value")):
+        raise ExtraConnectionError("Binary reads require a fixed selected-file download endpoint.")
+    limit=8*1024*1024 if binary else 262144 if plain else 1000000
     try:
         async with httpx.AsyncClient(transport=transport,timeout=httpx.Timeout(25,connect=10),trust_env=False,follow_redirects=False) as client:
             async with client.stream(method,base+path,headers=headers,params=params,content=content) as response:
@@ -136,6 +145,8 @@ async def _request(provider,path,token,*,method="GET",params=None,body=None,tran
                 async for chunk in response.aiter_bytes():
                     raw.extend(chunk)
                     if len(raw)>limit:raise ExtraConnectionError("Provider result exceeds the bounded read limit.")
+                response_headers=response.headers
+        if binary:return bytes(raw),response_headers
         if plain:
             if b"\x00" in raw:raise ExtraConnectionError("Selected file is not ordinary UTF-8 text.")
             return raw.decode("utf-8")
@@ -262,6 +273,9 @@ async def read_extra(provider,name,args,token,transport=None):
                 blocks.append(item)
             result={"blocks":blocks,"next_cursor":_cursor(data.get("next_cursor") or ""),"has_more":bool(data.get("has_more")),"recursive":False}
     elif provider=="dropbox":
+        if name in {"read_file_content","read_file_range"}:
+            from connector_reads import dropbox_file_content
+            return await dropbox_file_content(args["path"],token,transport,selected_range=args if name.endswith("_range") else None)
         if name in {"list_folder","search_files"}:
             cursor=_cursor(args["cursor"])
             if name=="list_folder":
@@ -292,9 +306,19 @@ async def read_extra(provider,name,args,token,transport=None):
             data=await request("me/messages/"+_id(args["message_id"]),params={"$select":"id,subject,from,toRecipients,receivedDateTime,body,webLink,hasAttachments"})
             body=data.get("body",{})
             result={**_fields(data,("id","subject","from","toRecipients","receivedDateTime","webLink","hasAttachments")),"body":str(body.get("content", ""))[:35000] if isinstance(body,dict) and str(body.get("contentType","")).lower()=="text" else "Provider did not return plain text.","attachments_read":False}
-        elif name=="read_file_content":
+        elif name in {"read_file_content","read_file_range"}:
             from connector_reads import microsoft_file_content
-            result=await microsoft_file_content(args["file_id"],token,transport)
+            return await microsoft_file_content(args["file_id"],token,transport,selected_range=args if name.endswith("_range") else None)
+        elif name in {"read_attachment_content","read_attachment_range"}:
+            from connector_reads import microsoft_attachment_content
+            return await microsoft_attachment_content(args["message_id"],args["attachment_id"],token,transport,
+                selected_range=args if name.endswith("_range") else None)
+        elif name=="list_mail_attachments":
+            path="me/messages/"+_id(args["message_id"])+"/attachments"
+            fields=("id","name","contentType","size","isInline","lastModifiedDateTime")
+            data=await request(path,params={"$select":",".join(fields),"$top":50,**_graph_page(args["page_token"])})
+            result={"message_id":args["message_id"],"attachments":[{**_fields(row,fields),"type":row.get("@odata.type","")} for row in _rows(data,"value",50)],
+                    "next_page_token":_graph_cursor(data,path),"content_read":False}
         elif name=="read_file_metadata":
             data=await request("me/drive/items/"+_id(args["file_id"]),params={"$select":"id,name,size,webUrl,lastModifiedDateTime,file,folder,parentReference,eTag"})
             result=_fields(data,("id","name","size","webUrl","lastModifiedDateTime","file","folder","parentReference","eTag"))

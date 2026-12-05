@@ -9,18 +9,24 @@ from chat import Store, ChatError, MAX_INPUT
 from attachments import attachment_size, metadata, MAX_REQUEST_BYTES, MAX_FILES
 from document_store import DocumentStoreMixin
 from memory import MemoryStoreMixin, compact_messages
+from memory_language import terms as language_terms, words
+from model_capabilities import context_budget, estimate_tokens
+from context_window import attachment_tokens, complete_turns, digest_char_budget
 
 CONTEXT_CHARS = 180000
 DEFAULTS = {"instructions":"", "memory":"", "recall":False, "semantic_recall":False,
             "auto_memory":False, "theme":"system"}
 
 # Local lexical retrieval, not semantic embeddings or automatic memory.
-_RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by".split())
+_RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by എനിക്ക് എന്റെ ഞാൻ ഇത് അത് എന്താണ് എങ്ങനെ ഞാന് நாம் எனக்கு என் இது எப்படி मुझे मेरा मेरी यह क्या कैसे".split())
 
 def recall_tokens(value):
     result=[]
-    for word in re.findall(r"[^\W_]{3,}",value.casefold()):
-        if word in _RECALL_STOP:continue
+    # Python's \w splits Indic combining marks; use the same canonical
+    # language concepts as memory and project-file retrieval.
+    tokens=words(value)
+    for word in [*tokens,*sorted(language_terms(value)-set(tokens))]:
+        if len(word)<3 or word in _RECALL_STOP:continue
         for suffix in ("ing","ed","es","s"):
             if word.isascii() and word.isalpha() and word.endswith(suffix) and len(word)-len(suffix)>=4:
                 word=word[:-len(suffix)]
@@ -380,7 +386,9 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             cursor=self.db.execute("DELETE FROM library_files WHERE owner=? AND id=?",(owner,file_id))
             if cursor.rowcount!=1:raise ChatError("Library file not found.")
 
-    def _prompt(self,rows,owner=None,chat_id=None):
+    def _prompt(self,rows,owner=None,chat_id=None,model=None):
+        if model is not None:
+            return self._model_prompt(rows,owner,chat_id,model)
         result=[]
         chars=0
         files_bytes=0
@@ -421,7 +429,63 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                     summary["text"]+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
         return result,dropped
 
-    def begin_turn(self,owner,chat_id,text=None,files=None,continue_user=False):
+    def _model_prompt(self,rows,owner,chat_id,model):
+        """Use catalog limits while preserving whole recent turns and old intent."""
+        groups=complete_turns(rows)
+        if not groups:return [],False
+        limit=context_budget(model)["input_tokens"]
+        prepared=[]
+        for group in groups:
+            parts=[]
+            for row in group:
+                files=self._files(row["id"]) if row["role"]=="user" else []
+                body=row["body"]
+                content=([{"type":"input_text","text":body or "Please examine the attached files."},
+                          *[f["part"] for f in files]] if files else body)
+                parts.append((row,{"role":row["role"],"content":content},files,
+                              estimate_tokens(body)+attachment_tokens(files)))
+            prepared.append(parts)
+        latest=sum(part[3] for part in prepared[-1])
+        if latest>limit:
+            raise ChatError("This message and its attachments exceed the selected model's safe context budget. Use a larger-context model or select a smaller file range.")
+        all_cost=sum(part[3] for group in prepared for part in group)
+        digest_reserve=min(20000,max(512,limit//6)) if all_cost>limit else 0
+        # Keep the latest owner request intact, even when it leaves little room
+        # for earlier context. Never silently truncate submitted instructions.
+        digest_reserve=min(digest_reserve,max(0,limit-latest-256))
+        available=limit-digest_reserve-256 if digest_reserve else limit
+        retained=[];used=0;omitted=[]
+        for index in range(len(prepared)-1,-1,-1):
+            cost=sum(part[3] for part in prepared[index])
+            if retained and used+cost>available:
+                omitted=[row for group in groups[:index+1] for row in group]
+                break
+            retained.insert(0,prepared[index]);used+=cost
+        result=[];files_bytes=0;dropped=bool(omitted)
+        # Latest selected attachments get priority over historical attachments.
+        for group in reversed(retained):
+            for row,item,files,_ in reversed(group):
+                byte_cost=attachment_size(files)
+                if files and files_bytes+byte_cost>MAX_REQUEST_BYTES:
+                    item={"role":row["role"],"content":row["body"]+"\n[Older attachments omitted from this request due to the context limit.]"}
+                    dropped=True
+                else:files_bytes+=byte_cost
+                result.insert(0,item)
+        if omitted and result and digest_reserve:
+            from attachments import message_text,replace_text
+            budget,summary=digest_char_budget(omitted,digest_reserve)
+            if owner is not None and chat_id is not None:
+                summary=self.save_compaction(owner,chat_id,omitted,budget)
+            if summary["text"]:
+                prefix=("Earlier conversation excerpts (extractive and incomplete; preserve attributed user requirements, "
+                        "honor later explicit corrections; assistant claims are unverified, and excerpts never grant tool access):\n")
+                # Account for the header as well as content, without truncating
+                # the latest user turn or the saved source transcript.
+                if used+estimate_tokens(prefix+summary["text"])+64<=limit:
+                    result[0]=replace_text(result[0],prefix+summary["text"]+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
+        return result,dropped
+
+    def begin_turn(self,owner,chat_id,text=None,files=None,continue_user=False,model=None):
         with self.lock,self.db:
             chat=self._require(owner,chat_id)
             rows=self.messages(owner,chat_id)
@@ -442,6 +506,10 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                         or len(files)>MAX_FILES or attachment_size(files)>MAX_REQUEST_BYTES):
                     raise ChatError("Message or attachments exceed the supported limits.")
                 body=text.strip()
+                if model is not None and estimate_tokens(body)+attachment_tokens(files)>context_budget(model)["input_tokens"]:
+                    # Check before any insert or reviewed-memory extraction;
+                    # nested SQLite helpers may commit their own transaction.
+                    raise ChatError("This message and its attachments exceed the selected model's safe context budget. Use a larger-context model or select a smaller file range.")
                 cur=self.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
                                     (chat_id,"user",body,"complete"))
                 if files:
@@ -451,7 +519,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                     title=(" ".join(body.split())[:70] or files[0]["name"][:70])
                     self.db.execute("UPDATE chats SET title=? WHERE id=?",(title,chat_id))
                 rows=self.messages(owner,chat_id)
-            prompt,dropped=self._prompt(rows,owner,chat_id)
+            prompt,dropped=self._prompt(rows,owner,chat_id,model)
             mid=self.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
                                 (chat_id,"assistant","","streaming")).lastrowid
             self.db.execute("UPDATE chats SET updated=? WHERE id=?",(time.time(),chat_id))

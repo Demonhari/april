@@ -198,7 +198,7 @@ def _redact(text):
     text=re.sub(r"(?i)(\b(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\b\s*[:=]\s*)[^\s,;]+",r"\1[redacted]",text)
     return text
 
-async def _request(url,token,params=None,transport=None,plain=False,max_bytes=1000000):
+async def _request(url,token,params=None,transport=None,plain=False,max_bytes=1000000,*,binary=False):
     # Only fixed service origins; never arbitrary URLs, redirects or credentials in queries.
     origins=("https://api.github.com/","https://api.render.com/v1/","https://gmail.googleapis.com/gmail/v1/","https://www.googleapis.com/drive/v3/","https://www.googleapis.com/calendar/v3/","https://sheets.googleapis.com/v4/spreadsheets/","https://docs.googleapis.com/v1/documents/")
     if not any(url.startswith(origin) for origin in origins):
@@ -220,6 +220,7 @@ async def _request(url,token,params=None,transport=None,plain=False,max_bytes=10
                     raw.extend(chunk)
                     if len(raw)>max_bytes:
                         raise ConnectionError("Result exceeds the safe read limit.")
+                if binary:return bytes(raw)
                 if plain:return _redact(raw.decode("utf-8",errors="replace"))[:45000]
                 return json.loads(raw)
     except httpx.HTTPError:
@@ -260,14 +261,23 @@ SCHEMAS["render"].extend([
 SCHEMAS["gmail"].extend([
     _tool("list_labels","Read the connected mailbox's label IDs and names for exact reviewed label changes.",[]),
     _tool("read_thread","Read up to 30 messages in an authorized Gmail thread, with bounded plain text and attachment metadata.",["thread_id"]),
-    _tool("read_attachment_text","Read a selected ordinary UTF-8 text attachment up to 128 KiB. Attachment must belong to the specified message; binary attachments return metadata only.",["message_id","attachment_id"]),
+    _tool("read_attachment_text","Read a selected ordinary UTF-8 text attachment up to 128 KiB. Binary attachments return metadata only; use read_attachment_content for PDF, Office and images.",["message_id","attachment_id"]),
+    _tool("read_attachment_content","Read one selected Gmail PDF, DOCX, XLSX, PPTX, raster image or text attachment up to 8 MiB. Verifies message membership; returns source hash and actual extraction/visual coverage.",["message_id","attachment_id"]),
 ])
 SCHEMAS["drive"].extend([
     _tool("read_document","Read a Google Doc's current revision and text across document tabs. The excerpt may be truncated; revision is required for reviewed edits.",["document_id"]),
     _tool("search_file_contents","Search indexed Drive file text and names using a literal phrase, with pagination.",["query","page_token"]),
     _tool("read_spreadsheet","Read workbook and sheet names, dimensions and IDs; no cell content until a range is selected.",["file_id"]),
     _tool("read_sheet_range","Read a bounded explicit A1 range such as 'Sales'!A1:D100; at most 500 rows and 5,000 cells.",["file_id","range"]),
+    _tool("read_file_content","Read a version-checked Drive PDF, Office, image or text file up to 8 MiB, or export a Google Doc/Sheet/Slide as Office. Returns source hash and extraction coverage.",["file_id"]),
 ])
+from connector_documents import RANGE_PROPERTIES
+SCHEMAS["gmail"].append(_tool("read_attachment_range",
+    "Read original pages/paragraphs/slides/rows/lines from a previously read Gmail attachment. Supply its SHA-256; use an empty sheet except for XLSX.",
+    {"message_id":{"type":"string"},"attachment_id":{"type":"string"},**RANGE_PROPERTIES}))
+SCHEMAS["drive"].append(_tool("read_file_range",
+    "Read a bounded original document range from Drive after checking its revision and earlier source SHA-256. Use an empty sheet except for XLSX.",
+    {"file_id":{"type":"string"},**RANGE_PROPERTIES}))
 SCHEMAS["calendar"].extend([
     _tool("read_event","Read a selected event with its current etag, needed for a reviewed update or deletion.",["calendar_id","event_id"]),
     _tool("list_calendars","List up to 100 accessible calendars and their read/write access roles.",[]),
@@ -348,6 +358,17 @@ async def read_connected(provider,name,args,token,transport=None):
             return await read_extra(provider,name,args,token,transport)
         except ExtraConnectionError as error:
             raise ConnectionError(str(error)) from None
+    if provider=="gmail" and name in {"read_attachment_content","read_attachment_range"}:
+        expected={"message_id","attachment_id"}|(set(RANGE_PROPERTIES) if name.endswith("_range") else set())
+        if not isinstance(args,dict) or set(args)!=expected:raise ConnectionError("Invalid selected attachment read.")
+        from connector_reads import gmail_attachment_content
+        return await gmail_attachment_content(args["message_id"],args["attachment_id"],token,transport,
+            selected_range=args if name.endswith("_range") else None)
+    if provider=="drive" and name in {"read_file_content","read_file_range"}:
+        expected={"file_id"}|(set(RANGE_PROPERTIES) if name.endswith("_range") else set())
+        if not isinstance(args,dict) or set(args)!=expected:raise ConnectionError("Invalid selected Drive file read.")
+        from connector_reads import google_file_content
+        return await google_file_content(args["file_id"],token,transport,selected_range=args if name.endswith("_range") else None)
     async def get(url,params=None,plain=False,max_bytes=1000000):
         return await _request(url,token,params,transport,plain,max_bytes)
     if provider=="github" and name=="list_repositories" and args=={}:

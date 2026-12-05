@@ -16,7 +16,7 @@ from chat import ChatError
 from code_workspace import CodingWorkspace
 from coding_workflow import CodingWorkflow
 from git_workspace import capture_source
-from git_changes import ChangeError,validate_change
+from git_changes import ChangeError,validate_change,prepare_source_change,MAX_NATIVE_FILE_BYTES,MAX_NATIVE_CHANGE_BYTES
 from workspace import WorkspaceStore
 
 
@@ -177,15 +177,136 @@ class CodingWorkflowTests(unittest.IsolatedAsyncioTestCase):
         review=await self.prepare()
         self.assertEqual([row["path"] for row in review["files"]],["app.py"])
 
-    async def test_binary_changes_and_symlinks_fail_closed(self):
-        (self.folder/"binary.dat").write_bytes(b"\0binary")
-        with self.assertRaisesRegex(ChangeError,"binary"):
-            await self.prepare()
-        (self.folder/"binary.dat").unlink()
+    async def test_binary_changes_publish_exact_bytes_with_hash_review(self):
+        raw=b"\0binary\xffscoped-token"
+        (self.folder/"binary.dat").write_bytes(raw)
+        review=await self.prepare()
+        summary=next(row for row in review["files"] if row["path"]=="binary.dat")
+        self.assertEqual(summary["review_kind"],"binary_summary")
+        self.assertEqual(summary["bytes"],len(raw))
+        self.assertEqual(summary["sha256"],hashlib.sha256(raw).hexdigest())
+        self.assertIn("Binary content summary (no textual diff)",review["diff"])
+        self.assertIn("old: absent",review["diff"])
+        self.assertNotIn("scoped-token",json.dumps(review))
+        self.assertNotIn(base64.b64encode(raw).decode(),json.dumps(review))
+        self.assertTrue(all(method=="GET" for method,_ in self.requests))
+        await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),"scoped-token",self.transport)
+        self.assertEqual(self.blobs[summary["blob_sha"]],raw)
+        self.assertTrue(self.published[0]["ref"].startswith("refs/heads/april/review-"))
+
+    async def test_symlinks_still_fail_closed(self):
         (self.folder/"outside.txt").symlink_to(self.root/"private.txt")
         (self.root/"private.txt").write_text("outside secret")
         with self.assertRaisesRegex(ChatError,"symbolic link"):
             capture_source(self.workspace,"owner",include_bodies=True)
+
+    async def test_binary_replacements_deletions_and_modes_are_verified(self):
+        old=b"\x00original asset\xff"
+        for name in ("asset.bin","deleted.bin"):(self.folder/name).write_bytes(old)
+        self.git("add","asset.bin","deleted.bin");self.git("commit","-m","Assets")
+        self.head=self.git("rev-parse","HEAD").decode().strip()
+        self.tree=self.git("rev-parse","HEAD^{tree}").decode().strip();self.remote_head=self.head
+        new=b"\x00updated asset\xfe"
+        (self.folder/"asset.bin").write_bytes(new);(self.folder/"asset.bin").chmod(0o755)
+        (self.folder/"deleted.bin").unlink()
+        review=await self.prepare()
+        files={row["path"]:row for row in review["files"]}
+        self.assertEqual(files["asset.bin"]["base_sha256"],hashlib.sha256(old).hexdigest())
+        self.assertEqual(files["asset.bin"]["base_bytes"],len(old))
+        self.assertEqual(files["asset.bin"]["mode"],"100755")
+        self.assertEqual(files["deleted.bin"]["operation"],"delete")
+        self.assertIn("new: absent",review["diff"])
+        await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),"scoped-token",self.transport)
+        entries={row["path"]:row for row in self.tree_posts[-1]["tree"]}
+        self.assertEqual(self.blobs[entries["asset.bin"]["sha"]],new)
+        self.assertEqual(entries["asset.bin"]["mode"],"100755")
+        self.assertIsNone(entries["deleted.bin"]["sha"])
+
+    async def test_large_utf8_blob_uses_bounded_native_reader_and_summary(self):
+        old=b"original large text\n"*100000
+        (self.folder/"large.txt").write_bytes(old)
+        self.git("add","large.txt");self.git("commit","-m","Large text")
+        self.head=self.git("rev-parse","HEAD").decode().strip()
+        self.tree=self.git("rev-parse","HEAD^{tree}").decode().strip();self.remote_head=self.head
+        new=old+b"updated last line\n"
+        (self.folder/"large.txt").write_bytes(new)
+        review=await self.prepare()
+        self.assertEqual(review["files"][0]["review_kind"],"large_text_summary")
+        self.assertIn("Large UTF-8 text content summary",review["diff"])
+        self.assertNotIn("original large text",review["diff"])
+        await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),"scoped-token",self.transport)
+        self.assertIn(new,self.blobs.values())
+
+    async def test_native_payload_validation_rejects_malformed_bytes_before_network(self):
+        (self.folder/"asset.bin").write_bytes(b"\0asset")
+        source=capture_source(self.workspace,"owner",include_bodies=True)
+        for mutation in ({"content_base64":"%%%"},{"content_base64":"\ud800"},{"bytes":True},{"sha256":"0"*64},{"blob_sha":"0"*40}):
+            with self.subTest(mutation=repr(mutation)):
+                changed={**source,"changes":[{**source["changes"][0],**mutation}]}
+                with self.assertRaisesRegex(ChangeError,"Captured file"):
+                    await prepare_source_change(changed,"owner/repo","main","Update","scoped-token",self.transport)
+        (self.folder/"asset.bin").unlink();(self.folder/"note.txt").write_text("small")
+        source=capture_source(self.workspace,"owner",include_bodies=True)
+        source["changes"][0]["body"]="\ud800"
+        with self.assertRaises(ChangeError):
+            await prepare_source_change(source,"owner/repo","main","Update","scoped-token",self.transport)
+        self.assertFalse(self.requests)
+
+    async def test_remote_blob_corruption_size_and_mode_block_preparation(self):
+        (self.folder/"app.py").write_text("changed\n")
+        for failure in ("hash","size","mode","response_bound"):
+            with self.subTest(failure=failure):
+                def handle(request):
+                    response=self.handle(request)
+                    if request.method=="GET" and "/git/blobs/" in request.url.path:
+                        body=json.loads(response.content)
+                        if failure=="hash":body["content"]=base64.b64encode(b"x"*body["size"]).decode()
+                        if failure=="size":body["size"]+=1
+                        if failure=="response_bound":return httpx.Response(200,content=b"x"*(12*1024*1024+1))
+                        return httpx.Response(200,json=body)
+                    if failure=="mode" and request.method=="GET" and "/git/trees/" in request.url.path:
+                        body=json.loads(response.content)
+                        for row in body["tree"]:
+                            if row["path"]=="app.py":row["mode"]="100755"
+                        return httpx.Response(200,json=body)
+                    return response
+                with self.assertRaises(ChangeError):
+                    await self.workflow.prepare("owner",self.workspace,"owner/repo","main","Update","scoped-token",self.chat,httpx.MockTransport(handle))
+        self.assertTrue(all(method=="GET" for method,_ in self.requests))
+
+    async def test_binary_post_review_changes_and_blob_confirmation_block_ref(self):
+        for failure in ("local_change","remote_change","wrong_blob"):
+            with self.subTest(failure=failure):
+                (self.folder/"asset.bin").write_bytes(b"\0reviewed")
+                self.remote_head=self.head
+                review=await self.prepare()
+                def handle(request):
+                    response=self.handle(request)
+                    if request.method=="POST" and request.url.path.endswith("/git/blobs") and failure=="wrong_blob":
+                        return httpx.Response(201,json={"sha":"0"*40})
+                    if request.method=="POST" and request.url.path.endswith("/git/commits"):
+                        if failure=="local_change":(self.folder/"asset.bin").write_bytes(b"\0concurrent edit")
+                        if failure=="remote_change":self.remote_head="0"*40
+                    return response
+                with self.assertRaises(ChangeError):
+                    await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),"scoped-token",httpx.MockTransport(handle))
+                self.assertFalse(self.published)
+
+    async def test_native_size_budgets_are_enforced_before_network(self):
+        self.assertEqual(MAX_NATIVE_FILE_BYTES,8*1024*1024)
+        self.assertEqual(MAX_NATIVE_CHANGE_BYTES,32*1024*1024)
+        (self.folder/"oversize.bin").write_bytes(b"\0"*(MAX_NATIVE_FILE_BYTES+1))
+        with self.assertRaisesRegex(ChatError,"8 MiB"):
+            await self.prepare()
+        (self.folder/"oversize.bin").unlink();(self.folder/"asset.bin").write_bytes(b"\0payload")
+        with patch("git_workspace.MAX_SOURCE_CHANGE_BYTES",4):
+            with self.assertRaisesRegex(ChatError,"32 MiB"):
+                await self.prepare()
+        source=capture_source(self.workspace,"owner",include_bodies=True)
+        with patch("git_changes.MAX_NATIVE_CHANGE_BYTES",4):
+            with self.assertRaisesRegex(ChangeError,"32 MiB"):
+                await prepare_source_change(source,"owner/repo","main","Update","scoped-token",self.transport)
+        self.assertFalse(self.requests)
 
     async def test_failed_or_cancelled_execution_does_not_create_verified_evidence(self):
         (self.folder/"app.py").write_text("changed\n")
@@ -209,6 +330,8 @@ class CodingWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(validate_change(spec)["files"]),12)
         for name in (".npmrc",".ssh/config",".env.local",".github/access-token.txt","credentials.json"):
             with self.assertRaises(ChangeError):validate_change({**spec,"files":[{"path":name,"body":"private"}]})
+        for row in ({"path":"asset.bin","content_base64":"AA=="},{"path":"large.txt","body":"x"*300001},{"path":"binary.bin","body":"\0data"}):
+            with self.assertRaises(ChangeError):validate_change({**spec,"files":[row]})
 
     def test_source_snapshot_does_not_run_repository_filters(self):
         (self.folder/".gitattributes").write_text("*.py filter=unsafe\n")

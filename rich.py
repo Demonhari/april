@@ -17,7 +17,9 @@ BLOCK_GUIDANCE=(
     "Forms only prepare a message for the owner's review and never submit automatically. No external URL, scripts or credentials belong in components. "
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
     '{"title":"Revenue","labels":["Jan","Feb"],"values":[10,20],"type":"bar"} '
-    "or type line; values must be actual supplied or calculated data, not invented. "
+    "or type line. For multiple series use series:[{name,values}] instead of values; labels are shared, and bar charts may use stacked:true. "
+    "Pie charts use one values list with nonnegative values. Scatter charts omit labels and use series:[{name,points:[[x,y],...]}]. "
+    "Optional description, x_label and y_label explain the data. Charts support up to eight series and 250 points per series. Values must be actual supplied or calculated data, not invented. "
     "Use a fenced april-card JSON block with title and rows (array of [label,value] strings) "
     "for useful compact summaries. For editable standalone drafts use a fenced april-draft "
     'JSON block with title and body. For requested files, use a fenced april-artifact JSON block '
@@ -46,40 +48,11 @@ def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
 
 def _chart(data):
-    if not isinstance(data,dict) or set(data)!={"title","labels","values","type"}:
+    from chart_render import render_chart
+    try:
+        return render_chart(data)
+    except (ArtifactError, ValueError, TypeError, OverflowError):
         return None
-    title,labels,values,kind=(data[k] for k in ("title","labels","values","type"))
-    if (not isinstance(title,str) or len(title)>160 or kind not in ("bar","line")
-        or not isinstance(labels,list) or not isinstance(values,list)
-        or not 1<=len(labels)==len(values)<=24
-        or any(not isinstance(x,str) or len(x)>60 for x in labels)
-        or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>1e100 for x in values)):
-        return None
-    low,high=min(0,min(values)),max(0,max(values))
-    if high==low:high=low+1
-    w,h=640,260
-    def y(value):return 20+(high-value)/(high-low)*200
-    step=570/len(labels)
-    svg=[f'<svg viewBox="0 0 {w} {h}" class="rich-chart" role="img" aria-label="{escape(title,quote=True)}">',
-         f'<path d="M45 {y(0):.2f} H615" stroke="currentColor" opacity=".35"/>']
-    coords=[]
-    for i,(label,value) in enumerate(zip(labels,values)):
-        x=45+step*(i+.5)
-        yy=y(value)
-        coords.append(f"{x:.2f},{yy:.2f}")
-        tip=escape(label+": "+str(value))
-        if kind=="bar":
-            svg.append(f'<rect class="chart-mark" x="{x-step*.32:.2f}" y="{min(yy,y(0)):.2f}" width="{step*.64:.2f}" height="{max(1,abs(yy-y(0))):.2f}" rx="3"><title>{tip}</title></rect>')
-        else:
-            svg.append(f'<circle class="chart-mark" cx="{x:.2f}" cy="{yy:.2f}" r="4"><title>{tip}</title></circle>')
-        if len(labels)<=10 or i%2==0:
-            svg.append(f'<text x="{x:.2f}" y="242" text-anchor="middle">{escape(label[:12])}</text>')
-    if kind=="line":
-        svg.append('<polyline class="chart-line" points="'+" ".join(coords)+'"/>')
-    svg.append("</svg>")
-    table="<table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>"+"".join(
-        "<tr><td>"+escape(label)+"</td><td>"+escape(str(value))+"</td></tr>" for label,value in zip(labels,values))+"</tbody></table>"
-    return '<section class="rich-card"><strong>'+escape(title)+'</strong>'+''.join(svg)+'<details><summary>View data</summary><div class="table-scroll">'+table+'</div></details></section>'
 
 def render_block(kind,source):
     if len(source)>220000:

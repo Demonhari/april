@@ -31,12 +31,12 @@ def validate_edit(spec):
                 raise ArtifactError("A spreadsheet change needs sheet, cell and value.")
             sheet=clean(change["sheet"],31)
             cell=change["cell"]
-            if not isinstance(cell,str) or not re.fullmatch(r"[A-Z]{1,2}[1-9][0-9]{0,3}",cell):
+            if not isinstance(cell,str) or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,4}",cell):
                 raise ArtifactError("Use an explicit worksheet cell address.")
             from openpyxl.utils.cell import coordinate_from_string,column_index_from_string
             column,row=coordinate_from_string(cell)
-            if row>2000 or column_index_from_string(column)>50:
-                raise ArtifactError("Cell edits are limited to the first 2,000 rows and 50 columns.")
+            if row>20000 or column_index_from_string(column)>100:
+                raise ArtifactError("Cell edits are limited to the first 20,000 rows and 100 columns.")
             item={"sheet":sheet,"cell":cell,"value":plain(change["value"],2000)}
             if "expected_value" in change:
                 item["expected_value"]=plain(change["expected_value"],2000)
@@ -124,7 +124,7 @@ def prepare_file_edit(source,spec):
         from openpyxl import load_workbook
         book=load_workbook(io.BytesIO(data),keep_links=False)
         try:
-            if len(book.worksheets)>30 or sum((s.max_row or 0)*(s.max_column or 0) for s in book.worksheets)>200000:
+            if len(book.worksheets)>30 or sum((s.max_row or 0)*(s.max_column or 0) for s in book.worksheets)>500000:
                 raise ArtifactError("Workbook exceeds the edited-copy limit.")
             for change in spec["changes"]:
                 if "operation" in change:
@@ -141,8 +141,8 @@ def prepare_file_edit(source,spec):
                 if isinstance(change["value"],str):
                     cell.data_type="s"
                 preview.append({"sheet":change["sheet"],"cell":change["cell"],"before":str(before) if before is not None else None,"after":change["value"]})
-            if sum((sheet.max_row or 0)*(sheet.max_column or 0) for sheet in book.worksheets)>200000:
-                raise ArtifactError("Edited workbook exceeds the 200,000-cell limit.")
+            if sum((sheet.max_row or 0)*(sheet.max_column or 0) for sheet in book.worksheets)>500000:
+                raise ArtifactError("Edited workbook exceeds the 500,000-cell limit.")
             book.save(output)
         finally:
             book.close()

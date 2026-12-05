@@ -36,7 +36,7 @@ class UIContractTests(unittest.TestCase):
         created.update(re.findall(r'\b(?:makeDialog|input)\("([^"\n]+)"',SCRIPT))
         self.assertFalse(set(re.findall(r'\$\("([^"\n]+)"\)',SCRIPT))-set(parser.ids)-created)
         methods=set()
-        for source in (ROOT/"app.py",ROOT/"capabilities.py",*ROOT.glob("*_capabilities.py")):
+        for source in (ROOT/"app.py",ROOT/"capabilities.py",ROOT/"task_followups.py",ROOT/"artifact_workspace.py",*ROOT.glob("*_capabilities.py")):
             methods.update(node.name for node in ast.walk(ast.parse(source.read_text()))
                            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)))
         self.assertFalse(set(re.findall(r"api\(\)\.([A-Za-z_]\w*)",SCRIPT))-methods)

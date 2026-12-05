@@ -88,6 +88,10 @@ passages are embedded per request, keeping work bounded on Intel Macs.
             score = cosine(query_vector, embedder(passage))
             if score is not None and score >= 0.35:
                 scored.append((score, title, passage))
+        if not scored:
+            # A usable query vector alone is not evidence that semantic
+            # retrieval worked for this language or these historical passages.
+            return fallback
         best, sources = [], {}
         for _, title, passage in sorted(scored, key=lambda value: value[0], reverse=True):
             if sources.get(title,0) >= 3 or (title,passage) in best:

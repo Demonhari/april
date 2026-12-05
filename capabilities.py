@@ -42,6 +42,7 @@ class CapabilitiesMixin:
         self._file_review = None
         self._capability_cache = {}
         self._init_extension_artifacts()
+        self._init_artifact_workspace()
         self._init_production()
         self._init_desktop_capabilities()
 
@@ -63,6 +64,7 @@ class CapabilitiesMixin:
         self._file_review = None
         self._capability_cache.clear()
         self._reset_production()
+        self._reset_artifact_workspace()
         self._reset_desktop_capabilities()
 
     def _cached_capability(self, key, read, seconds=10):
@@ -698,6 +700,7 @@ class CapabilitiesMixin:
         self._close_interactive_preview()
         self._reset_remote_work()
         self._reset_production()
+        self._reset_artifact_workspace()
         self._reset_desktop_capabilities()
         self.end_voice()
         self.execution.revoke()

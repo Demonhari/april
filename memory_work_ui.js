@@ -31,7 +31,7 @@
   options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["all", "All memories"]]);
   const reload = button("Reload", loadMemories), memoryControls = el("div", "section-row"); memoryControls.append(filter, reload);
   const memoryCount = el("div", "caption"), records = el("div"); records.id = "memory-records";
-  memory.body.append(autoLabel, el("p", "caption", "English, Tamil and Tanglish self-statements can become suggestions. The model may categorize exact quotes from your messages; it cannot add invented facts. Suggestions preserve the original wording and source. Credentials, sensitive topics, quoted examples and code are excluded. Review each suggestion before it is used."), memoryCount, memoryControls, records);
+  memory.body.append(autoLabel, el("p", "caption", "English, Malayalam, Tamil, Hindi and supported transliterated self-statements can become suggestions. The model may categorize exact quotes from your messages; it cannot add invented facts. Suggestions preserve the original wording and source. Credentials, sensitive topics, quoted examples and code are excluded. Review each suggestion before it is used."), memoryCount, memoryControls, records);
   const editor = el("section", "section-card"), editorTitle = el("h3", "", "Add memory");
   const key = input("memory-key", "input", 120), content = input("memory-content", "textarea", 2000), category = el("select"); category.id = "memory-category";
   options(category, [["fact", "Fact"], ["preference", "Preference"], ["project", "Project"]]);
@@ -186,6 +186,7 @@
       const figure = el("figure"), picture = el("img"); picture.className = "image-preview"; picture.alt = "Rendered page " + page.number; picture.src = page.data_url;
       figure.append(el("figcaption", "caption", "Page " + page.number), picture); reviewPages.append(figure);
     }
+    document.dispatchEvent(new CustomEvent("april:artifact-review", {detail:{chat_id:reviewChat,...result}}));
     paint();
   };
   const reviewNext = button("Render next pages", async () => {
@@ -208,7 +209,7 @@
       }); open.classList.add("artifact-full-review"); open.disabled = message.status !== "complete" || isBusy(); saveButton.after(open);
     }
   };
-  fileReview.node.addEventListener("close", () => { ++reviewGeneration; reviewId = ""; reviewChat = null; reviewRemaining = []; reviewPages.replaceChildren(); });
+  fileReview.node.addEventListener("close", () => { ++reviewGeneration; reviewId = ""; reviewChat = null; reviewRemaining = []; reviewPages.replaceChildren(); document.dispatchEvent(new CustomEvent("april:artifact-review", {detail:null})); });
 
   const dependencies = makeDialog("dependencies-dialog", "Task prerequisites"), dependencyChoices = el("div"), dependencyNote = el("p", "note"); dependencyChoices.id = "dependency-choices";
   const dependencySave = button("Save prerequisites", async () => {

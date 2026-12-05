@@ -4,6 +4,7 @@ Only plumbing that reads stored objects/index entries runs in Git. Working-file
 diffs are produced in Python from descriptor-scoped reads. Repository-defined
 clean/process filters must never execute merely because the owner opens a diff.
 """
+import base64
 import difflib
 import hashlib
 import json
@@ -23,9 +24,11 @@ from coding_paths import reviewable_path
 MAX_OUTPUT = 200000
 MAX_OBJECTS = 1200
 MAX_BYTES = 8_000_000
+MAX_SOURCE_FILE_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_CHANGE_BYTES = 32 * 1024 * 1024
 
 
-def _read_source(workspace, owner, relative, byte_limit=8_000_000):
+def _read_source(workspace, owner, relative, byte_limit=MAX_SOURCE_FILE_BYTES):
     """Read an ordinary project file without following any symlink component."""
     folder = workspace._require(owner)
     parts = relative.split("/")
@@ -43,7 +46,7 @@ def _read_source(workspace, owner, relative, byte_limit=8_000_000):
         with os.fdopen(file_fd, "rb") as stream:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode) or before.st_size > byte_limit:
-                raise ChatError("A source file is binary, special or above the snapshot size limit: " + relative)
+                raise ChatError("A source file is special or above the 8 MiB snapshot limit: " + relative)
             data = stream.read(byte_limit + 1)
             after = os.fstat(stream.fileno())
         current = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
@@ -117,13 +120,14 @@ def capture_source(workspace, owner, *, include_bodies=False):
             excluded.append({"path": path[:300], "reason": "protected or generated untracked path"})
     if len(paths) > 1500:
         raise ChatError("Source review supports at most 1,500 eligible files. Narrow the project or review locally.")
-    manifest, changes, total = {}, [], 0
+    manifest, changes, total, changed_bytes = {}, [], 0, 0
     for path in sorted(paths):
         value = _read_source(workspace, owner, path)
         previous = tracked.get(path)
         if value is None:
             manifest[path] = None
-            if previous:changes.append({"path": path, "operation": "delete"})
+            if previous:changes.append({"path": path, "operation": "delete",
+                "base_blob_sha": previous["sha"], "base_mode": previous["mode"]})
             continue
         raw, mode = value
         total += len(raw)
@@ -134,13 +138,20 @@ def capture_source(workspace, owner, *, include_bodies=False):
         manifest[path] = {"sha256": digest, "mode": mode, "bytes": len(raw)}
         if previous and previous == {"sha": blob, "mode": mode}:continue
         row = {"path": path, "operation": "replace" if previous else "create", "mode": mode,
-               "sha256": digest, "bytes": len(raw)}
+               "sha256": digest, "bytes": len(raw), "blob_sha": blob}
+        if previous:row.update(base_blob_sha=previous["sha"], base_mode=previous["mode"])
         try:
-            if len(raw)>300000 or b"\0" in raw:raise ValueError()
+            if b"\0" in raw:raise ValueError()
             body=raw.decode("utf-8", "strict")
-            if include_bodies:row["body"]=body
+            row["content_kind"]="text" if len(raw)<=300000 else "large_text"
         except (ValueError, UnicodeError):
-            row["unsupported"]="Changed files must be UTF-8 text up to 300 KB."
+            row["content_kind"]="binary"
+        if include_bodies:
+            changed_bytes += len(raw)
+            if changed_bytes > MAX_SOURCE_CHANGE_BYTES:
+                raise ChatError("Changed source content exceeds the 32 MiB publication limit. Publish a smaller change.")
+            if row["content_kind"] == "text":row["body"]=body
+            else:row["content_base64"]=base64.b64encode(raw).decode("ascii")
         changes.append(row)
     if head != run(["rev-parse", "--verify", "HEAD"]).decode().strip() or raw_untracked != run(["ls-files", "--others", "--exclude-standard", "-z"]):
         raise ChatError("The repository changed during source inspection. Retry.")

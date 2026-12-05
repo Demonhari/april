@@ -37,8 +37,8 @@ with path.open('rb') as stream:
     info = plistlib.load(stream)
 info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. Audio is transcribed on this Mac.'
 info['NSSpeechRecognitionUsageDescription'] = 'APRIL uses Apple on-device speech recognition for voice conversations. It does not send your microphone audio to a server.'
-info['CFBundleShortVersionString'] = '2.2.0'
-info['CFBundleVersion'] = '20100'
+info['CFBundleShortVersionString'] = '2.3.0'
+info['CFBundleVersion'] = '20300'
 with path.open('wb') as stream:
     plistlib.dump(info, stream)
 PY

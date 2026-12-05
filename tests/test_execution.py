@@ -83,6 +83,17 @@ class FakeProcess:
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_supported_wire_efforts_are_exact_and_ultra_is_rejected(self):
+        for effort in ("none", "max"):
+            result = await self.agent.run("alice", "catalog-validated-model", "Run the requested tests", "scoped-token", lambda _: None, effort=effort)
+            self.assertEqual(result["status"], "completed")
+            request = next(row for row in self.processes[-1].sent if row.get("method") == "turn/start")
+            self.assertEqual(request["params"]["effort"], effort)
+        count = len(self.processes)
+        with self.assertRaisesRegex(ExecutionError, "reasoning effort"):
+            await self.agent.run("alice", "model", "Run tests", "scoped-token", lambda _: None, effort="ultra")
+        self.assertEqual(len(self.processes), count)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

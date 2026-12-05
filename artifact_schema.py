@@ -4,17 +4,25 @@ import re
 
 from artifacts import ArtifactError, clean, FORMATS
 
-MAX_CELLS = 100000
-SAFE_FUNCTIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "IF", "IFERROR", "COUNTIF", "SUMIF", "AND", "OR", "NOT"}
+MAX_CELLS = 500000
+MAX_WORKBOOK_ROWS = 20000
+MAX_WORKBOOK_COLUMNS = 100
+MAX_WORKBOOK_TEXT = 16 * 1024 * 1024
+SAFE_FUNCTIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "IF", "IFERROR", "COUNTIF", "SUMIF", "AND", "OR", "NOT",
+                  "COUNTIFS", "SUMIFS", "AVERAGEIF", "AVERAGEIFS", "SUMPRODUCT", "PRODUCT", "MEDIAN", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P",
+                  "SQRT", "POWER", "MOD", "INT", "TRUNC", "SIGN", "CEILING", "FLOOR", "MROUND", "LEN", "LEFT", "RIGHT", "MID", "LOWER", "UPPER", "TRIM", "CONCATENATE",
+                  "DATE", "YEAR", "MONTH", "DAY", "EOMONTH", "WEEKDAY", "DAYS", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH"}
 NUMBER_FORMATS = {"General", "0", "0.00", "0%", "0.0%", "0.00%", "#,##0", "#,##0.00", "$#,##0.00", "£#,##0.00", "₹#,##0.00", "yyyy-mm-dd"}
 
 
 def plain(value, maximum=2000):
     if isinstance(value, str):
+        if any(c in value for c in ("\ufffe","\uffff")):
+            raise ArtifactError("Text contains unsupported Unicode characters.")
         return clean(value, maximum)
     if value is None or isinstance(value, bool):
         return value
-    if type(value) in (int, float) and math.isfinite(value) and abs(value) <= 1e100:
+    if type(value) in (int, float) and abs(value) <= 1e100 and math.isfinite(value):
         return value
     raise ArtifactError("Use plain finite values.")
 
@@ -169,26 +177,26 @@ def workbook(spec, base):
     if set(spec)-{"format", "title", "rows", "chart", "charts", "sheets", "design", "layout"} or multiple and any(k in spec for k in ("rows", "chart", "charts", "layout")):
         raise ArtifactError("Use either rows or named sheets.")
     sheets = spec.get("sheets") if multiple else [{"name":"Data", "rows":spec.get("rows"), **{k:spec[k] for k in ("chart","charts","layout") if k in spec}}]
-    if not isinstance(sheets, list) or not 1 <= len(sheets) <= 10:
-        raise ArtifactError("A workbook supports 1–10 worksheets.")
-    dimensions, order, total = {}, {}, 0
+    if not isinstance(sheets, list) or not 1 <= len(sheets) <= 30:
+        raise ArtifactError("A workbook supports 1–30 worksheets.")
+    dimensions, order, total, text_size = {}, {}, 0, 0
     for index, item in enumerate(sheets):
         if not isinstance(item, dict) or set(item)-{"name", "rows", "chart", "charts", "layout"}:
             raise ArtifactError("Invalid worksheet fields.")
         name = item.get("name", "")
         rows = item.get("rows")
-        if (not isinstance(name, str) or not name.strip() or len(name) > 31 or re.search(r"[\[\]:*?/\\'\x00-\x1f]", name)
+        if (not isinstance(name, str) or not name.strip() or len(name) > 31 or re.search(r"[\[\]:*?/\\'\x00-\x1f\ud800-\udfff\ufffe\uffff]", name)
                 or name.casefold() in {n.casefold() for n in dimensions}):
             raise ArtifactError("Use distinct valid worksheet names up to 31 characters.")
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 2000 or not isinstance(rows[0], list) or not 1 <= len(rows[0]) <= 30:
-            raise ArtifactError("Each sheet supports 1–2,000 rows and up to 30 columns.")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_WORKBOOK_ROWS or not isinstance(rows[0], list) or not 1 <= len(rows[0]) <= MAX_WORKBOOK_COLUMNS:
+            raise ArtifactError("Each sheet supports 1–20,000 rows and up to 100 columns.")
         if any(not isinstance(r, list) or len(r) != len(rows[0]) for r in rows):
             raise ArtifactError("Spreadsheet rows must have equal widths.")
         dimensions[name] = (len(rows), len(rows[0]))
         order[name] = index
         total += len(rows)*len(rows[0])
     if total > MAX_CELLS:
-        raise ArtifactError("Workbook exceeds 100,000 cells.")
+        raise ArtifactError("Workbook exceeds 500,000 cells. Use the CSV workbook importer for larger tabular sources.")
     normalized = []
     for item in sheets:
         name = item["name"]
@@ -196,6 +204,9 @@ def workbook(spec, base):
         for ri, row in enumerate(item["rows"], 1):
             cells = []
             for ci, cell in enumerate(row, 1):
+                text_size += len(str(cell).encode("utf-8",errors="replace"))
+                if text_size > MAX_WORKBOOK_TEXT:
+                    raise ArtifactError("Workbook content exceeds 16 MiB of text.")
                 if isinstance(cell, dict):
                     if set(cell) == {"formula"}:
                         cell = {"formula":safe_formula(cell["formula"], name, ri, ci, dimensions, order)}
@@ -224,8 +235,8 @@ def workbook(spec, base):
                     or not isinstance(columns, list) or not 1 <= len(columns) <= 5
                     or any(type(c) is not int or not 1 <= c <= dimensions[name][1] or c == cat for c in columns)
                     or len(set(columns)) != len(columns)
-                    or kind == "pie" and len(columns) != 1 or not 2 <= len(rows) <= 501):
-                raise ArtifactError("Chart needs distinct valid columns and 1–500 data rows.")
+                    or kind == "pie" and len(columns) != 1 or not 2 <= len(rows) <= 10001):
+                raise ArtifactError("Chart needs distinct valid columns and 1–10,000 data rows.")
             for row in rows[1:]:
                 def value(v):return v.get("value") if isinstance(v,dict) and "value" in v else v
                 if (any(type(value(row[c-1])) not in (int, float) for c in columns)

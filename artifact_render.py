@@ -197,39 +197,48 @@ def render_file(spec, assets=None):
 
 def _workbook(spec,buf):
     from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font,PatternFill,Alignment
     from openpyxl.utils import get_column_letter
     from openpyxl.chart import BarChart,LineChart,PieChart,ScatterChart,Reference,Series
-    book=Workbook()
+    # Streaming worksheets keep large exports from allocating a normal Cell
+    # object for every value. Source rows and total text remain schema-bounded.
+    book=Workbook(write_only=True)
     from artifact_design import DEFAULTS
     design={**DEFAULTS,**spec.get("design",{})}
-    book.remove(book.active)
     sheets=spec.get("sheets",[{"name":"Data",**{k:spec[k] for k in ("rows","chart","charts","layout") if k in spec}}])
+    font=Font(name=design["font"],size=design["body_size"],color=design["ink"])
+    header_font=Font(name=design["font"],size=design["body_size"],bold=True,color="FFFFFF")
+    fill=PatternFill("solid",fgColor=design["background"])
+    header_fill=PatternFill("solid",fgColor=design["accent"])
+    alignment=Alignment(vertical="top",wrap_text=True)
     for item in sheets:
         ws=book.create_sheet(item["name"])
-        for ri,row in enumerate(item["rows"],1):
-            for ci,value in enumerate(row,1):
-                raw=value.get("formula",value.get("value")) if isinstance(value,dict) else value
-                cell=ws.cell(ri,ci,value=raw)
-                if isinstance(value,str) or isinstance(value,dict) and "value" in value and isinstance(raw,str):
-                    cell.data_type="s"
-                if isinstance(value,dict) and "number_format" in value:
-                    cell.number_format=value["number_format"]
-                cell.font=Font(name=design["font"],size=design["body_size"],color=design["ink"])
-                cell.fill=PatternFill("solid",fgColor=design["background"])
-                if ri==1:
-                    cell.font=Font(name=design["font"],size=design["body_size"],bold=True,color="FFFFFF")
-                    cell.fill=PatternFill("solid",fgColor=design["accent"])
-                cell.alignment=Alignment(vertical="top",wrap_text=True)
+        height,width=len(item["rows"]),len(item["rows"][0])
         layout=item.get("layout",{})
         ws.freeze_panes=layout.get("freeze_panes","A2")
-        if layout.get("autofilter",True):ws.auto_filter.ref=ws.dimensions
+        if layout.get("autofilter",True):ws.auto_filter.ref="A1:"+get_column_letter(width)+str(height)
         ws.sheet_properties.pageSetUpPr.fitToPage=True;ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0
         ws.page_setup.orientation=layout.get("orientation",design["orientation"])
         ws.print_title_rows="1:1"
         if layout.get("tab_color"):ws.sheet_properties.tabColor=layout["tab_color"]
-        for ci in range(1,ws.max_column+1):
-            ws.column_dimensions[get_column_letter(ci)].width=layout["column_widths"][ci-1] if "column_widths" in layout else min(46,max(12,max(len(str(ws.cell(ri,ci).value or "")) for ri in range(1,min(ws.max_row,100)+1))+2))
+        for ci in range(1,width+1):
+            values=[row[ci-1] for row in item["rows"][:100]]
+            ws.column_dimensions[get_column_letter(ci)].width=layout["column_widths"][ci-1] if "column_widths" in layout else min(46,max(12,max(len(str(value or "")) for value in values)+2))
+        for ri,row in enumerate(item["rows"],1):
+            cells=[]
+            for ci,value in enumerate(row,1):
+                raw=value.get("formula",value.get("value")) if isinstance(value,dict) else value
+                cell=WriteOnlyCell(ws,value=raw)
+                if isinstance(value,str) or isinstance(value,dict) and "value" in value and isinstance(raw,str):
+                    cell.data_type="s"
+                if isinstance(value,dict) and "number_format" in value:
+                    cell.number_format=value["number_format"]
+                cell.font=header_font if ri==1 else font
+                cell.fill=header_fill if ri==1 else fill
+                cell.alignment=alignment
+                cells.append(cell)
+            ws.append(cells)
         charts=item.get("charts",[item["chart"]] if "chart" in item else [])
         for index,chart_spec in enumerate(charts):
             chart={"bar":BarChart,"line":LineChart,"pie":PieChart,"scatter":ScatterChart}[chart_spec["type"]]()
@@ -237,16 +246,17 @@ def _workbook(spec,buf):
             columns=chart_spec.get("value_columns",[chart_spec.get("value_column")])
             for column in columns:
                 if chart_spec["type"]=="scatter":
-                    x=Reference(ws,min_col=chart_spec["category_column"],min_row=2,max_row=ws.max_row)
-                    y=Reference(ws,min_col=column,min_row=2,max_row=ws.max_row)
-                    chart.series.append(Series(y,x,title=str(ws.cell(1,column).value or "Values")))
+                    x=Reference(ws,min_col=chart_spec["category_column"],min_row=2,max_row=height)
+                    y=Reference(ws,min_col=column,min_row=2,max_row=height)
+                    header=item["rows"][0][column-1]
+                    chart.series.append(Series(y,x,title=str(header.get("value",header.get("formula","Values")) if isinstance(header,dict) else header or "Values")))
                 else:
-                    chart.add_data(Reference(ws,min_col=column,min_row=1,max_row=ws.max_row),titles_from_data=True)
+                    chart.add_data(Reference(ws,min_col=column,min_row=1,max_row=height),titles_from_data=True)
             if chart_spec["type"]!="scatter":
-                chart.set_categories(Reference(ws,min_col=chart_spec["category_column"],min_row=2,max_row=ws.max_row))
+                chart.set_categories(Reference(ws,min_col=chart_spec["category_column"],min_row=2,max_row=height))
             chart.height=8
             chart.width=15
-            ws.add_chart(chart,get_column_letter(ws.max_column+2)+str(2+index*17))
+            ws.add_chart(chart,get_column_letter(width+2)+str(2+index*17))
     book.save(buf)
 
 

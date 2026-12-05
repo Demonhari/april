@@ -85,11 +85,11 @@ def sheet_layout(value,columns):
         result["column_widths"]=[number(v,5,80,"Column width") for v in widths]
     if "freeze_panes" in value:
         pane=value["freeze_panes"]
-        if not isinstance(pane,str) or not re.fullmatch(r"[A-Z]{1,2}[1-9][0-9]{0,3}",pane):
+        if not isinstance(pane,str) or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,4}",pane):
             raise ArtifactError("Use a cell reference for frozen panes.")
         from openpyxl.utils.cell import coordinate_from_string,column_index_from_string
         col,row=coordinate_from_string(pane)
-        if column_index_from_string(col)>columns+1 or row>2001:
+        if column_index_from_string(col)>columns+1 or row>20001:
             raise ArtifactError("Frozen panes exceed this worksheet.")
         result["freeze_panes"]=pane
     if "autofilter" in value:

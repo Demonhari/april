@@ -1,13 +1,54 @@
-# APRIL 2.2 — continuous work and richer interaction
+# APRIL 2.3 — task follow-ups, richer sources and complete coding workflows
 
-APRIL 2.2 closes the local workflow gaps identified in the December comparison:
-independent tasks, automatic continuation, reviewed setup, spoken interruption,
-visual image editing, progressive document retrieval, richer editable files,
-browser workflows, live connection checks and automatic remote-result import.
-It keeps official ChatGPT sign-in, account-scoped history, native review and
-explicit per-task tool grants.
+APRIL 2.3 implements the remaining local-code gaps identified in the December
+comparison. It builds on 2.2's independent tasks, continuation, reviewed setup,
+voice/image interaction and remote-result delivery. Official ChatGPT sign-in,
+account-scoped history, native review and per-turn tool grants remain the
+foundation. A code update does not establish identical ChatGPT answer quality or
+grant hosted-product entitlements.
 
-## Changes in this release
+## New in 2.3
+
+| Area | Implemented behavior | Practical boundary |
+| --- | --- | --- |
+| Running-task input | The composer accepts durable text follow-ups, preserves the previous partial assistant message, replans before unstarted tools, and provides a model-free progress check. Coding directions are pinned to the exact active runtime turn and uncertain delivery is retained. | Inputs do not add tools or attachments to the active grant. Pending inputs after interruption require explicit reuse. No automatic replay or restart. |
+| Tool concurrency | Up to four independent reads run together with cancellation joined before cleanup. Immutable cached reads are not re-fetched merely to fill a batch. | Stateful tools and native approvals retain ordered boundaries; exclusive resources are still exclusive. |
+| Model controls/context | Available reasoning efforts follow catalog metadata or narrow documented model defaults. Larger models receive larger coherent transcript budgets, with Unicode-safe estimates and attributed earlier constraints. | Unknown models use Auto; Ultra is not an API value. Local estimates do not guarantee the provider's tokenizer or plan entitlement. |
+| Memory | Reviewed Malayalam/Manglish and Hindi preferences join English and Tamil/Tanglish. Language aliases share conflict resolution and approved language preferences remain prominent. | Suggestions stay inactive until reviewed. Unsupported semantic embeddings report keyword fallback. |
+| Diagrams/charts | Expanded bounded static flow, sequence, class, ER, state, timeline, Gantt, pie and XY rendering; multi-series grouped/stacked bar, line, pie and scatter charts with legends/data tables. | Supports a safe grammar subset, not every Mermaid directive/plugin. No generated HTML/JS is executed by these components. |
+| Connected documents | Gmail and Microsoft mail PDF/Office/image attachments; Drive, Dropbox and OneDrive content/range readers; native Google document exports; hash/revision/checksum checks. | Original bytes stay capped at 8 MiB. Available scopes, parser coverage and provider revisions determine what can be read. |
+| MCP multimodal | Validated embedded text/documents, HTTPS resource links and decoded/re-encoded raster vision inputs. Selected remote document readers preserve vision separately from bounded text receipts. | Approvals and per-tool allowlists remain. Raw reserved fields, unsafe links and unsupported content do not become model inputs. Images never enter durable tool receipts. |
+| Coding lifecycle | A commit-pinned checkout export, persistent goal/verification, environment setup links, source-bound command evidence and publication/dated-CI status in one workspace. | Checkout and dependency setup execute only after their reviewed Terminal step. The local agent remains offline and restricted. Goal state is evidence-derived and does not resume by itself. |
+| Native binary publication | Actual selected-workspace files can include bounded binary and larger content. Reviews show real text diffs or explicit old/new byte, SHA and mode summaries, then recheck local and remote source. | Model-authored proposals stay text-only. Publication creates a new review branch; merge/deployment remain separately reviewed operations. |
+| Workbooks and page feedback | Larger streaming structured XLSX exports; native CSV-to-XLSX conversion; region comments bound to exact cached export pages and prepared for the next explicit send. | CSV supports 32 MiB, 100,000 rows/100 columns/1,000,000 cells. Structured workbooks are bounded to 20,000 rows per sheet and 500,000 total cells. Office fidelity still requires target-app inspection. |
+| Quality evaluation | Ten fixed comparison cases and a credential-free offline CLI for explicitly captured APRIL/ChatGPT responses, configuration differences and human review. | No paid model calls or invented parity score. Real matching captures and assessment remain necessary. |
+
+### Using the new workflow
+
+While APRIL is working, type a correction into the normal composer. **Check
+progress** shows current recorded activity without interrupting inference. If
+the task stops before input is consumed, review the saved input and copy it to
+the composer when ready. Removing queued text cannot undo any direction already
+sent to the coding runtime.
+
+In **Coding workspace**, export an exact repository checkout if needed, then
+select its folder. Save the **Project goal** and **Required verification**,
+prepare the environment and choose **Run saved goal and verification**. Reopen
+**Load goal and current evidence** to inspect the actual source digest, command
+receipts, matching publication target and last CI check. After publication,
+refresh CI for the exact commit before proceeding with PR or deployment work.
+
+For a file revision, open **Review full file**, select a rendered page/region,
+add comments under **Request a targeted revision**, then choose **Use feedback in
+next message**. The original review hash and page assets are retained; nothing
+is sent until you submit. **Capabilities → Large CSV workbooks → Choose CSV or
+TSV** works from a native-selected data file and saves locally without a model
+reconstructing rows.
+
+See [evals/README.md](evals/README.md) for repeatable comparison captures and
+human review. Formatting tests alone cannot establish reasoning quality.
+
+## Existing capability foundation
 
 | Area | Implemented behavior | Practical boundary |
 | --- | --- | --- |
@@ -109,7 +150,7 @@ while APRIL is running and the matching connection/preference is still valid.
 ## Updating and validation
 
 Quit APRIL, update the checkout and run `./run.sh`, or use `./update.sh` to rebuild.
-The app version is **2.2.0**. Schema additions are additive; this release does not
+The app version is **2.3.0**. Schema additions are additive; this release does not
 delete existing chats, images, projects, credentials or the legacy branch.
 
 Run `./verify.sh` for the offline suite. CI additionally requires runnable
@@ -119,7 +160,11 @@ native framework imports and code-signature checks. Targeted new tests cover
 real concurrent threads, deadline cancellation, scoped automatic continuation,
 stale browser reviews, image mask bytes, native audio callback contracts,
 progressive source reads, quote-grounded memories, immutable export coverage,
-provider probes and remote-import races.
+provider probes and remote-import races. The 2.3 regressions additionally cover
+queued-input transaction failure, late steering acknowledgements, duplicate-read
+caching, model-aware context, multilingual preferences, document hashes,
+multimodal normalization, workbook limits, page feedback and source-bound coding
+lifecycle/publication.
 
 [ON_MAC_ACCEPTANCE.md](ON_MAC_ACCEPTANCE.md) gives the remaining live acceptance
 steps. Offline tests do not certify real provider grants, paid image entitlement,

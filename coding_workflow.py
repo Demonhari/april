@@ -9,7 +9,7 @@ import uuid
 from chat import ChatError
 from code_workspace import CodingWorkspace
 from git_workspace import capture_source
-from git_changes import ChangeError, prepare_change, apply_change
+from git_changes import ChangeError, prepare_source_change, apply_change
 from work_engine import bounded
 
 
@@ -116,11 +116,8 @@ class CodingWorkflow:
         self.store._require(owner,chat_id)
         source=capture_source(workspace,owner,include_bodies=True)
         if not source["changes"]:raise ChangeError("There are no local source changes to publish.")
-        if any(row.get("unsupported") for row in source["changes"]):
-            raise ChangeError("A changed file is binary or exceeds 300 KB. Review those changes separately before publishing this workspace.")
         # Input is generated from actual disk bytes, never supplied by the model.
-        files=[{key:value for key,value in row.items() if key in {"path","body","operation","mode"}} for row in source["changes"]]
-        prepared=await prepare_change({"repository":repository,"branch":branch,"base_sha":source["head"],"message":message,"files":files},token,transport)
+        prepared=await prepare_source_change(source,repository,branch,message,token,transport)
         current=capture_source(workspace,owner)
         if current["digest"]!=source["digest"]:raise ChangeError("The local workspace changed while preparing the diff. Prepare it again.")
         proof=self.evidence(owner,workspace,current)
@@ -132,9 +129,9 @@ class CodingWorkflow:
             "prepared":copy.deepcopy(prepared),"evidence":proof}
         return {"id":ident,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
             "branch":prepared["new_branch"],"message":prepared["message"],"diff":prepared["diff"],
-            "files":[{key:value for key,value in row.items() if key in {"path","operation","mode","sha256","bytes"}} for row in source["changes"]],
+            "files":[{key:value for key,value in row.items() if key in {"path","operation","mode","sha256","bytes","blob_sha","review_kind","base_sha256","base_bytes","base_blob_sha","base_mode"}} for row in prepared["files"]],
             "verification":proof,"source_digest":source["digest"],
-            "note":"The reviewed payload is frozen from disk. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
+            "note":"The reviewed payload is frozen from disk. Binary and large files use explicit size/hash summaries instead of text diffs. Limits: 8 MiB per file, 32 MiB changed content. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
 
     def take(self, owner, ident):
         if not isinstance(ident,str):raise ChangeError("Invalid source review.")

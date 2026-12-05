@@ -1,4 +1,4 @@
-# APRIL 2.2 live acceptance
+# APRIL 2.3 live acceptance
 
 These checks establish behavior that offline tests and unsigned CI builds cannot
 establish. Run them on the intended Mac and account after updating the checkout.
@@ -21,6 +21,12 @@ the repository. A skipped check remains unverified.
 4. Enable the supported coding runtime for that folder and run the Setup smoke
    request. Review actual command exit codes and source changes. If the required
    protocol or sandbox is unavailable, the app must explain the requirement.
+5. Export exact checkout setup for a disposable authorized GitHub repository.
+   Decline once, then run it in Terminal. Verify local HEAD equals the displayed
+   SHA and an existing destination cannot be overwritten. For a private repo,
+   enter authorization only into Git's own terminal prompt; no APRIL token should
+   appear in the exported script. Save a project goal and required verification,
+   reopen APRIL, load the goal and run it against the same selected folder.
 
 ## Independent work and publication
 
@@ -35,6 +41,19 @@ the repository. A skipped check remains unverified.
    source diff and publish through the normal reviewed branch workflow. Reopen
    Publication history and refresh CI. Its commit must match the published
    commit, and missing check permissions must remain explicitly incomplete.
+4. During a response, send a correction from the normal composer and check
+   progress. The old partial answer should remain incomplete; the correction and
+   updated answer should be separate history entries. Stop before another input
+   is consumed and verify that it remains available without automatically running.
+5. During a coding turn, send a direction and confirm it reaches that exact turn.
+   Stop/restart or switch the active account at the boundary; a late delivery
+   must never reach the new turn. Inspect uncertainty notes instead of assuming
+   an unacknowledged direction failed or automatically replaying it.
+6. Include a small binary asset and a larger source file in the disposable
+   project. Review bytes/SHA/mode summaries, publish and compare actual downloaded
+   bytes with the local source. Change local bytes or remote base after preparing
+   review and confirm publication fails closed. Changing the saved goal's target
+   must remove an unrelated repository/branch's publication and CI from its view.
 
 ## Voice
 
@@ -72,6 +91,30 @@ the repository. A skipped check remains unverified.
    sending and native approval. Decline once; then approve the exact prompt and
    inspect whether the returned image follows the region/sketch. Record model
    behavior and billing entitlement separately from transport success.
+5. Approve “മലയാളത്തിൽ മറുപടി തരൂ” as a language preference, reopen the app and
+   verify it persists without overriding a later explicit English request. Change
+   model and confirm unsupported effort levels disappear. An unknown model must
+   not offer undocumented Max/Ultra values.
+6. Render flow/sequence/class/ER/state/timeline/Gantt/XY diagrams and a multi-series
+   chart. Compare labels, arrows, scale and accessible data with the input. Use
+   the intended display size to inspect clipping and contrast.
+7. Convert a selected CSV above 20,000 rows. Open the saved XLSX and verify exact
+   row count, leading-zero identifiers and literal formula-looking strings. Add
+   comments to a reviewed PDF/Office page and prepare feedback; confirm exact
+   file hash/page identity and that no model request occurs before Send. Switch
+   chats before Send and confirm the review attachments cannot cross chats.
+8. Read a harmless PDF/DOCX/XLSX/PPTX mail attachment and cloud file from the
+   newly supported connected services. Check actual extraction, original ranges,
+   hashes and coverage. Change the source before a range request and confirm it
+   refuses the stale hash. For an approved MCP image, verify actual visual input
+   and no raw image/credential payload in durable evidence.
+
+## Matched response evaluation
+
+Use `evals/README.md` to capture identical prompts/history in APRIL and ChatGPT,
+recording model, reasoning effort, tools and memory configuration. Complete the
+human review for factuality, adherence, artifact correctness and latency. Do not
+report product parity from the offline formatting checks or a model-name match.
 
 ## Browser, desktop and hosted results
 

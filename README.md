@@ -65,19 +65,19 @@ provides ad-hoc-signed test artifacts.
 | Area | Current implementation |
 | --- | --- |
 | Repository investigation | Pinned nested traversal, literal source search, continuing file ranges, issues, PR conversations/reviews, changed-file patches, branches and CI evidence |
-| Memory and context | Opt-in reviewed memories and task digests preserving user requirements, decisions, corrections and outstanding work; assistant claims remain attributed and unverified |
-| Work and research | Four independent tasks, automatic continuation with elapsed-time/segment limits, scoped cancellation, durable checkpoints and protection against replaying prior stateful calls |
-| Coding workspace | Selected-folder editor, standalone reviewed setup, conflict checks, checkpoints, real command evidence, publication history and exact-commit PR/CI checks |
+| Memory and context | Reviewed multilingual preferences including Malayalam/Manglish; model-aware context budgets, complete recent turns and attributed requirement/correction digests |
+| Work and research | Four independent tasks, durable running-task follow-ups, progress checks, batches of independent reads, bounded continuation and protection against replaying prior stateful calls |
+| Coding workspace | Exact-commit checkout setup, saved project goals/verification, reviewed dependencies, source-bound command receipts, native text/binary publication and exact-commit CI history |
 | Writing | Saved drafts, revision history, conflict checks, selected-passage revision, restore and side-by-side rendered Markdown preview |
-| File creation/editing | Reusable design settings, editable custom slides, worksheet layouts, structural Office edits and progressive review/save of one exact export |
+| File creation/editing | Reusable design settings, editable slides, larger streaming workbooks, native large-CSV conversion, structural Office edits and region feedback on one exact export |
 | Knowledge | Source-bound passage pagination, original ranges beyond initial excerpts, coverage/hash metadata, selected-page OCR and optional native semantic reranking |
 | Voice | On-device recognition, native streamed replies, optional spoken interruption with shared native echo cancellation, session wake gating and audio health |
 | Desktop | Up to four explicitly granted Mac apps with reviewed switching, expiring Accessibility controls and reviewed window captures |
 | Browser | Eight tabs, frames, paginated controls/text, reviewed field-and-button workflows and screenshot-bound canvas clicks, uploads/downloads and optional remembered sign-ins |
 | Images | Region masks, image/blank sketches and separately billed generation/editing with account/chat-bound references, native review and model visual inspection |
 | Provider actions | Guided provider setup, live read probes, registered OAuth, supported refresh and one-use reviewed writes; manual tokens remain read-only |
-| Extensions and skills | Streamable HTTP MCP, bearer or registered-public-client OAuth/PKCE, per-tool allowlists, reviewed calls and reusable per-turn instruction skills |
-| Interactive responses | Fixed data components plus an explicit HTML/JavaScript preview in an isolated local container; APRIL displays rendered pixels and forwards bounded controls |
+| Extensions and skills | Streamable HTTP MCP with validated text/resources/images, bearer or registered-public-client OAuth/PKCE, per-tool allowlists, reviewed calls and reusable per-turn instruction skills |
+| Interactive responses | Expanded static diagrams, multi-series charts and fixed data components, plus an explicit isolated HTML/JavaScript preview |
 | Scheduled work | Concurrent local scheduled reads and an optional independently provisioned read-only worker with durable jobs, schedules, event triggers and opt-in completed-result import |
 | Sharing and sync | Encrypted project bundles including generated images, conflict-preserving folder sync and separately reviewed encrypted profile backup/import |
 | Privacy and maintenance | Optional AES-GCM local history vault, failure recovery, content-free diagnostics, release checks and signing/notarization scripts |
@@ -122,13 +122,22 @@ each provider's settings.
 
 **Memory** lets you add, edit, approve, reject or remove structured memories.
 Automatic suggestion extraction is off by default and conservatively recognizes
-explicit user preferences, including Tamil/Tanglish phrasing. Optional model
+explicit user preferences, including Malayalam/Manglish, Tamil/Tanglish and Hindi phrasing. Optional model
 categorization must quote an exact completed user statement; suggestions do not
 enter prompts until approved. Unicode matching preserves combining marks.
 Conflicting values must be resolved, and source/revision information is retained.
 **Context** shows a deterministic extractive digest of completed conversation
 messages. It preserves source IDs and role labels; an old assistant statement
 does not become a verified fact because it appears in a digest.
+
+The effort picker follows the selected model's advertised capabilities, with
+narrow documented defaults for known model IDs. Unknown models use Auto.
+`max` appears only where supported; ChatGPT's **Ultra** is not translated into
+an API effort. Transcript budgets use model input/context limits and a
+conservative UTF-8 estimate, reserve space for output/tools, keep complete recent
+turns and preserve attributed older requirements. A newly submitted instruction
+that cannot fit is rejected instead of silently truncated. These estimates are
+not an exact provider tokenizer or a guarantee of account entitlement.
 
 ## Work, Code and Research
 
@@ -144,6 +153,17 @@ independent questions per delegation and six per turn; each child is restricted
 to selected read sources, with its own smaller limit. Research supports optional
 web-search domain filters and an owner-written plan. Account/model support and
 plan limits still apply.
+
+Up to four contiguous independent read calls can run together. Cached
+commit-pinned evidence is reused; stateful tools retain ordered boundaries.
+While a task is running, the composer accepts text corrections and follow-ups.
+Inputs are stored per account/chat, applied at the next task boundary, and cancel
+unstarted calls so the model can replan. A coding direction may also be sent to
+the pinned active runtime turn; uncertain delivery is recorded and never
+automatically replayed. Follow-ups do not expand the original tool grants.
+**Check progress** reads recorded status without making a model request. Pending
+inputs survive interruption for explicit reuse; they never restart work by
+themselves.
 
 **Keep working** in Tools & options enables continuation with the same selected
 tools, defaults to four segments/twenty minutes, and supports at most twelve
@@ -222,6 +242,17 @@ runtime for the same folder; Activity shows actual command evidence. Saved
 coding runs create before/after text checkpoints. Temporary runs do not create
 database-backed checkpoints.
 
+**Start from a GitHub repository** pins an authorized branch to a commit and
+exports a fixed checkout program for a new, native-selected destination. Run it
+in Terminal; it verifies the fetched SHA, disables hooks/submodules and exports
+no APRIL credentials. Private-repository authorization is entered directly into
+Git. **Project goal** saves the intended result and verification instructions in
+the same workspace. Load its evidence after reopening, prepare the environment,
+then run the saved goal through the restricted runtime. Its view associates
+current source, matching command receipts, the selected publication target and
+dated CI results. It does not infer completion from a saved goal or a successful
+unrelated command.
+
 **Readiness** checks the runtime protocol and local project setup and displays
 appropriate dependency setup; runtime package installation remains disabled.
 **Publication history** restores saved receipts and refreshes checks/PR evidence
@@ -231,8 +262,11 @@ disk changes and displays their diff plus matching command receipts. Local HEAD
 must match the selected remote base. Publication rechecks source after approval,
 creates a fresh `april/review-*` branch, and records the resulting commit/tree.
 PR creation, merge and Render deployment remain separate reviewed actions.
-Publication accepts up to 100 text files / 4 MB, including allowlisted project
-dotfiles and GitHub workflow files. Exclusions are visible. A successful command
+Model-authored GitHub proposals remain limited to 100 text files / 4 MB. Native
+publication from actual disk supports bounded binary and larger files as well;
+the review shows exact text diffs where practical and explicit byte/hash/mode
+changes for binary or large content. Allowlisted project dotfiles and GitHub
+workflow files are supported; exclusions are visible. A successful command
 is evidence of that command, not an automatic claim that a complete test suite ran.
 
 ## Documents, artifacts and project knowledge
@@ -249,7 +283,7 @@ Structured exports support:
 - DOCX and PDF headings, paragraphs, bullet/numbered lists, quotations, page
   breaks, tables and selected image attachments, with reusable font/color/page
   settings, margins, headers/footers and page numbers.
-- XLSX workbooks with up to ten worksheets, typed number formats, bounded
+- XLSX workbooks with up to thirty worksheets, typed number formats, bounded
   aggregate formulas, and bar/line/pie/scatter charts. Ordinary string cells stay
   literal. Formula references are restricted to previously supplied content.
 - PPTX title, section, bullet, two-column, table, chart and image layouts, plus
@@ -273,6 +307,19 @@ coverage; it never claims unrendered pages were inspected.
 model image-delivery limits are separate; neither alone proves visual quality.
 Sessions expire after fifteen minutes.
 
+**Request a targeted revision** lets you select regions and add comments on those
+actual cached pages. Native code resolves the exact review hash and pixels,
+prepares the instruction and page attachments, and leaves them for the next
+explicit send in that conversation. It does not trust browser-supplied pixels
+or change the saved file. In **Capabilities → Large CSV workbooks**, **Choose CSV
+or TSV** converts a native-selected UTF-8
+CSV/TSV locally, without sending the dataset through a model JSON block. It
+supports up to 32 MiB of source, 100,000 rows, 100 columns and 1,000,000 cells,
+with source/output hashes and native Save. Leading-zero identifiers and text
+beginning with `=` stay literal. Structured model workbooks support 20,000 rows
+per sheet, 100 columns and 500,000 cells across the workbook within bounded text
+and request sizes; larger source data should use the native CSV path.
+
 The local file library indexes bounded text from PDFs and Office files. Selected
 ordinary images can use Apple Vision OCR locally. **Scanned PDF OCR** in the file
 library rasterizes selected pages through Quartz and recognizes them with Vision,
@@ -285,6 +332,13 @@ with bounded previews before export. Spreadsheet formulas remain validated
 typed operations. Rendered tables support local sorting/filtering, quizzes grade
 locally, and forms show a response draft before you choose to send it. These are
 fixed data components and do not execute generated application code.
+
+Static diagram rendering supports flowcharts in four directions, decisions,
+labeled/cyclic edges and subgroups, plus bounded sequence, class, entity-relation,
+state, timeline, Gantt, pie and XY grammars. Unsupported syntax remains visible
+as source code. Directives, HTML, scripts and clickable links are not executed.
+Charts support up to eight series and 250 points per series, including grouped
+or stacked bars, lines, pie and scatter, with legends and accessible data tables.
 
 Link selected library files to a project and enable project retrieval to send
 relevant passages with that project's submitted turns. This is opt-in and
@@ -466,13 +520,20 @@ they expire. Reviewed writes require a separately authorized registered-provider
 connection. See [PROVIDER_SETUP.md](PROVIDER_SETUP.md) for registration details.
 
 Reads include pinned repository source, issues and PR evidence; Render services,
-logs and deployment status; Gmail search, whole threads and selected bounded
-text attachments; Drive filename/content search and Docs text; named Sheets
-metadata/ranges with raw-value hashes; Docs revisions; event etags; and
-revision-checked OneDrive text/PDF/Office content. OneDrive download credentials
+logs and deployment status; Gmail search, whole threads and selected PDF/Office,
+text and image attachments; Drive filename/content search, documents and native
+Google Docs/Sheets/Slides exports; named Sheets metadata/ranges with raw-value
+hashes; Docs revisions; event etags; Dropbox document/image reads; Microsoft mail
+attachment metadata/content; and revision-checked OneDrive content. Original
+range readers require the previous SHA-256 and reject changed bytes. Document
+downloads remain bounded to 8 MiB and available provider revision/checksum
+checks. OneDrive download credentials
 never receive the Graph bearer token and are not exposed to the conversation.
-Binary Gmail attachments
-return metadata through the text reader. Provider limits still apply.
+The legacy text-only Gmail reader still reports binary metadata; the separate
+document-content tool performs extraction. Selected connector images and MCP
+raster images are decoded and re-encoded before vision input. Remote reserved
+fields cannot inject private image inputs; unsupported blobs/links are omitted
+with coverage notes. Provider limits still apply.
 
 Enable reviewed actions separately for each provider. The model produces a
 validated data proposal, never a direct mutation function. Review it and confirm

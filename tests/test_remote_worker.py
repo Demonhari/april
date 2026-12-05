@@ -1,8 +1,10 @@
 """Offline hosted-work lifecycle, authorization and client import regressions."""
 import asyncio
+import base64
 import copy
 from http.server import ThreadingHTTPServer
 import json
+import io
 from pathlib import Path
 import tempfile
 import threading
@@ -168,6 +170,51 @@ class WorkerTests(unittest.TestCase):
             self.worker.run_once()
         self.assertEqual(self.worker.detail(self.owner,job["id"])["state"],"completed")
         for token in (TOKEN,PROVIDER_TOKEN,KEY):self.assertNotIn(token,json.dumps(observed))
+
+    def test_selected_document_vision_survives_text_bounds_but_never_enters_durable_evidence(self):
+        from PIL import Image
+        from connector_documents import normalize_image
+        stream=io.BytesIO();Image.effect_noise((500,500),90).convert("RGB").save(stream,format="PNG")
+        data_url,_=normalize_image(stream.getvalue(),"image/png")
+        self.assertGreater(len(data_url),12000)
+        self.worker.accounts[self.owner]["providers"]["gmail"]=PROVIDER_TOKEN
+        observed=[]
+        call={"namespace":"connected_gmail","name":"read_attachment_content","arguments":json.dumps({"message_id":"m","attachment_id":"a"})}
+        async def inspect(account,model,prompt,delta,**kwargs):
+            value=await kwargs["execute"](call);observed.append(value)
+            decoded=base64.b64decode(value["_image_inputs"][0].split(",",1)[1],validate=True)
+            with Image.open(io.BytesIO(decoded)) as picture:
+                picture.load();self.assertEqual(picture.size,(500,500))
+            # Even an inference adapter that forgets to strip private pixels
+            # cannot write them through the durable evidence callback.
+            kwargs["options"]["_on_tool_result"](call,value)
+            delta("Inspected the selected document image.")
+        self.worker.inference=inspect
+        job=self.worker.submit(self.owner,{**SPEC,"providers":["gmail"]},"document-vision")
+        with patch("remote_worker.dispatch_many",AsyncMock(return_value={"text":"Source "+TOKEN,"_image_inputs":[data_url],"sha256":"a"*64})):
+            self.worker.run_once()
+        result=self.worker.detail(self.owner,job["id"])
+        self.assertEqual(result["state"],"completed")
+        self.assertEqual(observed[0]["visual_coverage"]["images_validated"],1)
+        self.assertNotIn(TOKEN,json.dumps(observed))
+        serialized=json.dumps(result)
+        self.assertNotIn("_image_inputs",serialized)
+        self.assertNotIn("data:image/jpeg",serialized)
+        self.assertNotIn(data_url.split(",",1)[1][:100],serialized)
+
+    def test_nonvisual_remote_reader_cannot_smuggle_image_inputs(self):
+        observed=[]
+        async def inspect(account,model,prompt,delta,**kwargs):
+            value=await kwargs["execute"]({"namespace":"connected_github","name":"list_repositories","arguments":"{}"})
+            observed.append(value);delta("The unexpected image was omitted.")
+        self.worker.inference=inspect
+        job=self.worker.submit(self.owner,{**SPEC,"providers":["github"]},"unselected-vision")
+        with patch("remote_worker.dispatch_many",AsyncMock(return_value={"_image_inputs":["data:image/jpeg;base64,"+base64.b64encode(TOKEN.encode()).decode()]})):
+            self.worker.run_once()
+        self.assertEqual(self.worker.detail(self.owner,job["id"])["state"],"completed")
+        self.assertNotIn("_image_inputs",observed[0])
+        self.assertEqual(observed[0]["visual_coverage"]["images_omitted"],1)
+        self.assertIn("omitted",observed[0]["visual_coverage"]["note"])
 
     def test_queued_job_scopes_are_revalidated_and_failure_does_not_stop_the_queue(self):
         for revoked in ("models","providers","web"):

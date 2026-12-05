@@ -2,9 +2,9 @@
 from pathlib import Path
 
 MODULES = (
-    "extension_ui.js", "memory_work_ui.js", "desktop_ui.js", "native_voice_ui.js", "production_ui.js",
-    "coding_workflow_ui.js", "integration_ui.js", "remote_work_ui.js",
-    "media_workflow_ui.js", "preview_ui.js", "task_ui.js",
+    "extension_ui.js", "memory_work_ui.js", "artifact_workspace_ui.js", "desktop_ui.js", "native_voice_ui.js", "production_ui.js",
+    "coding_workflow_ui.js", "integration_ui.js", "coding_lifecycle_ui.js", "remote_work_ui.js",
+    "media_workflow_ui.js", "preview_ui.js", "task_ui.js", "followup_ui.js", "reasoning_ui.js",
 )
 
 

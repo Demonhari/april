@@ -55,7 +55,8 @@ class CodingWorkspace:
             raise ChatError("APRIL account data cannot be opened as a coding workspace.")
         if approve("Open this coding workspace?\n\n" + str(folder) +
                    "\n\nAPRIL can display and save text files you select. Saves use conflict checks and text checkpoints. "
-                   "Hidden credential files, symbolic links, dependencies and large/binary files are excluded. "
+                   "The text editor and checkpoints exclude credential files, symbolic links, dependencies and large/binary files. "
+                   "Separately reviewed publication can include bounded binary source assets. "
                    "Code execution is enabled separately through Local work.") is not True:
             return False
         info = folder.stat()

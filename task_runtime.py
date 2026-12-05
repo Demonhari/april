@@ -36,6 +36,7 @@ class RunningTask:
     started: float = field(default_factory=time.monotonic)
     activity: str = "Thinking…"
     cancelled: bool = False
+    accepting_input: bool = True
     loop: object = None
     task: object = None
 
@@ -88,7 +89,8 @@ class TaskRegistry:
         with self._lock:
             return [{"id": row.id, "chat_id": row.chat_id, "activity": row.activity,
                      "elapsed_seconds": max(0, int(time.monotonic()-row.started)),
-                     "stopping": row.cancelled, "resources": sorted(row.resources)} for row in self.active(owner)]
+                     "stopping": row.cancelled, "accepting_input": row.accepting_input,
+                     "resources": sorted(row.resources)} for row in self.active(owner)]
 
 
 def automatic_continuation(options, checkpoint, automation, *, cancelled=False, blocked=False, now=None):

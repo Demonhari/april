@@ -52,6 +52,9 @@ from artifact_review import ARTIFACT_TOOLS
 from remote_work_capabilities import RemoteWorkCapabilitiesMixin
 from preview_capabilities import PreviewCapabilitiesMixin
 from task_runtime import TaskRegistry, TaskDeadlineReached, automatic_continuation, remaining_seconds
+from task_followups import FollowupCapabilitiesMixin
+from artifact_workspace import ArtifactWorkspaceMixin
+from coding_lifecycle_capabilities import CodingLifecycleMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -108,7 +111,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -145,6 +148,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             from artifact_quality import clear_owner
             clear_owner(self.owner)
         self._reset_capabilities()
+        self._task_followup_queues = {}
         self.pending_files = []
         self.reviews.clear()
         self.action_reviews.clear()
@@ -499,6 +503,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
             return {"connected":bool(self.owner),"email":self.email,"models":self.models,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
                     "global_busy":self.busy,"running_tasks":self.tasks.list(self.owner),
+                    "queued_followups":self._followups_for(selected).list(self.owner,chat_id) if valid else [],
                     "error":task_view["error"] or (self.error if self._error_chat_id in (None,chat_id) else ""),
                     "activity":task_view["activity"] or (self.activity if self._exclusive_busy() else ""),"current_valid":valid,"temporary":temporary,
                     "pending_files":metadata(self.pending_files),
@@ -711,6 +716,8 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
         return self._action(action)
 
     def send(self, chat_id, text, model, options=None):
+        if self._chat_busy(chat_id):
+            return self.send_followup(chat_id,text)
         return self._start(chat_id,text,model,options)
 
     def retry(self, chat_id, model, options=None):
@@ -745,13 +752,17 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 owner=self._require()
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
-                options=generation_options(options)
+                selected_model=next(row for row in self.models if row["slug"]==model)
+                options=generation_options(options,model=selected_model)
+                options["_model_capabilities"]=selected_model
                 options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
                 options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))
                 if text is not None and self.pending_workspace:
                     options["workspace_snapshot"]=self.pending_workspace
                 if options.get("mode")=="research":options["web"]=True
                 selected=self._chat_store(owner,chat_id)
+                if text is not None and any(row.get("artifact_review_chat_id") and row["artifact_review_chat_id"]!=chat_id for row in self.pending_files):
+                    raise ChatError("Prepared artifact feedback belongs to another conversation. Return to its review chat or remove those attachments before sending.")
                 ledger=self._ledger_for(selected)
                 if resume_run_id is not None:
                     options.update(self._resume_materials(owner,chat_id,resume_run_id))
@@ -788,7 +799,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 options["_automation"]=_automation or {"started":time.monotonic(),"segments":set()}
                 options["_progress_fingerprints"]=[]
                 mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
-                    self.pending_files if text is not None else [],continue_user)
+                    self.pending_files if text is not None else [],continue_user,model=selected_model)
                 if text is not None:
                     self.pending_files=[]
                     self.pending_workspace=None
@@ -853,6 +864,24 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 if callable(begin):speech_stream=begin(can_start=can_speak)
             except Exception:pass
         options["_on_pause"]=lambda payload:self._pause_work(owner,ledger,run_id,payload,options)
+        def drain_followups(final=False):
+            nonlocal mid, speech_stream
+            with self.guard:
+                require_current()
+                queue=self._followups_for(selected)
+                mid,rows=queue.apply(owner,chat_id,running.id,mid,"".join(pieces))
+                if not rows:
+                    if final:running.accepting_input=False
+                    return []
+                pieces.clear()
+                if speech_stream is not None:
+                    self._speaker.stop()
+                    speech_stream=self._speaker.begin_stream(can_start=can_speak)
+                ledger.step(owner,run_id,"User updated the running task",{"input_ids":[row["id"] for row in rows],
+                    "forwarded_to_local_runtime":any(row["forwarded"] for row in rows)},kind="input")
+                return [{"role":"user","content":row["body"]+("\n\n[This instruction was also delivered to the active local coding turn. Inspect its result before deciding further work; do not replay completed actions.]" if row["forwarded"]==1 else
+                    "\n\n[Delivery of this instruction to the pinned local coding turn was attempted and may have completed. Inspect the runtime result before further work; never blindly replay this instruction or completed actions.]" if row["forwarded"] else "")} for row in rows]
+        options["_drain_followups"]=drain_followups
         async def work():
             with self.guard:
                 running.loop = asyncio.get_running_loop()
@@ -1021,7 +1050,8 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                                 child_options={"mode":"research" if options.get("web") else "work","web":options.get("web",False),
                                     "providers":providers,"connector":options.get("connector",""),"write_providers":(),
                                     "workspace_snapshot":options.get("workspace_snapshot"),"research_domains":options.get("research_domains",[]),
-                                    "_delegation_child":True,"effort":options.get("effort","auto")}
+                                    "_delegation_child":True,"effort":options.get("effort","auto"),
+                                    "_model_capabilities":options.get("_model_capabilities")}
                                 ledger.step(owner,run_id,"Research worker",{"question":question},status="running",kind="agent")
                                 try:
                                     await chat_with_tools(self.account,model,[{"role":"user","content":"Investigate this independent question using the selected read-only sources. Report evidence, source links and uncertainties. Do not perform external actions.\n"+question}],chunks.append,
@@ -1096,6 +1126,7 @@ class Bridge(PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflo
                 try:self._speaker.stop()
                 except Exception:pass
             with self.guard:
+                running.accepting_input=False
                 if running.cancelled:status="stopped"
                 try:
                     selected.save(owner, chat_id, mid, "".join(pieces), status)
