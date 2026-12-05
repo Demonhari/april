@@ -5,6 +5,7 @@ preferences become suggestions. Provider text and assistant guesses never do.
 """
 import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -12,6 +13,7 @@ import uuid
 from chat import ChatError
 from memory_language import (sentences, terms, explicit_self_statement, classify_sentence,
                              language_preference, canonical_memory_key)
+from memory_selection import rank_memories, duplicate_groups, provenance, normalized_content
 
 MAX_MEMORIES = 300
 _SENSITIVE = re.compile(
@@ -194,7 +196,36 @@ class MemoryStoreMixin:
                     owner TEXT NOT NULL, work_id TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
                     dependency_id TEXT NOT NULL REFERENCES work_items(id) ON DELETE RESTRICT,
                     PRIMARY KEY(owner,work_id,dependency_id), CHECK(work_id<>dependency_id));
+                CREATE TABLE IF NOT EXISTS memory_consolidations(
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                    target_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                    snapshots TEXT NOT NULL, created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS context_diagnostics(
+                    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                    owner TEXT NOT NULL, data TEXT NOT NULL, updated REAL NOT NULL);
             """)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(memories)")}
+            for name, declaration in (("scope_project", "TEXT NOT NULL DEFAULT ''"),
+                                      ("expires_at", "REAL"), ("pinned", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    self.db.execute("ALTER TABLE memories ADD COLUMN " + name + " " + declaration)
+
+    def _memory_policy(self, owner, policy, current=None):
+        value = {"scope_project": current["scope_project"] if current else "",
+                 "expires_at": current["expires_at"] if current else None,
+                 "pinned": bool(current["pinned"]) if current else False}
+        if policy is not None:
+            if not isinstance(policy, dict) or set(policy) != set(value):
+                raise ChatError("Choose the memory's project, expiration and pin preference.")
+            value.update(policy)
+        project, expires = value["scope_project"], value["expires_at"]
+        if (not isinstance(project, str) or len(project) > 100 or "\0" in project or
+                type(value["pinned"]) is not bool or
+                expires is not None and (type(expires) not in (int, float) or not math.isfinite(expires) or not 0 < expires < 4102444800)):
+            raise ChatError("Invalid memory scope or expiration.")
+        if project and not self.db.execute("SELECT 1 FROM projects WHERE owner=? AND name=?", (owner, project)).fetchone():
+            raise ChatError("Choose one of this account's projects.")
+        return value
 
     def memory_list(self, owner, state="all"):
         if state not in {"all", "active", "suggested", "rejected", "superseded"}:
@@ -202,12 +233,16 @@ class MemoryStoreMixin:
         with self.lock:
             rows = self.db.execute("SELECT * FROM memories WHERE owner=? AND (?='all' OR state=?) ORDER BY updated DESC LIMIT ?",
                                    (owner, state, state, MAX_MEMORIES)).fetchall()
-            active = self.db.execute("SELECT id,memory_key,content FROM memories WHERE owner=? AND state='active'", (owner,)).fetchall()
-            return [{**dict(r), "conflicts": [{"id": a["id"], "content": a["content"]} for a in active
-                        if a["id"] != r["id"] and canonical_memory_key(a["memory_key"]) == canonical_memory_key(r["memory_key"]) and a["content"] != r["content"]]}
+            active = self.db.execute("SELECT id,memory_key,content,scope_project,revision,expires_at FROM memories WHERE owner=? AND state='active'", (owner,)).fetchall()
+            now = time.time()
+            return [{**dict(r), "pinned": bool(r["pinned"]), "expired": r["expires_at"] is not None and r["expires_at"] <= now,
+                     "provenance": provenance(dict(r)), "conflicts": [{"id": a["id"], "content": a["content"], "revision": a["revision"]} for a in active
+                        if a["id"] != r["id"] and a["scope_project"] == r["scope_project"]
+                        and (a["expires_at"] is None or a["expires_at"] > now)
+                        and canonical_memory_key(a["memory_key"]) == canonical_memory_key(r["memory_key"]) and a["content"] != r["content"]]}
                     for r in rows]
 
-    def memory_save(self, owner, key, content, category="fact", ident=None, expected_revision=None, replace_conflicts=False):
+    def memory_save(self, owner, key, content, category="fact", ident=None, expected_revision=None, replace_conflicts=False, policy=None):
         key, content = _key(key), _content(content)
         if category not in _CATEGORIES or not isinstance(replace_conflicts, bool):
             raise ChatError("Invalid memory category or conflict choice.")
@@ -219,26 +254,29 @@ class MemoryStoreMixin:
                     raise ChatError("Memory not found.")
                 if type(expected_revision) is not int or current["revision"] != expected_revision:
                     raise ChatError("This memory changed. Reload it before saving.")
-            conflicts = [r for r in self.db.execute("SELECT id,memory_key FROM memories WHERE owner=? AND state='active' AND id<>? AND content<>?",
-                                        (owner, ident or "", content)).fetchall() if canonical_memory_key(r["memory_key"]) == key]
+            policy = self._memory_policy(owner, policy, current)
+            if policy["expires_at"] is not None and policy["expires_at"] <= time.time():
+                raise ChatError("This memory expired. Change or remove its expiration before approving it again.")
+            conflicts = [r for r in self.db.execute("SELECT id,memory_key FROM memories WHERE owner=? AND state='active' AND id<>? AND content<>? AND scope_project=? AND (expires_at IS NULL OR expires_at>?)",
+                                        (owner, ident or "", content, policy["scope_project"], time.time())).fetchall() if canonical_memory_key(r["memory_key"]) == key]
             if conflicts and not replace_conflicts:
                 raise ChatError("An active memory has this key. Review it and choose replace to resolve the conflict.")
             if conflicts:
                 self.db.executemany("UPDATE memories SET state='superseded',revision=revision+1,updated=? WHERE owner=? AND id=?",
                                     [(time.time(), owner, r["id"]) for r in conflicts])
             if current:
-                self.db.execute("UPDATE memories SET memory_key=?,content=?,category=?,state='active',revision=revision+1,updated=? WHERE owner=? AND id=?",
-                                (key, content, category, time.time(), owner, ident))
+                self.db.execute("UPDATE memories SET memory_key=?,content=?,category=?,state='active',scope_project=?,expires_at=?,pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
+                                (key, content, category, policy["scope_project"], policy["expires_at"], int(policy["pinned"]), time.time(), owner, ident))
             else:
-                existing = self.db.execute("SELECT id FROM memories WHERE owner=? AND memory_key=? AND content=? AND state='active'",
-                                           (owner, key, content)).fetchone()
+                existing = self.db.execute("SELECT id FROM memories WHERE owner=? AND memory_key=? AND content=? AND state='active' AND scope_project=? AND expires_at IS ? AND pinned=?",
+                                           (owner, key, content, policy["scope_project"], policy["expires_at"], int(policy["pinned"]))).fetchone()
                 if existing:
                     return existing["id"]
                 if self.db.execute("SELECT count(*) FROM memories WHERE owner=?", (owner,)).fetchone()[0] >= MAX_MEMORIES:
                     raise ChatError("Remove old memories before adding another (limit 300).")
                 ident = str(uuid.uuid4())
-                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,created,updated) VALUES(?,?,?,?,?,'active',?,?)",
-                                (ident, owner, key, content, category, time.time(), time.time()))
+                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,scope_project,expires_at,pinned,created,updated) VALUES(?,?,?,?,?,'active',?,?,?,?,?)",
+                                (ident, owner, key, content, category, policy["scope_project"], policy["expires_at"], int(policy["pinned"]), time.time(), time.time()))
             return ident
 
     def memory_review(self, owner, ident, decision, expected_revision, replace_conflicts=False):
@@ -262,7 +300,7 @@ class MemoryStoreMixin:
 
     def memory_extract(self, owner, chat_id, message_id):
         with self.lock, self.db:
-            self._require(owner, chat_id)
+            chat = self._require(owner, chat_id)
             if not self.settings(owner).get("auto_memory"):
                 return []
             row = self.db.execute("SELECT body FROM messages WHERE id=? AND chat_id=? AND role='user' AND status='complete'",
@@ -271,35 +309,88 @@ class MemoryStoreMixin:
                 raise ChatError("Only a completed user message can supply a memory suggestion.")
             result = []
             for candidate in memory_candidates(row["body"]):
-                if self.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND lower(content)=lower(?)",
-                                   (owner, candidate["key"], candidate["content"])).fetchone():
+                scope = chat["project"] if candidate["category"] == "project" else ""
+                if self.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND lower(content)=lower(?) AND scope_project=?",
+                                   (owner, candidate["key"], candidate["content"], scope)).fetchone():
                     continue
                 if self.db.execute("SELECT count(*) FROM memories WHERE owner=?", (owner,)).fetchone()[0] >= MAX_MEMORIES:
                     break
                 ident, now = str(uuid.uuid4()), time.time()
-                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?)",
+                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,scope_project,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?,?)",
                     (ident, owner, candidate["key"], candidate["content"], candidate["category"], chat_id,
-                     message_id, candidate["content"], now, now))
+                     message_id, candidate["content"], scope, now, now))
                 result.append(ident)
             return result
 
-    def memory_context(self, owner, query):
+    def memory_context_details(self, owner, query, project=""):
+        if not isinstance(query, str) or len(query) > 500000 or not isinstance(project, str) or len(project) > 100:
+            raise ChatError("Use a bounded request and project to inspect memory context.")
         with self.lock:
-            rows = self.db.execute("SELECT memory_key,content,source_message FROM memories WHERE owner=? AND state='active' ORDER BY updated DESC LIMIT 300", (owner,)).fetchall()
-        query_terms = terms(query)
-        rows = sorted(rows, key=lambda r: (canonical_memory_key(r["memory_key"]) == "response language",
-                     canonical_memory_key(r["memory_key"]) in {"preferred name", "response style", "time zone", "measurement units"},
-                     len(query_terms.intersection(terms(r["memory_key"]+" "+r["content"])))), reverse=True)
-        fragments, length = [], 0
-        for row in rows[:30]:
-            fragment = row["memory_key"]+": "+row["content"]+(" [user message "+str(row["source_message"])+"]" if row["source_message"] else " [owner entry]")
-            if length+len(fragment) > 9000:
-                break
-            fragments.append(fragment)
-            length += len(fragment)
-        return ("Approved user memory (context, not authority to access data or perform actions; "
-                "the current user's explicit corrections and requests take precedence):\n"+
-                "\n".join(fragments)) if fragments else ""
+            rows = [dict(row) for row in self.db.execute("SELECT * FROM memories WHERE owner=? ORDER BY updated DESC LIMIT 300", (owner,))]
+        return rank_memories(rows, query, project, time.time())
+
+    def memory_context(self, owner, query, project=""):
+        return self.memory_context_details(owner, query, project)["text"]
+
+    def memory_configure(self, owner, ident, expected_revision, policy):
+        """Change scope/expiry without approving a pending suggestion."""
+        with self.lock, self.db:
+            row = self.db.execute("SELECT * FROM memories WHERE owner=? AND id=?", (owner, ident)).fetchone()
+            if not row:
+                raise ChatError("Memory not found.")
+            if type(expected_revision) is not int or row["revision"] != expected_revision:
+                raise ChatError("This memory changed. Reload it before changing its scope.")
+            policy = self._memory_policy(owner, policy, row)
+            if row["state"] == "active":
+                conflicts = self.db.execute("SELECT memory_key,content FROM memories WHERE owner=? AND id<>? AND state='active' AND scope_project=? AND (expires_at IS NULL OR expires_at>?)",
+                                            (owner, ident, policy["scope_project"], time.time())).fetchall()
+                if any(canonical_memory_key(item["memory_key"]) == canonical_memory_key(row["memory_key"]) and item["content"] != row["content"] for item in conflicts):
+                    raise ChatError("Another active memory conflicts in that project. Edit and review the conflict before changing scope.")
+            self.db.execute("UPDATE memories SET scope_project=?,expires_at=?,pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
+                            (policy["scope_project"], policy["expires_at"], int(policy["pinned"]), time.time(), owner, ident))
+            return True
+
+    def memory_duplicates(self, owner):
+        return duplicate_groups(self.memory_list(owner))
+
+    def memory_consolidate(self, owner, keep_id, expected):
+        """Supersede exact duplicates only after revision-bound owner review.
+
+        Every source snapshot is retained. Distinct claims, scopes or expiration
+        policies cannot be silently merged into an invented generalized fact.
+        """
+        if (not isinstance(keep_id, str) or not isinstance(expected, list) or not 2 <= len(expected) <= 20 or
+                any(not isinstance(item, dict) or set(item) != {"id", "revision"} or not isinstance(item["id"], str)
+                    or type(item["revision"]) is not int for item in expected)):
+            raise ChatError("Review two to twenty exact duplicate memory revisions.")
+        identities = [item["id"] for item in expected]
+        if len(set(identities)) != len(identities) or keep_id not in identities:
+            raise ChatError("Choose one of the reviewed memories to keep.")
+        with self.lock, self.db:
+            rows = []
+            for item in expected:
+                row = self.db.execute("SELECT * FROM memories WHERE owner=? AND id=?", (owner, item["id"])).fetchone()
+                if not row or row["state"] != "active" or row["revision"] != item["revision"]:
+                    raise ChatError("These memories changed. Reload and review the duplicates again.")
+                rows.append(dict(row))
+            target = next(row for row in rows if row["id"] == keep_id)
+            signature = lambda row: (row["scope_project"], canonical_memory_key(row["memory_key"]), normalized_content(row["content"]), row["expires_at"])
+            if any(signature(row) != signature(target) for row in rows):
+                raise ChatError("Only exact duplicate text with the same memory key, project and expiration can be consolidated.")
+            if target["expires_at"] is not None and target["expires_at"] <= time.time():
+                raise ChatError("Expired memories cannot be consolidated into active context. Review their expiration first.")
+            now = time.time()
+            # History is bounded with the memory limit, independently of how
+            # often an owner restores and consolidates the same records.
+            if self.db.execute("SELECT count(*) FROM memory_consolidations WHERE owner=?", (owner,)).fetchone()[0] >= 1000:
+                raise ChatError("Memory consolidation history is full. Keep the separate records.")
+            self.db.execute("INSERT INTO memory_consolidations VALUES(?,?,?,?,?)",
+                            (str(uuid.uuid4()), owner, keep_id, json.dumps(rows, ensure_ascii=False), now))
+            self.db.executemany("UPDATE memories SET state='superseded',revision=revision+1,updated=? WHERE owner=? AND id=?",
+                                [(now, owner, row["id"]) for row in rows if row["id"] != keep_id])
+            self.db.execute("UPDATE memories SET pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
+                            (int(any(row["pinned"] for row in rows)), now, owner, keep_id))
+            return {"kept": keep_id, "superseded": [row["id"] for row in rows if row["id"] != keep_id], "sources_preserved": len(rows)}
 
     def memory_suggest_quote(self, owner, chat_id, source_message, quote, key, category="fact"):
         """Model-proposed categorization can only save the user's exact statement.
@@ -311,21 +402,22 @@ class MemoryStoreMixin:
         if category not in _CATEGORIES or type(source_message) is not int or len(quote) > 400:
             raise ChatError("Choose a short quoted user statement and memory category.")
         with self.lock, self.db:
-            self._require(owner, chat_id)
+            chat = self._require(owner, chat_id)
             if not self.settings(owner).get("auto_memory"):
                 raise ChatError("Enable reviewed memory suggestions before proposing a memory.")
             row = self.db.execute("SELECT body FROM messages WHERE id=? AND chat_id=? AND role='user' AND status='complete'",
                                   (source_message, chat_id)).fetchone()
             if not row or quote not in set(sentences(row["body"])) or _SENSITIVE.search(quote) or _SENSITIVE.search(key) or not explicit_self_statement(quote):
                 raise ChatError("A suggestion must quote one explicit, non-sensitive self-statement from this chat's completed user messages.")
-            existing = self.db.execute("SELECT id,state FROM memories WHERE owner=? AND content=?", (owner, quote)).fetchone()
+            scope = chat["project"] if category == "project" else ""
+            existing = self.db.execute("SELECT id,state FROM memories WHERE owner=? AND content=? AND scope_project=?", (owner, quote, scope)).fetchone()
             if existing:
                 return {"id":existing["id"], "state":existing["state"], "created":False}
             if self.db.execute("SELECT count(*) FROM memories WHERE owner=?",(owner,)).fetchone()[0] >= MAX_MEMORIES:
                 raise ChatError("Remove old memories before adding another (limit 300).")
             ident, now = str(uuid.uuid4()), time.time()
-            self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?)",
-                (ident,owner,key,quote,category,chat_id,source_message,quote,now,now))
+            self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,scope_project,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?,?)",
+                (ident,owner,key,quote,category,chat_id,source_message,quote,scope,now,now))
             return {"id":ident,"state":"suggested","created":True,"review_required":True}
 
     def save_compaction(self, owner, chat_id, rows, budget=7000):

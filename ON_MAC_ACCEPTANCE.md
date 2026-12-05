@@ -1,10 +1,55 @@
-# APRIL 2.3 live acceptance
+# APRIL 2.4 live acceptance
 
 These checks establish behavior that offline tests and unsigned CI builds cannot
 establish. Run them on the intended Mac and account after updating the checkout.
 Record the commit, macOS version, architecture, audio device, model and observed
 result. Do not record tokens, private provider responses or microphone audio in
 the repository. A skipped check remains unverified.
+
+## New 2.4 experience checks
+
+1. Open Command-K, search for Data analysis, navigate with the arrow keys and
+   Enter, then search for a saved conversation. In Capabilities enable
+   Option-Space, switch to another app and invoke it. Verify quick chat appears,
+   a response streams into a new conversation, and the shortcut unregisters on
+   sign-out/quit. If another app owns it, verify the explicit conflict message.
+2. Open a known CSV with over 2,000 rows. Check its complete row count, filtered
+   sum and group totals against an independent known result. Browse multiple
+   pages and save JSON; verify the SHA matches the selected original. Change the
+   original file and confirm the open snapshot stays unchanged. Close/reopen to
+   import the new bytes. Select it for one turn; confirm selection clears after
+   Send and another account cannot query it. Check XLSX's selected sheet and
+   cached-formula caveat; no macros or formulas should execute.
+3. Choose a short video with known events. Preview four frames; select two and
+   attach them. Check the manifest's actual timestamps against the preview and
+   ensure only those frames are sent. Ask about an unsampled event/audio and
+   verify the response acknowledges its missing evidence. Cancel selection and
+   sign out during review; frames must not remain in the next account.
+4. Ask a web-enabled question with citations. Verify the final response's source
+   chips open the actual annotated URLs only after a click. Compare claim
+   placements with source cards, including a response containing an emoji.
+   Unknown citation positions must remain unlocated, not be assigned by guess.
+5. Add a project-only memory, an expired memory and an unrelated fact. Use the
+   Memory context preview in matching and different projects. Pin/unpin, change
+   scope, review duplicates and test stale edits. Inspect provenance; owner edits
+   must not masquerade as unchanged source quotes. Test English, Malayalam and
+   an explicit language override. Verify existing Settings saves retain response
+   preferences and encrypted profile import preserves scope/expiration.
+6. In a disposable coding project, define an exact command and manual check.
+   Observe pending checks blocking publication; run the command, record the
+   manual observation and inspect their distinct evidence. Change the source or
+   definition and confirm old evidence no longer passes. A later failed receipt
+   must override an older successful receipt for the same exact source.
+7. In Response checks, review a small live text-case run, then cancel a second
+   run. Inspect actual model/effort/input/guidance and timing data; partial output
+   must remain incomplete. Export/import captures, add human review and compare
+   a saved baseline. No local files, memory or connected tools should be sent.
+8. With Voice Auto, read an English reply and a Malayalam reply with a matching
+   installed voice. Inspect the selected locale and fallback notice in voice
+   health/settings. A missing language must show the default fallback; an
+   explicitly chosen voice must win. Test both normal and spoken-interruption
+   playback. Code fences, inline code, URLs and citation markers should not be
+   spoken. One reply should not switch voices on every streamed sentence.
 
 ## Start and setup
 

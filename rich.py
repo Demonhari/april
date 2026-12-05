@@ -11,10 +11,16 @@ from document_edits import validate_edit
 from artifact_design import GUIDANCE as ARTIFACT_DESIGN_GUIDANCE
 
 BLOCK_GUIDANCE=(
+    "\nFor a source comparison use an april-evidence JSON fence with title and claims:[{claim,status,assessment,sources:[{title,url,note}]}]. "
+    "Status is supported, conflicting or uncertain; supported/conflicting assessments need actual cited source links, conflicting needs at least two distinct sources, and missing evidence is uncertain. "
+    "These are your assessments, not independently verified verdicts. Cite only evidence actually read and make disagreement and missing dates explicit in assessment. "
+    "For a compact event history use april-timeline with title and events:[{when,title,detail,source:{title,url}}]; source and detail are optional, dates must come from supplied evidence. "
+    "A source list can use april-sources with title and sources:[{title,url,note}]. Never fabricate sources or source quotations. "
     "\nFor sortable/filterable data use an april-table or april-comparison JSON fence with title, headers (strings), rows (plain values), and optional description. "
     'For a local practice quiz use april-quiz with {title,questions:[{question,options:["A","B"],answer:0,explanation}]}; answer is a zero-based option index. '
     'For structured user input use april-form with {title,fields:[{id:"topic",label:"Topic",type:"text",required:true}]}; field types are text, textarea, number, select (with options). '
-    "Forms only prepare a message for the owner's review and never submit automatically. No external URL, scripts or credentials belong in components. "
+    "Forms only prepare a message for the owner's review and never submit automatically. Forms must not contain external submission URLs, scripts or credentials. "
+    "Static Mermaid also supports an indented mindmap (one root, no icons/classes) and quadrantChart with points normalized to [0,1], title, x-axis/y-axis labels and quadrant-1 through quadrant-4 labels. "
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
     '{"title":"Revenue","labels":["Jan","Feb"],"values":[10,20],"type":"bar"} '
     "or type line. For multiple series use series:[{name,values}] instead of values; labels are shared, and bar charts may use stacked:true. "
@@ -59,6 +65,9 @@ def render_block(kind,source):
         return None
     try:
         data=json.loads(source)
+        if kind in {"april-sources", "april-evidence", "april-timeline"}:
+            from source_components import render
+            return render(kind, data)
         if kind in {"april-table", "april-comparison", "april-quiz", "april-form"}:
             from rich_components import render
             return render(kind, data)

@@ -24,44 +24,103 @@
   const memory = makeDialog("memory-dialog", "Memory");
   const memoryOpen = button("Memory", async () => { memory.node.showModal(); await loadMemories(); });
   memoryOpen.id = "memory-open"; $("account-actions").append(memoryOpen);
-  memory.body.append(el("p", "note", "Approved memories are used in future messages for this account. Automatic suggestions stay private to this review list until you approve them."));
+  memory.body.append(el("p", "note", "APRIL selects relevant approved memories for the current request and project. Expired memories stay saved but are not used. Suggestions remain inactive until you approve them."));
+  const responsePanel = el("section", "section-card"); responsePanel.append(el("h3", "", "Response preferences"));
+  const responseDetail = el("select"), responseLanguage = el("select"), responseTone = el("select");
+  responseDetail.id = "response-detail"; responseLanguage.id = "response-language"; responseTone.id = "response-tone";
+  options(responseDetail, [["adaptive", "Adapt to the request"], ["concise", "Concise"], ["detailed", "Detailed"]]);
+  options(responseLanguage, [["auto", "Match my current message"], ["english", "English"], ["malayalam", "Malayalam"], ["tamil", "Tamil"], ["hindi", "Hindi"]]);
+  options(responseTone, [["natural", "Natural"], ["professional", "Professional"]]);
+  const responseSave = button("Save response preferences", async () => {
+    const scope = accountScope();
+    const value = {detail: responseDetail.value, language: responseLanguage.value, tone: responseTone.value};
+    if (await action(() => api().save_response_preferences(value)) && scope === accountScope()) await loadMemories();
+  }); responseSave.id = "response-preferences-save";
+  responsePanel.append(field("Detail", responseDetail), field("Default reply language", responseLanguage), field("Tone", responseTone),
+    el("p", "caption", "An explicit language, length or format request in your message takes precedence. Matching the current message also prevents an old language memory from switching English or Malayalam into another language."), responseSave);
+  memory.body.append(responsePanel);
   const auto = input("memory-auto"); auto.type = "checkbox";
   const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my explicit preferences"));
   const filter = el("select"); filter.id = "memory-filter"; filter.setAttribute("aria-label", "Filter memories");
-  options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["all", "All memories"]]);
+  options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["expired", "Expired"], ["all", "All memories"]]);
   const reload = button("Reload", loadMemories), memoryControls = el("div", "section-row"); memoryControls.append(filter, reload);
   const memoryCount = el("div", "caption"), records = el("div"); records.id = "memory-records";
   memory.body.append(autoLabel, el("p", "caption", "English, Malayalam, Tamil, Hindi and supported transliterated self-statements can become suggestions. The model may categorize exact quotes from your messages; it cannot add invented facts. Suggestions preserve the original wording and source. Credentials, sensitive topics, quoted examples and code are excluded. Review each suggestion before it is used."), memoryCount, memoryControls, records);
   const editor = el("section", "section-card"), editorTitle = el("h3", "", "Add memory");
   const key = input("memory-key", "input", 120), content = input("memory-content", "textarea", 2000), category = el("select"); category.id = "memory-category";
   options(category, [["fact", "Fact"], ["preference", "Preference"], ["project", "Project"]]);
+  const memoryProject = el("select"), expires = input("memory-expires"), pin = input("memory-pinned"); memoryProject.id = "memory-project"; expires.type = "datetime-local"; pin.type = "checkbox";
+  options(memoryProject, [["", "All projects, when relevant"]]);
+  const pinLabel = el("label", "check-label"); pinLabel.append(pin, document.createTextNode(" Pin this memory in its selected scope"));
+  const policy = () => ({scope_project: memoryProject.value, expires_at: expires.value ? new Date(expires.value).getTime() / 1000 : null, pinned: pin.checked});
+  function showPolicy(row = {}) {
+    memoryProject.replaceChildren(); options(memoryProject, [["", "All projects, when relevant"]]);
+    const projects = memoryData.projects || state.projects || [];
+    for (const project of projects) options(memoryProject, [[project.name, project.name]]);
+    if (row.scope_project && !projects.some(project => project.name === row.scope_project)) options(memoryProject, [[row.scope_project, row.scope_project + " (project unavailable)"]]);
+    memoryProject.value = row.scope_project || ""; pin.checked = !!row.pinned;
+    const date = row.expires_at ? new Date(row.expires_at * 1000) : null;
+    expires.value = date ? [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-") + "T" + String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0") : "";
+  }
   const replace = input("memory-replace"); replace.type = "checkbox";
   const replaceLabel = el("label", "check-label"); replaceLabel.append(replace, document.createTextNode(" Replace other active memories with this key"));
   const cancelEdit = button("New memory", resetEditor);
   const save = button("Save approved memory", async () => {
-    const value = await action(() => api().save_memory(key.value, content.value, category.value, editing?.id || null, editing?.revision ?? null, replace.checked));
+    const value = await action(() => api().save_memory(key.value, content.value, category.value, editing?.id || null, editing?.revision ?? null, replace.checked, policy()));
     if (value) { resetEditor(); await loadMemories(); }
   }, "primary"); save.id = "memory-save";
-  const editorActions = el("div", "section-row"); editorActions.append(cancelEdit, save);
-  editor.append(editorTitle, field("Memory key", key), field("What APRIL should remember", content), field("Category", category), replaceLabel, editorActions); memory.body.append(editor);
+  const savePolicy = button("Save scope only", async () => {
+    if (!editing) return;
+    const row = editing;
+    if (await action(() => api().configure_memory(row.id, row.revision, policy()))) { resetEditor(); await loadMemories(); }
+  }); savePolicy.id = "memory-policy-save"; savePolicy.hidden = true;
+  const editorActions = el("div", "section-row"); editorActions.append(cancelEdit, savePolicy, save);
+  editor.append(editorTitle, field("Memory key", key), field("What APRIL should remember", content), field("Category", category),
+    field("Use in project", memoryProject), field("Stop using after (optional)", expires), pinLabel,
+    el("p", "caption", "Pinning prioritizes this statement within its scope. Approval and relevance do not independently verify a fact. Save scope only preserves a suggestion's review state."), replaceLabel, editorActions); memory.body.append(editor);
+  const duplicatesPanel = el("section", "section-card"), duplicates = el("div"); duplicates.id = "memory-duplicates";
+  duplicatesPanel.append(el("h3", "", "Duplicate review"), el("p", "caption", "Combine only matching text with the same memory key, project and expiration. The chosen record stays active; other records and original source snapshots are retained."), duplicates); memory.body.append(duplicatesPanel);
+  const previewPanel = el("section", "section-card"), previewQuery = input("memory-preview-query", "textarea", 12000), previewResult = el("div"); previewResult.id = "memory-preview-result";
+  const previewButton = button("Preview memory for this request", async () => {
+    const scope = accountScope(), chat = current;
+    const value = await action(() => api().preview_memory_context(chat, previewQuery.value));
+    if (!value || scope !== accountScope() || chat !== current) return;
+    previewResult.replaceChildren(el("p", "note", value.selected + " memories selected for " + (value.project || "this ungrouped chat") + ". " + value.method));
+    for (const row of value.records || []) {
+      const card = el("section", "section-card");
+      card.append(el("strong", "", row.memory_key), el("p", "note", row.content), el("p", "caption", (row.reasons || []).join(" · ")),
+        el("p", "caption", row.provenance?.label || "Approved owner statement")); previewResult.append(card);
+    }
+    const omitted = Object.entries(value.omitted || {}).filter(([, count]) => count).map(([reason, count]) => count + " " + reason.replaceAll("_", " "));
+    previewResult.append(el("p", "caption", (omitted.length ? "Not used: " + omitted.join("; ") + ". " : "") + (value.confidence_note || "")));
+  }); previewButton.id = "memory-preview";
+  previewPanel.append(el("h3", "", "See what APRIL would remember"), el("p", "caption", "This local preview uses the current chat's project. It does not submit a message or call the model."), field("Request to preview", previewQuery), previewButton, previewResult); memory.body.append(previewPanel);
   auto.onchange = async () => { const scope = accountScope(), selected = auto.checked; const result = await action(() => api().set_auto_memory(selected)); if (scope !== accountScope()) return; if (result) memoryData.auto = selected; auto.checked = !!memoryData.auto; };
   filter.onchange = renderMemories;
-  function resetEditor() { editing = null; key.value = content.value = ""; category.value = "fact"; replace.checked = false; editorTitle.textContent = "Add memory"; }
+  function resetEditor() { editing = null; key.value = content.value = ""; category.value = "fact"; replace.checked = false; editorTitle.textContent = "Add memory"; showPolicy(); savePolicy.hidden = true; }
   async function loadMemories() {
     const scope = accountScope();
     const result = await action(() => api().memory_state());
     if (scope !== accountScope()) return;
-    if (result && Array.isArray(result.records)) { memoryData = result; auto.checked = !!result.auto; renderMemories(); }
+    if (result && Array.isArray(result.records)) {
+      memoryData = result; auto.checked = !!result.auto;
+      const preferences = result.response_preferences || state.settings?.response_preferences || {};
+      responseDetail.value = preferences.detail || "adaptive"; responseLanguage.value = preferences.language || "auto"; responseTone.value = preferences.tone || "natural";
+      if (!editing) showPolicy(); renderMemories();
+    }
   }
   function renderMemories() {
     records.replaceChildren();
-    const selected = memoryData.records.filter(row => filter.value === "all" || filter.value === "current" && ["active", "suggested"].includes(row.state) || row.state === filter.value);
-    memoryCount.textContent = memoryData.records.filter(row => row.state === "active").length + " approved · " + memoryData.records.filter(row => row.state === "suggested").length + " suggestions · " + memoryData.records.length + " / 300 total";
+    const selected = memoryData.records.filter(row => filter.value === "all" || filter.value === "expired" && row.expired || filter.value === "current" && ["active", "suggested"].includes(row.state) || row.state === filter.value);
+    memoryCount.textContent = memoryData.records.filter(row => row.state === "active" && !row.expired).length + " usable approvals · " + memoryData.records.filter(row => row.state === "suggested").length + " suggestions · " + memoryData.records.filter(row => row.expired).length + " expired · " + memoryData.records.length + " / 300 total";
     for (const row of selected) {
       const card = el("section", "section-card"), head = el("div", "section-row"), actions = el("div", "section-row"); card.dataset.memoryId = row.id;
       head.append(el("strong", "grow", row.memory_key), el("span", "pill", row.state)); card.append(head, el("p", "note", row.content));
       const origin = row.source_message ? "User message " + row.source_message : row.source_quote ? "Original conversation was removed" : "Owner entry";
-      card.append(el("p", "caption", origin + " · revision " + row.revision));
+      card.append(el("p", "caption", (row.provenance?.label || origin) + " · revision " + row.revision),
+        el("p", "caption", (row.scope_project ? "Project: " + row.scope_project : "All projects when relevant") + (row.pinned ? " · pinned" : "") +
+          (row.expires_at ? " · " + (row.expired ? "Expired " : "Expires ") + new Date(row.expires_at * 1000).toLocaleString() : "")));
+      if (row.source_quote && row.source_quote !== row.content) card.append(el("p", "caption", "Original source wording: " + row.source_quote));
       if (row.source_chat) actions.append(button("Open source", () => { memory.node.close(); select(row.source_chat); }));
       if ((row.conflicts || []).length) card.append(el("p", "inline-error", "Conflicts with: " + row.conflicts.map(item => item.content).join(" · ")));
       if (row.state === "suggested") {
@@ -75,11 +134,25 @@
         }, "primary"));
         actions.append(button("Reject", async () => { if (await action(() => api().review_memory(row.id, "reject", row.revision, false))) await loadMemories(); }));
       }
-      actions.append(button("Edit", () => { editing = row; key.value = row.memory_key; content.value = row.content; category.value = row.category; replace.checked = false; editorTitle.textContent = "Edit memory · revision " + row.revision; key.focus(); }));
+      actions.append(button("Edit", () => { editing = row; key.value = row.memory_key; content.value = row.content; category.value = row.category; replace.checked = false; showPolicy(row); savePolicy.hidden = false; editorTitle.textContent = "Edit memory · revision " + row.revision; key.focus(); }));
       actions.append(button("Delete", async () => { if (await action(() => api().review_memory(row.id, "delete", row.revision, false))) { if (editing?.id === row.id) resetEditor(); await loadMemories(); } }));
       card.append(actions); records.append(card);
     }
     if (!selected.length) records.append(el("p", "help-empty", "No memories in this view."));
+    duplicates.replaceChildren();
+    for (const group of memoryData.duplicates || []) {
+      const card = el("section", "section-card"), selectedKeep = el("select"); selectedKeep.setAttribute("aria-label", "Memory to keep");
+      for (const row of group.records) options(selectedKeep, [[row.id, row.key + " · revision " + row.revision]]);
+      selectedKeep.value = group.keep_id;
+      const combine = button("Review and combine duplicates", async () => {
+        const scope = accountScope(), keep = selectedKeep.value;
+        const approved = await dialog("Combine these duplicate memories?", group.content + "\n\nProject: " + (group.scope_project || "All projects") + "\nKeep the selected record and supersede " + (group.records.length - 1) + " others. Their source records remain available.", null);
+        if (!approved || scope !== accountScope()) return;
+        if (await action(() => api().consolidate_memories(keep, group.records.slice(0, 20).map(row => ({id: row.id, revision: row.revision}))))) await loadMemories();
+      });
+      card.append(el("p", "note", group.content), field("Keep", selectedKeep), combine); duplicates.append(card);
+    }
+    if (!(memoryData.duplicates || []).length) duplicates.append(el("p", "caption", "No exact duplicate approvals."));
     paint();
   }
 
@@ -99,6 +172,7 @@
       recovery.append(el("p", "caption", "Saved selection: " + (selected.join(", ") || "standard tools") + ". Existing reviews and grants still apply."));
     }
     for (const item of plan.needs_provider_check || []) recovery.append(el("p", "inline-error", "Check outcome before retrying: " + item.provider + " · " + item.action));
+    if (plan.unresolved_action_count) recovery.append(el("p", "caption", plan.unresolved_action_count + " actions have an unresolved outcome." + (plan.unresolved_actions_truncated ? " The oldest 100 are shown. Check the full action history before continuing." : "")));
     for (const item of plan.completed_actions || []) recovery.append(el("p", "note", "Already succeeded: " + item.provider + " · " + item.action));
     paint();
   }
@@ -119,6 +193,12 @@
     if (scope !== accountScope() || chat !== summaryChat) return;
     summaryText.textContent = value?.text || "No digest saved yet. Create one to inspect the retained excerpts.";
     summaryMeta.textContent = value ? "Extractive task digest · " + (value.source_ids || []).length + (value.coverage ? " / " + value.coverage.source_messages : "") + " source messages · through message " + value.through_message : "";
+    if (value?.diagnostics) {
+      const data = value.diagnostics;
+      summaryMeta.textContent += "\n" + data.model + " · retained " + data.retained_messages + " / " + data.source_messages + " complete messages · " +
+        data.retained_upper_bound.toLocaleString() + " / " + data.input_tokens.toLocaleString() + " estimated input budget · " +
+        data.personalization_tokens.toLocaleString() + " reserved for personalization. " + data.estimator + ". " + data.note;
+    }
     if (!refresh) { recovery.replaceChildren(); recoveryPlan = null; }
   }
 
@@ -266,6 +346,8 @@
       if (memory.node.open && $("modal").open) $("modal").close("cancel");
       for (const view of [memory, summary, dependencies, monitor, evidence, fileReview]) if (view.node.open) view.node.close();
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
+      responseDetail.value = "adaptive"; responseLanguage.value = "auto"; responseTone.value = "natural";
+      duplicates.replaceChildren(); previewQuery.value = ""; previewResult.replaceChildren();
       dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
       records.replaceChildren(); memoryCount.textContent = "";
       summaryText.textContent = summaryMeta.textContent = ""; recovery.replaceChildren();

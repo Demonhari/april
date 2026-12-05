@@ -1,21 +1,56 @@
-# APRIL 2.2 — personal macOS work assistant
+# APRIL 2.4 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 interaction release adds concurrent tasks, bounded automatic
-continuation, guided runtime/provider setup, spoken interruption, visual image
-editing, progressive source retrieval and exact-file review. Tested source stays
-connected to reviewed publication, and an independently hosted read-only worker
-can deliver completed results automatically while APRIL is open.
+The December 2026 quality release adds claim-level source citations, evidence
+comparisons, reviewed memory selection and project scope, source-bound coding
+acceptance checks, actual response evaluation runs, complete local dataset
+queries, quick access and timestamped video-frame review. It builds on concurrent
+tasks, bounded continuation, native voice/image workflows, progressive document
+retrieval and exact-file review. Tested source stays connected to reviewed
+publication, and an independently hosted read-only worker can deliver completed
+results automatically while APRIL is open.
 Some capabilities need an optional runtime, a macOS permission, or a
 separate service connection. APRIL does not inherit every hosted ChatGPT feature
 or import ChatGPT conversations, memory, projects, or entitlements.
 
 See [UPGRADE_NOTES.md](UPGRADE_NOTES.md) for the feature-by-feature implementation,
 setup requirements and remaining hosted/platform boundaries.
+The [capability comparison](PARITY_STATUS.md) records which gaps this release
+closes, which existing features were already present, and which capabilities
+still need a separate service or cannot be supplied by a desktop code update.
+
+## New desktop workflows
+
+- **Command-K** opens action/conversation search; **Command-Shift-N** starts a
+  conversation and **Command-L** focuses the composer. Enable **Option-Space**
+  in Capabilities for session-only global quick chat. It registers one shortcut
+  without monitoring typed keys or reading the clipboard.
+- **Data analysis** opens immutable CSV, TSV or XLSX snapshots up to 32 MiB,
+  100,000 rows, 100 columns and one million cells. Query filters, descriptive
+  statistics, groups, histograms, correlations and paginated rows locally.
+  Select snapshots under Tools for the next message to let the model query them;
+  save a result with its source hash and actual coverage as JSON.
+- **Video frames** previews up to four timestamped still frames from a local
+  video. Check the frames to attach, then send a message. The original video,
+  audio and unsampled events are not sent or claimed to have been inspected.
+- **Voice Auto** chooses an installed Mac voice matching the reply language,
+  keeps it stable through the reply, and reports when a matching voice is
+  unavailable. An explicitly selected voice takes precedence. Spoken output
+  skips code, citation metadata and URLs.
+- **Memory** includes response detail/language/tone, project-only memories,
+  expiration, pinning, duplicate review and a local context-selection preview.
+  Auto language follows the latest user request, including English and Malayalam.
+- **Coding workspace → Acceptance checks** binds required commands and explicit
+  owner observations to the current source digest. If checks are defined,
+  publication waits for passing current evidence. Saving a check does not run it.
+- **Response checks** can run selected matched text cases through the signed-in
+  model, retain actual responses/timing, import comparison captures and compare
+  a baseline. Runs use plan allowance only after native review. Reports include
+  manual review; they do not generate a fictional ChatGPT-parity percentage.
 
 ## Run or update on your Mac
 

@@ -45,7 +45,11 @@ def external_url(value):
 def _link_open(tokens, index, options, env):
     url = external_url(tokens[index].attrGet("href"))
     if url:
-        return '<button type="button" class="external-link" data-external-url="' + escape(url, quote=True) + '">'
+        title = tokens[index].attrGet("title") or ""
+        citation = bool(re.match(r"^Source [1-9][0-9]?: ", title))
+        cls = "external-link source-citation" if citation else "external-link"
+        attrs = ' title="' + escape(title[:300], quote=True) + '" aria-label="' + escape(title[:300], quote=True) + '"' if title else ""
+        return '<button type="button" class="' + cls + '" data-external-url="' + escape(url, quote=True) + '"' + attrs + '>'
     return '<button type="button" class="external-link" disabled>'
 
 def _link_close(tokens, index, options, env):
@@ -57,6 +61,7 @@ MARKDOWN.renderer.rules["link_close"] = _link_close
 from diagram import flowchart_svg
 from attachments import message_text, replace_text
 from rich import render_block, math_html, highlighted, BLOCK_GUIDANCE
+from response_policy import BASE_RESPONSE_POLICY
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 MARKDOWN.use(dollarmath_plugin, renderer=math_html, allow_labels=False, allow_digits=False)
 _default_fence = MARKDOWN.renderer.rules["fence"]
@@ -97,7 +102,7 @@ RESPONSE_GUIDANCE = (
     "Use short labels, ordinary grammar and a focused diagram; links, HTML, directives and scripts are unsupported. "
     "Do not invent access, evidence, actions, test results, or capabilities. "
     "If you can answer or make progress, do so rather than asking an unnecessary follow-up question."
-) + BLOCK_GUIDANCE
+) + "\n" + BASE_RESPONSE_POLICY + BLOCK_GUIDANCE
 
 def guided_prompt(prompt):
     if not prompt or not isinstance(prompt[-1], dict) or prompt[-1].get("role") != "user":
@@ -294,6 +299,7 @@ def media_label(response):
 async def _stream_round(token, model, prompt, on_delta, transport=None, tools=None,
                         options=None, on_activity=None):
     total = 0
+    emitted_text = []
     completed_items = []
     request = {"model": model, "input": prompt, "store": False, "stream": True}
     options = options or {}
@@ -384,6 +390,7 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                         total += len(delta)
                         if total > MAX_REPLY:
                             raise ChatError("Response exceeded the local size limit.")
+                        emitted_text.append(delta)
                         on_delta(delta)
                     elif kind == "response.output_item.done":
                         item = event.get("item")
@@ -398,6 +405,15 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                             raise ChatError("Invalid completed response items.")
                         if not total and not any(item.get("type") == "function_call" for item in items):
                             raise ChatError("The completed response contained no text.")
+                        replace_response = options.get("_replace_response")
+                        if options.get("web") and callable(replace_response) and emitted_text:
+                            from citations import annotate_response
+                            original = "".join(emitted_text)
+                            annotated = annotate_response(original, items, options.setdefault("_citation_state", {}))
+                            if annotated != original:
+                                # The app replaces only this exact completed suffix;
+                                # never replay replacement text to streaming speech.
+                                replace_response(original, annotated)
                         return items, total
                     elif kind in ("response.failed", "response.incomplete", "error"):
                         raise ChatError(provider_error(event) or
@@ -408,32 +424,26 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
 
 
 
-def append_web_sources(items,on_delta):
-    """Use only actual provider URL annotations, not model-invented URLs."""
-    sources={}
-    for item in items:
-        if item.get("type")!="message":
-            continue
-        for content in item.get("content",[]):
-            if not isinstance(content,dict):
-                continue
-            for ann in content.get("annotations",[]):
-                if isinstance(ann,dict) and ann.get("type")=="url_citation" and external_url(ann.get("url")):
-                    sources[ann["url"]]=str(ann.get("title") or ann["url"])[:150]
-    if sources:
-        on_delta("\n\n**Web sources:** " + " · ".join(_link(label,url) for url,label in list(sources.items())[:20]))
-    elif any(item.get("type")=="web_search_call" for item in items):
+def append_web_sources(items,on_delta,citation_state=None):
+    """Render actual provider citations without treating a link as fact checking."""
+    from citations import source_receipt
+    receipt = source_receipt(items, citation_state)
+    if receipt:
+        on_delta(receipt)
+    elif any(isinstance(item,dict) and item.get("type")=="web_search_call" for item in items):
         on_delta("\n\nWeb search ran, but the provider returned no usable citation annotations.")
 
 async def stream(account, model, prompt, on_delta, transport=None, options=None, on_activity=None):
     """Keep the original plain-text path available, without any tools."""
+    options = dict(options or {})
+    options["_citation_state"] = {}
     token = await account.access_token()
     items, total = await _stream_round(token, model, prompt, on_delta, transport,
                                        options=options, on_activity=on_activity)
     if any(item.get("type") == "function_call" for item in items) or not total:
         raise ChatError("Unexpected tool call in text-only response.")
     if options and options.get("web"):
-        append_web_sources(items,on_delta)
+        append_web_sources(items,on_delta,options["_citation_state"])
 
 
 
@@ -531,6 +541,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     from tool_parallel import read_only_call, read_batch, immutable_read_key
     execute = execute or execute_tool
     options=options or {}
+    options["_citation_state"] = {}
     provider=options.get("connector","")
     providers=tuple(options.get("providers",(provider,) if provider else ()))
     mode=options.get("mode","chat")
@@ -666,6 +677,11 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     def receive_inputs(final=False):
         callback=options.get("_drain_followups")
         rows=callback(final=final) if callable(callback) else []
+        if rows:
+            # Follow-up application starts another assistant message. Do not
+            # carry the earlier message's citation numbering or source list.
+            web_items.clear()
+            options["_citation_state"] = {}
         if rows and on_activity:on_activity("Applying your follow-up…")
         return rows or []
     def cancel_pending(calls):
@@ -693,7 +709,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         items, total = await _stream_round(token, model, context, on_delta, transport,
                                           [*github_tools,*LOCAL_TOOLS,*extra_tools], options, on_activity)
         if options.get("web"):
-            web_items.extend(item for item in items if item.get("type")=="message")
+            web_items.extend(item for item in items if item.get("type") in {"message", "web_search_call"})
         calls = [item for item in items if item.get("type") == "function_call"]
         current_ids=set()
         for call in calls:
@@ -712,7 +728,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             if not total:
                 raise ChatError("The completed response contained no text.")
             if options.get("web"):
-                append_web_sources(web_items,on_delta)
+                append_web_sources(web_items,on_delta,options["_citation_state"])
             if receipt:on_delta(receipt)
             return
         if round_index == rounds-1 or call_count + len(calls) > max_calls:

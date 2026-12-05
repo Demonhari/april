@@ -1,0 +1,202 @@
+/* Trusted desktop shortcuts, complete dataset queries and sampled-video review. */
+(() => {
+  "use strict";
+  const style = el("style");
+  style.textContent = `#command-dialog{width:min(650px,90vw)}#command-query{width:100%;padding:12px}.command-results{display:flex;flex-direction:column;gap:5px;max-height:50vh;overflow:auto}.command-results button{text-align:left;padding:11px}.command-results button:focus{outline:2px solid #518cff}.shortcut-hint{margin-left:auto;color:var(--muted);font-size:12px}.dataset-output{max-height:48vh;overflow:auto}.dataset-output table{border-collapse:collapse;width:100%;font-size:12px}.dataset-output th,.dataset-output td{border:1px solid var(--line);padding:7px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;max-width:360px}.dataset-select{max-height:130px;overflow:auto}.dataset-name{overflow-wrap:anywhere}.video-frame-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.video-frame-grid img{width:100%;object-fit:contain;border-radius:8px}.video-frame-grid label{display:block;border:1px solid var(--line);border-radius:8px;padding:8px}#quick-text{width:100%;min-height:130px;resize:vertical}#dataset-dialog{width:min(1100px,94vw)}.command-row{display:flex;align-items:center;gap:12px}`;
+  document.head.append(style);
+  function makeDialog(id, title, html) {
+    const node = el("dialog", "workspace-dialog"); node.id = id;
+    const head = el("div", "dialog-head"), close = el("button", "", "Close");
+    close.onclick = () => node.close(); head.append(el("h2", "", title), close);
+    const body = el("div", "dialog-body"); body.innerHTML = html;
+    node.append(head, body); document.body.append(node); return node;
+  }
+  const palette = makeDialog("command-dialog", "Find an action or conversation", '<input id="command-query" placeholder="Search actions and recent chats…" aria-label="Search actions"><div id="command-results" class="command-results"></div>');
+  const quick = makeDialog("quick-dialog", "Quick chat", '<p class="caption">Start a new text conversation with the selected model.</p><textarea id="quick-text" maxlength="16000" placeholder="Ask APRIL…" aria-label="Quick message"></textarea><div class="dialog-actions"><button id="quick-send" class="primary">Send · Command-Enter</button></div><p id="quick-status" class="caption" role="status"></p>');
+  const commandOpen = el("button", "", "Search actions"); commandOpen.id = "command-open"; commandOpen.title = "Command-K";
+  document.querySelector("header").append(commandOpen);
+  const commands = [
+    ["New conversation", "new", "Command-Shift-N"], ["Quick chat", null, "Option-Space when enabled"],
+    ["Coding workspace", "coding-open"], ["Data analysis", "dataset-open"], ["Review video frames", "video-review-open"],
+    ["Documents and drafts", "documents-open"], ["Local file library", "library-open"], ["Work items", "work-open"],
+    ["Activity and evidence", "activity-open"], ["Tools for the next message", "turn-options"],
+    ["Capabilities", "capabilities"], ["Connected apps", "connected-apps"], ["Settings", "preferences"],
+    ["Memory and context", "memory-open"], ["Scheduled work", "schedules-open"],
+    ["Project sharing", "project-sharing"], ["Privacy and updates", "maintenance-open"], ["Voice conversation", "voice-open"],
+    ["Attach files", "attach"], ["Capture screen region", "capture-screen"], ["Stop current response", "stop"],
+    ["Response evaluations", "response-eval-open"]
+  ];
+  function openQuick() {
+    if (!state.connected) return;
+    for (const node of document.querySelectorAll("dialog[open]")) node.close();
+    $("quick-status").textContent = ""; quick.showModal(); $("quick-text").focus();
+  }
+  function paintCommands() {
+    const text = $("command-query").value.trim().toLocaleLowerCase(), root = $("command-results"); root.replaceChildren();
+    for (const [label, id, key] of commands) {
+      const target = id ? document.getElementById(id) : null;
+      if (!label.toLocaleLowerCase().includes(text) || (id && (!target || target.disabled || target.hidden))) continue;
+      const button = el("button", "command-row"); button.append(el("span", "", label));
+      if (key) button.append(el("span", "shortcut-hint", key));
+      button.onclick = () => { palette.close(); if (id) target.click(); else openQuick(); };
+      root.append(button);
+    }
+    for (const chat of (state.chats || []).filter(row => (row.title || "").toLocaleLowerCase().includes(text)).slice(0, 20)) {
+      const button = el("button", "", "Chat · " + chat.title);
+      button.onclick = () => { palette.close(); select(chat.id); $("input").focus(); }; root.append(button);
+    }
+    if (!root.children.length) root.append(el("p", "caption", "No matching action or recent conversation."));
+  }
+  commandOpen.onclick = () => { palette.showModal(); $("command-query").value = ""; paintCommands(); $("command-query").focus(); };
+  $("command-query").oninput = paintCommands;
+  palette.addEventListener("keydown", event => {
+    const buttons = [...$("command-results").querySelectorAll("button")];
+    if (["ArrowDown", "ArrowUp"].includes(event.key) && buttons.length) {
+      event.preventDefault(); const i = buttons.indexOf(document.activeElement);
+      buttons[(i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+    } else if (event.key === "Enter" && document.activeElement === $("command-query") && buttons.length) { event.preventDefault(); buttons[0].click(); }
+  });
+  document.addEventListener("keydown", event => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "k") { event.preventDefault(); if (palette.open) palette.close(); else commandOpen.click(); }
+    if (key === "n" && event.shiftKey && !$("new").disabled && !document.querySelector("dialog[open]")) { event.preventDefault(); $("new").click(); }
+    if (key === "l" && !document.querySelector("dialog[open]")) { event.preventDefault(); $("input").focus(); }
+    if (key === "enter" && quick.open) { event.preventDefault(); $("quick-send").click(); }
+  });
+  window.addEventListener("april:quick-chat", openQuick);
+  $("quick-send").onclick = async () => {
+    const text = $("quick-text").value.trim(); if (!text || localBusy || !state.models?.length) return;
+    const generation = accountGeneration;
+    const id = await action(() => api().new_chat(false, ""), true); if (!id || generation !== accountGeneration) return;
+    const value = await action(() => api().send(id, text, model(), {mode: "chat", effort: "auto"}), true);
+    if (value && generation === accountGeneration) { $("quick-text").value = ""; quick.close(); select(id); }
+    else $("quick-status").textContent = uiError || "The new chat is saved. Check the selected model and try again.";
+  };
+  const access = el("section", "section-card");
+  access.innerHTML = '<h3>Quick access</h3><p class="caption">Command-K finds actions and recent conversations. Enable Option-Space to open quick chat from another app for this session.</p><button id="quick-access-toggle">Enable Option-Space</button><p id="quick-access-status" class="note"></p>';
+  $("capabilities-dialog").querySelector(".dialog-body").append(access);
+  $("quick-access-toggle").onclick = () => action(() => api().configure_quick_access(!capabilities().quick_access?.enabled));
+
+  const dataDialog = makeDialog("dataset-dialog", "Data analysis", `
+    <p class="note">Open a CSV, TSV or XLSX snapshot up to 32 MiB, 100,000 data rows including blank rows, and one million cells. Calculations run locally over all matching rows. Select datasets for a message to share query results with your model.</p>
+    <div class="section-row"><button id="dataset-choose" class="primary">Open dataset</button><label>Worksheet name (optional)<input id="dataset-sheet" maxlength="100" placeholder="First worksheet by default"></label></div>
+    <div id="dataset-list" class="dataset-select"></div>
+    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
+    <details><summary>Filter rows</summary><div class="field-grid"><label>Column<select id="dataset-filter-column"><option value="">No filter</option></select></label><label>Condition<select id="dataset-filter-op"><option value="eq">Equals</option><option value="neq">Does not equal</option><option value="contains">Contains</option><option value="gte">At least</option><option value="lte">At most</option><option value="missing">Missing</option><option value="present">Present</option></select></label><label>Value<input id="dataset-filter-value" maxlength="1000"></label></div></details>
+    <div class="section-row"><button id="dataset-query" class="primary">Run analysis</button><button id="dataset-next" hidden>Next page</button><button id="dataset-export" disabled>Save result as JSON</button></div>
+    <p id="dataset-coverage" class="note"></p><div id="dataset-output" class="dataset-output"></div>`);
+  const dataOpen = el("button", "", "Data analysis"); dataOpen.id = "dataset-open"; document.querySelector(".workspace-nav").append(dataOpen);
+  const toolSection = el("section", "section-card"); toolSection.innerHTML = '<strong>Selected datasets</strong><div id="dataset-turn-list"></div><p class="caption">Only checked snapshots can be queried in the next message. Selection resets after sending.</p>';
+  $("turn-options-dialog").querySelector(".dialog-body").append(toolSection);
+  const selected = new Set(); let datasetKey = "", currentDataset = "", result = null, lastSpec = null, resultDataset = "", generation = 0;
+  window.aprilSelectedDatasets = () => [...selected];
+  window.aprilResetDatasets = () => { selected.clear(); datasetKey = ""; paint(); };
+  function clearResult() { result = lastSpec = null; resultDataset = ""; $("dataset-output").replaceChildren(); $("dataset-coverage").textContent = ""; $("dataset-next").hidden = true; $("dataset-export").disabled = true; }
+  function columnsChanged() {
+    currentDataset = $("dataset-current").value; clearResult();
+    const row = (capabilities().datasets || []).find(item => item.id === currentDataset);
+    for (const id of ["dataset-columns", "dataset-group", "dataset-filter-column"]) {
+      const input = $(id); input.replaceChildren();
+      if (id !== "dataset-columns") { const option = el("option", "", id === "dataset-group" ? "All rows" : "No filter"); option.value = ""; input.append(option); }
+      for (const name of row?.columns || []) { const option = el("option", "", name); option.value = name; input.append(option); }
+    }
+  }
+  function querySpec(offset = 0) {
+    const filter = $("dataset-filter-column").value;
+    return {operation: $("dataset-operation").value, columns: [...$("dataset-columns").selectedOptions].map(o => o.value),
+      group_by: $("dataset-group").value ? [$("dataset-group").value] : [],
+      filters: filter ? [{column: filter, operator: $("dataset-filter-op").value, value: $("dataset-filter-value").value}] : [], offset, limit: 100};
+  }
+  function table(headers, rows) {
+    const node = el("table"), head = el("tr"); for (const value of headers) head.append(el("th", "", value)); node.append(head);
+    for (const row of rows) { const tr = el("tr"); for (const value of row) tr.append(el("td", "", value === null || value === undefined ? "—" : typeof value === "number" ? String(Number(value.toPrecision(12))) : String(value))); node.append(tr); }
+    return node;
+  }
+  async function runQuery(spec) {
+    const id = currentDataset, before = generation; if (!id) return;
+    const value = await action(() => api().query_dataset(id, spec)); if (!value || before !== generation || currentDataset !== id) return;
+    result = value; lastSpec = structuredClone(spec); resultDataset = id;
+    const root = $("dataset-output"); root.replaceChildren();
+    const stats = ["name", "numeric_count", "missing_count", "nonnumeric_count", "sum", "mean", "median", "min", "max", "q1", "q3", "population_stddev"];
+    if (value.operation === "rows") root.append(table(value.columns, value.rows));
+    else if (value.operation === "profile") root.append(table(stats, value.columns.map(row => stats.map(key => row[key]))));
+    else if (value.operation === "aggregate") for (const group of value.groups) { root.append(el("h4", "", Object.entries(group.key).map(([key, val]) => key + ": " + val).join(" · ") || "All rows"), table(stats, group.columns.map(row => stats.map(key => row[key])))); }
+    else if (value.operation === "histogram") root.append(table(["From", "To", "Count", "Upper included"], value.bins.map(row => [row.lower, row.upper, row.count, String(row.upper_inclusive)])));
+    else root.append(table(["Left", "Right", "Paired rows", "Pearson correlation"], value.pairs.map(row => [row.left, row.right, row.paired_rows, row.correlation])));
+    $("dataset-coverage").textContent = `${value.matched_rows.toLocaleString()} of ${value.total_rows.toLocaleString()} rows match. ${value.coverage} ${value.note || ""} Source ${value.dataset.sha256.slice(0, 12)}. ${value.dataset.note}`;
+    $("dataset-next").hidden = value.next_offset === null || value.next_offset === undefined; $("dataset-export").disabled = false;
+  }
+  dataOpen.onclick = () => { dataDialog.showModal(); paint(); };
+  $("dataset-choose").onclick = async () => { const row = await action(() => api().choose_dataset($("dataset-sheet").value.trim())); if (row?.id) { selected.add(row.id); currentDataset = row.id; datasetKey = ""; paint(); columnsChanged(); await runQuery(querySpec()); } };
+  $("dataset-current").onchange = columnsChanged;
+  $("dataset-query").onclick = () => runQuery(querySpec());
+  $("dataset-next").onclick = () => result?.next_offset !== null && runQuery({...lastSpec, offset: result.next_offset});
+  $("dataset-export").onclick = () => resultDataset && lastSpec && action(() => api().export_dataset_result(resultDataset, lastSpec));
+
+  const videoDialog = makeDialog("video-review-dialog", "Review selected video frames", `
+    <p class="note">Select a local MP4, MOV or M4V up to 256 MiB and ten minutes. Review sampled still frames before attaching. Audio and events between frames are excluded.</p>
+    <div class="field-grid"><label>Frames<select id="video-frame-count"><option>4</option><option>3</option><option>2</option><option>1</option></select></label><label>Start (seconds)<input id="video-start" type="number" min="0" value="0"></label><label>End (optional)<input id="video-end" type="number" min="0" placeholder="End of clip"></label></div>
+    <button id="video-choose" class="primary">Choose video and sample frames</button><p id="video-review-info" class="note" role="status"></p><div id="video-review-frames" class="video-frame-grid"></div><button id="video-attach" disabled>Attach checked frames</button>`);
+  const videoOpen = el("button", "", "Video frames"); videoOpen.id = "video-review-open"; document.querySelector(".workspace-nav").append(videoOpen);
+  let video = null, videoRequest = 0;
+  function clearVideo() {
+    video = null; $("video-review-frames").replaceChildren(); $("video-review-info").textContent = ""; $("video-attach").disabled = true;
+  }
+  function discardVideo(id) {
+    // Discard only this exact review. A delayed close must never erase a newer
+    // selection that has already completed in the native bridge.
+    if (id && state.connected) api().discard_video_review(id).catch(() => {});
+  }
+  videoOpen.onclick = () => videoDialog.showModal();
+  $("video-choose").onclick = async () => {
+    const before = generation, request = ++videoRequest, prior = video?.id;
+    clearVideo(); discardVideo(prior);
+    const value = await action(() => api().choose_video(Number($("video-frame-count").value), Number($("video-start").value), $("video-end").value ? Number($("video-end").value) : null));
+    if (!value?.id) return;
+    if (before !== generation || request !== videoRequest || !videoDialog.open) { discardVideo(value.id); return; }
+    video = value; const root = $("video-review-frames"); root.replaceChildren();
+    for (const [i, frame] of value.frames.entries()) { const label = el("label"), check = el("input"), img = el("img"); check.type = "checkbox"; check.checked = true; check.value = String(i); img.src = frame.image_url; img.alt = "Frame at " + frame.time.toFixed(3) + " seconds"; label.append(check, el("span", "", " " + frame.time.toFixed(3) + " seconds"), img); root.append(label); }
+    $("video-review-info").textContent = `${value.name} · ${value.duration.toFixed(2)} seconds · SHA-256 ${value.sha256.slice(0, 12)}. ${value.note}`; $("video-attach").disabled = false;
+  };
+  $("video-attach").onclick = async () => {
+    if (!video) return;
+    const id = video.id, before = generation, request = videoRequest;
+    const indices = [...$("video-review-frames").querySelectorAll("input:checked")].map(input => Number(input.value));
+    const value = await action(() => api().attach_video_frames(id, indices));
+    if (value && before === generation && request === videoRequest && video?.id === id) { clearVideo(); videoDialog.close(); $("input").focus(); }
+  };
+  videoDialog.addEventListener("close", () => { videoRequest++; const id = video?.id; clearVideo(); discardVideo(id); });
+  let identity = null;
+  function paint() {
+    const who = state.connected ? (capabilities().account_scope || state.email) : null;
+    if (who !== identity) {
+      identity = who; generation++; selected.clear(); currentDataset = ""; datasetKey = ""; clearResult();
+      videoRequest++; clearVideo();
+      $("quick-text").value = ""; $("quick-status").textContent = ""; $("dataset-filter-value").value = ""; $("dataset-sheet").value = "";
+      for (const node of [palette, quick, dataDialog, videoDialog]) if (node.open) node.close();
+    }
+    const rows = capabilities().datasets || [], key = JSON.stringify([rows, [...selected]]), busy = localBusy || state.busy || !state.connected;
+    const ids = new Set(rows.map(row => row.id)); for (const id of selected) if (!ids.has(id)) selected.delete(id);
+    if (datasetKey !== key) {
+      datasetKey = key; $("dataset-list").replaceChildren(); $("dataset-turn-list").replaceChildren(); $("dataset-current").replaceChildren();
+      for (const row of rows) {
+        const option = el("option", "", row.name + (row.sheet ? " · " + row.sheet : "")); option.value = row.id; $("dataset-current").append(option);
+        const line = el("div", "section-row"), close = el("button", "", "Close"); line.append(el("span", "grow dataset-name", `${row.name} · ${row.row_count.toLocaleString()} rows · ${row.columns.length} columns`), close);
+        close.onclick = async () => { if (await action(() => api().close_dataset(row.id))) { selected.delete(row.id); datasetKey = ""; paint(); } }; $("dataset-list").append(line);
+        const label = el("label", "check-label"), input = el("input"); input.type = "checkbox"; input.checked = selected.has(row.id); input.onchange = () => { if (input.checked) selected.add(row.id); else selected.delete(row.id); }; label.append(input, el("span", "dataset-name", row.name)); $("dataset-turn-list").append(label);
+      }
+      if (!rows.length) { $("dataset-list").append(el("p", "caption", "No dataset is open. Snapshots are cleared on sign-out or quit.")); $("dataset-turn-list").append(el("p", "caption", "Open a dataset in Data analysis.")); }
+      $("dataset-current").value = ids.has(currentDataset) ? currentDataset : rows[0]?.id || "";
+      if ($("dataset-current").value !== currentDataset) columnsChanged();
+    }
+    for (const id of ["dataset-open", "dataset-choose", "dataset-query", "dataset-next", "dataset-export", "video-review-open", "video-choose"]) $(id).disabled = busy || (["dataset-query", "dataset-next"].includes(id) && !currentDataset) || (id === "dataset-export" && !resultDataset);
+    $("video-attach").disabled = busy || !video;
+    $("quick-send").disabled = localBusy || !state.connected || !state.models?.length;
+    const shortcut = capabilities().quick_access || {};
+    $("quick-access-toggle").disabled = busy || !shortcut.available;
+    $("quick-access-toggle").textContent = shortcut.enabled ? "Disable Option-Space" : "Enable Option-Space";
+    $("quick-access-status").textContent = shortcut.enabled ? "Option-Space is active for this session." : "Command-K is available inside APRIL.";
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

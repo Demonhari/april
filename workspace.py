@@ -12,10 +12,11 @@ from memory import MemoryStoreMixin, compact_messages
 from memory_language import terms as language_terms, words
 from model_capabilities import context_budget, estimate_tokens
 from context_window import attachment_tokens, complete_turns, digest_char_budget
+from response_policy import DEFAULT_RESPONSE_PREFERENCES, validate_response_preferences, response_preferences_guidance
 
 CONTEXT_CHARS = 180000
 DEFAULTS = {"instructions":"", "memory":"", "recall":False, "semantic_recall":False,
-            "auto_memory":False, "theme":"system"}
+            "auto_memory":False, "theme":"system", "response_preferences": DEFAULT_RESPONSE_PREFERENCES}
 
 # Local lexical retrieval, not semantic embeddings or automatic memory.
 _RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by എനിക്ക് എന്റെ ഞാൻ ഇത് അത് എന്താണ് എങ്ങനെ ഞാന് நாம் எனக்கு என் இது எப்படி मुझे मेरा मेरी यह क्या कैसे".split())
@@ -154,13 +155,19 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
     def settings(self,owner):
         with self.lock:
             row=self.db.execute("SELECT settings FROM preferences WHERE owner=?",(owner,)).fetchone()
-            return {**DEFAULTS,**(json.loads(row[0]) if row else {})}
+            return {**DEFAULTS, "response_preferences": dict(DEFAULT_RESPONSE_PREFERENCES), **(json.loads(row[0]) if row else {})}
 
     def save_settings(self,owner,settings):
         if (not isinstance(settings,dict) or set(settings)-set(DEFAULTS)
                 or not {"instructions","memory","recall","theme"}<=set(settings)):
             raise ChatError("Invalid preferences.")
-        settings={**DEFAULTS,**settings}
+        # Older preferences forms do not know this newer control. Preserve it
+        # when omitted, while an explicit value still gets full validation.
+        settings={**DEFAULTS,"response_preferences":self.settings(owner)["response_preferences"],**settings}
+        try:
+            settings["response_preferences"] = validate_response_preferences(settings["response_preferences"])
+        except ValueError as exc:
+            raise ChatError(str(exc)) from None
         if (not isinstance(settings["instructions"],str) or len(settings["instructions"])>8000
                 or not isinstance(settings["memory"],str) or len(settings["memory"])>12000
                 or not isinstance(settings["recall"],bool)
@@ -429,11 +436,27 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                     summary["text"]+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
         return result,dropped
 
+    def _model_context_budget(self,owner,chat_id,query,model):
+        # Personalization is added after transcript assembly. Budget its actual
+        # current content instead of assuming the fixed tool allowance covers
+        # every instruction, memory and project excerpt as well.
+        personalization = (self._personalization_context(owner, chat_id, query)
+                           if owner is not None and chat_id is not None else "")
+        personalization_cost = estimate_tokens(personalization) if personalization else 0
+        return context_budget(model, overhead_tokens=personalization_cost),personalization_cost
+
+    def _preflight_turn_context(self,owner,chat_id,body,files,model):
+        if model is None:return
+        budget_info,_=self._model_context_budget(owner,chat_id,body,model)
+        if estimate_tokens(body)+attachment_tokens(files)>budget_info["input_tokens"]:
+            raise ChatError("This message, its personalization and attachments exceed the selected model's safe context budget. Use a larger-context model, shorter instructions or a smaller file range.")
+
     def _model_prompt(self,rows,owner,chat_id,model):
         """Use catalog limits while preserving whole recent turns and old intent."""
         groups=complete_turns(rows)
         if not groups:return [],False
-        limit=context_budget(model)["input_tokens"]
+        budget_info,personalization_cost=self._model_context_budget(owner,chat_id,groups[-1][0]["body"],model)
+        limit=budget_info["input_tokens"]
         prepared=[]
         for group in groups:
             parts=[]
@@ -461,16 +484,17 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 omitted=[row for group in groups[:index+1] for row in group]
                 break
             retained.insert(0,prepared[index]);used+=cost
-        result=[];files_bytes=0;dropped=bool(omitted)
+        result=[];files_bytes=0;dropped=bool(omitted);attachments_omitted=False
         # Latest selected attachments get priority over historical attachments.
         for group in reversed(retained):
             for row,item,files,_ in reversed(group):
                 byte_cost=attachment_size(files)
                 if files and files_bytes+byte_cost>MAX_REQUEST_BYTES:
                     item={"role":row["role"],"content":row["body"]+"\n[Older attachments omitted from this request due to the context limit.]"}
-                    dropped=True
+                    dropped=True;attachments_omitted=True
                 else:files_bytes+=byte_cost
                 result.insert(0,item)
+        digest_cost=0
         if omitted and result and digest_reserve:
             from attachments import message_text,replace_text
             budget,summary=digest_char_budget(omitted,digest_reserve)
@@ -483,6 +507,17 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 # the latest user turn or the saved source transcript.
                 if used+estimate_tokens(prefix+summary["text"])+64<=limit:
                     result[0]=replace_text(result[0],prefix+summary["text"]+"\n\nCurrent retained conversation:\n"+message_text(result[0]))
+                    digest_cost=estimate_tokens(prefix+summary["text"])+64
+        if owner is not None and chat_id is not None:
+            diagnostics={**budget_info,"model":model.get("slug", "") if isinstance(model,dict) else "",
+                         "personalization_tokens":personalization_cost,
+                         "retained_upper_bound":used+digest_cost,"digest_tokens":digest_cost,
+                         "retained_messages":sum(len(group) for group in retained),"source_messages":sum(len(group) for group in groups),
+                         "omitted_messages":len(omitted),"attachments_omitted":attachments_omitted,
+                         "note":"Client-side conservative bounds, not provider usage or a claim of factual completeness."}
+            with self.lock:
+                self.db.execute("INSERT INTO context_diagnostics VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET owner=excluded.owner,data=excluded.data,updated=excluded.updated",
+                                (chat_id,owner,json.dumps(diagnostics),time.time()))
         return result,dropped
 
     def begin_turn(self,owner,chat_id,text=None,files=None,continue_user=False,model=None):
@@ -495,9 +530,11 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 if continue_user:
                     if not rows or rows[-1]["role"]!="user":
                         raise ChatError("There is no user message to answer.")
+                    self._preflight_turn_context(owner,chat_id,rows[-1]["body"],self._files(rows[-1]["id"]),model)
                 else:
                     if len(rows)<2 or rows[-1]["role"]!="assistant" or rows[-2]["role"]!="user":
                         raise ChatError("There is no answer to retry.")
+                    self._preflight_turn_context(owner,chat_id,rows[-2]["body"],self._files(rows[-2]["id"]),model)
                     self.db.execute("DELETE FROM messages WHERE id=?",(rows[-1]["id"],))
                     rows=rows[:-1]
             else:
@@ -506,10 +543,9 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                         or len(files)>MAX_FILES or attachment_size(files)>MAX_REQUEST_BYTES):
                     raise ChatError("Message or attachments exceed the supported limits.")
                 body=text.strip()
-                if model is not None and estimate_tokens(body)+attachment_tokens(files)>context_budget(model)["input_tokens"]:
-                    # Check before any insert or reviewed-memory extraction;
-                    # nested SQLite helpers may commit their own transaction.
-                    raise ChatError("This message and its attachments exceed the selected model's safe context budget. Use a larger-context model or select a smaller file range.")
+                # Include actual local personalization before any insert or
+                # reviewed-memory extraction (nested helpers may commit).
+                self._preflight_turn_context(owner,chat_id,body,files,model)
                 cur=self.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
                                     (chat_id,"user",body,"complete"))
                 if files:
@@ -526,6 +562,14 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             return mid,prompt,dropped
 
     def personalization(self,owner,chat_id,query):
+        """Outbound setup hook; failures occur after the response placeholder.
+
+        Context budgeting calls the bounded local assembler directly so it
+        does not run outbound setup hooks before begin_turn is committed.
+        """
+        return self._personalization_context(owner,chat_id,query)
+
+    def _personalization_context(self,owner,chat_id,query):
         with self.lock:
             chat=self._require(owner,chat_id)
             prefs=self.settings(owner)
@@ -536,7 +580,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 parts.append("User custom instructions:\n"+prefs["instructions"])
             if prefs["memory"]:
                 parts.append("User-maintained memory notes:\n"+prefs["memory"])
-            structured_memory=self.memory_context(owner,query)
+            structured_memory=self.memory_context(owner,query,chat["project"])
             if structured_memory:
                 parts.append(structured_memory)
             if project and project[0]:
@@ -561,6 +605,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             file_context=self.project_file_context(owner,chat["project"],query)
             if file_context:
                 parts.append(file_context)
+            parts.append(response_preferences_guidance(prefs["response_preferences"]))
             return "\n\n".join(parts)
 
     def recall_status(self,owner,query=""):

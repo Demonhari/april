@@ -9,6 +9,34 @@ import repository_bootstrap
 
 
 class CodingLifecycleMixin:
+    def save_code_acceptance(self, checks):
+        def action():
+            from coding_acceptance import AcceptanceChecks
+            owner = self._require()
+            goal = self._coding_lifecycle_store().get(owner, self.code_workspace)
+            if not goal:
+                raise ChatError("Save a project goal before adding its acceptance checks.")
+            return AcceptanceChecks(self.store).save(owner, self.code_workspace, goal["chat_id"], checks)
+        return self._action(action)
+
+    def observe_code_acceptance(self, check_id, passed, note):
+        def action():
+            from coding_acceptance import AcceptanceChecks
+            owner = self._require()
+            source = capture_source(self.code_workspace, owner)
+            def confirm(check, expected, result, observation):
+                approved = self._confirm_native("Record your acceptance observation?", check["label"] +
+                    "\nResult: " + ("Passed" if result else "Failed") + "\n" + observation +
+                    "\n\nSource: " + expected["digest"] +
+                    "\nThis records your observation for these source bytes. It does not run a test or prove an automated result.")
+                if not approved:
+                    return False
+                if self._require() != owner or capture_source(self.code_workspace, owner)["digest"] != expected["digest"]:
+                    raise ChatError("The account or source changed. Check the current source before recording the observation.")
+                return True
+            return AcceptanceChecks(self.store).observe(owner, self.code_workspace, source, check_id, passed, note, confirm)
+        return self._action(action)
+
     def _coding_lifecycle_store(self):
         value = getattr(self, "_coding_lifecycle", None)
         if value is None or value.store is not self.store:
@@ -49,7 +77,14 @@ class CodingLifecycleMixin:
                 goal = self._coding_lifecycle_store().get(owner, self.code_workspace)
                 if not goal:
                     raise ChatError("Save a project goal and verification requirement first.")
-                return self.run_code_task(goal["chat_id"], goal_prompt(goal), model)
+                from coding_acceptance import AcceptanceChecks
+                checks = AcceptanceChecks(self.store).definitions(owner, self.code_workspace)
+                prompt = goal_prompt(goal)
+                if checks:
+                    import json
+                    prompt += ("\n\nOwner-defined acceptance checks (exact command text and working directory must match runtime receipts; "
+                        "manual checks require an owner observation, never claim to have performed them):\n" + json.dumps(checks, ensure_ascii=False))
+                return self.run_code_task(goal["chat_id"], prompt, model)
             except (ChatError, RuntimeError) as exc:
                 return {"error": str(exc)}
 

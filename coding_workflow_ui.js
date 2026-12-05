@@ -53,6 +53,10 @@
     const evidence = $("coding-publish-evidence"); evidence.replaceChildren();
     const proof = result.verification || {};
     evidence.append(el("p", "note", proof.note || "No matching verification receipts."), el("p", "caption", proof.scope_note || ""));
+    if (proof.acceptance) {
+      evidence.append(el("p", "note", "Acceptance checks: " + proof.acceptance.status));
+      for (const check of proof.acceptance.checks || []) evidence.append(el("p", "caption", check.label + " · " + check.status + " · " + check.basis));
+    }
     if (proof.excluded?.length) evidence.append(el("p", "caption", proof.excluded.length + " protected or unsupported paths are outside verification coverage."));
     for (const command of proof.commands || []) {
       const entry = el("details"), label = "Exit " + (command.exit_code ?? "unknown") + " · " + String(command.command || "Recorded command");

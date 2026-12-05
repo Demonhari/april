@@ -215,6 +215,9 @@ def flowchart_svg(source):
     lines=[line for line in lines if not line.startswith("%%")]
     if not lines:return None
     try:
+        if lines[0]=="mindmap":
+            from diagram_additional import mindmap
+            return mindmap(source)
         if re.fullmatch(r"(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)",lines[0],re.I):return _flow(lines)
         from diagram_types import render_extended
         return render_extended(lines)

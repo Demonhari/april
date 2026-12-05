@@ -270,4 +270,7 @@ def render_extended(lines):
     if header=="timeline":return timeline(lines)
     if header=="gantt":return gantt(lines)
     if header in {"pie","pie showData","xychart-beta"}:return data_chart(lines)
+    if header=="quadrantChart":
+        from diagram_additional import quadrant
+        return quadrant(lines)
     return None

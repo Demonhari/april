@@ -4,6 +4,8 @@ Only data enters this module. Labels are escaped; no supplied markup, colors,
 URLs, event handlers or executable chart configuration are accepted.
 """
 import math
+import csv
+import io
 from html import escape
 
 from artifacts import ArtifactError, clean as _clean
@@ -128,6 +130,33 @@ def _table(spec):
             '</tbody></table></div></details>')
 
 
+def _csv(spec):
+    """Spreadsheet-safe clipboard data; labels never become formulas."""
+    if spec["type"] == "scatter":
+        rows = [["Series", spec["x_label"] or "X", spec["y_label"] or "Y", "Label"]]
+        rows += [[series["name"], point["x"], point["y"], point["label"]]
+                 for series in spec["series"] for point in series["points"]]
+    else:
+        rows = [[spec["x_label"] or "Category"] + [series["name"] for series in spec["series"]]]
+        rows += [[label] + [series["values"][index] for series in spec["series"]]
+                 for index, label in enumerate(spec["labels"])]
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    for row in rows:
+        writer.writerow(["'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in row])
+    return stream.getvalue()
+
+
+def _controls(spec):
+    result = '<div class="chart-actions"><button type="button" class="chart-copy-data" data-chart-csv="' + escape(_csv(spec), quote=True) + '">Copy CSV data</button></div>'
+    if len(spec["series"]) > 1:
+        result += '<fieldset class="chart-series-controls"><legend>Visible series</legend>'
+        for index, series in enumerate(spec["series"]):
+            result += '<label><input type="checkbox" checked data-chart-toggle="' + str(index) + '"> ' + escape(series["name"]) + '</label>'
+        result += '</fieldset><output class="chart-series-status" aria-live="polite">All series shown. Axes stay fixed when a series is hidden.</output>'
+    return result
+
+
 def render_chart(data):
     spec = validate_chart(data)
     kind, series = spec["type"], spec["series"]
@@ -184,9 +213,11 @@ def render_chart(data):
                 value = xlo + (xhi - xlo) * tick / 5
                 svg.append(_text(x(value), bottom + 23, _fmt(value)))
             for si, item in enumerate(series):
+                svg.append('<g data-chart-series="' + str(si) + '">')
                 for point in item["points"]:
                     tip = escape(f'{item["name"]}: ({point["x"]}, {point["y"]}) {point["label"]}')
                     svg.append(f'<circle cx="{x(point["x"]):.3f}" cy="{y(point["y"]):.3f}" r="4" fill="{COLORS[si]}" opacity=".8"><title>{tip}</title></circle>')
+                svg.append('</g>')
         else:
             step = (right - left) / len(spec["labels"])
             stride = max(1, math.ceil(len(spec["labels"]) / 10))
@@ -195,6 +226,7 @@ def render_chart(data):
                     svg.append(_text(left + step * (i + .5), bottom + 23, label[:13]))
             positive, negative = [0] * len(spec["labels"]), [0] * len(spec["labels"])
             for si, item in enumerate(series):
+                svg.append('<g data-chart-series="' + str(si) + '">')
                 coordinates = []
                 for i, value in enumerate(item["values"]):
                     xx, yy = left + step * (i + .5), y(value)
@@ -216,6 +248,7 @@ def render_chart(data):
                         svg.append(f'<circle cx="{xx:.3f}" cy="{yy:.3f}" r="3" fill="{COLORS[si]}"><title>{tip}</title></circle>')
                 if kind == "line":
                     svg.append('<polyline points="' + ' '.join(coordinates) + f'" fill="none" stroke="{COLORS[si]}" stroke-width="2"/>')
+                svg.append('</g>')
         svg.append(_text((left + right) / 2, 401, spec["x_label"]))
         if spec["y_label"]:
             svg.append('<text x="16" y="190" transform="rotate(-90 16 190)" fill="currentColor" font-size="12" text-anchor="middle">' + escape(spec["y_label"]) + '</text>')
@@ -224,4 +257,4 @@ def render_chart(data):
             svg.append(f'<rect x="{x0}" y="{y0-10}" width="12" height="12" fill="{COLORS[si]}"/>')
             svg.append(_text(x0 + 18, y0, item["name"][:23], anchor="start"))
     svg.append('</svg>')
-    return '<section class="rich-card data-chart"><strong>' + escape(spec["title"]) + '</strong><p>' + escape(spec["description"]) + '</p>' + ''.join(svg) + _table(spec) + '</section>'
+    return '<section class="rich-card data-chart"><strong>' + escape(spec["title"]) + '</strong><p>' + escape(spec["description"]) + '</p>' + ''.join(svg) + _controls(spec) + _table(spec) + '</section>'

@@ -81,6 +81,20 @@ class WorkLedgerTests(unittest.TestCase):
             self.ledger.receipt_update("owner", receipt, "failed", {})
         self.assertEqual(self.ledger.receipts("owner", self.chat)[0]["result"]["token"], "[redacted]")
 
+    def test_old_unresolved_actions_survive_recent_receipt_history_limit(self):
+        ident = self.ledger.receipt("owner", self.chat, "gmail", "send_mail", "uncertain", {}, {"note": "Outcome not confirmed"})
+        for index in range(40):
+            self.ledger.receipt("owner", self.chat, "github", "create_issue", "succeeded", {}, {"number": index})
+        self.assertFalse(any(row["id"] == ident for row in self.ledger.receipts("owner", self.chat)))
+        plan = self.ledger.resume_plan("owner", self.chat)
+        self.assertEqual(plan["unresolved_action_count"], 1)
+        self.assertEqual(plan["needs_provider_check"][0]["id"], ident)
+        self.assertIn("Outcome not confirmed", self.ledger.context("owner", self.chat))
+        with self.assertRaises(ChatError):
+            self.ledger.unresolved_receipts("other", self.chat)
+        self.ledger.receipt_update("owner", ident, "succeeded", {"message_id": "confirmed"})
+        self.assertEqual(self.ledger.unresolved_receipts("owner", self.chat)["count"], 0)
+
     def test_invalid_checkpoint_cannot_replace_resume_state(self):
         run = self.ledger.begin("owner", self.chat)
         self.ledger.checkpoint("owner", run, {"summary": "Keep this checkpoint"})

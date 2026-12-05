@@ -1,7 +1,50 @@
-# APRIL 2.3 — task follow-ups, richer sources and complete coding workflows
+# APRIL 2.4 — response quality, evidence and desktop workflow completion
 
-APRIL 2.3 implements the remaining local-code gaps identified in the December
-comparison. It builds on 2.2's independent tasks, continuation, reviewed setup,
+APRIL 2.4 addresses the concrete desktop-code gaps from the comparison and
+corrects the distinction between missing, already implemented, setup-dependent
+and unmeasured capabilities. It adds real workflows and regression checks;
+it does not assert identical model behavior or inherit hosted ChatGPT services.
+
+## New in 2.4
+
+| Area | Implemented behavior | Coverage and limits |
+| --- | --- | --- |
+| Response guidance | Latest-request language/format precedence, persistent owner detail/language/tone defaults, task continuity, evidence-based completion and substantive internal answer review. | Model behavior remains probabilistic. Guidance does not grant tools or prove factual correctness. |
+| Claim-level citations | Actual Responses URL annotations are mapped to clickable inline source numbers; the native streaming body is replaced only when its exact emitted suffix matches. Source cards retain supported response passages. | Ambiguous offsets, unknown locations and callers without replacement support retain source cards without attaching sources to guessed claims. No page is fabricated or independently verified by the renderer. |
+| Research presentation | Validated source, conflicting-evidence and timeline components; chart series controls and formula-safe CSV copying; bounded static mindmap and quadrant diagrams. | Data-only components, fixed SVG and deliberate HTTPS link opening. Model-authored assessments remain labeled assessments. |
+| Memory and context | Query relevance, project scopes, expiration, pinning, exact duplicate consolidation with revision checks, retained provenance, local selection preview and context budget diagnostics. Profile schema 2 preserves scope during encrypted transfer and reads older backups. | Permanent inferred facts still require review. Conservative client estimates are not provider token counts. Existing Preferences saves preserve the newer response settings. |
+| Work recovery | Unresolved action receipts are counted across the entire chat, prioritize recovery context and stop automatic continuation even after many newer successful actions. Dataset continuation is tied to exact in-session snapshots. | No uncertain-write replay, silent restart or widening of tool grants. |
+| Coding acceptance | Exact command/cwd receipts and explicit owner observations are matched to source and check-definition digests. Defined checks gate publication and are rechecked after review. | Only captured source and listed requirements are covered. Manual observations are distinct from machine execution. Source changes invalidate earlier observations. |
+| Response evaluation | Explicit signed-in text-case runs, actual prompt/guidance hashes, selected model/effort, timing, incomplete-state retention, cancellation, saved reports, imported captures, human review and baseline regressions. CLI supports Markdown and failing regression/completeness gates. | Plan usage requires an actual run. Tool, file and artifact cases need matching manual captures. Mechanical checks are not an overall quality score. |
+| Larger data analysis | Immutable native-selected CSV/TSV/XLSX snapshots, complete filtered statistics, grouped summaries, histograms, pairwise correlations and bounded paginated rows. Per-turn tools query only selected snapshot IDs. Reports include hashes and coverage. | 32 MiB/file; three snapshots/64 MiB total; 100,000 rows, 100 columns and one million cells each. One selected worksheet; cached formula values only. No SQL, arbitrary code or path-based access. |
+| Desktop access | Command palette, recent-chat search, keyboard navigation and optional session-only Option-Space quick chat. Quick chat starts with text-only settings. | Global shortcut registration can conflict with another app; Command-K remains available. No keyboard monitoring or clipboard reading. |
+| Video context | Native local decoding, review of 1–4 frames, actual timestamps, source hash and an explicit coverage manifest before attachment. | MP4/MOV/M4V up to 256 MiB/ten minutes. Sampled still frames only; not continuous video, motion/audio understanding or camera streaming. |
+| Native speech quality | Automatic installed-voice selection follows the reply's detected language and remains stable during that reply. Explicit voice selection wins. Both native playback paths report fallback, and spoken prose excludes code, URLs and citation metadata. | Local language detection can be uncertain; script fallbacks are labeled. Missing installed voices use the visible macOS-default fallback. No voice download or cloud speech service is started. |
+
+### Validation and migration
+
+All changes use the existing account-scoped stores and permission boundaries.
+New memory, diagnostics, evaluation and acceptance tables/columns are additive.
+Existing chat history and the legacy profile/branch are preserved. Dataset
+snapshots, video reviews and the optional global shortcut are session state and
+clear on sign-out/quit. Dataset results and explicitly sent video frames follow
+the normal saved-versus-temporary chat rules.
+
+Offline tests cover numerical results/coverage, account isolation, stale
+memory/acceptance revisions, source annotations, uncertain-action recovery,
+evaluation cancellation and the actual composed UI. CI requires a browser,
+tests the isolated preview image, and builds on Intel and Apple Silicon. A new
+macOS smoke check decodes a committed synthetic video through AVFoundation.
+Live account/model quality, microphone routes, global shortcuts and optional
+provider grants remain covered by [ON_MAC_ACCEPTANCE.md](ON_MAC_ACCEPTANCE.md).
+
+See [PARITY_STATUS.md](PARITY_STATUS.md) for all comparison items and the honest
+remaining service/product boundaries.
+
+## Retained 2.3 foundation
+
+APRIL 2.3 introduced task follow-ups, deeper source reads and coding lifecycle
+improvements. It builds on 2.2's independent tasks, continuation, reviewed setup,
 voice/image interaction and remote-result delivery. Official ChatGPT sign-in,
 account-scoped history, native review and per-turn tool grants remain the
 foundation. A code update does not establish identical ChatGPT answer quality or
@@ -150,7 +193,7 @@ while APRIL is running and the matching connection/preference is still valid.
 ## Updating and validation
 
 Quit APRIL, update the checkout and run `./run.sh`, or use `./update.sh` to rebuild.
-The app version is **2.3.0**. Schema additions are additive; this release does not
+The app version is **2.4.0**. Schema additions are additive; this release does not
 delete existing chats, images, projects, credentials or the legacy branch.
 
 Run `./verify.sh` for the offline suite. CI additionally requires runnable

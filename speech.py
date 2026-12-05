@@ -3,6 +3,7 @@ import threading
 import sys
 import re
 from collections import deque
+from speech_language import detect_reply_language, select_installed_voice
 
 
 class SpeechChunks:
@@ -10,6 +11,7 @@ class SpeechChunks:
     def __init__(self, limit=12000):
         self.buffer = ""
         self.in_code = False
+        self.fence = "```"
         self.remaining = limit
 
     def feed(self, text, final=False):
@@ -19,18 +21,20 @@ class SpeechChunks:
         output = []
         while self.buffer and self.remaining > 0:
             if self.in_code:
-                end = self.buffer.find("```")
+                end = self.buffer.find(self.fence)
                 if end < 0:
                     self.buffer = self.buffer[-2:] if not final else ""
                     break
                 self.buffer = self.buffer[end+3:]
                 self.in_code = False
                 continue
-            fence = self.buffer.find("```")
+            matches=[(self.buffer.find(marker),marker) for marker in ("```","~~~") if marker in self.buffer]
+            fence,marker=min(matches) if matches else (-1,"```")
             boundary = re.search(r"[.!?。！？](?:[\"'\)\]]*)(?:\s+|$)|\n\s*\n", self.buffer)
             if fence == 0:
                 self.buffer = self.buffer[3:]
                 self.in_code = True
+                self.fence = marker
                 continue
             if fence > 0 and (boundary is None or fence < boundary.end()):
                 end = fence
@@ -43,8 +47,25 @@ class SpeechChunks:
                 end = len(self.buffer)
             else:
                 break
+            # A streamed citation/link can contain punctuation before its
+            # closing parenthesis. Wait for the bounded link, not its URL or
+            # half a citation title, before sending a spoken chunk.
+            prefix=self.buffer[:end]
+            link=prefix.rfind("](")
+            if link>=0 and ")" not in prefix[link+2:]:
+                close=self.buffer.find(")",link+2)
+                if close>=0:
+                    end=close+1
+                elif not final and len(self.buffer)<4096:
+                    break
             part, self.buffer = self.buffer[:end], self.buffer[end:]
-            part = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", part)
+            part = re.sub(r"\ue200[^\ue201]*\ue201", "", part)
+            part = re.sub(r"\[\d{1,3}\]\(<?https?://[^)]+\)", "", part)
+            part = re.sub(r"\[([^\]]+)\]\(<?https?://[^)]+\)", r"\1", part)
+            part = re.sub(r"\[[^\]]*\]\([^)]*$", "", part)
+            part = re.sub(r"(?<!\w)\[(?:\^?[0-9]{1,3})(?:[,; -]+[0-9]{1,3})*\]", "", part)
+            part = re.sub(r"https?://\S+", "", part)
+            part = re.sub(r"`[^`\n]*`", "", part)
             part = re.sub(r"(?m)^\s*(?:#{1,6}|[-*+]|\d+[.)])\s+", "", part)
             part = re.sub(r"[*_`]+", "", part)
             part = " ".join(part.split())[:self.remaining]
@@ -141,6 +162,9 @@ class Speaker:
         self._stream=None
         self._output=None
         self._pending_say=None
+        self._reply_language=""
+        self._language_method=""
+        self._voice_selection={}
 
     def set_output(self, output=None):
         """Route spoken replies through the opted-in shared native audio engine."""
@@ -152,6 +176,9 @@ class Speaker:
         with self._lock:
             self._settings=None
             self._reset_synth=True
+            self._reply_language=""
+            self._language_method=""
+            self._voice_selection={}
 
     @staticmethod
     def voices():
@@ -159,10 +186,11 @@ class Speaker:
             return []
         from AppKit import NSSpeechSynthesizer, NSVoiceName, NSVoiceLocaleIdentifier
         result=[]
+        default=getattr(NSSpeechSynthesizer,"defaultVoice",lambda:None)()
         for ident in NSSpeechSynthesizer.availableVoices()[:250]:
             attributes=NSSpeechSynthesizer.attributesForVoice_(ident)
             result.append({"id":str(ident),"name":str(attributes.get(NSVoiceName,ident)),
-                "locale":str(attributes.get(NSVoiceLocaleIdentifier,""))})
+                "locale":str(attributes.get(NSVoiceLocaleIdentifier,"")),"default":ident==default})
         return result
 
     def configure(self,voice="",rate=175,volume=1.0):
@@ -173,6 +201,9 @@ class Speaker:
             raise ValueError("Choose an installed macOS voice.")
         with self._lock:
             self._settings={"voice":voice,"rate":float(rate),"volume":float(volume)}
+            self._reply_language=""
+            self._language_method=""
+            self._voice_selection={}
         return dict(self._settings)
 
     def _run(self,func):
@@ -195,9 +226,15 @@ class Speaker:
         return stream
 
     def speak(self,text,can_start=None):
+        if not isinstance(text,str) or len(text)>100000:
+            return False
+        text=" ".join(SpeechChunks(limit=100000).feed(text,final=True))
         with self._lock:
             stream = self._stream
             self._stream = None
+            self._reply_language=""
+            self._language_method=""
+            self._voice_selection={}
         if stream:
             stream.cancel()
         return self._say(text,can_start)
@@ -210,6 +247,9 @@ class Speaker:
             generation=self._generation
             self._pending_say=generation
             output,settings=self._output,self._settings
+            if not (settings or {}).get("voice") and not self._reply_language:
+                self._reply_language,self._language_method=detect_reply_language(text)
+            language,method=self._reply_language,self._language_method
         if output is not None:
             def authorized():
                 with self._lock:
@@ -220,7 +260,7 @@ class Speaker:
                     except Exception:return False
                 with self._lock:return generation==self._generation and self._output is output
             try:
-                result=output.speak(text,settings,authorized)
+                result=output.speak(text,{**(settings or {}),"automatic_language":language,"language_method":method},authorized)
             finally:
                 with self._lock:
                     if self._pending_say==generation:self._pending_say=None
@@ -249,11 +289,21 @@ class Speaker:
                 if self._synth is None or self._reset_synth:
                     self._synth=NSSpeechSynthesizer.alloc().init()
                     self._reset_synth=False
-                if self._settings is not None:
-                    if not self._synth.setVoice_(self._settings["voice"] or None):
+                try:
+                    voices=self.voices()
+                except Exception:
+                    voices=[]
+                selection=select_installed_voice(voices,language,(settings or {}).get("voice",""),self._voice_selection.get("voice",""),method)
+                self._voice_selection=selection
+                set_voice=getattr(self._synth,"setVoice_",None)
+                if callable(set_voice):
+                    if not set_voice(selection["voice"] or None):
                         return False
-                    self._synth.setRate_(self._settings["rate"])
-                    self._synth.setVolume_(self._settings["volume"])
+                elif settings is not None or selection["voice"]:
+                    return False
+                if settings is not None:
+                    self._synth.setRate_(settings["rate"])
+                    self._synth.setVolume_(settings["volume"])
                 return self._synth.startSpeakingString_(text)
         try:
             result=self._run(start)
@@ -273,6 +323,9 @@ class Speaker:
             generation=self._generation
             self._pending_say=None
             output=self._output
+            self._reply_language=""
+            self._language_method=""
+            self._voice_selection={}
         if stream:
             stream.cancel()
         if output is not None:
@@ -299,6 +352,18 @@ class Speaker:
         with self._lock:
             stream=self._stream
         return stream.error if stream is not None else ""
+
+    def voice_status(self):
+        """Content-free feedback for native voice settings and audio health."""
+        with self._lock:
+            output=self._output
+            selected=dict(self._voice_selection)
+            explicit=bool((self._settings or {}).get("voice"))
+        status=getattr(output,"voice_status",None)
+        if callable(status):
+            return status()
+        return selected or {"mode":"explicit" if explicit else "auto","language":"","voice":"","locale":"", "fallback":False,
+                            "notice":"Replies use your selected voice." if explicit else "Automatic voice matches the reply language using voices installed on this Mac."}
 
     def _native_speaking(self):
         with self._lock:output,synth=self._output,self._synth

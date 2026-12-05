@@ -29,10 +29,12 @@ def snapshot(store, owner):
     with store.lock:
         prefs = store.settings(owner)
         memories = [dict(row) for row in store.db.execute(
-            "SELECT memory_key AS key,content,category FROM memories WHERE owner=? AND state='active' ORDER BY memory_key,content", (owner,))]
+            "SELECT memory_key AS key,content,category,scope_project,expires_at,pinned,source_quote FROM memories WHERE owner=? AND state='active' ORDER BY memory_key,content,scope_project", (owner,))]
+        for memory in memories:
+            memory["pinned"] = bool(memory["pinned"])
         skills = [dict(row) for row in store.db.execute(
             "SELECT title,description,instructions FROM instruction_skills WHERE owner=? ORDER BY title,instructions", (owner,))]
-    return validate({"schema":1,"owner":_owner(owner),"preferences":{key:prefs[key] for key in ("instructions","memory","theme")},
+    return validate({"schema":2,"owner":_owner(owner),"preferences":{key:prefs[key] for key in ("instructions","memory","theme","response_preferences")},
                      "memories":memories,"skills":skills})
 
 
@@ -41,28 +43,44 @@ def fingerprint(store, owner):
 
 
 def validate(value):
-    if not isinstance(value,dict) or set(value)!={"schema","owner","preferences","memories","skills"} or type(value["schema"]) is not int or value["schema"]!=1:
+    if not isinstance(value,dict) or set(value)!={"schema","owner","preferences","memories","skills"} or type(value["schema"]) is not int or value["schema"] not in (1,2):
         raise SyncError("Unsupported account profile.")
     import re
     if not isinstance(value["owner"],str) or not re.fullmatch(r"[a-f0-9]{64}",value["owner"]):
         raise SyncError("Invalid account profile identity.")
     prefs=value["preferences"]
-    if not isinstance(prefs,dict) or set(prefs)!={"instructions","memory","theme"} or prefs["theme"] not in ("system","light","dark"):
+    expected_prefs={"instructions","memory","theme"}|({"response_preferences"} if value["schema"]==2 else set())
+    if not isinstance(prefs,dict) or set(prefs)!=expected_prefs or prefs["theme"] not in ("system","light","dark"):
         raise SyncError("Invalid profile preferences.")
     _text(prefs["instructions"],8000,True)
     _text(prefs["memory"],12000,True)
+    from response_policy import validate_response_preferences, DEFAULT_RESPONSE_PREFERENCES
+    if value["schema"]==2:
+        try:
+            validate_response_preferences(prefs["response_preferences"])
+        except ValueError:
+            raise SyncError("Invalid profile response preferences.") from None
     if not isinstance(value["memories"],list) or len(value["memories"])>300 or not isinstance(value["skills"],list) or len(value["skills"])>100:
         raise SyncError("Account profile exceeds memory or skill limits.")
     from memory import _key as memory_key, _content
+    import math
     from extension_skills import _text as skill_text
     for row in value["memories"]:
-        if not isinstance(row,dict) or set(row)!={"key","content","category"} or row["category"] not in ("fact","preference","project"):
+        expected_memory={"key","content","category"}|({"scope_project","expires_at","pinned","source_quote"} if value["schema"]==2 else set())
+        if not isinstance(row,dict) or set(row)!=expected_memory or row["category"] not in ("fact","preference","project"):
             raise SyncError("Invalid profile memory.")
         try:
             if memory_key(row["key"])!=row["key"] or _content(row["content"])!=row["content"]:
                 raise ValueError()
         except Exception:
             raise SyncError("Invalid profile memory text.") from None
+        if value["schema"]==2:
+            _text(row["scope_project"],100,True)
+            _text(row["source_quote"],2000,True)
+            expires=row["expires_at"]
+            if (type(row["pinned"]) is not bool or expires is not None and
+                    (type(expires) not in (int,float) or not math.isfinite(expires) or not 0<expires<4102444800)):
+                raise SyncError("Invalid profile memory expiration or pin preference.")
     for row in value["skills"]:
         if not isinstance(row,dict) or set(row)!={"title","description","instructions"}:
             raise SyncError("Invalid profile skill.")
@@ -73,6 +91,11 @@ def validate(value):
             raise SyncError("Invalid profile skill text.") from None
     if len(_json(value).encode())>MAX_BYTES:
         raise SyncError("Account profile exceeds 8 MiB.")
+    if value["schema"]==1:
+        # Older backups remain readable; upgrading never enables recall or
+        # adds permissions, and new scoped backups are rejected by old clients.
+        value={**value,"schema":2,"preferences":{**prefs,"response_preferences":dict(DEFAULT_RESPONSE_PREFERENCES)},
+               "memories":[{**row,"scope_project":"","expires_at":None,"pinned":False,"source_quote":""} for row in value["memories"]]}
     return value
 
 
@@ -130,27 +153,33 @@ def apply_profile(store,owner,payload,expected_fingerprint):
             result["conflicts"]+=1
         for key,incoming in payload["preferences"].items():
             before=prefs[key]
-            default="system" if key=="theme" else ""
+            from response_policy import DEFAULT_RESPONSE_PREFERENCES
+            default=DEFAULT_RESPONSE_PREFERENCES if key=="response_preferences" else "system" if key=="theme" else ""
             if before==incoming or incoming==default:
                 continue
             if before==default:
                 prefs[key]=incoming
                 result["settings_added"].append(key)
             else:
-                conflict("preference",key,incoming,before)
+                conflict("preference",key,_json(incoming) if isinstance(incoming,dict) else incoming,
+                         _json(before) if isinstance(before,dict) else before)
         store.db.execute("INSERT INTO preferences VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET settings=excluded.settings",(owner,_json(prefs)))
         for row in payload["memories"]:
-            if store.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND content=?",(owner,row["key"],row["content"])).fetchone():
+            if store.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND content=? AND scope_project=? AND expires_at IS ? AND pinned=?",
+                                (owner,row["key"],row["content"],row["scope_project"],row["expires_at"],int(row["pinned"]))).fetchone():
                 continue
             count=store.db.execute("SELECT count(*) FROM memories WHERE owner=?",(owner,)).fetchone()[0]
             if count>=300:
                 raise SyncError("Restoring this profile would exceed the memory limit.")
-            existing=store.db.execute("SELECT content FROM memories WHERE owner=? AND memory_key=? AND state='active'",(owner,row["key"])).fetchone()
-            state="suggested" if existing else "active"
+            existing=store.db.execute("SELECT content FROM memories WHERE owner=? AND memory_key=? AND state='active' AND scope_project=?",(owner,row["key"],row["scope_project"])).fetchone()
             now=time.time()
-            store.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_quote,created,updated) VALUES(?,?,?,?,?,?,?,?,?)",
-                (str(uuid.uuid4()),owner,row["key"],row["content"],row["category"],state,"Explicitly imported account profile",now,now))
-            result["memories_pending" if existing else "memories_added"]+=1
+            missing_project=bool(row["scope_project"] and not store.db.execute("SELECT 1 FROM projects WHERE owner=? AND name=?",(owner,row["scope_project"])).fetchone())
+            expired=row["expires_at"] is not None and row["expires_at"]<=now
+            state="suggested" if existing or missing_project or expired else "active"
+            store.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_quote,scope_project,expires_at,pinned,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()),owner,row["key"],row["content"],row["category"],state,row["source_quote"] or "Explicitly imported account profile",
+                 row["scope_project"],row["expires_at"],int(row["pinned"]),now,now))
+            result["memories_pending" if state=="suggested" else "memories_added"]+=1
         for row in payload["skills"]:
             if store.db.execute("SELECT 1 FROM instruction_skills WHERE owner=? AND title IN (?,?) AND description=? AND instructions=?",
                 (owner,row["title"],row["title"][:80]+" (imported copy)",row["description"],row["instructions"])).fetchone():

@@ -8,7 +8,7 @@ def immutable_read_key(call):
     """Cache only bounded analytic/workspace reads and commit-pinned Git reads."""
     raw = call.get("arguments")
     namespace = call.get("namespace") or str(call.get("name", "")).split(".")[0]
-    cacheable = namespace in {"april", "workspace"} or (
+    cacheable = namespace in {"april", "workspace", "datasets"} or (
         namespace == "github" and isinstance(raw, str) and re.search(r'"ref"\s*:\s*"[0-9a-f]{40}"', raw))
     if cacheable and isinstance(raw, str) and len(raw) <= 200000:
         try:
@@ -21,7 +21,7 @@ def immutable_read_key(call):
 def read_only_call(call, providers=()):
     namespace = call.get("namespace") or str(call.get("name", "")).split(".")[0]
     name = str(call.get("name", "")).split(".")[-1]
-    if namespace in {"github", "workspace", "april", "knowledge"}:
+    if namespace in {"github", "workspace", "april", "knowledge", "datasets"}:
         return True  # These fixed namespaces contain no mutation handlers.
     if namespace == "memory":
         return name == "source_statements"

@@ -153,6 +153,7 @@ class DesktopCapabilitiesMixin:
         def action():
             self._require()
             return {"settings": self._voice_preferences(), "voices": self._speaker.voices(),
+                "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 "locales": on_device_locales(), "audio_route": "Uses the input and output selected in macOS Sound settings, including connected AirPods."}
         return self._action(action)
 

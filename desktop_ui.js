@@ -77,7 +77,7 @@
   const settings = node("dialog", "workspace-dialog");
   settings.id = "voice-settings-dialog";
   settings.setAttribute("aria-labelledby", "voice-settings-title");
-  settings.innerHTML = '<div class="dialog-head"><h2 id="voice-settings-title">On-device voice settings</h2><button id="voice-settings-close">Close</button></div><div class="dialog-body"><p id="voice-audio-route" class="note"></p><label class="stack-field">Mac speaking voice<select id="voice-preferred"><option value="">System default</option></select></label><div class="field-grid"><label>Words per minute<input id="voice-rate" type="number" min="80" max="400" step="5"></label><label>Playback volume<input id="voice-volume" type="number" min="0" max="1" step="0.1"></label><label>Finish after silence (seconds)<input id="voice-silence" type="number" min="0.4" max="4" step="0.1"></label><label>Initial listening timeout (seconds)<input id="voice-wait" type="number" min="5" max="60" step="1"></label></div><label class="stack-field">Preferred recognition language<select id="voice-preferred-locale"></select></label><p class="caption">Recognition stays on this Mac. Replies pause the microphone; use Interrupt reply to speak again. Additional voices and dictation languages can be installed in macOS System Settings.</p><div id="voice-settings-error" class="inline-error" role="status"></div><button id="voice-settings-save" class="primary">Save voice settings</button></div>';
+  settings.innerHTML = '<div class="dialog-head"><h2 id="voice-settings-title">On-device voice settings</h2><button id="voice-settings-close">Close</button></div><div class="dialog-body"><p id="voice-audio-route" class="note"></p><label class="stack-field">Mac speaking voice<select id="voice-preferred"><option value="">Automatic · match reply language</option></select></label><div class="field-grid"><label>Words per minute<input id="voice-rate" type="number" min="80" max="400" step="5"></label><label>Playback volume<input id="voice-volume" type="number" min="0" max="1" step="0.1"></label><label>Finish after silence (seconds)<input id="voice-silence" type="number" min="0.4" max="4" step="0.1"></label><label>Initial listening timeout (seconds)<input id="voice-wait" type="number" min="5" max="60" step="1"></label></div><label class="stack-field">Preferred recognition language<select id="voice-preferred-locale"></select></label><p class="caption">Recognition stays on this Mac. Replies pause the microphone; use Interrupt reply to speak again. Additional voices and dictation languages can be installed in macOS System Settings.</p><div id="voice-settings-error" class="inline-error" role="status"></div><button id="voice-settings-save" class="primary">Save voice settings</button></div>';
   document.body.append(settings);
   $("voice-settings-close").onclick = () => settings.close();
   tune.onclick = async () => {
@@ -87,7 +87,7 @@
     const value = result.settings;
     const select = $("voice-preferred");
     select.replaceChildren();
-    const defaultVoice = node("option", "", "System default");
+    const defaultVoice = node("option", "", "Automatic · match reply language");
     defaultVoice.value = "";
     select.append(defaultVoice);
     for (const voice of result.voices || []) {
@@ -109,7 +109,7 @@
       locale.append(option);
     }
     locale.value = value.locale;
-    $("voice-audio-route").textContent = result.audio_route;
+    $("voice-audio-route").textContent = result.audio_route + (result.speech?.notice ? " " + result.speech.notice : "");
     $("voice-settings-error").textContent = "";
     settings.showModal();
   };

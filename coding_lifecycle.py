@@ -87,12 +87,15 @@ class CodingLifecycle:
                 if candidate.get("commit") == publication["commit"]:
                     ci = candidate
         same = runtime.get("workspace") == str(workspace.folder)
+        acceptance = proof.get("acceptance", {})
         return {"goal": goal, "source": {key: source[key] for key in ("head", "digest", "file_count", "scope_note", "excluded")},
             "changed_files": len(source["changes"]), "verification": proof,
             "runtime": {"enabled": bool(runtime.get("enabled") and same), "running": bool(runtime.get("running") and same)},
             "publication": {key: publication.get(key) for key in ("id", "repository", "branch", "base_branch", "commit", "url")} if publication else None,
             "ci": ci, "older_publications": len(publications) - bool(publication),
-            "next_step": "Check the published commit's CI." if publication and ci is None else
+            "acceptance": acceptance,
+            "next_step": "Complete or repair the defined acceptance checks for the current source." if acceptance.get("status") in {"pending", "failed"} else
+                "Check the published commit's CI." if publication and ci is None else
                 "Inspect the reported CI failures or missing evidence." if ci and ci.get("ci_state") != "passed" else
                 "Review the exact publication and PR before merging." if publication else
                 "Enable Local work for this same folder, then check environment readiness." if not runtime.get("enabled") or not same else

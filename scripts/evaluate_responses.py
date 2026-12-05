@@ -5,31 +5,52 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from response_evaluation import cases,capture_template,evaluate,read_records
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from response_evaluation import cases, capture_template, evaluate, read_records, compare_baseline, markdown_report
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cases",help="Optional local case JSON")
-    action=parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--list",action="store_true",help="Print prompts, history and human review criteria")
-    action.add_argument("--template",action="store_true",help="Print empty JSONL capture rows to fill explicitly")
-    action.add_argument("--input",help="Read captured APRIL/ChatGPT response JSONL")
-    parser.add_argument("--output",help="Explicit report destination; otherwise stdout")
-    args=parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", help="Optional local case JSON")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--list", action="store_true", help="Print prompts, history and human review criteria")
+    action.add_argument("--template", action="store_true", help="Print empty JSONL capture rows to fill explicitly")
+    action.add_argument("--input", help="Read captured APRIL/ChatGPT response JSONL")
+    parser.add_argument("--baseline", help="Compare with an earlier captured JSONL under matching settings")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json", help="Report format")
+    parser.add_argument("--fail-on-regression", action="store_true", help="Exit 1 when a comparable baseline check regresses")
+    parser.add_argument("--fail-on-checks", action="store_true", help="Exit 1 when a complete capture fails a mechanical check")
+    parser.add_argument("--require-complete", action="store_true", help="Exit 1 if either surface is missing a complete capture for any case")
+    parser.add_argument("--output", help="Explicit report destination; otherwise stdout")
+    args = parser.parse_args()
+    if (args.baseline or args.fail_on_checks or args.fail_on_regression or args.require_complete or args.format != "json") and not args.input:
+        parser.error("Report options require --input.")
+    if args.fail_on_regression and not args.baseline:
+        parser.error("--fail-on-regression requires --baseline.")
     try:
-        rows=cases(args.cases)
-        if args.list:output=json.dumps(rows,ensure_ascii=False,indent=2)
-        elif args.template:output="\n".join(json.dumps(row,ensure_ascii=False) for row in capture_template(rows))
-        else:output=json.dumps(evaluate(rows,read_records(args.input)),ensure_ascii=False,indent=2)
+        rows, report = cases(args.cases), None
+        if args.list:
+            output = json.dumps(rows, ensure_ascii=False, indent=2)
+        elif args.template:
+            output = "\n".join(json.dumps(row, ensure_ascii=False) for row in capture_template(rows))
+        else:
+            records = read_records(args.input)
+            report = compare_baseline(rows, records, read_records(args.baseline)) if args.baseline else evaluate(rows, records)
+            output = markdown_report(report) if args.format == "markdown" else json.dumps(report, ensure_ascii=False, indent=2)
         if args.output:
-            # Explicit target only; refuse accidental overwrites of source data.
-            with Path(args.output).open("x",encoding="utf-8") as handle:handle.write(output+"\n")
-        else:print(output)
+            with Path(args.output).open("x", encoding="utf-8") as handle:
+                handle.write(output.rstrip() + "\n")
+        else:
+            print(output)
+        if report and ((args.fail_on_regression and report.get("baseline", {}).get("regressions")) or
+                       (args.fail_on_checks and report["summary"]["failed_checks"]) or
+                       (args.require_complete and report["summary"]["complete_captures"] != len(rows) * 2)):
+            return 1
         return 0
-    except (OSError,ValueError) as exc:
-        print("Evaluation could not complete: "+str(exc),file=sys.stderr);return 2
+    except (OSError, ValueError) as exc:
+        print("Evaluation could not complete: " + str(exc), file=sys.stderr)
+        return 2
 
 
-if __name__=="__main__":raise SystemExit(main())
+if __name__ == "__main__":
+    raise SystemExit(main())

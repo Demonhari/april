@@ -34,6 +34,7 @@
     const result = await action(() => api().code_goal_status());
     if (!result || !currentScope(stamp)) return;
     savedGoal = result.goal || null;
+    window.aprilCodingAcceptance?.load(result);
     if (savedGoal) {
       $("coding-goal").value = savedGoal.goal; $("coding-goal-verification").value = savedGoal.verification;
       if (savedGoal.repository) { $("coding-publish-repo").value = savedGoal.repository; $("coding-publish-base").value = savedGoal.branch; }

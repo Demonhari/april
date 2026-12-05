@@ -13,6 +13,7 @@ from collections import deque
 from difflib import SequenceMatcher
 
 from native_voice import VoiceError
+from speech_language import detect_reply_language, select_installed_voice
 
 
 class EchoGuard:
@@ -101,6 +102,7 @@ class DuplexAudio:
         self._sample_rate=0.0
         self._channels=0
         self._error_message=""
+        self._voice_selection={}
 
     def _call(self, callback):
         if threading.current_thread() is threading.main_thread():
@@ -192,6 +194,11 @@ class DuplexAudio:
                 "playback_seconds_queued":round(self._queued_seconds,2),"error":self._error_message,
                 "route":"macOS system input/output; device changes stop the session"}
 
+    def voice_status(self):
+        with self.lock:
+            return dict(getattr(self,"_voice_selection",{})) or {"mode":"auto","voice":"","locale":"","language":"", "fallback":False,
+                "notice":"Automatic voice matches the reply language using voices installed on this Mac."}
+
     def _fail(self, message):
         with self.lock:
             if self._closed:return
@@ -244,13 +251,28 @@ class DuplexAudio:
             self.player.stop();self.synth.stopSpeakingAtBoundary_(self.audio.AVSpeechBoundaryImmediate)
             self.converter=None
             utterance=self.audio.AVSpeechUtterance.speechUtteranceWithString_(text)
+            settings_value=settings or {}
+            language=settings_value.get("automatic_language","")
+            method=settings_value.get("language_method","")
+            if not language:
+                language,method=detect_reply_language(text)
+            inventory=[]
+            try:
+                for item in self.audio.AVSpeechSynthesisVoice.speechVoices()[:250]:
+                    inventory.append({"id":str(item.identifier()),"name":str(item.name()),"locale":str(item.language()),
+                                      "quality":int(item.quality())})
+            except Exception:
+                inventory=[]
+            selection=select_installed_voice(inventory,language,settings_value.get("voice",""),
+                                             getattr(self,"_voice_selection",{}).get("voice",""),method)
+            with self.lock:self._voice_selection=selection
+            if selection["voice"]:
+                voice=self.audio.AVSpeechSynthesisVoice.voiceWithIdentifier_(selection["voice"])
+                if voice is None:
+                    self._fail("The selected system voice does not support buffered playback. Choose Automatic in Voice settings and try again.")
+                    return False
+                utterance.setVoice_(voice)
             if settings:
-                if settings.get("voice"):
-                    voice=self.audio.AVSpeechSynthesisVoice.voiceWithIdentifier_(settings["voice"])
-                    if voice is None:
-                        self._fail("The selected system voice does not support buffered playback. Choose System default in Voice settings and try again.")
-                        return False
-                    utterance.setVoice_(voice)
                 utterance.setRate_(min(.7,max(.15,float(settings.get("rate",175))/350)))
                 utterance.setVolume_(float(settings.get("volume",1)))
             self.echo.spoken(text)

@@ -1,0 +1,92 @@
+/* Explicit response captures, baseline comparisons and human review. */
+(() => {
+  "use strict";
+  const open = el("button", "", "Response checks"); open.id = "response-eval-open";
+  document.querySelector(".workspace-nav").append(open);
+  const panel = el("dialog", "workspace-dialog"); panel.id = "response-eval-dialog";
+  panel.innerHTML = '<div class="dialog-head"><h2>Response checks</h2><button id="response-eval-close">Close</button></div><div class="dialog-body"><p class="note">Run matched text cases with your selected model and thinking setting. Each case uses your signed-in plan. Memory, app tools and private files are excluded. Tool and artifact cases need manual captures. Mechanical checks identify specific failures; they do not measure overall ChatGPT parity.</p><p id="response-eval-model" class="caption"></p><div id="response-eval-cases"></div><div class="section-row"><button id="response-eval-run" class="primary">Review and run selected cases</button><button id="response-eval-import">Import captured JSONL</button><button id="response-eval-refresh">Refresh saved runs</button></div><p id="response-eval-message" class="note" role="status"></p><h3>Saved runs</h3><div id="response-eval-runs"></div><p id="response-eval-baseline" class="caption"></p><button id="response-eval-clear-baseline">Clear baseline</button><div id="response-eval-report"></div></div>';
+  document.body.append(panel);
+  let scope = null, generation = 0, active = null, baseline = null;
+  const same = stamp => stamp === generation && state.connected;
+  $("response-eval-close").onclick = () => panel.close();
+  open.onclick = async () => {
+    panel.showModal(); const stamp = generation;
+    const value = await readAction(() => api().response_evaluation_cases());
+    if (!value || !same(stamp)) return;
+    const root = $("response-eval-cases"); root.replaceChildren();
+    for (const item of value.cases || []) {
+      const row = el("details", "section-card"), heading = el("summary"), checkbox = el("input"), label = el("label", "", item.id.replace(/_/g, " "));
+      checkbox.type = "checkbox"; checkbox.value = item.id; checkbox.disabled = !item.live_text; checkbox.dataset.liveText = item.live_text ? "yes" : "no";
+      label.prepend(checkbox); heading.append(label, document.createTextNode(item.live_text ? "" : " · manual capture"));
+      row.append(heading, el("pre", "evidence-json", JSON.stringify(item.history, null, 2)), el("p", "", item.prompt));
+      for (const criterion of item.review || []) row.append(el("p", "caption", criterion));
+      root.append(row);
+    }
+    await refresh(); paint();
+  };
+  async function refresh() {
+    const stamp = generation, runs = await readAction(() => api().response_evaluation_runs());
+    if (!Array.isArray(runs) || !same(stamp)) return;
+    const root = $("response-eval-runs"); root.replaceChildren();
+    for (const run of runs) {
+      const row = el("section", "section-card");
+      row.append(el("strong", "", (run.settings?.model || "Imported captures") + " · " + run.status), el("p", "caption", new Date(run.created * 1000).toLocaleString() + " · " + run.captured + " captured responses · " + run.source));
+      if (run.error) row.append(el("p", "note", run.error));
+      const view = el("button", "", "Review responses"), use = el("button", "", "Use as baseline");
+      view.onclick = () => show(run.id); use.disabled = run.status === "running";
+      use.onclick = async () => { baseline = run.id; $("response-eval-baseline").textContent = "Baseline: " + new Date(run.created * 1000).toLocaleString() + " · " + (run.settings?.model || "Imported captures"); if (active) await show(active); };
+      row.append(view, use);
+      if (run.status === "running") { const stop = el("button", "", "Stop evaluation"); stop.onclick = async () => { await api().stop(run.chat_id); await refreshState(); await refresh(); }; row.append(stop); }
+      root.append(row);
+    }
+    if (!runs.length) root.append(el("p", "caption", "No response checks have been run or imported."));
+  }
+  async function show(ident) {
+    const stamp = generation; active = ident;
+    const value = await readAction(() => api().response_evaluation_report(ident, baseline));
+    if (!value || !same(stamp) || active !== ident) return;
+    const root = $("response-eval-report"); root.replaceChildren();
+    const report = value.report, summary = report.summary || {};
+    root.append(el("h3", "", "Captured results"), el("p", "note", summary.complete_captures + " complete captures · " + summary.mechanical_checks + " mechanical checks · " + summary.failed_checks + " failed checks"));
+    const actions = el("div", "section-row");
+    for (const [kind, title] of [["captures", "Export captured JSONL"], ["markdown", "Save review report"]]) {
+      const button = el("button", "", title); button.onclick = () => action(() => api().export_response_evaluation(ident, kind, baseline), true); actions.append(button);
+    }
+    root.append(actions);
+    if (report.baseline) {
+      root.append(el("h4", "", "Baseline comparison"));
+      for (const item of report.baseline.comparisons || []) root.append(el("p", item.regressions.length ? "inline-error" : "caption", item.case_id + " / " + item.surface + ": " + (item.regressions.length ? "Regressed: " + item.regressions.join(", ") : !item.comparable ? item.limitations.join(" ") : "No mechanical regression detected.")));
+      root.append(el("p", "caption", report.baseline.note));
+    }
+    for (const capture of value.run.captures || []) {
+      const finding = report.results.find(item => item.case_id === capture.case_id && item.surface === capture.surface);
+      const card = el("section", "section-card"); card.append(el("h4", "", capture.case_id + " / " + capture.surface), el("p", "caption", finding.status + (capture.elapsed_seconds == null ? "" : " · " + capture.elapsed_seconds + " seconds")));
+      card.append(el("pre", "evidence-json", capture.response || "No response was captured."));
+      for (const check of finding.mechanical_checks) card.append(el("p", check.passed ? "caption" : "inline-error", (check.passed ? "Passed: " : "Failed: ") + check.check));
+      for (const criterion of finding.review_criteria) card.append(el("p", "caption", "Review: " + criterion));
+      const notes = el("textarea"); notes.maxLength = 4000; notes.value = capture.human_review?.notes || ""; notes.placeholder = "Your assessment of correctness, clarity and usefulness";
+      const save = el("button", "", "Save human review"); save.disabled = value.run.status === "running";
+      save.onclick = async () => { const stamp = generation; const saved = await action(() => api().save_response_review(ident, capture.case_id, capture.surface, notes.value)); if (saved && same(stamp)) await show(ident); };
+      card.append(notes, save); root.append(card);
+    }
+    for (const limitation of report.limitations || []) root.append(el("p", "caption", limitation));
+  }
+  $("response-eval-run").onclick = async () => {
+    const stamp = generation, selected = [...$("response-eval-cases").querySelectorAll("input:checked")].map(input => input.value);
+    if (!selected.length) { $("response-eval-message").textContent = "Select at least one text case."; return; }
+    const value = await action(() => api().run_response_evaluation(selected, model(), genOptions().effort));
+    if (value?.id && same(stamp)) { active = value.id; $("response-eval-message").textContent = "Evaluation started. Refresh saved runs to review completed captures. Stop evaluation cancels the current request and retains partial output."; await refresh(); }
+  };
+  $("response-eval-import").onclick = async () => { const stamp = generation, value = await action(() => api().import_response_evaluation()); if (value?.id && same(stamp)) { await refresh(); await show(value.id); } };
+  $("response-eval-refresh").onclick = async () => { await refresh(); if (active) await show(active); };
+  $("response-eval-clear-baseline").onclick = async () => { baseline = null; $("response-eval-baseline").textContent = ""; if (active) await show(active); };
+  function paint() {
+    const identity = state.connected ? capabilities().account_scope || state.email : "";
+    if (identity !== scope) { scope = identity; generation++; active = baseline = null; panel.close(); for (const id of ["response-eval-cases", "response-eval-runs", "response-eval-report", "response-eval-message", "response-eval-baseline"]) $(id).replaceChildren(); }
+    open.disabled = !state.connected || localBusy;
+    $("response-eval-model").textContent = "Selected model: " + model() + " · thinking: " + (genOptions().effort || "auto");
+    $("response-eval-run").disabled = !state.connected || localBusy || state.busy || !state.models?.length;
+    $("response-eval-import").disabled = !state.connected || localBusy || state.busy;
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

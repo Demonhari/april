@@ -18,7 +18,7 @@ import storage_vault
 import setup_bootstrap
 from publication_checks import publication_checks
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 
 class ProductionCapabilitiesMixin:

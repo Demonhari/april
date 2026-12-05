@@ -21,6 +21,7 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
   --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
+  --add-data "$PWD/evals/response_cases.json:evals" \
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \
   --add-data "$PWD/scripts/preview_container_entry.py:scripts" \
@@ -37,8 +38,8 @@ with path.open('rb') as stream:
     info = plistlib.load(stream)
 info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. Audio is transcribed on this Mac.'
 info['NSSpeechRecognitionUsageDescription'] = 'APRIL uses Apple on-device speech recognition for voice conversations. It does not send your microphone audio to a server.'
-info['CFBundleShortVersionString'] = '2.3.0'
-info['CFBundleVersion'] = '20300'
+info['CFBundleShortVersionString'] = '2.4.0'
+info['CFBundleVersion'] = '20400'
 with path.open('wb') as stream:
     plistlib.dump(info, stream)
 PY

@@ -43,6 +43,9 @@ class MemoryWorkCapabilitiesMixin:
             value["workspace_snapshot"]=options["workspace_snapshot"]
         if options.get("_turn_files"):
             value["selected_files"]=options["_turn_files"]
+        if options.get("_datasets"):
+            value["datasets"]={ident:(item.get("sha256") if isinstance(item,dict) else item.sha256)
+                               for ident,item in options["_datasets"].items()}
         return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=True,default=str).encode()).hexdigest()
 
     def _pause_work(self, owner, ledger, run_id, checkpoint, options):
@@ -53,9 +56,10 @@ class MemoryWorkCapabilitiesMixin:
         materials={key:value for key,value in materials.items() if value["owner"]==owner}
         while len(materials)>=12:
             materials.pop(next(iter(materials)))
-        if options.get("workspace_snapshot") or options.get("_turn_files"):
+        if options.get("workspace_snapshot") or options.get("_turn_files") or options.get("_datasets"):
             materials[run_id]={"owner":owner,"workspace_snapshot":options.get("workspace_snapshot"),
-                               "_turn_files":list(options.get("_turn_files",[]))}
+                               "_turn_files":list(options.get("_turn_files",[])),
+                               "_datasets":dict(options.get("_datasets",{}))}
         self._work_resume_materials=materials
         return saved
 
@@ -68,7 +72,7 @@ class MemoryWorkCapabilitiesMixin:
         material=getattr(self,"_work_resume_materials",{}).get(run_id)
         if not material or material.get("owner")!=owner:
             raise ChatError("The original file selection is no longer in memory. Start a new turn and select the files or folder again.")
-        return {key:material[key] for key in ("workspace_snapshot","_turn_files") if material.get(key)}
+        return {key:material[key] for key in ("workspace_snapshot","_turn_files","_datasets") if material.get(key)}
 
     def resume_work(self, chat_id, model):
         """Explicit user continuation; _start revalidates all original scopes."""
@@ -106,7 +110,9 @@ class MemoryWorkCapabilitiesMixin:
             owner = self._require()
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "records": self.store.memory_list(owner), "limit": 300,
-                    "method": "English, Tamil and Tanglish self-statement extraction plus optional model-categorized exact quotes; suggestions require review."}
+                    "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
+                    "response_preferences":self.store.settings(owner)["response_preferences"],
+                    "method": "Multilingual self-statements and model-categorized exact quotes; suggestions require review. Context applies relevance, project scope and expiration."}
         return self._action(action)
 
     def set_auto_memory(self, enabled):
@@ -119,9 +125,37 @@ class MemoryWorkCapabilitiesMixin:
             return True
         return self._action(action)
 
-    def save_memory(self, key, content, category="fact", ident=None, expected_revision=None, replace_conflicts=False):
+    def save_memory(self, key, content, category="fact", ident=None, expected_revision=None, replace_conflicts=False, policy=None):
         return self._action(lambda: self.store.memory_save(self._require(), key, content, category,
-                                                           ident, expected_revision, replace_conflicts))
+                                                           ident, expected_revision, replace_conflicts, policy))
+
+    def configure_memory(self, ident, revision, policy):
+        return self._action(lambda: self.store.memory_configure(self._require(), ident, revision, policy))
+
+    def consolidate_memories(self, keep_id, revisions):
+        return self._action(lambda: self.store.memory_consolidate(self._require(), keep_id, revisions))
+
+    def save_response_preferences(self, preferences):
+        def action():
+            owner=self._require()
+            self.store.save_settings(owner,{**self.store.settings(owner),"response_preferences":preferences})
+            return True
+        return self._action(action)
+
+    def preview_memory_context(self, chat_id, query):
+        def action():
+            owner=self._require()
+            if not isinstance(query,str) or len(query)>12000:
+                raise ChatError("Preview memory for a request of at most 12,000 characters.")
+            if chat_id:
+                store=self._chat_store(owner,chat_id)
+                with store.lock:
+                    chat=store._require(owner,chat_id)
+                    project=chat["project"]
+            else:
+                store,project=self.store,""
+            return store.memory_context_details(owner,query,project)
+        return self._action(action)
 
     def review_memory(self, ident, decision, revision, replace_conflicts=False):
         return self._action(lambda: self.store.memory_review(self._require(), ident, decision,
@@ -133,7 +167,13 @@ class MemoryWorkCapabilitiesMixin:
             if not isinstance(refresh, bool):
                 raise ChatError("Invalid summary refresh choice.")
             store = self._chat_store(owner, chat_id)
-            return store.conversation_summary(owner, chat_id, refresh)
+            value=store.conversation_summary(owner, chat_id, refresh)
+            with store.lock:
+                row=store.db.execute("SELECT data,updated FROM context_diagnostics WHERE owner=? AND chat_id=?",(owner,chat_id)).fetchone()
+            if row:
+                value={**(value or {"text":"","source_ids":[],"through_message":None}),
+                       "diagnostics":{**json.loads(row["data"]),"updated":row["updated"]}}
+            return value
         return self._action(action)
 
     def project_knowledge_sources(self, chat_id):

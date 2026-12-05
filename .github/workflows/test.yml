@@ -52,6 +52,9 @@ jobs:
       - run: .venv-chat/bin/python -m unittest tests.test_native_preview_smoke -v
         env:
           APRIL_REQUIRE_NATIVE_PREVIEW: "1"
+      - run: .venv-chat/bin/python -m unittest tests.test_native_video_smoke -v
+        env:
+          APRIL_REQUIRE_NATIVE_VIDEO: "1"
       - run: /usr/bin/ditto -c -k --keepParent .april-build/dist/APRIL.app .april-build/APRIL-${{ matrix.runner }}.zip
       - uses: actions/upload-artifact@v4
         with:

@@ -45,6 +45,7 @@ class CapabilitiesMixin:
         self._init_artifact_workspace()
         self._init_production()
         self._init_desktop_capabilities()
+        self._init_experience()
 
     def _reset_capabilities(self):
         if not hasattr(self, "execution"):
@@ -66,6 +67,7 @@ class CapabilitiesMixin:
         self._reset_production()
         self._reset_artifact_workspace()
         self._reset_desktop_capabilities()
+        self._reset_experience()
 
     def _cached_capability(self, key, read, seconds=10):
         """Keep polling from reopening Keychain or decrypting sync snapshots."""
@@ -93,6 +95,7 @@ class CapabilitiesMixin:
         state.update(self._remote_work_state())
         state["interactive_preview"]=self._interactive_preview_state()
         state.update(self._desktop_capability_state())
+        state.update(self._experience_state())
         if not self.owner:
             return state
         try:
@@ -571,6 +574,7 @@ class CapabilitiesMixin:
             audio=context.get("audio")
             self._voice_state = {**status,"mode":context.get("mode","turn"),"wake":context.get("wake",False),
                 "monitoring_reply":context.get("monitor",False),"chat_id":context.get("chat_id"),
+                "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}
 
     def voice_health(self):
@@ -579,6 +583,7 @@ class CapabilitiesMixin:
             context=self._voice_context or {}
             audio=context.get("audio")
             return {"value":{**self._voice_state,"active":bool(context),
+                "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}}
 
     def _voice_spoken_interrupt(self, context, binding, voice):
@@ -697,6 +702,7 @@ class CapabilitiesMixin:
 
     def close_capabilities(self):
         self._oauth_cancel.set()
+        self._reset_experience()
         self._close_interactive_preview()
         self._reset_remote_work()
         self._reset_production()

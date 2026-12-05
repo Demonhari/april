@@ -100,17 +100,26 @@ class CodingWorkflow:
             rows=self.store.db.execute("SELECT id,created,payload FROM code_verifications WHERE owner=? AND folder=? AND source_digest=? ORDER BY created DESC LIMIT 5",
                 (owner,str(workspace.folder),source["digest"])).fetchall()
         commands=[]
-        for row in rows:
+        coverage_limited_since = None
+        for row in reversed(rows):
             payload=json.loads(row["payload"])
+            if payload.get("limited") or payload.get("note"):
+                coverage_limited_since = row["created"]
             for command in payload.get("commands",[]):
                 if command.get("matches_final_source"):
                     commands.append({**command,"verification_id":row["id"],"recorded_at":row["created"]})
-        return {"source_digest":source["digest"],"head":source["head"],"file_count":source["file_count"],
+        proof = {"source_digest":source["digest"],"head":source["head"],"file_count":source["file_count"],
             "scope_note":source["scope_note"],"excluded":source["excluded"],"commands":commands[-100:],
             "successful_commands":sum(command.get("exit_code")==0 for command in commands[-100:]),
             "failed_commands":sum(command.get("exit_code") not in (None,0) for command in commands[-100:]),
+            "coverage_limited": coverage_limited_since is not None,
+            "coverage_limited_since": coverage_limited_since,
+            "older_commands_omitted": max(0, len(commands) - 100),
             "note":"These commands completed with the same captured source digest before and after execution. Review which commands actually test the requested behavior." if commands else
                 "No completed command receipts match this source snapshot. Publication does not certify that tests passed."}
+        from coding_acceptance import AcceptanceChecks
+        proof["acceptance"] = AcceptanceChecks(self.store).status(owner, workspace, source, proof)
+        return proof
 
     async def prepare(self, owner, workspace, repository, branch, message, token, chat_id, transport=None):
         self.store._require(owner,chat_id)
@@ -121,6 +130,8 @@ class CodingWorkflow:
         current=capture_source(workspace,owner)
         if current["digest"]!=source["digest"]:raise ChangeError("The local workspace changed while preparing the diff. Prepare it again.")
         proof=self.evidence(owner,workspace,current)
+        if proof["acceptance"]["status"] in {"failed", "pending"}:
+            raise ChangeError("Complete the saved acceptance checks for this source before publishing, or explicitly revise those requirements in Coding workspace.")
         self.pending={key:value for key,value in self.pending.items() if value["expires"]>time.monotonic()}
         if len(self.pending)>=8:self.pending.pop(next(iter(self.pending)))
         ident=secrets.token_urlsafe(24)
@@ -147,6 +158,14 @@ class CodingWorkflow:
                 raise ChangeError("The selected workspace changed. Prepare a fresh publication review.")
             if capture_source(workspace,owner)["digest"]!=row["source_digest"]:
                 raise ChangeError("The local source changed after review. No branch was published; prepare a new diff.")
+            source = capture_source(workspace, owner)
+            current_acceptance = self.evidence(owner, workspace, source)["acceptance"]
+            reviewed_acceptance = row["evidence"].get("acceptance", {"checks": []})
+            keys = ("id", "label", "kind", "command", "directory")
+            definitions = lambda value: [{key: check.get(key) for key in keys} for check in value.get("checks", [])]
+            if (current_acceptance["status"] in {"failed", "pending"} or
+                    definitions(current_acceptance) != definitions(reviewed_acceptance)):
+                raise ChangeError("The saved acceptance checks or their outcomes changed after review. Prepare a new publication review.")
         validate()
         result=await apply_change(row["prepared"],token,transport,validate_local=validate)
         ident=uuid.uuid4().hex

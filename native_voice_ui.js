@@ -29,6 +29,7 @@
     }else parts.push(value.active?"Turn-based on-device recognition; audio devices are selected in macOS Sound.":"Start a voice session to check the active audio route. Checking does not open the microphone.");
     if(value.first_transcript_ms!==null&&value.first_transcript_ms!==undefined)parts.push("First transcript "+value.first_transcript_ms+" ms after listening began");
     if(value.finalization_ms!==null&&value.finalization_ms!==undefined)parts.push("Finalization "+value.finalization_ms+" ms");
+    if(value.speech?.notice)parts.push(value.speech.notice);
     $("voice-audio-health").textContent=parts.join(" · ");
   };
   function paint(){
@@ -37,6 +38,7 @@
     $("voice-conversation-mode").disabled=$("voice-wake-session").disabled=active||localBusy||!state.connected;
     $("voice-audio-check").disabled=localBusy||!state.connected;
     if(voice.error)$("voice-audio-health").textContent=voice.error;
+    else if(voice.speech?.fallback&&voice.speech.notice)$("voice-audio-health").textContent=voice.speech.notice;
     if(active){
       const label=voice.monitoring_reply?"Listening for a spoken interruption":voice.wake&&!voice.text?"Waiting for “Hey April”":voice.state==="listening"?"Listening":voice.state==="authorizing"?"Checking native speech permissions":voice.state==="finalizing"?"Finishing your speech":null;
       if(label){$("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}

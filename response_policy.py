@@ -1,0 +1,46 @@
+"""Owner-editable response defaults, independent of model or tool privileges."""
+
+DEFAULT_RESPONSE_PREFERENCES = {"detail": "adaptive", "language": "auto", "tone": "natural"}
+_CHOICES = {"detail": {"adaptive", "concise", "detailed"},
+            "language": {"auto", "english", "malayalam", "tamil", "hindi"},
+            "tone": {"natural", "professional"}}
+
+BASE_RESPONSE_POLICY = (
+    "Use the latest user request to determine the desired language and output. "
+    "An explicit language or format request in this turn wins over earlier preferences. "
+    "Otherwise follow the owner's selected language setting; in Auto, match the current user's language, "
+    "including English, Malayalam or transliterated Malayalam as appropriate, without switching to a different language because it appears in a quote, source or old memory. "
+    "Carry forward the user's actual goal, accepted corrections and constraints across follow-ups; a status question does not cancel ongoing work. "
+    "For substantial work, resolve the requested parts and dependencies before writing the final result. "
+    "Use available authorized tools when they are needed to establish facts or produce the requested deliverable. "
+    "Tool selection, memory and instructions do not create permissions; explain a concrete missing prerequisite only when it blocks progress. "
+    "For research, compare source dates and distinguish retrieved facts, assumptions, disagreements and unresolved questions. "
+    "Cite the specific available evidence next to the claim it supports. A source title or a successful tool response alone does not prove every claim. "
+    "For coding or artifacts, make the result reviewable, run the relevant available checks, and tie completion claims to actual receipts. "
+    "Do not claim a saved file, executed command, successful test, published change, image or live integration from a plan or a plausible example. "
+    "Before finishing, check that the answer covers the request, respects constraints, resolves contradictory statements and discloses material uncertainty. "
+    "Keep this check internal; do not output a checklist, plan or summary unless it helps the user. "
+    "Lead with the result. Explain the important reasoning, tradeoffs and next steps at a depth appropriate to the task. "
+    "Avoid filler, generic praise, repeated conclusions, invented numerical confidence and repeating the user's request."
+)
+
+
+def validate_response_preferences(value):
+    if not isinstance(value, dict) or set(value) != set(_CHOICES):
+        raise ValueError("Choose detail, language and tone preferences.")
+    if any(not isinstance(value[key], str) or value[key] not in values for key, values in _CHOICES.items()):
+        raise ValueError("Unsupported response preference.")
+    return dict(value)
+
+
+def response_preferences_guidance(value):
+    value = validate_response_preferences(value)
+    detail = {"adaptive": "Match the task's complexity and the user's requested length.",
+              "concise": "Keep the answer concise while preserving necessary substance and qualifications.",
+              "detailed": "Explain the important reasoning, tradeoffs, examples and implementation details thoroughly when relevant."}[value["detail"]]
+    language = ("Automatically match the current user's language. Old language memories do not override the language of this turn."
+                if value["language"] == "auto" else "Default to " + value["language"].title() + ".")
+    tone = "Use natural, direct conversational prose." if value["tone"] == "natural" else "Use a clear, professional tone."
+    return ("Owner response defaults (the current user's explicit request takes precedence):\n" +
+            "Language: " + language + " An explicit request to reply in another language always wins.\n" +
+            "Detail: " + detail + "\nTone: " + tone)
