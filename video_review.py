@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 from attachments import AttachmentError
@@ -33,7 +34,7 @@ def _native_frames(path, count, start, end):
     import AVFoundation as AV
     import CoreMedia as CM
     import Quartz
-    from Foundation import NSURL, NSValue, NSMutableData
+    from Foundation import NSURL, NSMutableData
     # A local MOV can itself reference another local file or a remote URL.
     # Restrict decoding to bytes inside the explicitly selected container.
     # https://developer.apple.com/documentation/avfoundation/avurlassetreferencerestrictionskey
@@ -60,19 +61,27 @@ def _native_frames(path, count, start, end):
     generator.setRequestedTimeToleranceBefore_(CM.kCMTimeZero)
     generator.setRequestedTimeToleranceAfter_(CM.kCMTimeZero)
     range_end = duration if end is None else end
-    values = [NSValue.valueWithCMTime_(CM.CMTimeMakeWithSeconds(t, 600)) for t in times]
-    done, lock = threading.Event(), threading.Lock()
-    results, failures = [], []
+    lock = threading.Lock()
+    results, callbacks = [], []
     active = [True]
-    def received(requested, image, actual, result, error):
-        with lock:
-            if not active[0]:
-                return
+    def make_callback(requested_time, state):
+        # Exactly three positional parameters, including NSError. PyObjC 12's
+        # metadata for the older batch API omits its final NSError parameter.
+        # The macOS 13+ single-image API has the complete block signature:
+        # https://github.com/ronaldoussoren/pyobjc/blob/v12.2.2/pyobjc-framework-AVFoundation/PyObjCTest/test_avassetimagegenerator.py
+        def received(image, actual, error):
+            with lock:
+                if not active[0] or state["claimed"]:
+                    return
+                state["claimed"] = True
+            frame = None
             try:
-                if error is not None or image is None or result != 0:
+                if error is not None or image is None:
                     raise ValueError("Frame decoding failed")
                 data = NSMutableData.data()
                 destination = Quartz.CGImageDestinationCreateWithData(data, "public.png", 1, None)
+                if destination is None:
+                    raise ValueError("PNG encoding failed")
                 Quartz.CGImageDestinationAddImage(destination, image, None)
                 if not Quartz.CGImageDestinationFinalize(destination):
                     raise ValueError("PNG encoding failed")
@@ -80,18 +89,36 @@ def _native_frames(path, count, start, end):
                 timestamp = CM.CMTimeGetSeconds(actual)
                 if len(encoded) > 2 * 1024 * 1024 or not math.isfinite(timestamp) or not start <= timestamp <= range_end:
                     raise ValueError("Frame exceeds limits")
-                results.append({"time": timestamp, "requested_time": CM.CMTimeGetSeconds(requested), "png": encoded})
+                frame = {"time": timestamp, "requested_time": requested_time, "png": encoded}
             except Exception:
-                failures.append(True)
-            if len(results)+len(failures) == len(values):
-                done.set()
+                pass
+            with lock:
+                if active[0]:
+                    state["frame"] = frame
+                    state["done"].set()
+        return received
     try:
-        generator.generateCGImagesAsynchronouslyForTimes_completionHandler_(values, received)
-        if not done.wait(30):
-            raise AttachmentError("Video decoding timed out. Choose a shorter local MP4 or MOV clip.")
-        if failures:
-            raise AttachmentError("Some selected video frames could not be decoded. Choose another range or clip.")
-        return duration, sorted(results, key=lambda item: item["requested_time"])
+        generate = getattr(generator, "generateCGImageAsynchronouslyForTime_completionHandler_", None)
+        if not callable(generate):
+            raise AttachmentError("Video review requires the asynchronous frame decoder available in macOS 13 or later.")
+        # Decode one request at a time on the same restricted asset, with one
+        # total deadline; requesting more frames must not multiply the timeout.
+        deadline = time.monotonic() + 30
+        for requested_time in times:
+            if time.monotonic() >= deadline:
+                raise AttachmentError("Video decoding timed out. Choose a shorter local MP4 or MOV clip.")
+            requested = CM.CMTimeMakeWithSeconds(requested_time, 600)
+            state = {"done": threading.Event(), "claimed": False, "frame": None}
+            received = make_callback(CM.CMTimeGetSeconds(requested), state)
+            callbacks.append(received)
+            generate(requested, received)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not state["done"].wait(remaining):
+                raise AttachmentError("Video decoding timed out. Choose a shorter local MP4 or MOV clip.")
+            if state["frame"] is None:
+                raise AttachmentError("Some selected video frames could not be decoded. Choose another range or clip.")
+            results.append(state["frame"])
+        return duration, results
     finally:
         with lock:
             active[0] = False

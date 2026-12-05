@@ -52,7 +52,7 @@ jobs:
       - run: .venv-chat/bin/python -m unittest tests.test_native_preview_smoke -v
         env:
           APRIL_REQUIRE_NATIVE_PREVIEW: "1"
-      - run: .venv-chat/bin/python -m unittest tests.test_native_video_smoke -v
+      - run: .venv-chat/bin/python -m unittest tests.test_native_video_smoke tests.test_native_quick_access_smoke -v
         env:
           APRIL_REQUIRE_NATIVE_VIDEO: "1"
       - run: /usr/bin/ditto -c -k --keepParent .april-build/dist/APRIL.app .april-build/APRIL-${{ matrix.runner }}.zip

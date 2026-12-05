@@ -34,7 +34,7 @@ still need a separate service or cannot be supplied by a desktop code update.
   statistics, groups, histograms, correlations and paginated rows locally.
   Select snapshots under Tools for the next message to let the model query them;
   save a result with its source hash and actual coverage as JSON.
-- **Video frames** previews up to four timestamped still frames from a local
+- **Video frames** on macOS 13+ previews up to four timestamped still frames from a local
   video. Check the frames to attach, then send a message. The original video,
   audio and unsampled events are not sent or claimed to have been inspected.
 - **Voice Auto** chooses an installed Mac voice matching the reply language,

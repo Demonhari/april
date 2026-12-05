@@ -23,7 +23,17 @@
       if (section.classList.contains("response-sources")) {
         const details = section.querySelector("details");
         details.open = saved.open === true;
-        details.ontoggle = () => remember(key, {open: details.open});
+        const renderedScope = scope;
+        details.querySelector("summary").onclick = event => {
+          // Native toggle events are queued. A polling repaint can replace
+          // this disclosure before that event persists its new state.
+          // Summary keyboard activation also clicks, so save the actual
+          // state synchronously and leave no detached toggle handler behind.
+          event.preventDefault();
+          if (!details.isConnected || renderedScope !== scope) return;
+          details.open = !details.open;
+          remember(key, {open: details.open});
+        };
       } else if (section.classList.contains("evidence-comparison")) {
         const select = section.querySelector(".evidence-filter");
         select.value = saved.filter || "all";

@@ -1,4 +1,5 @@
 from pathlib import Path
+import inspect
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -41,7 +42,7 @@ class VideoReviewTests(unittest.TestCase):
 
 
 class NativeVideoPolicyTests(unittest.TestCase):
-    def native_modules(self, *, actual_time=None, applied_restriction=0xffff):
+    def native_modules(self, *, actual_time=None, applied_restriction=0xffff, on_generate=None):
         observed = {}
         asset = SimpleNamespace(duration=lambda: 10., referenceRestrictions=lambda: applied_restriction)
         def create_asset(url, options):
@@ -52,19 +53,32 @@ class NativeVideoPolicyTests(unittest.TestCase):
             def setMaximumSize_(self, value): observed["size"] = value
             def setRequestedTimeToleranceBefore_(self, value): observed["before"] = value
             def setRequestedTimeToleranceAfter_(self, value): observed["after"] = value
-            def generateCGImagesAsynchronouslyForTimes_completionHandler_(self, values, received):
-                for requested in values:
-                    received(requested, object(), requested if actual_time is None else actual_time, 0, None)
+            def generateCGImageAsynchronouslyForTime_completionHandler_(self, requested, received):
+                # Match the actual PyObjC single-image block, not the older
+                # five-argument Apple batch handler with broken bridge metadata.
+                parameters = list(inspect.signature(received).parameters.values())
+                if len(parameters) != 3 or any(parameter.kind != inspect.Parameter.POSITIONAL_OR_KEYWORD for parameter in parameters):
+                    raise TypeError("The native single-image block requires exactly three arguments")
+                observed.setdefault("requests", []).append(requested)
+                observed.setdefault("callbacks", []).append(received)
+                if on_generate is not None:
+                    on_generate(requested, received)
+                else:
+                    received(object(), requested if actual_time is None else actual_time, None)
             def cancelAllCGImageGeneration(self): observed["cancelled"] = True
         generator = Generator()
+        observed["generator"] = generator
+        def encode(data, *_):
+            observed["encoded"] = observed.get("encoded", 0) + 1
+            data.extend(b"\x89PNG\r\n\x1a\n")
         av = SimpleNamespace(AVURLAssetReferenceRestrictionsKey="referenceRestrictions", AVAssetReferenceRestrictionForbidAll=0xffff,
             AVURLAssetShouldSupportAliasDataReferencesKey="aliases", AVURLAsset=SimpleNamespace(URLAssetWithURL_options_=create_asset),
             AVAssetImageGenerator=SimpleNamespace(assetImageGeneratorWithAsset_=lambda _: generator))
         modules = {"AVFoundation":av,
             "CoreMedia":SimpleNamespace(kCMTimeZero=0., CMTimeGetSeconds=lambda t: t, CMTimeMakeWithSeconds=lambda t, scale:t),
-            "Foundation":SimpleNamespace(NSURL=SimpleNamespace(fileURLWithPath_=lambda p:p), NSValue=SimpleNamespace(valueWithCMTime_=lambda t:t), NSMutableData=SimpleNamespace(data=bytearray)),
+            "Foundation":SimpleNamespace(NSURL=SimpleNamespace(fileURLWithPath_=lambda p:p), NSMutableData=SimpleNamespace(data=bytearray)),
             "Quartz":SimpleNamespace(CGImageDestinationCreateWithData=lambda data,*_:data,
-                CGImageDestinationAddImage=lambda data,*_:data.extend(b"\x89PNG\r\n\x1a\n"), CGImageDestinationFinalize=lambda _:True)}
+                CGImageDestinationAddImage=encode, CGImageDestinationFinalize=lambda _:True)}
         return modules, observed
 
     def test_local_container_restriction_and_zero_tolerance_are_enforced(self):
@@ -74,7 +88,67 @@ class NativeVideoPolicyTests(unittest.TestCase):
         self.assertEqual(observed["options"], {"referenceRestrictions":0xffff, "aliases":False})
         self.assertEqual((observed["before"], observed["after"]), (0.,0.))
         self.assertEqual([frame["time"] for frame in frames], [3.5,6.5])
+        self.assertEqual(observed["requests"], [3.5,6.5])
+        self.assertEqual([frame["requested_time"] for frame in frames], [3.5,6.5])
         self.assertTrue(observed["cancelled"])
+
+    def test_missing_single_image_api_fails_without_a_batch_or_sync_fallback(self):
+        modules, observed = self.native_modules()
+        observed["generator"].generateCGImageAsynchronouslyForTime_completionHandler_ = None
+        with patch("video_review.sys.platform", "darwin"), patch.dict(sys.modules, modules), self.assertRaisesRegex(AttachmentError, "macOS 13"):
+            _native_frames(Path("selected.mp4"), 2, 2, 8)
+        self.assertNotIn("requests", observed)
+        self.assertTrue(observed["cancelled"])
+
+    def test_native_error_or_missing_image_rejects_partial_success(self):
+        for missing_image in (False, True):
+            with self.subTest(missing_image=missing_image):
+                def received_error(requested, received):
+                    if requested < 5:
+                        received(object(), requested, None)
+                    else:
+                        received(None if missing_image else object(), requested, None if missing_image else object())
+                modules, observed = self.native_modules(on_generate=received_error)
+                with patch("video_review.sys.platform", "darwin"), patch.dict(sys.modules, modules), self.assertRaisesRegex(AttachmentError, "frames could not be decoded"):
+                    _native_frames(Path("selected.mp4"), 2, 2, 8)
+                self.assertEqual(observed["encoded"], 1)
+                self.assertTrue(observed["cancelled"])
+
+    def test_duplicate_and_late_callbacks_do_not_encode_extra_frames(self):
+        def duplicate(requested, received):
+            received(object(), requested, None)
+            received(object(), 1, None)
+        modules, observed = self.native_modules(on_generate=duplicate)
+        with patch("video_review.sys.platform", "darwin"), patch.dict(sys.modules, modules):
+            _, frames = _native_frames(Path("selected.mp4"), 2, 2, 8)
+            for received in observed["callbacks"]:
+                received(object(), 4, None)
+        self.assertEqual([frame["time"] for frame in frames], [3.5,6.5])
+        self.assertEqual(observed["encoded"], 2)
+
+    def test_total_decode_deadline_cancels_and_ignores_late_results(self):
+        modules, observed = self.native_modules(on_generate=lambda *_: None)
+        now, waits = [100.], []
+        class Completion:
+            def __init__(self): self.signaled = False
+            def set(self): self.signaled = True
+            def wait(self, timeout):
+                waits.append(timeout)
+                # Each native request takes twelve seconds. The third request
+                # has only six seconds left in the shared thirty-second budget.
+                now[0] += min(12, timeout)
+                if timeout >= 12:
+                    observed["callbacks"][-1](object(), observed["requests"][-1], None)
+                return self.signaled
+        with patch("video_review.sys.platform", "darwin"), patch.dict(sys.modules, modules), patch("video_review.time.monotonic", side_effect=lambda: now[0]), patch("video_review.threading.Event", Completion):
+            with self.assertRaisesRegex(AttachmentError, "timed out"):
+                _native_frames(Path("selected.mp4"), 4, 2, 8)
+            self.assertEqual(waits, [30.,18.,6.])
+            self.assertEqual(len(observed["requests"]), 3)
+            self.assertTrue(observed["cancelled"])
+            # A native callback can still arrive while cancellation completes.
+            observed["callbacks"][-1](object(), observed["requests"][-1], None)
+            self.assertEqual(observed["encoded"], 2)
 
     def test_external_reference_protection_is_required_and_no_outside_frame_is_returned(self):
         modules, observed = self.native_modules()

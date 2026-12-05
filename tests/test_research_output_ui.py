@@ -26,6 +26,55 @@ class ResearchOutputBrowserTests(BrowserHarness):
         self.assertTrue(self.page.locator(".source-list").is_visible())
         self.assertEqual(self.page.locator(".source-passage p").text_content(), text)
 
+    def test_source_disclosure_persists_before_toggle_events_and_ignores_detached_nodes(self):
+        self.show_response(render_block("april-sources", json.dumps({"sources":[
+            {"title":"Claim source", "url":"https://example.com/claim"}]})))
+        # Activate and repaint in the same JavaScript task: a native details
+        # toggle event cannot run before paintMessages replaces its element.
+        states = self.page.evaluate("""() => {
+            const repaint = label => {
+                state.activity = uiState.activity = label;
+                paintMessages();
+                return document.querySelector('.response-sources details');
+            };
+            const first = document.querySelector('.response-sources details');
+            first.querySelector('summary').click();
+            const opened = repaint('Opened sources immediately');
+            const result = [first.open, opened.open];
+            opened.querySelector('summary').click();
+            const closed = repaint('Closed sources immediately');
+            result.push(opened.open, closed.open);
+            // A queued event from the old, still-open disclosure must not
+            // restore its stale value after a newer close has been saved.
+            first.dispatchEvent(new Event('toggle'));
+            result.push(repaint('After stale toggle').open);
+            first.querySelector('summary').click();
+            result.push(repaint('After detached activation').open);
+            return result;
+        }""")
+        self.assertEqual(states, [True, True, False, False, False, False])
+        self.assertFalse(self.page.locator(".source-list").is_visible())
+        self.assertEqual(self.page.evaluate("uiCalls.filter(c=>c.name==='open_link').length"), 0)
+
+    def test_source_disclosure_keyboard_activation_persists_and_account_change_clears(self):
+        html = render_block("april-sources", json.dumps({"sources":[
+            {"title":"Claim source", "url":"https://example.com/claim"}]}))
+        self.show_response(html)
+        self.page.locator(".response-sources summary").focus()
+        self.page.keyboard.press("Enter")
+        self.assertTrue(self.page.locator(".source-list").is_visible())
+        self.page.evaluate("() => {uiState.activity='Keyboard opened';return refreshState();}")
+        self.assertTrue(self.page.locator(".source-list").is_visible())
+        self.page.locator(".response-sources summary").focus()
+        self.page.keyboard.press("Space")
+        self.assertFalse(self.page.locator(".source-list").is_visible())
+        self.page.locator(".response-sources summary").click()
+        self.assertTrue(self.page.locator(".source-list").is_visible())
+        self.page.evaluate("() => {uiState.email='other@example.invalid';return refreshState();}")
+        self.page.evaluate("select('chat1')")
+        self.show_response(html)
+        self.assertFalse(self.page.locator(".source-list").is_visible())
+
     def test_evidence_filter_retains_uncertainty_and_clears_on_account_change(self):
         html = render_block("april-evidence", json.dumps({"title":"Review", "claims":[
             {"claim":"Known", "status":"supported", "sources":[{"title":"Evidence","url":"https://example.com/source"}]},
