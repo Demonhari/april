@@ -1,8 +1,30 @@
 # APRIL upgrade notes
 
-## Version 2.7
+## Version 2.8
 
-The current version is **2.7.0** (build **20700**). See
+The current version is **2.8.0** (build **20800**). See
+[RELEASE_2_8.md](RELEASE_2_8.md) for workflows, bounds and validation.
+
+| Area | Added behavior | Setup or practical boundary |
+| --- | --- | --- |
+| Requests and composer | Exact-quote request checklists, longer relevant follow-up continuity, local context preview and opt-in debounced inline completion. | No extra model calls or tool grants; model quality still needs matched real captures. |
+| Memory | Bounded revision timeline, source availability and reviewed restoration of earlier approved wording/policy. | Existing records start as first observed. Deleting a memory cascades its history. |
+| Responsibilities | Persistent objectives, linked evidence, due review and an idempotent next-action queue into ordinary work. | Existing work/schedule permissions remain; this does not create a cloud agent or unattended write grant. |
+| Browser and voice | Fresh control search with accessible labels/ambiguity; fast/adaptive/manual voice endings and local timing summaries. | Browser actions still review current controls. Actual microphone/device latency remains an on-Mac check. |
+| Outputs and Space | Offline coordinate/3-D components, scenario sweeps, versioned local pages/workbooks/decks and explicit source refresh. | No map service, public sharing or collaboration backend; refresh compares local evidence. |
+| Packages | Reviewed JSON instruction packages with version history, restoration, managed-skill protection and connection guidance. | No executable plugins or automatic service connections. Credentials use existing native secure setup. |
+| Coding | Source-hashed retrieval, failure-receipt investigation, source-bound repair and reviewed standalone worktree setup. | Worktree program is run separately in Terminal and the new workspace needs its own grant. |
+
+The new SQLite tables are additive and account scoped. Existing settings retain
+their defaults; composer prediction is off until enabled and voice still uses
+the saved pause unless a different session mode is selected. The normal database
+and optional vault remain the source of truth. Existing selective transfer/sync
+formats are not expanded to imply that every new local record is synchronized.
+No new Python dependency or mandatory external service is introduced.
+
+## Previous version 2.7
+
+Version **2.7.0** used build **20700**. See
 [RELEASE_2_7.md](RELEASE_2_7.md) for exact workflows and limitations.
 
 | Area | Added behavior | Setup or practical boundary |

@@ -1,0 +1,126 @@
+/* Trusted local responsibilities, evidence reviews and checkpointed work. */
+(() => {
+  "use strict";
+  function panel(id, title, html) {
+    const dialog = el("dialog", "workspace-dialog"), head = el("div", "dialog-head"), close = el("button", "", "Close");
+    dialog.id = id; const heading = el("h2", "", title); heading.id = id + "-title";
+    dialog.setAttribute("aria-labelledby", heading.id); close.onclick = () => dialog.close();
+    head.append(heading, close); const body = el("div", "dialog-body"); body.innerHTML = html;
+    dialog.append(head, body); document.body.append(dialog); return dialog;
+  }
+  const dialog = panel("responsibilities-dialog", "Responsibilities", `
+    <p class="note">Keep an ongoing objective linked to saved work and scheduled evidence. Reviews and next actions persist across restarts.</p>
+    <div class="section-row"><button id="responsibilities-refresh">Refresh saved evidence</button><button id="responsibility-new">New responsibility</button><button id="responsibility-work">Open work items</button><button id="responsibility-schedules">Open schedules</button></div>
+    <p id="responsibility-status" class="caption" role="status"></p><div id="responsibilities-list"></div>
+    <section id="responsibility-editor" class="section-card" hidden><h3 id="responsibility-editor-title">New responsibility</h3>
+      <label class="stack-field">Title<input id="responsibility-title" maxlength="160"></label>
+      <label class="stack-field">Ongoing objective<textarea id="responsibility-objective" maxlength="4000" rows="4"></textarea></label>
+      <label class="stack-field">Review every (hours)<input id="responsibility-cadence" type="number" min="1" max="8784" step="1" value="24"></label>
+      <div class="field-grid"><label class="stack-field">Linked work (up to ten)<select id="responsibility-work-links" multiple size="5" aria-label="Linked work items"></select></label>
+      <label class="stack-field">Linked schedules (up to ten)<select id="responsibility-schedule-links" multiple size="5" aria-label="Linked schedules"></select></label></div>
+      <p class="caption">Linking does not create a schedule or grant access. Configure recurring checks separately in Schedules.</p>
+      <div class="section-row"><button id="responsibility-save" class="primary">Save responsibility</button><button id="responsibility-cancel">Cancel edit</button></div>
+    </section>`);
+  const preview = panel("responsibility-action-dialog", "Review next action", `
+    <p id="responsibility-action-note" class="note"></p><pre id="responsibility-action-prompt" class="evidence-json" style="white-space:pre-wrap;max-height:50vh;overflow:auto;user-select:text"></pre>
+    <p class="caption">This queues a saved work item. Start it from Work items with your chosen model, apps and tools. Nothing runs merely by preparing or queuing it.</p>
+    <button id="responsibility-action-queue" class="primary">Queue this next action</button>`);
+  const activity = panel("responsibility-activity-dialog", "Responsibility activity", '<p id="responsibility-activity-note" class="note"></p><div id="responsibility-activity-list"></div>');
+  const open = el("button", "", "Responsibilities"); open.id = "responsibilities-open";
+  document.querySelector(".workspace-nav").append(open);
+  let identity = null, generation = 0, request = 0, data = null, editing = null, pending = null;
+  const currentScope = () => state.connected ? capabilities().account_scope || state.email : null;
+  const valid = token => token === generation && state.connected;
+  const goWork = () => { dialog.close(); preview.close(); $("work-board").click(); };
+  function clear() {
+    generation++; request++; data = editing = pending = null;
+    dialog.close(); preview.close(); activity.close();
+    $("responsibilities-list").replaceChildren(); $("responsibility-activity-list").replaceChildren();
+    for (const id of ["responsibility-status", "responsibility-action-note", "responsibility-action-prompt", "responsibility-activity-note"]) $(id).textContent = "";
+    $("responsibility-title").value = $("responsibility-objective").value = "";
+    $("responsibility-work-links").replaceChildren(); $("responsibility-schedule-links").replaceChildren();
+    $("responsibility-editor").hidden = true;
+  }
+  function paintAvailability() {
+    const who = currentScope(); if (who !== identity) { identity = who; clear(); }
+    const busy = localBusy || !state.connected, due = capabilities().responsibilities?.due || 0;
+    open.textContent = "Responsibilities" + (due ? " (" + due + " due)" : ""); open.disabled = busy;
+    for (const id of ["responsibilities-refresh", "responsibility-new", "responsibility-save", "responsibility-work", "responsibility-schedules"]) $(id).disabled = busy;
+    $("responsibility-action-queue").disabled = busy || !pending;
+    for (const button of $("responsibilities-list").querySelectorAll("button")) button.disabled = busy || button.dataset.unavailable === "true";
+  }
+  async function refresh() {
+    const token = generation, serial = ++request;
+    const value = await readAction(() => api().personal_agent_state());
+    if (!value || !valid(token) || serial !== request) return;
+    data = value; render();
+  }
+  function render() {
+    const root = $("responsibilities-list"); root.replaceChildren();
+    $("responsibility-status").textContent = `${data.attention || 0} need attention · ${(data.items || []).length} responsibilities. ${data.note || ""}`;
+    for (const row of data.items || []) {
+      const card = el("section", "section-card"), head = el("div", "section-row");
+      head.append(el("strong", "grow", row.title), el("span", "pill", row.state)); card.append(head, el("p", "note", row.objective));
+      card.append(el("p", "caption", "Next review: " + new Date(row.next_review * 1000).toLocaleString() + " · revision " + row.revision));
+      for (const suggestion of row.suggestions || []) card.append(el("p", "caption", suggestion.label + " — " + suggestion.reason));
+      if (row.latest_action) card.append(el("p", "caption", "Latest next action: " + (row.latest_action.status || "removed") + ". Its exact checkpoint is saved in activity."));
+      const controls = el("div", "section-row"), next = el("button", "", "Prepare next action"), review = el("button", "", "Record review"), timeline = el("button", "", "Activity"), edit = el("button", "", "Edit"), toggle = el("button", "", row.state === "active" ? "Pause" : "Resume"), remove = el("button", "", "Remove");
+      const note = el("textarea"); note.maxLength = 2000; note.rows = 2; note.placeholder = "Optional review note"; note.setAttribute("aria-label", "Review note for " + row.title);
+      next.dataset.unavailable = review.dataset.unavailable = String(row.state !== "active");
+      next.onclick = async () => {
+        const token = generation; const value = await readAction(() => api().prepare_responsibility_action(row.id, row.revision, row.review_digest));
+        if (!value || !valid(token)) return; pending = value;
+        $("responsibility-action-note").textContent = value.title + " · source " + value.evidence_digest + ". " + value.note;
+        $("responsibility-action-prompt").textContent = value.prompt; preview.showModal(); paintAvailability();
+      };
+      review.onclick = async () => { const token = generation; const value = await action(() => api().review_responsibility(row.id, row.revision, row.review_digest, note.value), true); if (value && valid(token)) await refresh(); };
+      timeline.onclick = async () => {
+        const token = generation; const value = await readAction(() => api().responsibility_activity(row.id));
+        if (!value || !valid(token)) return; $("responsibility-activity-note").textContent = value.title + ". " + value.note;
+        const list = $("responsibility-activity-list"); list.replaceChildren();
+        for (const entry of Array.isArray(value.events) ? value.events : []) {
+          const item = el("section", "section-card"); item.append(el("strong", "", entry.label), el("p", "note", entry.detail), el("p", "caption", entry.kind + " · " + new Date(entry.created * 1000).toLocaleString()));
+          if (entry.evidence_digest) item.append(el("p", "caption", "Evidence " + entry.evidence_digest));
+          if (entry.chat_id) { const result = el("button", "", "Open result"); result.onclick = () => { activity.close(); dialog.close(); select(entry.chat_id); }; item.append(result); }
+          list.append(item);
+        }
+        if (!list.childElementCount) list.append(el("p", "caption", "No saved linked activity yet.")); activity.showModal();
+      };
+      edit.onclick = () => editRow(row);
+      toggle.onclick = async () => { const token = generation; const value = await action(() => api().change_responsibility(row.id, row.revision, row.state !== "active"), true); if (value && valid(token)) await refresh(); };
+      remove.onclick = async () => { const token = generation; const value = await action(() => api().remove_responsibility(row.id, row.revision), true); if (value && valid(token)) await refresh(); };
+      controls.append(next, review, timeline, edit, toggle, remove);
+      if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
+      card.append(note, controls); root.append(card);
+    }
+    if (!root.childElementCount) root.append(el("p", "caption", "Add an ongoing objective, choose its evidence and review interval, then prepare the next action when it needs attention."));
+    paintAvailability();
+  }
+  function editRow(row) {
+    editing = row ? {id: row.id, revision: row.revision} : null;
+    $("responsibility-editor").hidden = false; $("responsibility-editor-title").textContent = row ? "Edit responsibility" : "New responsibility";
+    $("responsibility-title").value = row?.title || ""; $("responsibility-objective").value = row?.objective || ""; $("responsibility-cadence").value = (row?.cadence_seconds || 86400) / 3600;
+    for (const [id, choices, selected] of [["responsibility-work-links", data?.work_choices || [], row?.work_ids || []], ["responsibility-schedule-links", data?.schedule_choices || [], row?.schedule_ids || []]]) {
+      $(id).replaceChildren(); for (const item of choices) { const option = el("option", "", item.title + " · " + (item.status || item.state)); option.value = item.id; option.selected = selected.includes(item.id); $(id).append(option); }
+    }
+    $("responsibility-title").focus();
+  }
+  open.onclick = async () => { dialog.showModal(); await refresh(); };
+  $("responsibilities-refresh").onclick = refresh; $("responsibility-new").onclick = () => editRow(null);
+  $("responsibility-work").onclick = goWork;
+  $("responsibility-schedules").onclick = () => { dialog.close(); $("schedules").click(); };
+  $("responsibility-cancel").onclick = () => { editing = null; $("responsibility-editor").hidden = true; };
+  $("responsibility-save").onclick = async () => {
+    const token = generation, spec = {title: $("responsibility-title").value, objective: $("responsibility-objective").value, cadence_seconds: Number($("responsibility-cadence").value) * 3600,
+      work_ids: [...$("responsibility-work-links").selectedOptions].map(option => option.value), schedule_ids: [...$("responsibility-schedule-links").selectedOptions].map(option => option.value)};
+    const value = await action(() => api().save_responsibility(spec, editing?.id || null, editing?.revision || null), true);
+    if (!value || !valid(token)) return; editing = null; $("responsibility-editor").hidden = true; await refresh();
+  };
+  $("responsibility-action-queue").onclick = async () => {
+    if (!pending) return; const token = generation, saved = pending; pending = null; paintAvailability();
+    const value = await action(() => api().queue_responsibility_action(saved.responsibility_id, saved.revision, saved.review_digest), true);
+    if (!value || !valid(token)) return; preview.close(); await refresh();
+    if (valid(token)) $("responsibility-status").textContent = value.note + " Open Work items to continue.";
+  };
+  document.addEventListener("april:state", paintAvailability); paintAvailability();
+})();

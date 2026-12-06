@@ -50,6 +50,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self._init_desktop_capabilities()
         self._init_experience()
         self._init_workspace_hub()
+        self._init_space()
+        self._plugin_review = None
+        self._last_voice_measurements = None
 
     def _reset_capabilities(self):
         if not hasattr(self, "execution"):
@@ -74,6 +77,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self._reset_artifact_workspace()
         self._reset_desktop_capabilities()
         self._reset_experience()
+        self._plugin_review = None
+        self._last_voice_measurements = None
 
     def _cached_capability(self, key, read, seconds=10):
         """Keep polling from reopening Keychain or decrypting sync snapshots."""
@@ -104,6 +109,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         state.update(self._experience_state())
         state.update(self._intelligence_state())
         state.update(self._realtime_voice_state())
+        state.update(self._space_state())
+        state["responsibilities"] = self._responsibility_summary()
         if not self.owner:
             state.update(self._workspace_hub_state(state))
             return state
@@ -466,7 +473,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def disable_background(self):
         return self._action(uninstall_background)
 
-    def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False):
+    def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False, endpointing="fixed"):
         def action():
             owner = self._require()
             self._chat_store(owner, chat_id)
@@ -486,9 +493,16 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 raise ChatError("Stop or finish the current read-aloud before starting voice.")
             if mode not in ("turn","interrupt") or type(wake) is not bool:
                 raise ChatError("Choose turn-based voice or spoken interruption and an explicit wake preference.")
-            detail = "Speech recognition stays on your Mac. After you stop speaking, the transcript is submitted to your selected model and apps. Replies use the system voice. "
+            if endpointing not in ("fixed","fast","adaptive","manual"):
+                raise ChatError("Choose fixed, fast, adaptive or manual voice turn endings.")
+            detail = "Speech recognition stays on your Mac. "
+            detail += ("Review the transcript and choose Send speech to submit it to your selected model and apps. " if endpointing=="manual" else "After you stop speaking, the transcript is submitted to your selected model and apps. ")
+            detail += "Replies use the system voice. "
             detail += ("Spoken interruption keeps the microphone open during replies. Input and native speech share an echo-cancelled audio engine; unsupported devices fail without enabling this mode. Speak to cancel the active reply and submit your new request after silence. " if mode=="interrupt" else "The microphone pauses while APRIL replies; Interrupt lets you speak again. ")
             detail += ("Say 'Hey April' before each request. Wake listening runs only in this explicitly started session, never on app launch or in the background. " if wake else "")
+            detail += {"fixed":"Turn endings use your saved pause. ","fast":"Fast endings use a pause of at most 0.8 seconds and may cut off a slower phrase. ","adaptive":"Adaptive endings may extend your pause to four seconds based on local transcript cadence. This is a heuristic. ","manual":"Choose Send speech to submit each turn. Recognition stops after 50 seconds or Apple's final result and holds your text for review. "}[endpointing]
+            if endpointing=="manual" and mode=="interrupt":
+                detail += "The shared microphone remains active while text is held in spoken-interruption mode; End voice stops it. "
             detail += "End voice stops this session and its active reply. Unsupported on-device languages never fall back to cloud transcription."
             if not self._confirm_native("Start on-device voice conversation?", detail):
                 return False
@@ -499,7 +513,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             self._voice_generation += 1
             self._voice_context = {"owner": owner, "chat_id": chat_id, "model": model,
                 "options": {**checked, "speak": True}, "locale": locale, "generation": self._voice_generation,
-                "mode":mode,"wake":wake,"audio":audio,"monitor":False}
+                "mode":mode,"wake":wake,"audio":audio,"monitor":False,"endpointing":endpointing,"measurements":[]}
+            self._last_voice_measurements = None
             try:
                 if audio is not None:
                     self._speaker.set_output(audio)
@@ -513,6 +528,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def end_voice(self):
         with self.guard:
             context = self._voice_context
+            if context:
+                from voice_metrics import summarize_turns
+                self._last_voice_measurements = (context["owner"],summarize_turns(context.get("measurements",[])))
             self._voice_generation += 1
             self._voice_context = None
             if hasattr(self, "_voice"):
@@ -572,6 +590,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         gate=context.get("wake_gate") or VoiceTextGate(echo=context.get("audio").echo if context.get("audio") else None,wake=context.get("wake",False))
         context["wake_gate"]=gate
         kwargs=self._voice_session_kwargs()
+        kwargs["endpointing"]=context.get("endpointing","fixed")
         if monitor or context.get("wake"):
             kwargs["initial_timeout"]=60
         if context.get("audio"):
@@ -593,6 +612,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if generation is not None and not self._voice_matches(generation, voice):
                 return
             context=self._voice_context or {}
+            from voice_metrics import collect_turn
+            collect_turn(context,status)
             audio=context.get("audio")
             self._voice_state = {**status,"mode":context.get("mode","turn"),"wake":context.get("wake",False),
                 "monitoring_reply":context.get("monitor",False),"chat_id":context.get("chat_id"),
@@ -604,7 +625,11 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if not self.owner:return {"error":"Continue with ChatGPT first."}
             context=self._voice_context or {}
             audio=context.get("audio")
+            from voice_metrics import summarize_turns
+            saved=getattr(self,"_last_voice_measurements",None)
+            measurements=summarize_turns(context.get("measurements",[])) if context else saved[1] if saved and saved[0]==self.owner else summarize_turns([])
             return {"value":{**self._voice_state,"active":bool(context),
+                "measurements":measurements,
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}}
 
@@ -641,6 +666,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                     and message.startswith("No speech was detected")):
                 self._arm_voice(context,monitor=context.get("monitor",False))
                 return
+            if context:
+                from voice_metrics import summarize_turns
+                self._last_voice_measurements=(context["owner"],summarize_turns(context.get("measurements",[])))
             self._voice_generation += 1
             self._voice_context = None
             self._voice.stop()

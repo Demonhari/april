@@ -75,7 +75,7 @@ class VisualVoiceBrowserTests(BrowserHarness):
         page.locator("#voice-start").click()
         page.wait_for_function("state.capabilities.voice.active && !localBusy")
         args=page.evaluate("uiCalls.find(row=>row.name==='start_voice').args")
-        self.assertEqual(args[4:],["interrupt",True])
+        self.assertEqual(args[4:],["interrupt",True,"fixed"])
         page.locator("#voice-audio-check").click()
         page.wait_for_function("document.getElementById('voice-audio-health').textContent.includes('210 ms')")
         self.assertIn("Native echo cancellation active",page.locator("#voice-audio-health").inner_text())

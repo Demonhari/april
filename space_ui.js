@@ -1,0 +1,272 @@
+/* Trusted editors for versioned local pages, workbooks, presentations and links. */
+(() => {
+  "use strict";
+  const style = el("style");
+  style.textContent = `.space-dialog{width:min(1180px,96vw);max-width:96vw}.space-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:18px}.space-sidebar{border-right:1px solid var(--line);padding-right:14px}.space-list{display:flex;flex-direction:column;gap:7px;max-height:56vh;overflow:auto}.space-list button{text-align:left;white-space:normal}.space-list button.selected{border-color:var(--accent);background:var(--side)}.space-toolbar{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin:10px 0}.space-toolbar label{display:flex;gap:6px;align-items:center}.space-fields{border:0;padding:0;min-width:0}.space-fields>label,.space-field{display:flex;flex-direction:column;gap:5px;margin:9px 0}.space-title{font-size:19px;width:100%}.space-page{width:100%;min-height:300px;resize:vertical;font-family:inherit;line-height:1.55}.space-preview{border:1px solid var(--line);padding:16px;border-radius:10px;max-height:55vh;overflow:auto;user-select:text}.space-grid{overflow:auto;max-height:48vh}.space-grid table{border-collapse:collapse;min-width:100%;margin:0}.space-grid th{background:var(--side);position:sticky;top:0}.space-grid td,.space-grid th{padding:4px;border:1px solid var(--line)}.space-grid td input{width:120px;min-width:85px;padding:6px;border:1px solid transparent;border-radius:3px}.space-grid input:focus{border-color:var(--accent)}.space-grid input:invalid{border-color:#bd4450}.space-grid .space-row-num{font-variant-numeric:tabular-nums;min-width:35px}.space-reference{display:flex;gap:8px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0}.space-reference span{overflow-wrap:anywhere}.space-reference.changed{border-left:3px solid #b97810;padding-left:8px}.space-status{min-height:20px;white-space:pre-wrap}.space-element{border:1px solid var(--line);padding:10px;border-radius:8px;margin:10px 0}.space-element .space-toolbar input{width:78px}.space-columns{display:grid;grid-template-columns:1fr 1fr;gap:12px}.space-editor-note{margin:8px 0}.space-empty{padding:25px 8px;color:var(--muted)}.space-slide-stage{position:relative;aspect-ratio:1.7778;background:var(--side);overflow:hidden;border:1px solid var(--line);margin:10px 0}.space-slide-stage>div{position:absolute;overflow:hidden;white-space:pre-wrap;box-sizing:border-box}.space-source-note{max-width:65ch}@media(max-width:800px){.space-layout{grid-template-columns:1fr}.space-sidebar{border:0;padding:0}.space-list{max-height:170px}.space-columns{grid-template-columns:1fr}}`;
+  document.head.append(style);
+  const panel = el("dialog", "workspace-dialog space-dialog"); panel.id = "space-dialog";
+  panel.setAttribute("aria-labelledby", "space-heading");
+  panel.innerHTML = `<div class="dialog-head"><h2 id="space-heading">Space</h2><button id="space-close">Close</button></div>
+    <div class="dialog-body"><p id="space-scope" class="caption"></p><p class="caption">Saved items and their history stay in this Space when the original conversation is moved or deleted. Use any saved conversation in this project to edit them.</p>
+    <div class="space-layout"><aside class="space-sidebar"><label>Find an item<input id="space-search" type="search" maxlength="180"></label>
+      <div class="space-toolbar"><select id="space-new-kind" aria-label="New item type"><option value="page">Page</option><option value="workbook">Workbook</option><option value="presentation">Presentation</option></select><button id="space-new">New</button><button id="space-reload">Refresh list</button></div><div id="space-list" class="space-list"></div></aside>
+    <main><p id="space-status" class="caption space-status" role="status"></p><p id="space-empty" class="space-empty">Create a page, workbook or presentation, or open an item from this project.</p>
+    <div id="space-editor" hidden><label id="space-import-target-label" class="space-field" hidden>Save this response as<select id="space-import-target"></select></label>
+      <fieldset id="space-fields" class="space-fields"><label>Title<input id="space-title" class="space-title" maxlength="180" required></label><p id="space-version" class="caption"></p>
+      <div id="space-content"></div><details id="space-links-section"><summary>Sources and related items</summary><p class="caption space-source-note">Link explicit local files, drafts or Space items. A check compares saved local copies. Remote refreshes use a message with your selected connected-app tools.</p>
+        <div class="space-toolbar"><select id="space-source-choice" aria-label="Link a local source"></select><button id="space-source-add">Link source</button></div><div id="space-references"></div></details>
+      <details><summary>Prepare a revision with APRIL</summary><label class="space-field">Revision request<textarea id="space-instruction" rows="3" maxlength="4000" placeholder="Explain the changes, or ask to revise using the linked local sources."></textarea></label><p class="caption">This prepares a message containing the saved item and bounded local source excerpts. Review the message and select any connected apps before sending.</p></details></fieldset>
+      <div class="space-toolbar"><button id="space-save" class="primary">Save revision</button><button id="space-preview">Preview</button><button id="space-discard">Discard edits</button><button id="space-revise">Prepare revision message</button></div>
+      <div class="space-toolbar"><select id="space-export-format" aria-label="Export format"></select><button id="space-export">Export saved version…</button><button id="space-check">Check linked sources</button><button id="space-refresh-sources">Record current source versions</button></div>
+      <details id="space-history-section"><summary>Version history</summary><div class="space-toolbar"><button id="space-history-load">Load history</button><select id="space-history" aria-label="Saved revision"></select><button id="space-restore">Restore selected revision</button></div><p class="caption">Restoring appends a revision and preserves its original source snapshots.</p></details>
+      <div id="space-preview-output" class="space-preview" hidden></div></div></main></div></div>`;
+  document.body.append(panel);
+  const openButton = el("button", "", "Space"); openButton.id = "space-open"; document.querySelector(".workspace-nav").append(openButton);
+  const labels = {page: "Page", workbook: "Workbook", presentation: "Presentation"};
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const owner = () => state.connected ? capabilities().account_scope || state.email : null;
+  const scope = () => [owner(), current, (state.chats || []).find(chat => chat.id === current)?.project || "", !!state.temporary].join(":");
+  let identity = null, epoch = 0, item = null, baseline = null, dirty = false, items = [], sources = [], imported = null;
+  let sheetIndex = 0, rowStart = 0, columnStart = 0, slideIndex = 0, selectedCell = null, loadSequence = 0;
+  const status = text => { $("space-status").textContent = text || ""; };
+  function changed() { dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
+  function guarded() { const captured = epoch; return () => captured === epoch && !!owner() && !!current; }
+  async function call(fn) {
+    const valid = guarded(), result = await action(fn, true);
+    if (!valid()) return null;
+    if (result === null || result === undefined) status(uiError || state.error || "The action did not finish. Try again.");
+    return result;
+  }
+  function canReplace() { if (!dirty) return true; status("Save the current edits or choose Discard edits before opening another item."); return false; }
+  function field(parent, label, value, handler, options = {}) {
+    const container = el("label", "space-field", label), input = el(options.multiline ? "textarea" : "input");
+    input.value = value ?? ""; input.setAttribute("aria-label", label);
+    if (options.multiline) input.rows = options.rows || 4;
+    else input.type = options.number ? "number" : "text";
+    if (options.number) input.step = "any";
+    if (options.maxLength) input.maxLength = options.maxLength;
+    input.oninput = () => {
+      if (options.number && (input.value.trim() === "" || !Number.isFinite(Number(input.value)))) { input.setCustomValidity("Enter a finite number."); changed(); return; }
+      input.setCustomValidity(""); handler(options.number ? Number(input.value) : input.value); changed();
+    };
+    container.append(input); parent.append(container); return input;
+  }
+  function button(parent, title, handler, disabled = false) { const node = el("button", "", title); node.type = "button"; node.disabled = disabled; node.onclick = handler; parent.append(node); return node; }
+  function options(select, entries, selected) { select.replaceChildren(); for (const [value, label] of entries) { const option = el("option", "", label); option.value = value; select.append(option); } if (selected !== undefined) select.value = selected; }
+  function paintList() {
+    const root = $("space-list"), query = $("space-search").value.trim().toLocaleLowerCase(); root.replaceChildren();
+    for (const row of items.filter(row => !query || row.title.toLocaleLowerCase().includes(query))) {
+      const node = button(root, row.title, () => openItem(row.id)); node.classList.toggle("selected", row.id === item?.id);
+      node.append(el("div", "caption", labels[row.kind] + " · revision " + row.revision)); node.dataset.spaceId = row.id;
+    }
+    if (!root.childElementCount) root.append(el("p", "caption", query ? "No matching items." : "No saved items yet."));
+  }
+  function paintReferences(checks) {
+    const root = $("space-references"); root.replaceChildren();
+    const byId = new Map((checks?.sources || []).map(ref => [ref.kind + ":" + ref.id, ref]));
+    for (const [index, ref] of (item?.references || []).entries()) {
+      const check = byId.get(ref.kind + ":" + ref.id), row = el("div", "space-reference" + (check?.status === "changed" ? " changed" : ""));
+      const suffix = check ? " · " + ({unchanged: "local copy unchanged", changed: "local copy changed", unavailable: "local source unavailable"}[check.status] || check.status) : "";
+      row.append(el("span", "", ref.title + " · " + ref.kind + (ref.revision ? " · linked revision " + ref.revision : ref.digest ? " · saved snapshot" : " · new link") + suffix));
+      button(row, "Unlink", () => { item.references.splice(index, 1); changed(); paintReferences(); }); root.append(row);
+    }
+    const selected = $("space-source-choice").value;
+    options($("space-source-choice"), [["", "Choose a local source"], ...sources.filter(ref => !(ref.kind === "item" && ref.id === item?.id) && !(item?.references || []).some(existing => existing.kind === ref.kind && existing.id === ref.id)).map(ref => [ref.kind + ":" + ref.id, ref.title + " · " + ref.kind])], selected);
+  }
+  function setItem(value, isNew = false) {
+    item = clone(value); baseline = isNew ? null : clone(value); dirty = isNew; sheetIndex = rowStart = columnStart = slideIndex = 0; selectedCell = null;
+    $("space-title").value = item.title; $("space-preview-output").hidden = true; $("space-preview-output").replaceChildren();
+    $("space-history").replaceChildren(); $("space-instruction").value = ""; $("space-history-section").open = false;
+    renderEditor(); paintReferences(); paintList(); paint();
+  }
+  function fresh(kind) {
+    const content = kind === "page" ? {body: ""} : kind === "workbook" ? {format: "xlsx", title: "Untitled workbook", sheets: [{name: "Data", rows: [["Name", "Value"], ["", 0]]}]} : {format: "pptx", title: "Untitled presentation", theme: "light", slides: [{title: "Opening slide", layout: "title", subtitle: ""}]};
+    return {kind, title: "Untitled " + kind, content, references: [], chat_id: current, revision: 0};
+  }
+  async function refreshList() {
+    const valid = guarded(), sequence = ++loadSequence, chat = current;
+    const value = await call(() => api().space_list(chat));
+    if (!value || !valid() || sequence !== loadSequence) return;
+    items = value.items || []; $("space-scope").textContent = (value.project ? "Project: " + value.project : "Personal Space") + " · Saved locally in your account. Space does not publish or share items."; paintList();
+    const choices = await call(() => api().space_sources(chat));
+    if (choices && valid() && sequence === loadSequence) { sources = choices; paintReferences(); }
+  }
+  async function openItem(ident) {
+    if (!canReplace()) return;
+    const valid = guarded(), value = await call(() => api().space_get(ident));
+    if (!value || !valid()) return;
+    imported = null; $("space-import-target-label").hidden = true; setItem(value); status("Opened saved revision " + value.revision + ".");
+  }
+  async function openWorkspace() {
+    if (!owner() || !current || state.temporary) return;
+    if (!panel.open) panel.showModal(); paint(); await refreshList();
+  }
+  const columnName = index => { let value = index + 1, text = ""; while (value) { value--; text = String.fromCharCode(65 + value % 26) + text; value = Math.floor(value / 26); } return text; };
+  function sheets() {
+    if (!item.content.sheets) { const previous = item.content; item.content = {format: "xlsx", title: item.title, ...(previous.design ? {design: previous.design} : {}), sheets: [{name: "Data", ...Object.fromEntries(Object.entries(previous).filter(([key]) => !["format", "title", "design"].includes(key)))}]}; }
+    return item.content.sheets;
+  }
+  function scalar(cell) { return cell && typeof cell === "object" ? ("formula" in cell ? cell.formula : cell.value) : cell; }
+  function cellType(cell) { return cell && typeof cell === "object" && "formula" in cell ? "formula" : typeof scalar(cell) === "number" ? "number" : typeof scalar(cell) === "boolean" ? "boolean" : "text"; }
+  function putCell(input, row, column, type) {
+    const raw = input.value; let value = raw; input.dataset.cellType = type; changed();
+    if (type === "number") { if (!raw.trim() || !Number.isFinite(Number(raw))) { input.setCustomValidity("Enter a finite number or choose Text."); return; } value = Number(raw); }
+    else if (type === "boolean") { if (!["true", "false"].includes(raw.toLowerCase())) { input.setCustomValidity("Enter true or false."); return; } value = raw.toLowerCase() === "true"; }
+    else if (type === "formula") value = {formula: raw};
+    else if (type === "blank") { value = null; input.value = ""; }
+    const sheet = sheets()[sheetIndex], previous = sheet.rows[row][column];
+    if (type !== "formula" && previous && typeof previous === "object" && previous.number_format) value = {value, number_format: previous.number_format};
+    sheet.rows[row][column] = value; input.dataset.cellType = type; input.setCustomValidity(""); changed();
+  }
+  function renderWorkbook(root) {
+    const workbook = sheets(), sheet = workbook[sheetIndex], toolbar = el("div", "space-toolbar"), selector = el("select"); selector.setAttribute("aria-label", "Worksheet");
+    options(selector, workbook.map((row, index) => [String(index), row.name]), String(sheetIndex));
+    selector.onchange = () => { sheetIndex = Number(selector.value); rowStart = columnStart = 0; selectedCell = null; renderEditor(); }; toolbar.append(selector);
+    button(toolbar, "Add worksheet", () => { let number = workbook.length + 1; while (workbook.some(row => row.name === "Sheet " + number)) number++; workbook.push({name: "Sheet " + number, rows: [["Name", "Value"], ["", 0]]}); sheetIndex = workbook.length - 1; rowStart = columnStart = 0; changed(); renderEditor(); }, workbook.length >= 30);
+    button(toolbar, "Remove worksheet", () => { workbook.splice(sheetIndex, 1); sheetIndex = 0; changed(); renderEditor(); }, workbook.length <= 1);
+    root.append(toolbar); field(root, "Worksheet name", sheet.name, value => { sheet.name = value; }, {maxLength: 31});
+    root.append(el("p", "caption", "Edit cells directly. Choose Formula explicitly for a calculation; ordinary text beginning with = stays literal. Formula expressions are validated on Save and calculated by the exported spreadsheet application."));
+    const inspector = el("div", "space-toolbar"), selected = el("span", "caption", "Select a cell to change its type."), typeSelect = el("select"); typeSelect.setAttribute("aria-label", "Cell type"); options(typeSelect, [["text", "Text"], ["number", "Number"], ["formula", "Formula"], ["boolean", "Boolean"], ["blank", "Blank"]]); typeSelect.disabled = true; inspector.append(selected, typeSelect); root.append(inspector);
+    const wrap = el("div", "space-grid"), table = el("table"), head = el("thead"), hr = el("tr"); hr.append(el("th", "", ""));
+    const endColumn = Math.min(sheet.rows[0].length, columnStart + 10), endRow = Math.min(sheet.rows.length, rowStart + 16);
+    for (let c = columnStart; c < endColumn; c++) hr.append(el("th", "", columnName(c))); head.append(hr); table.append(head); const body = el("tbody");
+    for (let r = rowStart; r < endRow; r++) { const row = el("tr"); row.append(el("th", "space-row-num", String(r + 1)));
+      for (let c = columnStart; c < endColumn; c++) { const cell = el("td"), input = el("input"); input.value = scalar(sheet.rows[r][c]) ?? ""; input.maxLength = 500; input.dataset.cellType = cellType(sheet.rows[r][c]); input.dataset.row = r; input.dataset.column = c; input.setAttribute("aria-label", sheet.name + "!" + columnName(c) + (r + 1));
+        input.onfocus = () => { selectedCell = [r, c, input]; selected.textContent = columnName(c) + (r + 1); typeSelect.disabled = false; typeSelect.value = input.dataset.cellType; };
+        input.oninput = () => putCell(input, r, c, input.dataset.cellType); cell.append(input); row.append(cell);
+      } body.append(row);
+    } table.append(body); wrap.append(table); root.append(wrap);
+    typeSelect.onchange = () => { if (!selectedCell) return; const [r, c, input] = selectedCell; putCell(input, r, c, typeSelect.value); input.focus(); };
+    const paging = el("div", "space-toolbar");
+    button(paging, "Previous rows", () => { rowStart = Math.max(0, rowStart - 16); renderEditor(); }, rowStart === 0);
+    paging.append(el("span", "caption", `Rows ${rowStart + 1}–${endRow} of ${sheet.rows.length}`)); button(paging, "Next rows", () => { rowStart += 16; renderEditor(); }, endRow >= sheet.rows.length);
+    button(paging, "Previous columns", () => { columnStart = Math.max(0, columnStart - 10); renderEditor(); }, columnStart === 0);
+    paging.append(el("span", "caption", `Columns ${columnStart + 1}–${endColumn} of ${sheet.rows[0].length}`)); button(paging, "Next columns", () => { columnStart += 10; renderEditor(); }, endColumn >= sheet.rows[0].length); root.append(paging);
+    const structure = el("div", "space-toolbar"), cellCount = workbook.reduce((sum, tab) => sum + tab.rows.length * tab.rows[0].length, 0);
+    button(structure, "Add row", () => { sheet.rows.push(Array(sheet.rows[0].length).fill("")); rowStart = Math.floor((sheet.rows.length - 1) / 16) * 16; changed(); renderEditor(); }, cellCount + sheet.rows[0].length > 20000);
+    button(structure, "Remove last row", () => { sheet.rows.pop(); rowStart = Math.min(rowStart, Math.floor((sheet.rows.length - 1) / 16) * 16); changed(); renderEditor(); }, sheet.rows.length <= 1);
+    button(structure, "Add column", () => { for (const row of sheet.rows) row.push(""); if (sheet.layout?.column_widths) sheet.layout.column_widths.push(18); columnStart = Math.floor((sheet.rows[0].length - 1) / 10) * 10; changed(); renderEditor(); }, sheet.rows[0].length >= 100 || cellCount + sheet.rows.length > 20000);
+    button(structure, "Remove last column", () => { for (const row of sheet.rows) row.pop(); if (sheet.layout?.column_widths) sheet.layout.column_widths.pop(); columnStart = Math.min(columnStart, Math.floor((sheet.rows[0].length - 1) / 10) * 10); changed(); renderEditor(); }, sheet.rows[0].length <= 1); root.append(structure);
+    root.append(el("p", "caption", "Removing rows, columns or sheets keeps formulas unchanged. Save reports any references or chart ranges that need repair. Up to 160 cells are mounted at a time."));
+  }
+  function editTable(root, data, maxRows = 12, maxColumns = 8) {
+    const wrap = el("div", "space-grid"), table = el("table"), body = el("tbody"), rows = [data.headers, ...data.rows];
+    rows.forEach((values, r) => { const row = el("tr"); values.forEach((value, c) => { const cell = el(r === 0 ? "th" : "td"), input = el("input"); input.value = value ?? ""; input.setAttribute("aria-label", (r ? "Row " + r : "Header") + " column " + (c + 1)); input.maxLength = r ? 1000 : 160; input.oninput = () => { rows[r][c] = input.value; changed(); }; cell.append(input); row.append(cell); }); body.append(row); }); table.append(body); wrap.append(table); root.append(wrap);
+    const toolbar = el("div", "space-toolbar");
+    button(toolbar, "Add table row", () => { data.rows.push(Array(data.headers.length).fill("")); changed(); renderEditor(); }, data.rows.length >= maxRows);
+    button(toolbar, "Remove table row", () => { data.rows.pop(); changed(); renderEditor(); }, !data.rows.length);
+    button(toolbar, "Add table column", () => { data.headers.push("Column " + (data.headers.length + 1)); data.rows.forEach(row => row.push("")); changed(); renderEditor(); }, data.headers.length >= maxColumns);
+    button(toolbar, "Remove table column", () => { data.headers.pop(); data.rows.forEach(row => row.pop()); changed(); renderEditor(); }, data.headers.length <= 1); root.append(toolbar);
+  }
+  function editChart(root, chart) {
+    if (!chart.series) { chart.series = [{name: chart.title || "Values", values: chart.values || []}]; delete chart.values; }
+    const kind = el("select"); kind.setAttribute("aria-label", "Chart type"); options(kind, [["bar", "Bar"], ["line", "Line"], ["pie", "Pie"]], chart.type); kind.onchange = () => { chart.type = kind.value; changed(); }; root.append(kind);
+    field(root, "Chart title", chart.title || "", value => { chart.title = value; }, {maxLength: 160});
+    const wrap = el("div", "space-grid"), table = el("table"), head = el("tr"); head.append(el("th", "", "Category"));
+    chart.series.forEach((series, n) => { const cell = el("th"); field(cell, "Series " + (n + 1), series.name, value => { series.name = value; }, {maxLength: 100}); head.append(cell); }); table.append(head);
+    chart.labels.forEach((label, i) => { const row = el("tr"), labelCell = el("td"); field(labelCell, "Category " + (i + 1), label, value => { chart.labels[i] = value; }, {maxLength: 100}); row.append(labelCell); chart.series.forEach((series, n) => { const cell = el("td"); field(cell, "Value " + (i + 1) + ", series " + (n + 1), series.values[i], value => { series.values[i] = value; }, {number: true}); row.append(cell); }); table.append(row); }); wrap.append(table); root.append(wrap);
+    const toolbar = el("div", "space-toolbar"); button(toolbar, "Add category", () => { chart.labels.push("Category " + (chart.labels.length + 1)); chart.series.forEach(row => row.values.push(0)); changed(); renderEditor(); }, chart.labels.length >= 30);
+    button(toolbar, "Remove category", () => { chart.labels.pop(); chart.series.forEach(row => row.values.pop()); changed(); renderEditor(); }, chart.labels.length <= 1);
+    button(toolbar, "Add series", () => { chart.series.push({name: "Series " + (chart.series.length + 1), values: Array(chart.labels.length).fill(0)}); changed(); renderEditor(); }, chart.series.length >= 5 || chart.type === "pie");
+    button(toolbar, "Remove series", () => { chart.series.pop(); changed(); renderEditor(); }, chart.series.length <= 1); root.append(toolbar);
+  }
+  function slideDefaults(layout, previous = {}) {
+    const value = {title: previous.title || "New slide", layout, ...(previous.notes ? {notes: previous.notes} : {})};
+    if (["title", "section"].includes(layout)) value.subtitle = "";
+    else if (layout === "bullets") value.bullets = [];
+    else if (layout === "two_column") { value.left = []; value.right = []; }
+    else if (layout === "table") { value.headers = ["Topic", "Detail"]; value.rows = [["", ""]]; }
+    else if (layout === "chart") value.chart = {type: "bar", title: "", labels: ["A", "B"], series: [{name: "Value", values: [0, 0]}]};
+    else if (layout === "dashboard") { value.metrics = [{label: "Metric", value: "Not supplied", detail: ""}]; value.insight = ""; }
+    else if (layout === "custom") value.elements = [{type: "text", x: 0.7, y: 0.7, width: 11.8, height: 2, text: "", font_size: 28}];
+    return value;
+  }
+  function editElements(root, elements) {
+    const stage = el("div", "space-slide-stage"); stage.setAttribute("aria-label", "Approximate slide arrangement");
+    for (const element of elements) { const block = el("div"); for (const [property, dimension, size] of [["left", "x", 13.333], ["top", "y", 7.5], ["width", "width", 13.333], ["height", "height", 7.5]]) block.style[property] = Math.max(0, Math.min(100, Number(element[dimension]) / size * 100)) + "%";
+      if (element.type === "text") { block.textContent = element.text; block.style.fontSize = Math.min(24, Math.max(8, Number(element.font_size || 24) * 0.55)) + "px"; }
+      else { block.style.background = /^[0-9a-f]{6}$/i.test(element.fill || "") ? "#" + element.fill : "#287d86"; if (element.shape === "ellipse") block.style.borderRadius = "50%"; }
+      stage.append(block); }
+    root.append(stage, el("p", "caption", "Approximate arrangement. Preview and exported slides retain the specified dimensions in inches."));
+    elements.forEach((element, index) => { const card = el("div", "space-element"); card.append(el("strong", "", (element.type === "text" ? "Text box " : "Shape ") + (index + 1)));
+      if (element.type === "text") field(card, "Text box " + (index + 1) + " content", element.text, value => { element.text = value; }, {multiline: true, maxLength: 6000});
+      const controls = el("div", "space-toolbar"); for (const key of ["x", "y", "width", "height"]) field(controls, key + " " + (index + 1), element[key], value => { element[key] = value; }, {number: true});
+      if (element.type === "text") field(controls, "Font size " + (index + 1), element.font_size || 24, value => { element.font_size = value; }, {number: true});
+      else field(controls, "Fill " + (index + 1), element.fill || "287D86", value => { element.fill = value; }, {maxLength: 6});
+      button(controls, "Remove element", () => { elements.splice(index, 1); changed(); renderEditor(); }, elements.length <= 1); card.append(controls); root.append(card); });
+    button(root, "Add text box", () => { elements.push({type: "text", x: 0.7, y: 3, width: 11.8, height: 2, text: "", font_size: 24}); changed(); renderEditor(); }, elements.length >= 40);
+  }
+  function renderPresentation(root) {
+    const slides = item.content.slides, slide = slides[slideIndex], toolbar = el("div", "space-toolbar"), selector = el("select"); selector.setAttribute("aria-label", "Slide"); options(selector, slides.map((row, index) => [String(index), (index + 1) + ". " + row.title]), String(slideIndex)); selector.onchange = () => { slideIndex = Number(selector.value); renderEditor(); }; toolbar.append(selector);
+    button(toolbar, "Add slide", () => { slides.splice(++slideIndex, 0, slideDefaults("bullets")); changed(); renderEditor(); }, slides.length >= 40);
+    button(toolbar, "Duplicate slide", () => { slides.splice(slideIndex + 1, 0, clone(slide)); slideIndex++; changed(); renderEditor(); }, slides.length >= 40);
+    button(toolbar, "Remove slide", () => { slides.splice(slideIndex, 1); slideIndex = Math.min(slideIndex, slides.length - 1); changed(); renderEditor(); }, slides.length <= 1);
+    button(toolbar, "Move earlier", () => { [slides[slideIndex - 1], slides[slideIndex]] = [slides[slideIndex], slides[slideIndex - 1]]; slideIndex--; changed(); renderEditor(); }, slideIndex === 0);
+    button(toolbar, "Move later", () => { [slides[slideIndex], slides[slideIndex + 1]] = [slides[slideIndex + 1], slides[slideIndex]]; slideIndex++; changed(); renderEditor(); }, slideIndex === slides.length - 1); root.append(toolbar);
+    const layout = el("select"), layoutLabel = el("label", "space-field", "Slide layout"); layout.setAttribute("aria-label", "Slide layout"); options(layout, [["title", "Title"], ["section", "Section"], ["bullets", "Bullets"], ["two_column", "Two columns"], ["table", "Table"], ["chart", "Chart"], ["dashboard", "Metrics"], ["custom", "Custom elements"]], slide.layout);
+    layout.onchange = () => { slides[slideIndex] = slideDefaults(layout.value, slide); changed(); renderEditor(); }; layoutLabel.append(layout); root.append(layoutLabel, el("p", "caption", "Changing layout starts a fresh slide body; the saved version remains in history."));
+    field(root, "Slide title", slide.title, value => { slide.title = value; }, {maxLength: 180});
+    if (["title", "section"].includes(slide.layout)) field(root, "Subtitle", slide.subtitle, value => { slide.subtitle = value; }, {multiline: true, maxLength: 2000});
+    else if (slide.layout === "bullets") field(root, "Bullets, one per line", slide.bullets.join("\n"), value => { slide.bullets = value ? value.split("\n") : []; }, {multiline: true, maxLength: 3600});
+    else if (slide.layout === "two_column") { const columns = el("div", "space-columns"); for (const key of ["left", "right"]) field(columns, (key === "left" ? "Left" : "Right") + " column, one item per line", slide[key].join("\n"), value => { slide[key] = value ? value.split("\n") : []; }, {multiline: true, maxLength: 3600}); root.append(columns); }
+    else if (slide.layout === "table") editTable(root, slide);
+    else if (slide.layout === "chart") editChart(root, slide.chart);
+    else if (slide.layout === "custom") editElements(root, slide.elements);
+    else if (slide.layout === "dashboard") { slide.metrics.forEach((metric, index) => { const card = el("div", "space-element"); field(card, "Metric " + (index + 1) + " label", metric.label, value => { metric.label = value; }, {maxLength: 80}); field(card, "Metric " + (index + 1) + " value", metric.value, value => { metric.value = value; }, {maxLength: 40}); field(card, "Metric " + (index + 1) + " detail", metric.detail || "", value => { metric.detail = value; }, {maxLength: 240}); button(card, "Remove metric", () => { slide.metrics.splice(index, 1); changed(); renderEditor(); }, slide.metrics.length <= 1); root.append(card); }); button(root, "Add metric", () => { slide.metrics.push({label: "Metric", value: "Not supplied", detail: ""}); changed(); renderEditor(); }, slide.metrics.length >= 6); field(root, "Key insight", slide.insight || "", value => { slide.insight = value; }, {multiline: true, maxLength: 350}); }
+    field(root, "Speaker notes", slide.notes || "", value => { slide.notes = value; }, {multiline: true, maxLength: 5000});
+  }
+  function renderEditor() {
+    const root = $("space-content"); root.replaceChildren(); if (!item) return;
+    if (item.kind === "page") { const input = field(root, "Page text (Markdown)", item.content.body, value => { item.content.body = value; }, {multiline: true, rows: 15, maxLength: 120000}); input.classList.add("space-page"); }
+    else if (item.kind === "workbook") renderWorkbook(root);
+    else renderPresentation(root);
+    options($("space-export-format"), item.kind === "page" ? [["md", "Markdown"], ["txt", "Plain text"], ["docx", "Word document"], ["pdf", "PDF"]] : item.kind === "workbook" ? [["xlsx", "Excel workbook"]] : [["pptx", "PowerPoint presentation"]]);
+  }
+  async function save() {
+    if (!item || !$("space-fields").reportValidity()) return;
+    const active = item, valid = guarded(), refs = active.references.map(({kind, id}) => ({kind, id}));
+    const chat = current, value = await call(() => api().space_save(chat, active.kind, active.title, active.content, active.id || null, active.revision || null, refs));
+    if (!value || !valid() || active !== item) return;
+    imported = null; $("space-import-target-label").hidden = true; setItem(value); status("Saved revision " + value.revision + " locally."); await refreshList();
+  }
+  $("space-title").oninput = () => { if (!item) return; item.title = $("space-title").value; changed(); };
+  $("space-save").onclick = save;
+  $("space-new").onclick = () => { if (!canReplace()) return; imported = null; $("space-import-target-label").hidden = true; setItem(fresh($("space-new-kind").value), true); status("New " + labels[item.kind].toLowerCase() + ". Save when ready."); };
+  $("space-discard").onclick = () => { imported = null; $("space-import-target-label").hidden = true; if (baseline) setItem(baseline); else { item = baseline = null; dirty = false; $("space-content").replaceChildren(); paint(); } status("Unsaved edits discarded."); };
+  $("space-search").oninput = paintList; $("space-reload").onclick = refreshList; openButton.onclick = openWorkspace; $("space-close").onclick = () => panel.close();
+  $("space-source-add").onclick = () => { if (!item || item.references.length >= 20) return; const key = $("space-source-choice").value, ref = sources.find(row => row.kind + ":" + row.id === key); if (ref) { item.references.push(clone(ref)); changed(); paintReferences(); } };
+  $("space-preview").onclick = async () => { if (!item || !$("space-fields").reportValidity()) return; const active = item, valid = guarded(), value = await call(() => api().space_preview(active.kind, active.title, active.content)); if (value && valid() && item === active) { $("space-preview-output").innerHTML = value.html; $("space-preview-output").hidden = false; } };
+  $("space-preview-output").addEventListener("click", async event => { const link = event.target.closest("button[data-external-url]"); if (!link || link.disabled || !panel.open || !item || !owner()) return; event.preventDefault(); await call(() => api().open_link(link.dataset.externalUrl)); });
+  $("space-export").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), result = await call(() => api().space_export(active.id, active.revision, $("space-export-format").value)); if (valid() && item === active) status(result ? "Exported the saved version to your chosen destination." : uiError || "Export cancelled."); };
+  $("space-check").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), value = await call(() => api().space_check_sources(active.id)); if (value && valid() && item === active) { if (value.revision !== active.revision) { status("This item changed. Reopen its latest saved revision before checking sources."); return; } paintReferences(value); $("space-links-section").open = true; status(value.note); } };
+  $("space-refresh-sources").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), chat = current, value = await call(() => api().space_refresh_sources(active.id, active.revision, chat)); if (value && valid() && item === active) { setItem(value); status("Recorded current local source versions. The item's contents were not revised. Use a revision request to update the contents."); await refreshList(); } };
+  $("space-history-load").onclick = async () => { if (!item?.id) return; const active = item, valid = guarded(), rows = await call(() => api().space_history(active.id)); if (rows && valid() && active === item) options($("space-history"), rows.map(row => [String(row.revision), "Revision " + row.revision + " · " + new Date(row.created * 1000).toLocaleString()])); };
+  $("space-restore").onclick = async () => { if (!item?.id || dirty || !$("space-history").value) return; const active = item, valid = guarded(), value = await call(() => api().space_restore(active.id, Number($("space-history").value), active.revision)); if (value && valid() && active === item) { setItem(value); status("Restored the selected contents as revision " + value.revision + "."); await refreshList(); } };
+  $("space-revise").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), chat = current, value = await call(() => api().space_revision_prompt(active.id, active.revision, $("space-instruction").value, chat)); if (!value || !valid() || item !== active) return; panel.close(); if (current !== value.chat_id) select(value.chat_id); const input = $("input"); input.value = (input.value.trim() ? input.value.trimEnd() + "\n\n" : "") + value.prompt; input.dispatchEvent(new Event("input")); input.focus(); };
+  async function importResponse(spec, message) {
+    if (!canReplace() || message.status !== "complete" || !current || state.temporary) return;
+    const valid = guarded(), value = await call(() => api().space_import_artifact(spec)); if (!value || !valid()) return;
+    await openWorkspace(); if (!valid()) return;
+    imported = clone(value); setItem({...value, chat_id: current, revision: 0, references: []}, true);
+    options($("space-import-target"), [["", "New item"], ...items.filter(row => row.kind === value.kind).map(row => [row.id, "Replace: " + row.title + " · revision " + row.revision])]); $("space-import-target-label").hidden = false;
+    status("Review the response in the editor, then save a new item or replace a selected saved item.");
+  }
+  $("space-import-target").onchange = async () => { if (!imported) return; const proposal = imported, target = $("space-import-target").value, valid = guarded(); if (!target) { setItem({...clone(proposal), chat_id: current, revision: 0, references: []}, true); return; } const old = await call(() => api().space_get(target)); if (!old || !valid() || imported !== proposal) return; setItem(old); item.content = clone(proposal.content); dirty = true; renderEditor(); paint(); status("Proposed replacement loaded for " + old.title + ". Save creates revision " + (old.revision + 1) + "."); };
+  const previous = window.aprilDecorateResponse;
+  window.aprilDecorateResponse = (root, message) => { if (previous) previous(root, message); const activeOwner = owner(), activeChat = current;
+    for (const original of root.querySelectorAll(".artifact-save")) { let spec; try { spec = JSON.parse(original.dataset.spec); } catch (_) { continue; } const saveButton = el("button", "space-response-save", "Edit in Space"); saveButton.disabled = message.status !== "complete" || state.temporary; saveButton.onclick = () => { if (owner() === activeOwner && current === activeChat) importResponse(spec, message); }; original.after(saveButton); }
+    for (const section of root.querySelectorAll(".draft-block")) { const saveButton = el("button", "space-response-save", "Edit in Space"); saveButton.disabled = message.status !== "complete" || state.temporary; saveButton.onclick = () => { if (owner() === activeOwner && current === activeChat) importResponse({format: "md", title: section.querySelector("strong")?.textContent || "Draft", body: section.querySelector("textarea")?.value || ""}, message); }; section.append(saveButton); }
+  };
+  function paint() {
+    const next = scope(); if (next !== identity) { identity = next; epoch++; loadSequence++; item = baseline = imported = null; dirty = false; items = sources = []; $("space-content").replaceChildren(); $("space-list").replaceChildren(); $("space-references").replaceChildren(); $("space-preview-output").replaceChildren(); $("space-preview-output").hidden = true; $("space-title").value = $("space-instruction").value = $("space-search").value = ""; $("space-history").replaceChildren(); $("space-source-choice").replaceChildren(); $("space-import-target").replaceChildren(); $("space-import-target-label").hidden = true; status(""); if (panel.open) panel.close(); }
+    const ready = !!owner() && !!current && !state.temporary, busy = localBusy || !ready;
+    openButton.disabled = busy; openButton.title = state.temporary ? "Space is available in saved conversations." : "Open the current project's local workspace";
+    $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
+    $("space-new").disabled = $("space-reload").disabled = busy; $("space-save").disabled = busy || !item || !dirty;
+    $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
+    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore"]) $(id).disabled = busy || !saved;
+    $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
+    if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

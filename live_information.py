@@ -50,7 +50,7 @@ async def _fetch(endpoint, params, *, transport=None):
     # No ambient HTTP proxy, cookies, account tokens or caller-selected headers.
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=False,
                                  trust_env=False, transport=transport,
-                                 headers={"Accept": "application/json", "User-Agent": "APRIL/2.7 (personal weather lookup)"}) as client:
+                                 headers={"Accept": "application/json", "User-Agent": "APRIL/2.8 (personal weather lookup)"}) as client:
         async with client.stream("GET", endpoint, params=params) as response:
             if response.status_code == 429:
                 raise InformationError("The weather service's request limit was reached. Try again later.")

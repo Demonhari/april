@@ -1,0 +1,56 @@
+"""Native bridge for persistent, local responsibility reviews and queued work."""
+from chat import ChatError
+from personal_agent import PersonalAgent
+import time
+
+
+class PersonalAgentCapabilitiesMixin:
+    def _responsibility_summary(self):
+        if not self.owner:
+            return {"total": 0, "due": 0}
+        self._personal_agent_store()
+        with self.store.lock:
+            row = self.store.db.execute("""SELECT COUNT(*) AS total,
+                COALESCE(SUM(state='active' AND next_review<=?),0) AS due
+                FROM responsibilities WHERE owner=?""", (time.time(), self.owner)).fetchone()
+            return dict(row)
+
+    def _personal_agent_store(self):
+        value = getattr(self, "_personal_agent", None)
+        if value is None:
+            value = self._personal_agent = PersonalAgent(self.store)
+        return value
+
+    def personal_agent_state(self):
+        return self._action(lambda: self._personal_agent_store().state(self._require()), allow_during_work=True)
+
+    def save_responsibility(self, spec, ident=None, revision=None):
+        return self._action(lambda: self._personal_agent_store().save(self._require(), spec, ident, revision), allow_during_work=True)
+
+    def review_responsibility(self, ident, revision, review_digest, note=""):
+        return self._action(lambda: self._personal_agent_store().review(self._require(), ident, revision, review_digest, note), allow_during_work=True)
+
+    def change_responsibility(self, ident, revision, active):
+        return self._action(lambda: self._personal_agent_store().change_state(self._require(), ident, revision, active), allow_during_work=True)
+
+    def remove_responsibility(self, ident, revision):
+        def action():
+            owner = self._require()
+            row = self._personal_agent_store().detail(owner, ident)
+            if row["revision"] != revision:
+                raise ChatError("This responsibility changed. Refresh it first.")
+            if not self._confirm_native("Remove responsibility?", row["title"] + "\n\nLinked work, schedules and chats are kept. This removes only the responsibility and its local review history."):
+                return False
+            if self._require() != owner:
+                raise ChatError("The account changed. Review the responsibility again.")
+            return self._personal_agent_store().remove(owner, ident, revision)
+        return self._action(action, allow_during_work=True)
+
+    def responsibility_activity(self, ident):
+        return self._action(lambda: self._personal_agent_store().activity(self._require(), ident), allow_during_work=True)
+
+    def prepare_responsibility_action(self, ident, revision, review_digest):
+        return self._action(lambda: self._personal_agent_store().prepare(self._require(), ident, revision, review_digest), allow_during_work=True)
+
+    def queue_responsibility_action(self, ident, revision, review_digest):
+        return self._action(lambda: self._personal_agent_store().queue(self._require(), ident, revision, review_digest), allow_during_work=True)

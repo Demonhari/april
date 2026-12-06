@@ -19,6 +19,15 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
     add("files", "Files, documents and data", "Create", signed_in,
         "Local file excerpts, saved document revisions, editable exports and bounded dataset queries.", "library",
         "Select files, datasets or project retrieval. Exports use a native save dialog.")
+    add("space", "Space: pages, workbooks and slides", "Create", signed_in,
+        "Versioned local editors, response imports, source revision checks and reviewed exports.", "space",
+        "Local account/project items. Source refresh uses saved evidence; no remote provider read or sharing is implied.")
+    add("responsibilities", "Ongoing responsibilities", "Automate", signed_in,
+        "Persistent objectives, due reviews and evidence-bound next actions linked to work and schedules.", "responsibilities",
+        "Queue a reviewed next action as saved work. Running it still uses the existing selected tools and permissions.")
+    add("packages", "Versioned plugin packages", "Extensions", signed_in,
+        "Import, review, update and restore data-only instruction packages with connection setup guidance.", "packages",
+        "Packages never connect services or grant tools. Select the installed skill and allowed tools for each message.")
     add("assistants", "Custom assistants and study", "Create", signed_in,
         "Versioned instructions, reviewed flashcards and local recall practice.", "assistants",
         "Select an assistant or Study mode per turn. Instructions do not grant tools or app access.")

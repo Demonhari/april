@@ -13,11 +13,28 @@ _FOLLOWUP = re.compile(
     r"|(?:ഇത്|അത്|തുടരുക|ഇനി|அதை|இதை|தொடர|इसे|उसे|आगे|जारी)", re.I)
 _RESET = re.compile(r"\b(new topic|new question|forget (?:that|this|the previous)|switch topics|unrelated question)\b"
                     r"|പുതിയ വിഷയം|പുതിയ ചോദ്യം|புதிய தலைப்பு|புதிய கேள்வி|नया विषय|नया सवाल", re.I)
+_EXPLICIT_CONTINUATION = re.compile(
+    r"^(?:(?:please|now|yes|okay|ok)[, .]+)*(?:continue\b|carry on\b|go ahead\b|"
+    r"(?:implement|finish|complete|revise|update|expand|apply)\s+(?:all\s+)?(?:of\s+)?(?:that|those|these|the same|the above|the previous)\b)", re.I)
+_CONSTRAINT = re.compile(
+    r"\b(?:only|must|never|without|avoid|preserve|do not|don't|instead|at most|at least|no more than)\b"
+    r"|\bkeep\s+(?:the|all|my|our|it|this|that)\b"
+    r"|(?:മാത്രം|வேண்டும்|மட்டும்|केवल|सिर्फ)", re.I)
+_STEERING = re.compile(r"^(?:use only|keep (?:the|all|my|our)|preserve\b|avoid\b|do not\b|don't\b|"
+                       r"make sure\b|the (?:output|format|language|limit) (?:should|must)\b)", re.I)
+_STATUS = re.compile(r"^(?:(?:what(?:'s| is) (?:the )?(?:status|progress))|(?:any (?:updates?|progress))|"
+                     r"(?:how (?:is it going|far along are you)))[?.! ]*$", re.I)
 
 
 def is_contextual_followup(query):
-    return (isinstance(query, str) and 0 < len(query.strip()) <= 500
-            and len(query.split()) <= 55 and not _RESET.search(query) and bool(_FOLLOWUP.search(query)))
+    if not isinstance(query, str) or not query.strip() or _RESET.search(query):
+        return False
+    text = query.strip()
+    if len(text) <= 500 and len(text.split()) <= 55:
+        return bool(_FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text))
+    # Long explicit continuations can contain important corrections. A stray
+    # "this" in a long standalone request is deliberately insufficient.
+    return len(text) <= 4000 and len(text.split()) <= 450 and bool(_EXPLICIT_CONTINUATION.search(text))
 
 
 def retrieval_query(query, messages, *, max_chars=6000):
@@ -27,6 +44,7 @@ def retrieval_query(query, messages, *, max_chars=6000):
         raise ValueError("Use a bounded retrieval query budget.")
     result = {"query": query[:max_chars], "used_history": False, "source_message_ids": [],
               "history_rows_examined": 0, "history_limit": 80, "history_truncated": False,
+              "retained_constraints": [], "sources": [], "omitted_followup_messages": 0, "context_truncated": False,
               "scope": "current conversation; completed user messages only"}
     if not is_contextual_followup(query):
         return result
@@ -42,27 +60,49 @@ def retrieval_query(query, messages, *, max_chars=6000):
             continue
         previous.append((text.strip(), row.get("id")))
     tail = []
+    constraints = []
     anchor = None
-    for text, ident in reversed(previous):
+    chain = []
+    for index in range(len(previous) - 1, -1, -1):
+        text, ident = previous[index]
         if not is_contextual_followup(text):
-            anchor = (text, ident)
+            anchor = (index, text, ident)
             break
+        chain.append(index)
         if len(tail) < 2:
-            tail.append((text, ident))
-    selected = ([anchor] if anchor else []) + list(reversed(tail))
+            tail.append((index, text, ident))
+        if _CONSTRAINT.search(text) and len(constraints) < 6:
+            constraints.append((index, text, ident))
+    # Preserve meaningful earlier steering as well as the recent conversational
+    # tail. Chronological order keeps later corrections authoritative without
+    # inventing a merged instruction or a claim that the user accepted one.
+    selected = sorted({item[0]: item for item in ([anchor] if anchor else []) + constraints + tail}.values())
     if not selected:
         return result
     budget = max_chars - len(query) - 2
     fragments = []
     ids = []
-    for text, ident in selected:
+    retained = []
+    for position, (index, text, ident) in enumerate(selected):
         if budget <= 0:
             break
-        fragment = text[:min(2400, budget)]
+        # Leave room for every selected steering turn, especially the newest.
+        remaining = len(selected) - position
+        allowance = min(2400, budget if remaining == 1 else max(1, budget // remaining))
+        fragment = text[:allowance]
         fragments.append(fragment)
         budget -= len(fragment) + 1
+        retained.append(index)
+        if len(fragment) < len(text):
+            result["context_truncated"] = True
         if isinstance(ident, (int, str)) and not isinstance(ident, bool):
             ids.append(ident)
+            result["sources"].append({"message_id": ident, "excerpt": fragment,
+                                      "truncated": len(fragment) < len(text)})
+            if any(item[0] == index for item in constraints):
+                result["retained_constraints"].append({"message_id": ident, "excerpt": fragment})
     if fragments:
         result.update(query="\n".join([*fragments, query])[-max_chars:], used_history=True, source_message_ids=ids)
+    result["omitted_followup_messages"] = len(set(chain) - set(retained))
+    result["context_truncated"] |= result["omitted_followup_messages"] > 0
     return result

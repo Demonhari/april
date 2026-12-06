@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import uuid
 
 
 class VoiceError(Exception):
@@ -29,7 +30,7 @@ class VoiceSession:
     def __init__(self, on_update=None, on_final=None, on_error=None, *, adapter=None,
                  silence_seconds=1.6, initial_timeout=12, max_seconds=50,
                  finalize_seconds=1.5, clock=time.monotonic, text_filter=None,
-                 on_speech=None, on_empty=None):
+                 on_speech=None, on_empty=None, endpointing="fixed"):
         self._adapter = adapter
         self._on_update = on_update
         self._on_final = on_final
@@ -39,6 +40,9 @@ class VoiceSession:
         self._initial_timeout = float(initial_timeout)
         self._max_seconds = float(max_seconds)
         self._finalize = float(finalize_seconds)
+        if endpointing not in ("fixed", "fast", "adaptive", "manual"):
+            raise VoiceError("Choose fixed, fast, adaptive or manual voice turn endings.")
+        self._endpointing = endpointing
         if any(not math.isfinite(value) for value in (self._silence, self._initial_timeout, self._max_seconds, self._finalize)) or not (
                 .4 <= self._silence <= 4 and 5 <= self._initial_timeout <= 60 and 10 <= self._max_seconds <= 55 and .25 <= self._finalize <= 3):
             raise VoiceError("Choose bounded voice timing settings: silence 0.4–4 seconds, initial wait 5–60 seconds, utterance 10–55 seconds.")
@@ -51,14 +55,36 @@ class VoiceSession:
         self._started = self._last_speech = self._ending = 0
         self._wake = threading.Event()
         self._first_transcript = self._completed_at = None
+        self._captured_at = self._review_started_at = None
+        self._ending = None
+        self._intervals = []
+        self._updates = 0
+        self._utterance_id = None
+        self._endpoint_reason = self._completion_reason = None
+
+    def _silence_threshold(self):
+        if self._endpointing == "fast":
+            return min(self._silence, .8)
+        if self._endpointing == "adaptive" and self._intervals:
+            # Transcript cadence is a local heuristic, not audio VAD. It only
+            # extends the owner's pause for slower partial-result updates.
+            ordered = sorted(self._intervals)
+            return min(4., max(self._silence, ordered[len(ordered) // 2] * 1.5))
+        return self._silence
 
     def status(self):
         with self._lock:
             return {"available": sys.platform == "darwin" or self._adapter is not None,
                 "state": self._state, "text": self._text, "locale": self._locale,
                 "on_device":True,"silence_seconds":self._silence,
+                "utterance_id":self._utterance_id,"endpointing":self._endpointing,
+                "active_silence_seconds":round(self._silence_threshold(),2),
+                "endpoint_reason":self._endpoint_reason,"completion_reason":self._completion_reason,
+                "transcript_updates":self._updates,
+                "utterance_ms":round(max(0,self._captured_at-self._started)*1000) if self._captured_at is not None else None,
+                "review_wait_ms":round(max(0,self._completed_at-self._review_started_at)*1000) if self._completed_at is not None and self._review_started_at is not None else None,
                 "first_transcript_ms":round((self._first_transcript-self._started)*1000) if self._first_transcript is not None else None,
-                "finalization_ms":round((self._completed_at-self._ending)*1000) if self._completed_at is not None and self._ending else None}
+                "finalization_ms":round(max(0,self._captured_at-self._ending)*1000) if self._captured_at is not None and self._ending is not None else None}
 
     def _notify(self):
         if self._on_update:
@@ -80,8 +106,13 @@ class VoiceSession:
             self._text = ""
             self._locale = locale
             self._started = self._last_speech = self._clock()
-            self._ending = 0
+            self._ending = None
             self._first_transcript = self._completed_at = None
+            self._captured_at = self._review_started_at = None
+            self._intervals = []
+            self._updates = 0
+            self._utterance_id = uuid.uuid4().hex
+            self._endpoint_reason = self._completion_reason = None
             self._wake.clear()
         self._notify()
         try:
@@ -123,7 +154,7 @@ class VoiceSession:
                 return
             if not text.strip():
                 if final:
-                    self._complete(generation)
+                    self._recognizer_final(generation)
                 return
         with self._lock:
             if generation != self._generation or self._state == "idle":
@@ -134,6 +165,11 @@ class VoiceSession:
                 self._first_transcript = self._clock()
             self._text = text.strip()
             if changed:
+                if not first:
+                    interval = self._clock() - self._last_speech
+                    if .1 <= interval <= 4:
+                        self._intervals = (self._intervals + [interval])[-8:]
+                self._updates += 1
                 self._last_speech = self._clock()
         if first and self._on_speech:
             try:
@@ -143,14 +179,45 @@ class VoiceSession:
                 return
         self._notify()
         if final:
+            self._recognizer_final(generation)
+
+    def _recognizer_final(self, generation):
+        # Filtered final callbacks can follow an accepted partial. They must
+        # obey the same manual-send rule instead of submitting that old text.
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
+            hold = self._endpointing == "manual" and self._endpoint_reason != "manual" and bool(self._text)
+        if hold:
+            self._hold(generation)
+        else:
             self._complete(generation)
 
-    def _complete(self, generation):
+    def _hold(self, generation):
+        """Hold a bounded manual turn with recognition stopped until Send speech.
+
+        A shared interruption audio engine may still own microphone input; the
+        host must describe that session's audio route separately.
+        """
+        with self._lock:
+            if generation != self._generation or self._state == "idle":
+                return
+            self._state = "holding"
+            self._generation += 1
+            self._captured_at = self._review_started_at = self._clock()
+            self._wake.set()
+        self._adapter.stop()
+        self._notify()
+
+    def _complete(self, generation, reason="recognizer_final"):
         with self._lock:
             if generation != self._generation or self._state == "idle":
                 return
             text = self._text
             self._completed_at = self._clock()
+            if self._captured_at is None:
+                self._captured_at = self._completed_at
+            self._completion_reason = reason if text else "empty"
             self._generation += 1
             self._state = "idle"
             self._wake.set()
@@ -177,13 +244,17 @@ class VoiceSession:
             now, state, text = self._clock(), self._state, self._text
             if state == "authorizing":
                 action = "permission_timeout" if now - self._started > 90 else None
+            elif state == "holding":
+                return False
             elif state == "finalizing":
-                action = "complete" if now - self._ending >= self._finalize else None
+                timeout = min(self._finalize,.75) if self._endpointing == "fast" else self._finalize
+                action = "complete" if now - self._ending >= timeout else None
             elif not text and now - self._started >= self._initial_timeout:
                 action = "no_speech"
-            elif text and (now - self._last_speech >= self._silence or now - self._started >= self._max_seconds):
+            elif text and (self._endpointing != "manual" and now - self._last_speech >= self._silence_threshold() or now - self._started >= self._max_seconds):
                 self._state = "finalizing"
                 self._ending = now
+                self._endpoint_reason = "duration_limit" if now-self._started >= self._max_seconds else "pause"
                 action = "finish_audio"
             else:
                 action = None
@@ -191,7 +262,10 @@ class VoiceSession:
             self._adapter.finish()
             self._notify()
         elif action == "complete":
-            self._complete(generation)
+            if self._endpointing == "manual" and self._endpoint_reason != "manual":
+                self._hold(generation)
+            else:
+                self._complete(generation,"finalization_timeout")
         elif action == "no_speech":
             self._error(generation, "No speech was detected. Check your microphone and try again.")
         elif action == "permission_timeout":
@@ -205,6 +279,8 @@ class VoiceSession:
 
     def stop(self):
         with self._lock:
+            if self._state != "idle":
+                self._completion_reason = "cancelled"
             self._generation += 1
             self._state = "idle"
             self._text = ""
@@ -217,10 +293,17 @@ class VoiceSession:
     def finish_utterance(self):
         """Explicit push-to-talk release; unlike stop, submits the final text."""
         with self._lock:
-            if self._state != "listening" or not self._text:
+            if self._state not in ("listening", "holding") or not self._text:
                 raise VoiceError("Speak first, then choose Send speech.")
+            held = self._state == "holding"
+            generation = self._generation
             self._state = "finalizing"
-            self._ending = self._clock()
+            if not held:
+                self._ending = self._clock()
+            self._endpoint_reason = "manual"
+        if held:
+            self._complete(generation,"manual_send")
+            return self.status()
         self._adapter.finish()
         self._notify()
         return self.status()

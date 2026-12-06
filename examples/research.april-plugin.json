@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "personal.research",
+  "version": "1.0.0",
+  "name": "Source-backed research",
+  "description": "A reusable evidence review workflow.",
+  "instructions": "Clarify the decision and preserve the current request's constraints. Inspect the selected sources, cite each material finding, distinguish evidence from inference, compare relevant counterevidence, and state unresolved questions. Use only tools selected for this turn. A suggested action is not a completed action.",
+  "extensions": [],
+  "providers": []
+}

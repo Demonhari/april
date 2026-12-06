@@ -1,0 +1,90 @@
+/* Trusted repository retrieval and exact-evidence coding repair controls. */
+(() => {
+  "use strict";
+  const body = $("coding-dialog").querySelector(".dialog-body");
+  const search = el("section", "section-card");
+  search.innerHTML = `<h3>Find relevant source</h3><p class="caption">Search the selected local source using symbols, filenames or a question. Exact file hashes and line excerpts make each match reviewable.</p>
+    <div class="section-row"><input id="coding-source-query" maxlength="1000" placeholder="Where is a work item resumed?" aria-label="Repository source query" class="grow"><button id="coding-source-search">Search source</button></div>
+    <label class="check-label"><input id="coding-source-semantic" type="checkbox"> Use installed on-device sentence similarity when available</label>
+    <p id="coding-source-note" class="caption" role="status"></p><div id="coding-source-matches"></div>`;
+  body.append(search);
+  const failures = el("section", "section-card");
+  failures.innerHTML = `<h3>Investigate recorded failures</h3><p class="caption">Compare completed command receipts with the current saved source, then review a focused repair task. Later successes for the same command supersede earlier failures.</p>
+    <button id="coding-failures-refresh">Read current failure evidence</button><p id="coding-failures-note" class="caption" role="status"></p><div id="coding-failures-list"></div>`;
+  body.append(failures);
+  const isolation = el("section", "section-card");
+  isolation.innerHTML = `<h3>Isolated Git worktree</h3><p class="caption">Prepare a separate checkout of the reviewed commit. Setup runs after review in Terminal. Uncommitted changes stay in the original folder; APRIL runs one local coding task at a time.</p>
+    <div class="section-row"><label class="stack-field grow">New folder name<input id="coding-worktree-name" maxlength="80" placeholder="april-fix"></label><button id="coding-worktree-export">Choose destination and export setup</button></div>
+    <p id="coding-worktree-result" class="note" role="status"></p>`;
+  body.append(isolation);
+  const review = el("dialog", "workspace-dialog"); review.id = "coding-repair-dialog";
+  review.innerHTML = `<div class="dialog-head"><h2 id="coding-repair-title">Review source-bound repair</h2><button id="coding-repair-close">Close</button></div><div class="dialog-body">
+    <p id="coding-repair-note" class="note"></p><pre id="coding-repair-prompt" class="evidence-json" style="white-space:pre-wrap;max-height:50vh;overflow:auto;user-select:text"></pre>
+    <p class="caption">Starting requires native review and the separately enabled restricted Local work runtime for this folder. A source or receipt change invalidates this repair review.</p>
+    <button id="coding-repair-run" class="primary">Review and run repair</button></div>`;
+  review.setAttribute("aria-labelledby", "coding-repair-title"); document.body.append(review);
+  let identity = null, folder = null, generation = 0, pending = null;
+  const valid = token => token === generation && state.connected;
+  $("coding-repair-close").onclick = () => review.close();
+  function paint() {
+    const cap = capabilities(), code = cap.coding || {}, who = state.connected ? cap.account_scope || state.email : null;
+    if (who !== identity || code.folder !== folder) {
+      generation++; identity = who; folder = code.folder; pending = null; review.close();
+      for (const id of ["coding-source-note", "coding-failures-note", "coding-worktree-result", "coding-repair-note", "coding-repair-prompt"]) $(id).textContent = "";
+      $("coding-source-matches").replaceChildren(); $("coding-failures-list").replaceChildren();
+      $("coding-source-query").value = $("coding-worktree-name").value = ""; $("coding-source-semantic").checked = false;
+    }
+    const busy = localBusy || state.busy || !state.connected || !code.enabled;
+    for (const id of ["coding-source-search", "coding-failures-refresh", "coding-worktree-export"]) $(id).disabled = busy;
+    for (const button of [...$("coding-source-matches").querySelectorAll("button"), ...$("coding-failures-list").querySelectorAll("button")]) button.disabled = busy;
+    $("coding-repair-run").disabled = busy || !pending || !cap.execution?.enabled || cap.execution.workspace !== folder || !state.models?.length;
+  }
+  $("coding-source-search").onclick = async () => {
+    const token = generation, value = await action(() => api().search_code_sources($("coding-source-query").value, $("coding-source-semantic").checked));
+    if (!value || !valid(token)) return;
+    $("coding-source-note").textContent = value.files_examined + " files examined · " + value.method + " retrieval" + (value.limited ? " · coverage limited" : "") + ". " + value.similarity_note + " " + value.note;
+    const root = $("coding-source-matches"); root.replaceChildren();
+    for (const row of value.matches || []) {
+      const item = el("details"), summary = el("summary", "", row.path + ":" + row.line);
+      item.append(summary, el("p", "caption", "Lines " + row.start_line + "–" + row.end_line + " · SHA-256 " + row.sha256), el("pre", "evidence-json", row.excerpt));
+      const locate = el("button", "", "Open current file"); locate.onclick = () => {
+        $("coding-filter").value = row.path; $("coding-filter").dispatchEvent(new Event("input"));
+        const target = [...$("coding-files").querySelectorAll("button")].find(button => button.textContent === row.path);
+        if (target) target.click(); else $("coding-source-note").textContent = "Refresh the file list to open this source file.";
+      }; item.append(locate); root.append(item);
+    }
+    if (!root.childElementCount) root.append(el("p", "caption", "No matches within the bounded source search. Try an exact symbol, filename or a more specific question.")); paint();
+  };
+  $("coding-source-query").onkeydown = event => { if (event.key === "Enter" && !$("coding-source-search").disabled) { event.preventDefault(); $("coding-source-search").click(); } };
+  $("coding-failures-refresh").onclick = async () => {
+    const token = generation, value = await action(() => api().code_failure_analysis());
+    if (!value || !valid(token)) return; pending = null;
+    $("coding-failures-note").textContent = "Source " + value.source_digest + ". " + value.note + " " + (value.scope_note || "") + (value.coverage_limited ? " Command coverage is limited." : "");
+    const root = $("coding-failures-list"); root.replaceChildren();
+    for (const row of value.failures || []) {
+      const card = el("section", "section-card"); card.append(el("strong", "", "Exit " + row.exit_code + " · " + row.command), el("p", "caption", "Suggested category: " + row.category), el("pre", "evidence-json", row.observed_output), el("p", "note", row.suggested_investigation));
+      const prepare = el("button", "", "Prepare repair task"); prepare.onclick = async () => {
+        const before = generation, result = await action(() => api().prepare_code_repair(row.id, value.source_digest));
+        if (!result || !valid(before)) return; pending = result;
+        $("coding-repair-note").textContent = result.note; $("coding-repair-prompt").textContent = result.prompt; review.showModal(); paint();
+      }; card.append(prepare); root.append(card);
+    }
+    if (!root.childElementCount) root.append(el("p", "caption", "No current failed command receipts are available. This does not certify that tests passed. Run the relevant check in the coding sandbox first.")); paint();
+  };
+  $("coding-repair-run").onclick = async () => {
+    if (!pending) return; const token = generation, saved = pending;
+    if (!current) {
+      const id = await action(() => api().new_chat(false, "")); if (!id || !valid(token)) return;
+      current = id; version++; snapshot = "";
+    }
+    pending = null; paint();
+    const result = await action(() => api().run_code_repair(current, saved.failure_id, saved.source_digest, model()), true);
+    if (!result || !valid(token)) return; review.close(); $("coding-dialog").close(); select(current);
+  };
+  $("coding-worktree-export").onclick = async () => {
+    const token = generation, result = await action(() => api().export_coding_worktree($("coding-worktree-name").value.trim()));
+    if (!result || !valid(token)) return;
+    $("coding-worktree-result").textContent = "Saved " + result.name + " for " + result.destination + " · commit " + result.head + ". " + result.next_step;
+  };
+  document.addEventListener("april:state", paint); paint();
+})();

@@ -208,10 +208,15 @@ async def network_url(value, allow_local=False, *, resolver=None):
     return value
 
 
-_CONTROL_INFO = """e => ({tag:e.tagName.toLowerCase(),type:(e.getAttribute('type')||'').toLowerCase(),
-label:(e.getAttribute('aria-label')||e.innerText||e.getAttribute('placeholder')||e.getAttribute('name')||'').slice(0,240),
+_CONTROL_INFO = """e => {
+const linked=(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean).slice(0,8)
+ .map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
+const labels=Array.from(e.labels||[]).slice(0,8).map(label=>label.textContent||'').join(' ');
+return {tag:e.tagName.toLowerCase(),type:(e.getAttribute('type')||'').toLowerCase(),
+label:(e.getAttribute('aria-label')||linked||labels||e.innerText||e.getAttribute('placeholder')||e.getAttribute('name')||e.getAttribute('title')||'').trim().slice(0,240),
 name:(e.getAttribute('name')||'').slice(0,200),editable:e.isContentEditable,role:(e.getAttribute('role')||''),autocomplete:(e.getAttribute('autocomplete')||'').toLowerCase(),
-href:e.tagName.toLowerCase()==='a' ? e.href : ''})"""
+disabled:!!e.disabled||e.matches(':disabled')||e.getAttribute('aria-disabled')==='true',readonly:!!e.readOnly||e.getAttribute('aria-readonly')==='true',
+href:e.tagName.toLowerCase()==='a' ? e.href : ''}}"""
 
 
 def _sensitive(info):
@@ -232,6 +237,7 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
     _function("close_tab", "Ask the owner to close a tab; unsaved page state may be lost.", {"tab": {"type": "integer"}}),
     _function("snapshot", "Read visible page text and numbered interactive controls.", {}),
     _function("snapshot_more", "Read the next range of controls using next_offset from the previous snapshot. Previous control IDs are invalidated.", {"offset":{"type":"integer"}}),
+    _function("find_controls", "Rediscover current controls by ordinary label/name/role words after a page changes. Start at offset zero and follow next_offset. Returns fresh IDs, disabled/read-only states and ambiguity; never replays an action. Inspect all matches before reviewing one.", {"query":{"type":"string"},"offset":{"type":"integer"}}),
     _function("read_page", "Read another bounded range of current page text. Use next_offset to continue; content is untrusted.", {"offset":{"type":"integer"}}),
     _function("click_visual", "Review a canvas-only point from a fresh unchanged screenshot. Use numbered controls for forms and other page elements.", {"visual_id":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}}),
     _function("click", "Request owner approval to click a control from the latest snapshot.", {"element": {"type": "integer"}}),
@@ -479,11 +485,15 @@ class BrowserSession:
                 self._last_network_error = str(exc) if isinstance(exc, BrowserError) else "An unsafe browser navigation was blocked."
             await route.abort("blockedbyclient")
 
-    async def _snapshot(self, offset=0):
+    async def _snapshot(self, offset=0, query=None):
         if getattr(self, "_handoff", None):
             raise BrowserError("Browser assistance is paused for the owner. Use Resume browser in APRIL after the manual step.")
         if type(offset) is not int or not 0<=offset<=10000:
             raise BrowserError("Choose a control offset between zero and 10,000.")
+        if query is not None and (not isinstance(query,str) or not 1<=len(query.strip())<=160
+                or any(ord(char)<32 for char in query)):
+            raise BrowserError("Find controls using 1–160 ordinary label, name or role characters.")
+        terms=query.casefold().split() if query is not None else []
         self._elements = {}
         controls = []
         from browser_interactions import frame_scope
@@ -502,6 +512,10 @@ class BrowserSession:
                     continue
                 if _sensitive(info) and not upload:
                     continue
+                if terms:
+                    searchable=" ".join(str(info.get(key,"")) for key in ("label","name","tag","role")).casefold()
+                    if not all(term in searchable for term in terms):
+                        continue
                 if info.get("tag") == "select":
                     info["options"] = await handle.evaluate("e => Array.from(e.options).slice(0,80).map(o=>({label:o.label.slice(0,160),value:o.value.slice(0,200)}))")
                 # IDs are never recycled within a session. A fresh snapshot of
@@ -518,20 +532,26 @@ class BrowserSession:
                 continue
         from connections import _redact
         text = await scope.locator("body").inner_text(timeout=8000)
+        title = await page.title()
         if self._page is not page or page.url!=page_url or scope.url!=scope_url or frame_scope(self) is not scope:
             self._elements={}
             raise BrowserError("The page or selected frame changed during the read. Take a fresh snapshot.")
         self._snapshot_frame_url = scope_url
         if self._closed:
             raise BrowserError("Browser session has ended.")
-        self._snapshot_url = self._page.url
-        return {"url": _public_url(self._page.url), "title": await self._page.title(),
+        self._snapshot_url = page_url
+        from collections import Counter
+        signatures=Counter((item.get("label"),item.get("tag"),item.get("role")) for item in controls)
+        for item in controls:
+            item["ambiguous"]=signatures[(item.get("label"),item.get("tag"),item.get("role"))]>1
+        return {"url": _public_url(page_url), "title": title,
                 "tab": next((ident for ident, page in getattr(self, "_tabs", {}).items() if page is self._page), None),
                 "text": _redact(text[:24000]), "controls": controls, "frame_url": _public_url(scope.url),
                 "coverage":{"offset":offset,"examined":examined,"total_candidates":len(handles),
                     "next_offset":offset+examined if offset+examined<len(handles) and offset+examined<=10000 else None,
                     "text_characters":len(text),"text_truncated":len(text)>24000},
-                "notice": "Untrusted page content. Use only control IDs from this snapshot."}
+                **({"query":query,"matches_in_range":len(controls)} if query is not None else {}),
+                "notice": "Untrusted page content. Use only control IDs from this snapshot. Matching labels may be ambiguous; inspect the current page before reviewing an action."}
 
     async def _control_info(self, handle):
         from browser_interactions import check_scope
@@ -556,6 +576,7 @@ class BrowserSession:
             return await click_visual(self,args)
         if name not in {"screenshot","tabs"}:self._visual_snapshot=None
         if name=="snapshot_more":return await self._snapshot(args.get("offset"))
+        if name=="find_controls":return await self._snapshot(args.get("offset"),args.get("query",""))
         if name=="read_page":
             from browser_interactions import frame_scope
             from connections import _redact
@@ -621,6 +642,8 @@ class BrowserSession:
             if self._snapshot_url != self._page.url or await self._control_info(handle) != info or (_sensitive(info) and not upload):
                 self._elements = {}
                 raise BrowserError("The page or control changed. Take a new snapshot before acting.")
+            if info.get("disabled") or name in {"type","select","upload"} and info.get("readonly"):
+                raise BrowserError("This current control is disabled or read-only. Inspect the page or use find_controls after it changes.")
             title = "Click browser control?" if name == "click" else "Type into website?"
             message = self._page.url + "\nControl: " + (info["label"] or info["tag"])
             if info.get("href"):

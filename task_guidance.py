@@ -2,6 +2,7 @@
 import re
 
 from chat import ChatError
+from assistant_quality import contract_guidance
 from task_intelligence import PATTERNS as _INTENT_PATTERNS, classify_task
 
 CAPABILITY_LABELS = {"web": "Web search", "github": "GitHub", "datasets": "Selected datasets", "execution": "Local coding runtime",
@@ -58,7 +59,7 @@ def workflow_guidance(query, options):
                    "then teach in small steps with active recall and feedback. Adapt to the learner's answers; offer a hint before the solution when appropriate. "
                    "Give a direct answer if requested. If asked for saved flashcards, provide a JSON array of objects with front, back and optional source fields, "
                    "suitable for the Study cards editor; explain that the learner must review and save the cards. Do not claim cards were saved or learning was mastered.")
-    return result
+    return result + contract_guidance(query)
 
 
 def registered_tools(schemas, web=False):

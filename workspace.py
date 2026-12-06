@@ -576,7 +576,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             from conversation_context import retrieval_query
             recent=[dict(row) for row in self.db.execute(
                 "SELECT id,role,status,substr(body,1,6000) AS body FROM messages "
-                "WHERE chat_id=? AND role='user' AND status='complete' ORDER BY id DESC LIMIT 12",(chat_id,))]
+                "WHERE chat_id=? AND role='user' AND status='complete' ORDER BY id DESC LIMIT 80",(chat_id,))]
             # Resolve short referential follow-ups using this conversation only.
             # The original user message and every opt-in source switch are kept.
             context_query=retrieval_query(query,list(reversed(recent)))["query"]

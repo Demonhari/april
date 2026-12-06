@@ -1,16 +1,19 @@
-# APRIL 2.7 — personal macOS work assistant
+# APRIL 2.8 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 workflow release adds durable task plans with evidence receipts,
-optional local semantic task matching and automatic thinking-effort selection,
-reviewed context and selected app reads in real-time voice, browser handoff,
-interactive scenario calculations, artifact layout repair proposals, and durable
-remote-job recovery. The details and setup requirements are in
-[RELEASE_2_7.md](RELEASE_2_7.md). These build on selected-app unified search,
+The December 2026 release adds stronger conversation continuity, opt-in inline
+composer completions, reviewed memory history, persistent responsibilities,
+browser control rediscovery, adjustable voice endings with session measurements,
+offline coordinate/3-D views, a local Space workspace, versioned plugin packages,
+and source-bound coding investigation with isolated worktree setup. The details
+and setup requirements are in [RELEASE_2_8.md](RELEASE_2_8.md).
+These build on durable task plans with evidence receipts, native task matching,
+reviewed real-time voice context, browser handoff, scenario calculations,
+remote-job recovery, selected-app unified search,
 multi-dataset joins, exact-export inspection, reviewed website releases,
 versioned custom assistants, local
 composer guidance, Study mode and saved recall cards; hybrid memory retrieval,
@@ -33,6 +36,34 @@ closes, which existing features were already present, and which capabilities
 still need a separate service or cannot be supplied by a desktop code update.
 
 ## New desktop workflows
+
+- **Composer and context** under Tools offers opt-in local inline completions
+  and an inspectable request/context preview. Earlier accepted constraints can
+  remain relevant across longer follow-ups; the original message and selected
+  tool permissions are preserved. Memory adds a revision timeline and reviewed
+  restoration of previously approved wording.
+- **Responsibilities** stores ongoing objectives linked to selected work and
+  schedules. Review due or changed evidence, prepare an exact next action, and
+  queue it once as ordinary saved work with a durable receipt.
+- **Space** edits versioned local Markdown pages, workbook grids and slide decks.
+  Import supported response artifacts, link local sources, inspect changed
+  revisions, prepare revision requests and export through native file selection.
+- **Plugin packages** installs reviewed, versioned JSON instruction packages.
+  History, restore, export and local connection readiness are included. Packages
+  do not execute code or grant tools; setup and per-turn selection remain explicit.
+- **Coding investigation** searches selected repository sources with exact file
+  hashes, examines actual failure receipts and prepares a source-bound repair.
+  Export a reviewed standalone Terminal program for a pinned isolated worktree;
+  select and enable that worktree separately before using it.
+- **Voice turn endings** supports the saved pause, fast/adaptive pauses or manual
+  Send speech. Manual capture stops at the bounded recognition limit and holds
+  the text for Send speech. Check voice audio reports real session timing
+  samples, without claiming a measured comparison to ChatGPT.
+- **Spatial outputs** adds bounded offline coordinate maps, rotatable 3-D point
+  and wireframe views, and scenario parameter sweeps. Browser assistance can
+  rediscover current controls by accessible label without replaying old actions.
+
+### Established workflows
 
 - **Task assistance** in Tools can match paraphrased requests using installed
   on-device sentence embeddings, with an explicit multilingual lexical fallback.

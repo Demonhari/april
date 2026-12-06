@@ -221,6 +221,12 @@ class MemoryStoreMixin:
             for name, declaration in (("kind", "TEXT NOT NULL DEFAULT 'duplicate'"), ("result", "TEXT NOT NULL DEFAULT '{}'")):
                 if name not in consolidation_columns:
                     self.db.execute("ALTER TABLE memory_consolidations ADD COLUMN " + name + " " + declaration)
+        from memory_history import initialize_history
+        initialize_history(self)
+
+    def memory_timeline(self, owner, ident=None, *, before=None, limit=60):
+        from memory_history import memory_timeline
+        return memory_timeline(self, owner, ident, before=before, limit=limit)
 
     def _memory_policy(self, owner, policy, current=None):
         value = {"scope_project": current["scope_project"] if current else "",

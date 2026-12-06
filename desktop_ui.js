@@ -175,7 +175,7 @@
         (browser.persistence_error ? "\n" + browser.persistence_error : "");
     }
     const voice = cap.voice || {};
-    sendSpeech.disabled = !voice.active || voice.state !== "listening" || !voice.text;
+    sendSpeech.disabled = !voice.active || !["listening","holding"].includes(voice.state) || !voice.text;
     tune.disabled = transcribe.disabled = busy || !state.connected || !!voice.active;
     const preferred = cap.voice_preferences?.locale;
     if (preferred && preferred !== lastPreferredLocale && !voice.active) {

@@ -21,7 +21,7 @@ DISPLAY_KINDS = {"april-card", "april-table", "april-comparison", "april-chart",
                  "april-sources", "april-evidence", "april-timeline", "april-quiz",
                  "april-scenario", "april-places", "april-products", "april-images",
                  "april-weather", "april-market", "april-sports", "april-hourly",
-                 "april-rates", "april-standings"}
+                 "april-rates", "april-standings", "april-map", "april-plot3d"}
 
 GUIDANCE = """Use an april-scenario JSON fence for an interactive numeric what-if model: {title,description?,inputs:[{id,label,value,min?,max?,step?,unit?}],outputs:[{label,expression,unit?,decimals?}]}. Use one to eight named numeric inputs and one to six outputs. Expressions contain only declared input IDs, numbers, parentheses and + - * / // % **; functions, attributes and arbitrary code are unavailable. State units and assumptions. Users explicitly calculate scenarios locally; inputs are never sent automatically. For a coherent response containing several related views use april-layout: {title,description?,columns:1|2,components:[{kind:'april-card'|'april-table'|'april-comparison'|'april-chart'|'april-sources'|'april-evidence'|'april-timeline'|'april-quiz'|'april-scenario',data:{...}}]}. Up to eight existing data-only components may be composed; do not nest layouts. Use one column for wide tables and detailed evidence. A scenario is a calculation from stated assumptions, not observed data or a verified forecast."""
 
@@ -138,6 +138,38 @@ def render_scenario(data):
     output.append('<details><summary>Formulas and assumptions</summary>' + ''.join('<p><strong>' + escape(row["label"]) + '</strong>: <code>' + escape(row["expression"]) + '</code>' + (' · ' + escape(row["unit"]) if row["unit"] else '') + '</p>' for row in spec["outputs"]) +
                   '<p class="caption">Calculating here is local and makes no model or provider request. These calculations use the stated assumptions and do not verify them.</p></details></section>')
     return ''.join(output)
+
+
+def sweep_scenario(data, values, input_id, start, stop, steps=21):
+    """Explicit bounded sensitivity calculation; a domain failure stops it.
+
+    Invalid samples must not be silently dropped and joined into a misleading
+    curve. This returns the exact sampled values and a static data chart.
+    """
+    from chart_render import render_chart
+    spec = validate_scenario(data)
+    evaluate_scenario(spec, values)
+    row = next((item for item in spec["inputs"] if item["id"] == input_id), None)
+    if row is None or type(steps) is not int or not 2 <= steps <= 101:
+        raise ArtifactError("Choose a declared input and two to 101 samples.")
+    start, stop = _number(start), _number(stop)
+    if not row["min"] <= start < stop <= row["max"]:
+        raise ArtifactError("Choose an increasing sweep range inside the input's stated bounds.")
+    samples, series = [], [{"name": str(index + 1) + ". " + output["label"][:54] + (" (" + output["unit"] + ")" if output["unit"] else ""), "points": []} for index, output in enumerate(spec["outputs"])]
+    for index in range(steps):
+        point = start if index == 0 else stop if index == steps - 1 else start + (stop - start) * index / (steps - 1)
+        try:
+            calculated = evaluate_scenario(spec, {**values, input_id: point})
+        except ArtifactError as exc:
+            raise ArtifactError("The sweep is undefined at " + row["label"] + " = " + str(point) + ": " + str(exc)) from None
+        samples.append({"input": point, "outputs": calculated["outputs"]})
+        for output, target in zip(calculated["outputs"], series):
+            target["points"].append([point, output["value"]])
+    chart = {"type": "scatter", "title": spec["title"][:130] + " — parameter sweep", "x_label": (row["label"] + (" (" + row["unit"] + ")" if row["unit"] else ""))[:100],
+             "y_label": "Output values (units in legend)", "series": series,
+             "description": "One input varies while the other displayed inputs stay fixed. Samples are calculations, not observations."}
+    return {"input": row, "rows": samples, "chart": chart, "chart_html": render_chart(chart),
+            "note": "Calculated locally from " + str(steps) + " evenly spaced samples. No model or provider was contacted. Mixed-unit outputs share a numeric axis; compare their units before interpreting magnitude."}
 
 
 def render_layout(data, render_component):

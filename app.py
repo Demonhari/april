@@ -65,6 +65,11 @@ from intelligence_capabilities import IntelligenceCapabilitiesMixin
 from workspace_hub_capabilities import WorkspaceHubCapabilitiesMixin
 from live_information import LIVE_TOOLS, LIVE_GUIDANCE, component_receipt, append_component_receipts
 from render_cache import MessageRenderCache
+from intelligence_experience_capabilities import IntelligenceExperienceMixin
+from personal_agent_capabilities import PersonalAgentCapabilitiesMixin
+from space_capabilities import SpaceCapabilitiesMixin
+from plugin_capabilities import PluginCapabilitiesMixin
+from coding_agent_capabilities import CodingAgentCapabilitiesMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -121,7 +126,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -820,6 +825,10 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                     raise ChatError("Select an extension connected to this account.")
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 guidance_request=text if text is not None else next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
+                from conversation_context import retrieval_query
+                guidance_context=retrieval_query(guidance_request,selected.messages(owner,chat_id))
+                if guidance_context["used_history"]:
+                    guidance_request=guidance_context["query"]
                 from reasoning_profile import choose_effort
                 options["_reasoning_choice"]=choose_effort(selected_model,guidance_request,options)
                 options["_effective_effort"]=options["_reasoning_choice"]["effort"]

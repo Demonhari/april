@@ -1,4 +1,50 @@
-# APRIL 2.7 live acceptance
+# APRIL 2.8 live acceptance
+
+## New 2.8 checks
+
+These are checks to perform on the owner's actual Mac/account. They are not
+claimed as completed by offline adapters, generated cases or CI packaging.
+
+1. Build/open APRIL 2.8.0 (20800) and check existing chats, memory and saved work.
+   Change accounts and confirm the new panels show only the selected account.
+2. Enable local composer predictions under Tools. Type a follow-up, accept with
+   Tab, dismiss with Escape, and switch chats while a suggestion is pending.
+   Confirm nothing sends or selects tools automatically. Inspect the context
+   preview for exact earlier constraints and explicit reset boundaries.
+3. Open a memory timeline, edit an approved memory, then review/restore a prior
+   approved revision. Verify source availability and that the restore review
+   shows wording, category, scope, expiry and pin/confidence policy. A stale review
+   must require a reload; deleting the memory must remove its timeline.
+4. Save a responsibility linked to actual work/schedules, restart, review changed
+   evidence and queue a next action. Reusing its exact review must not create a
+   duplicate. Run the queued item through the ordinary selected-tool flow.
+5. Open Space, create a page, workbook and presentation, edit and restore their
+   versions, link a local source, change that source, and check/refresh it. Export
+   to native-selected files and inspect the actual output in the target apps.
+6. Import the example plugin package, select its installed skill for one turn,
+   update its version and restore history. Editing the skill separately must
+   block a package overwrite and removing the package must keep that edited skill.
+   Recommended services must require their own connection and tool selection.
+7. In an explicitly enabled browser, rediscover a control after its page rerenders.
+   Check duplicate labels and disabled/read-only fields. An old ID or a changed
+   label during review must not act. Exercise handoff/resumption separately.
+8. Try each native voice ending mode with the actual microphone and chosen
+   language. In manual mode, recognition completion must hold text with the
+   recognizer paused until Send speech. Turn-based capture must stop; the shared
+   microphone in spoken-interruption mode remains active until End voice.
+   Cancel held text and verify it is not sent.
+   Review actual sample counts/median/p95 and slow-phrase truncation behavior;
+   these observations are local, not a ChatGPT latency comparison.
+9. Render sourced coordinate points, rotate/inspect a 3-D dataset, and sweep a
+   bounded scenario parameter. Verify coordinates/units/calculations against
+   known data; no external map or code should load inside the WebView.
+10. Search a selected repository, capture a real failed command, review a repair,
+    then change the source before confirmation and confirm stale evidence is
+    rejected. Export/run the worktree program in Terminal after inspecting it;
+    select/enable the new worktree separately and preserve original dirty edits.
+11. Run genuine matched response evaluations with the same prompts, model,
+    settings, sources and context. Record actual outputs and human scores; do
+    not count authored cases or successful offline tests as model-quality scores.
 
 ## New 2.7 checks
 
