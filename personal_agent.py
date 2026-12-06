@@ -204,6 +204,8 @@ class PersonalAgent:
             now = time.time()
             rows = self.store.db.execute("SELECT id FROM responsibilities WHERE owner=? ORDER BY updated DESC LIMIT 50", (owner,)).fetchall()
             records = [self._view(owner, self._row(owner, row["id"]), now) for row in rows]
+            # Prioritize actual saved attention evidence, not inferred urgency.
+            records.sort(key=lambda row: (row["state"] != "active", not bool(row["suggestions"]), row["next_review"]))
             choices = [{key: row[key] for key in ("id", "title", "status")} for row in self.store.work_list(owner)]
             schedules = [dict(row) for row in self.store.db.execute("SELECT id,title,state FROM schedules WHERE owner=? ORDER BY next_due LIMIT 50", (owner,))] if self._table("schedules") else []
             return {"items": records, "attention": sum(bool(row["suggestions"]) for row in records),

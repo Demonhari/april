@@ -35,7 +35,8 @@
     const measured=value.measurements;
     if(measured?.sample_count){
       parts.push(measured.sample_count+" measured turns (up to "+measured.window+")");
-      for(const [key,label] of [["first_transcript_ms","First transcript"],["finalization_ms","Finalization"]]){const summary=measured.metrics[key];if(summary?.count)parts.push(label+" median "+summary.median+" ms · p95 "+summary.p95+" ms");}
+      for(const [key,label] of [["first_transcript_ms","First transcript"],["finalization_ms","Finalization"],["utterance_ms","Utterance"],["review_wait_ms","Manual review wait"]]){const summary=measured.metrics[key];if(summary?.count)parts.push(label+" median "+summary.median+" ms · p95 "+summary.p95+" ms");}
+      if(measured.completion_counts)parts.push((measured.completion_counts.finalization_timeout||0)+" of "+measured.sample_count+" measured turns used partial-transcript timeout fallback; "+(measured.completion_counts.manual_send||0)+" manual sends");
       if(measured.last_turn?.completion_reason==="finalization_timeout")parts.push("Last turn used the latest partial transcript after its finalization timeout; check the text.");
       if(measured.last_turn?.review_wait_ms!==null&&measured.last_turn?.review_wait_ms!==undefined)parts.push("Last manual review wait "+measured.last_turn.review_wait_ms+" ms (excluded from recognition timing)");
       parts.push(measured.note);

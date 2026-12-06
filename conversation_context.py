@@ -31,7 +31,7 @@ def is_contextual_followup(query):
         return False
     text = query.strip()
     if len(text) <= 500 and len(text.split()) <= 55:
-        return bool(_FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text))
+        return bool(_FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text) or _EXPLICIT_CONTINUATION.search(text))
     # Long explicit continuations can contain important corrections. A stray
     # "this" in a long standalone request is deliberately insufficient.
     return len(text) <= 4000 and len(text.split()) <= 450 and bool(_EXPLICIT_CONTINUATION.search(text))

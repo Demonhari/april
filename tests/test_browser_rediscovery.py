@@ -27,6 +27,13 @@ class RediscoveryTests(unittest.IsolatedAsyncioTestCase):
         session._confirm.assert_not_awaited()
         for handle in handles:handle.click.assert_not_awaited()
         with self.assertRaises(BrowserError):await session._perform("click",{"element":next(iter(old))})
+    async def test_exact_label_ranks_first_without_activating_a_control(self):
+        session,handles=self.fixture(["Autosave draft","Save draft","Save"])
+        found=await session._perform("find_controls",{"query":"save","offset":0})
+        self.assertEqual([row["label"] for row in found["controls"]],["Save","Save draft","Autosave draft"])
+        session._confirm.assert_not_awaited()
+        for handle in handles:handle.click.assert_not_awaited()
+
     async def test_search_is_bounded_and_pages_without_claiming_absence(self):
         session,handles=self.fixture(["Other"]*260+["Target"])
         first=await session._perform("find_controls",{"query":"Target","offset":0})

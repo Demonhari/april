@@ -50,6 +50,7 @@ class ContinuityAndChecklistTests(unittest.TestCase):
     def test_compound_followup_and_presentation_hints(self):
         long = "Let's implement all that's missing. " + "Preserve the user changes. " * 25
         self.assertTrue(is_contextual_followup(long))
+        self.assertTrue(is_contextual_followup("lets implement all thats missing in a single go and push the change"))
         result = retrieval_query("Continue those changes", [message("Build the local desktop client", 1), message("Keep the original interface", 2)], max_chars=500)
         self.assertLessEqual(len(result["query"]), 500)
         for row in result["sources"]:

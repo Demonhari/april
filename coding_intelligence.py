@@ -44,11 +44,14 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
                 score += 8
             if score:
                 matches.append((score + path_score, index))
-        best = sorted(matches, key=lambda row: (-row[0], row[1]))[:3]
+        # Apply the passage cap after removing overlapping hits.
+        best = sorted(matches, key=lambda row: (-row[0], row[1]))
         if not best and (path_score or semantic or embedder is not None) and lines:
             best = [(path_score, 0)]
         used = []
         for score, index in best:
+            if len(used) >= 3:
+                break
             start, end = max(0, index - 2), min(len(lines), index + 4)
             if any(abs(index - previous) < 5 for previous in used):
                 continue
@@ -67,14 +70,19 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
         ranked.append((rank, {**row, "similarity": score}))
     ranked.sort(key=lambda row: -row[0])
     matches = [row for _, row in ranked[:20]]
+    checked = {}
     for result in matches:
-        if workspace.read(owner, result["path"])["sha256"] != result["sha256"]:
+        path = result["path"]
+        if path not in checked:
+            checked[path] = workspace.read(owner, path)["sha256"]
+        if checked[path] != result["sha256"]:
             raise ChatError("A matched source file changed during search. Search the current source again.")
     if str(workspace._require(owner)) != folder or workspace.identity != identity:
         raise ChatError("The selected workspace changed. Search it again.")
     return {"query": query, "matches": matches, "method": similarity["mode"],
         "similarity_note": similarity["reason"], "files_examined": examined, "bytes_examined": total,
-        "skipped_files": skipped, "limited": bool(tree["limited"] or skipped or len(candidates) > 160),
+        "skipped_files": skipped, "candidate_passages": len(candidates), "ranked_passages": len(ranked),
+        "limited": bool(tree["limited"] or skipped or len(candidates) > 160 or len(ranked) > 20),
         "snapshot_digest": hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest(),
         "note": "Local source search: up to 600 text files, 8 MB and 160 ranked passages. Private paths, symlinks, dependencies and binary/large files are excluded. Matches include their exact file hash; this is retrieval, not a complete repository review."}
 

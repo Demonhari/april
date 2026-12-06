@@ -65,6 +65,12 @@ class CodingIntelligenceTests(unittest.TestCase):
         with self.assertRaises(ChatError):
             source_search(self.workspace, "other", "resume_work")
 
+    def test_adjacent_matches_do_not_hide_distant_source_passages(self):
+        (self.folder / "engine.py").write_text("resume_work\nresume_work\nresume_work\n" + "\n" * 12 + "resume_work\n")
+        value = source_search(self.workspace, "owner", "resume_work")
+        self.assertEqual([row["line"] for row in value["matches"]], [1, 16])
+        self.assertEqual(value["candidate_passages"], 2)
+
     def test_semantic_only_match_has_real_local_similarity_and_honest_fallback(self):
         embed = lambda text: [1.0, 0.0]
         value = source_search(self.workspace, "owner", "continue unfinished task", True, embedder=embed)

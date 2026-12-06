@@ -26,6 +26,8 @@ def summarize_turns(rows):
             and math.isfinite(row[key]) and 0 <= row[key] <= 3_600_000)
         summaries[key] = {"count": len(values), "median": round(statistics.median(values)) if values else None,
             "p95": round(values[math.ceil(len(values)*.95)-1]) if values else None}
-    return {"sample_count":len(rows),"window":60,"metrics":summaries,
+    reasons = {reason: sum(row.get("completion_reason") == reason for row in rows)
+               for reason in ("recognizer_final", "finalization_timeout", "manual_send")}
+    return {"sample_count":len(rows),"window":60,"metrics":summaries,"completion_counts":reasons,
         "last_turn":{key:value for key,value in rows[-1].items() if key!="id"} if rows else None,
         "note":"Measured locally in this voice session. First transcript includes time spent speaking; finalization begins after endpoint detection. Manual review wait is separate from recognition timing. These are not model-response latency or a comparison with ChatGPT."}

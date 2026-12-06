@@ -77,5 +77,9 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn("Private",str(context));self.assertNotIn("utterance_id",str(result))
         collect_turn(context,{"utterance_id":"cancelled","state":"idle","text":"Draft","completion_reason":"cancelled"})
         self.assertEqual(result["sample_count"],len(context["measurements"]))
+    def test_completion_counts_use_only_observed_completed_turns(self):
+        rows = [{"completion_reason": "recognizer_final"}, {"completion_reason": "manual_send"}, {"completion_reason": "finalization_timeout"}, {"completion_reason": "finalization_timeout"}]
+        self.assertEqual(summarize_turns(rows)["completion_counts"], {"recognizer_final": 1, "manual_send": 1, "finalization_timeout": 2})
+
     def test_invalid_endpointing_is_rejected_before_capture(self):
         with self.assertRaises(VoiceError):VoiceSession(adapter=self.adapter,endpointing="unbounded")

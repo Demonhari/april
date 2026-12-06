@@ -44,6 +44,13 @@ class PersonalAgentTests(unittest.TestCase):
         with self.assertRaises(ChatError):
             self.agent.save("owner", {**self.spec, "work_ids": [foreign]})
 
+    def test_active_attention_is_prioritized_over_reviewed_or_paused_goals(self):
+        reviewed = self.agent.review("owner", self.row["id"], self.row["revision"], self.row["review_digest"])
+        due = self.agent.save("owner", {**self.spec, "title": "Another responsibility"})
+        paused = self.agent.save("owner", {**self.spec, "title": "Paused responsibility"})
+        self.agent.change_state("owner", paused["id"], paused["revision"], False)
+        self.assertEqual([row["id"] for row in self.agent.state("owner")["items"]], [due["id"], reviewed["id"], paused["id"]])
+
     def test_review_is_evidence_bound_and_does_not_complete_linked_work(self):
         row = self.row
         self.assertTrue(row["due"])
