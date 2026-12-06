@@ -539,16 +539,25 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     from reviewed_actions import SCHEMAS
     from work_continuation import tool_budget, call_identity
     from tool_parallel import read_only_call, read_batch, immutable_read_key
+    from connected_search import search_tools, is_search_call, execute_search, search_cost
+    from conversation_context import retrieval_query
     execute = execute or execute_tool
     options=options or {}
     options["_citation_state"] = {}
     provider=options.get("connector","")
     providers=tuple(options.get("providers",(provider,) if provider else ()))
+    routing_history=[{"role":"user","status":"complete","body":message_text(row)} for row in prompt
+                     if isinstance(row,dict) and row.get("role")=="user"]
+    provider_execute=execute
+    async def execute(call):
+        if is_search_call(call):
+            return await execute_search(call,providers,provider_execute)
+        return await provider_execute(call)
     mode=options.get("mode","chat")
     budget=tool_budget(mode,bool(options.get("_delegation_child")))
     budget={**budget,"automatic_continuation":bool(options.get("auto_continue")),
             "max_segments":options.get("max_segments",budget["max_segments"])}
-    extra_tools=connection_tools_many(providers)+(WORKSPACE_TOOLS if options.get("workspace_snapshot") else [])+list(options.get("_extra_tools",[]))
+    extra_tools=connection_tools_many(providers)+search_tools(providers)+(WORKSPACE_TOOLS if options.get("workspace_snapshot") else [])+list(options.get("_extra_tools",[]))
     github_tools=GITHUB_TOOLS
     if "github" in providers:
         import copy
@@ -560,8 +569,11 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         tool_instructions=tool_instructions.replace("You have no private GitHub access or write tools.",
             "You can read repositories allowed by the selected GitHub credential. You cannot write through function tools.")
     personalization=options.get("personalization","")
-    from task_guidance import tool_inventory_guidance
+    from task_guidance import tool_inventory_guidance, execution_guidance
     personalization+=tool_inventory_guidance([*github_tools,*LOCAL_TOOLS,*extra_tools],options.get("web",False))
+    planning_query=retrieval_query(message_text(prompt[-1]) if prompt else "",routing_history)["query"]
+    personalization+=execution_guidance(planning_query,options,
+                                       [*github_tools,*LOCAL_TOOLS,*extra_tools])
     personalization+=("\nThis work segment allows "+str(budget["round_limit"])+" model rounds, "+
         str(budget["call_limit"])+" tool calls and "+str(budget["evidence_limit"])+
         " tool-evidence characters. Save a progress checkpoint before nearing these limits when work.checkpoint is available. "+
@@ -684,6 +696,15 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             # carry the earlier message's citation numbering or source list.
             web_items.clear()
             options["_citation_state"] = {}
+            latest=next((message_text(row) for row in reversed(rows) if isinstance(row,dict) and row.get("role")=="user"),"")
+            planning_query=retrieval_query(latest,routing_history)["query"]
+            routing_history.extend({"role":"user","status":"complete","body":message_text(row)} for row in rows
+                                   if isinstance(row,dict) and row.get("role")=="user")
+            del routing_history[:-12]
+            # Routing updates are separate from the exact saved user text. Old
+            # tool evidence remains context, never authority to ignore a correction.
+            rows=[{"role":"developer","content":"Apply the newest user correction to the ongoing goal. Reuse valid prior evidence; replan unfinished steps with unchanged grants. "+
+                   execution_guidance(planning_query,options,[*github_tools,*LOCAL_TOOLS,*extra_tools])},*rows]
         if rows and on_activity:on_activity("Applying your follow-up…")
         return rows or []
     def cancel_pending(calls):
@@ -733,7 +754,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                 append_web_sources(web_items,on_delta,options["_citation_state"])
             if receipt:on_delta(receipt)
             return
-        if round_index == rounds-1 or call_count + len(calls) > max_calls:
+        if round_index == rounds-1 or call_count + sum(search_cost(call,providers) for call in calls) > max_calls:
             pause("round_limit" if round_index==rounds-1 else "call_limit",round_index,calls,items)
         if result_chars>=budget["evidence_limit"]:
             pause("evidence_limit",round_index,calls,items)
@@ -765,9 +786,10 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             if not isinstance(call_id, str) or not call_id or len(call_id) > 128 or call_id in seen:
                 raise ChatError("OpenAI returned an invalid tool call ID.")
             seen.add(call_id)
-            call_count += 1
+            call_count += search_cost(call,providers)
             if on_activity:
-                on_activity("Reading GitHub repository…" if call.get("name") in ("read_repository","github.read_repository") else "Using a local tool…")
+                on_activity("Searching selected connected apps…" if is_search_call(call) else
+                            "Reading GitHub repository…" if call.get("name") in ("read_repository","github.read_repository") else "Using a local tool…")
             # Cache immutable/analytic reads only. Browser, progress and reviewed
             # extension/image operations are stateful and must never be replayed.
             key=immutable_read_key(call)

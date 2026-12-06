@@ -22,29 +22,32 @@ def selected_capabilities(options):
     return value
 
 
-def task_kind(query):
+_INTENT_PATTERNS = {
+    "code": r"\b(debug|repository|repo|refactor|bug|unit tests?|pull request|coding|code|commit|codebase|git)\b|\b(?:implement|fix|patch)\b.{0,45}\b(?:app|feature|function|test|component|module)\b",
+    "research": r"\b(research|sources?|compare|latest|current|today|verify|fact.check|evidence|investigate)\b",
+    "data": r"\b(csv|xlsx|spreadsheet|dataset|histogram|correlation|statistics|analy[sz]e|chart|calculate|forecast)\b",
+    "learn": r"\b(teach|quiz|learn|study|flashcards?|explain)\b",
+    "write": r"\b(draft|rewrite|revise|write|presentation|document|email|report|slides|summari[sz]e)\b",
+}
+
+
+def task_intents(query):
     # This classification suggests a workflow; it cannot choose permissions or
-    # diagnose intent. Unrecognized languages retain the general workflow.
-    text = query.casefold()
-    if re.search(r"\b(debug|repository|repo|refactor|bug|unit test|pull request|coding|commit)\b", text):
-        return "code"
-    if re.search(r"\b(research|sources?|compare|latest|current|today|verify|fact.check|evidence)\b", text):
-        return "research"
-    if re.search(r"\b(csv|xlsx|spreadsheet|dataset|histogram|correlation|statistics|analy[sz]e)\b", text):
-        return "data"
-    if re.search(r"\b(teach|quiz|learn|study|flashcards?|explain)\b", text):
-        return "learn"
-    if re.search(r"\b(draft|rewrite|revise|write|presentation|document|email)\b", text):
-        return "write"
-    return "general"
+    # diagnose intent. Keep every detected branch of a compound request instead
+    # of losing data or writing work to the first regex match.
+    text = query[:16000].casefold() if isinstance(query, str) else ""
+    return [kind for kind, pattern in _INTENT_PATTERNS.items() if re.search(pattern, text)] or ["general"]
+
+
+def task_kind(query):
+    return task_intents(query)[0]
 
 
 def workflow_guidance(query, options):
-    kind = task_kind(query)
-    if options.get("mode") == "research":
-        kind = "research"
-    elif options.get("mode") == "code":
-        kind = "code"
+    kinds = task_intents(query)
+    mode = options.get("mode")
+    if mode in {"research", "code"}:
+        kinds = [mode, *(kind for kind in kinds if kind not in {mode, "general"})]
     authorized = selected_capabilities(options)
     modes = {
         "code": "Ground changes in actual source, identify the acceptance condition, inspect dependencies, implement a complete change, and use relevant available tests. Preserve user edits. Report actual commands and outcomes; a proposed test is not a passing test.",
@@ -54,7 +57,9 @@ def workflow_guidance(query, options):
         "write": "Produce the requested writing or revision in the user's language and format. Preserve stated facts, audience and tone. Use an editable artifact when useful and available; verify the actual output before claiming it exists.",
         "general": "Answer the current question directly. Use tools only when their evidence or action is needed. For a multi-part request, resolve its important parts before finishing, with explicit limits where evidence is unavailable.",
     }
-    result = "\nTask guidance (a local suggestion; the actual request takes precedence): " + modes[kind]
+    result = "\nTask guidance (a local suggestion; the actual request takes precedence): " + " ".join(modes[kind] for kind in kinds)
+    if len(kinds) > 1:
+        result += " Cover all requested parts (" + ", ".join(kinds) + ") in one coherent result. Reuse relevant evidence across parts; do not complete only the first recognized task."
     result += "\nSelected optional capabilities: " + (", ".join(CAPABILITY_LABELS[key] for key in sorted(authorized)) or "none") + ". This list does not add tool access. Follow the actual available tool schemas and current grants."
     result += "\nChoose the minimum useful tool calls, batch independent reads where supported, and replan when fresh evidence changes the task. Retain corrections across follow-ups. Before completion, distinguish completed actions, partial results, blocked prerequisites and unverified claims. Do not invent capabilities or receipts."
     if options.get("study"):
@@ -65,8 +70,7 @@ def workflow_guidance(query, options):
     return result
 
 
-def tool_inventory_guidance(schemas, web=False):
-    """Describe the actual registered tool surface; never infer or add a grant."""
+def registered_tools(schemas, web=False):
     names = []
     for schema in schemas:
         if not isinstance(schema, dict):
@@ -85,19 +89,68 @@ def tool_inventory_guidance(schemas, web=False):
                 names.append(full)
     if web:
         names.append("web_search")
-    inventory = ", ".join(dict.fromkeys(names)) or "none"
+    return list(dict.fromkeys(names))
+
+
+def tool_inventory_guidance(schemas, web=False):
+    """Describe the actual registered tool surface; never infer or add a grant."""
+    inventory = ", ".join(registered_tools(schemas, web)) or "none"
     return ("\nRegistered tools for this turn: " + inventory + ". "
             "Choose a plan that these actual tools can execute. Tool availability does not establish source truth, "
             "a completed action or permission to perform a write. If a required capability is absent, finish the useful "
             "supported parts and identify the concrete prerequisite. Never imitate an unavailable tool or claim it ran.")
 
 
+def execution_plan(query, options, schemas):
+    """A bounded, inspectable routing hint built exclusively from actual tools."""
+    kinds = task_intents(query)
+    if options.get("mode") in {"research", "code"}:
+        kinds = list(dict.fromkeys([options["mode"], *(kind for kind in kinds if kind != "general")]))
+    actual = registered_tools(schemas, options.get("web", False))
+    select = lambda *prefixes: [name for name in actual if any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)]
+    steps = []
+    if any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
+        steps.append({"phase": "gather", "tools": select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search"),
+                      "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
+    if "data" in kinds:
+        steps.append({"phase": "compute", "tools": select("datasets", "april", "execution.run"),
+                      "done_when": "Calculations use the intended rows and units, with concrete computation results and stated coverage."})
+    if "code" in kinds:
+        steps.append({"phase": "change", "tools": select("execution.run", "artifacts"),
+                      "done_when": "The requested change or exact reviewable proposal is complete, with available verification receipts."})
+    if "write" in kinds or "learn" in kinds:
+        steps.append({"phase": "compose", "tools": select("artifacts"),
+                      "done_when": "The requested deliverable covers its audience, format and substantive requirements; an artifact has an actual receipt."})
+    return {"intents": kinds, "steps": steps[:4], "tool_names": actual,
+            "parallel_read_limit": 4, "grants_changed": False,
+            "verification": "Check the requested outcome against actual evidence and receipts; partial results and proposals are not completed actions."}
+
+
+def execution_guidance(query, options, schemas):
+    plan = execution_plan(query, options, schemas)
+    if not plan["steps"]:
+        return "\nAnswer directly when the current task does not need tools. Do not force a workflow onto a simple exchange."
+    lines = ["\nAdaptive execution guidance (internal; the user's actual request takes precedence):"]
+    if len(plan["intents"]) > 1:
+        lines.append("Resolve the combined " + ", ".join(plan["intents"]) + " request without dropping its later parts.")
+    for step in plan["steps"]:
+        tools = ", ".join(step["tools"][:24]) or "no matching tools registered; use supplied evidence and state only concrete blockers"
+        lines.append(step["phase"].title() + ": " + step["done_when"] + " Available routes: " + tools + ".")
+    if "connected_search.search" in plan["tool_names"]:
+        lines.append("For a topic spanning selected connected apps, connected_search.search can discover relevant sources concurrently. Choose only relevant selected apps. Read promising originals before making content claims; retain each provider's search scope and failures.")
+    lines.append("Run independent reads together, then resolve dependent reads and computations in order. After a failed lookup, change the query or use a different permitted source; do not repeat an identical failed call without a concrete reason. Stop when the outcome is sufficiently verified.")
+    lines.append(plan["verification"] + " Present the result with source attribution close to factual claims, and include only the next steps that remain necessary.")
+    return "\n".join(lines)
+
+
 def composer_suggestions(query, available=(), selected=(), recommended=()):
     if not isinstance(query, str) or len(query) > 16000:
         raise ChatError("Keep the local composer preview within 16,000 characters.")
-    kind = task_kind(query)
-    needed = {"research": ("web",), "code": ("github", "execution"), "data": ("datasets",),
-              "write": (), "learn": (), "general": ()}[kind]
+    intents = task_intents(query)
+    kind = intents[0]
+    needs = {"research": ("web",), "code": ("github", "execution"), "data": ("datasets",),
+             "write": (), "learn": (), "general": ()}
+    needed = list(dict.fromkeys(key for intent in intents for key in needs[intent]))
     available, selected = set(available), set(selected)
     suggestions = []
     for key in dict.fromkeys([*needed, *recommended]):
@@ -114,5 +167,5 @@ def composer_suggestions(query, available=(), selected=(), recommended=()):
         "learn": ["Give me a concrete example, then check my understanding.", "Create five flashcards with questions and answers."],
         "general": ["Explain the reasoning with a concrete example.", "What should I do next based on this result?"],
     }
-    return {"kind": kind, "suggestions": suggestions[:5], "followups": followups[kind], "local_only": True,
+    return {"kind": kind, "intents": intents, "suggestions": suggestions[:5], "followups": followups[kind], "local_only": True,
             "note": "Suggestions stay local. Choosing one prepares a draft or opens settings; it does not send a request or enable a tool."}

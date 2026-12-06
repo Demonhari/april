@@ -87,23 +87,24 @@
     <p class="note">Open a CSV, TSV or XLSX snapshot up to 32 MiB, 100,000 data rows including blank rows, and one million cells. Calculations run locally over all matching rows. Select datasets for a message to share query results with your model.</p>
     <div class="section-row"><button id="dataset-choose" class="primary">Open dataset</button><label>Worksheet name (optional)<input id="dataset-sheet" maxlength="100" placeholder="First worksheet by default"></label></div>
     <div id="dataset-list" class="dataset-select"></div>
-    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
+    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="quality">Data quality and keys</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
     <details><summary>Filter rows</summary><div class="field-grid"><label>Column<select id="dataset-filter-column"><option value="">No filter</option></select></label><label>Condition<select id="dataset-filter-op"><option value="eq">Equals</option><option value="neq">Does not equal</option><option value="contains">Contains</option><option value="gte">At least</option><option value="lte">At most</option><option value="missing">Missing</option><option value="present">Present</option></select></label><label>Value<input id="dataset-filter-value" maxlength="1000"></label></div></details>
+    <details><summary>Sort browsed rows</summary><p class="caption">Sorting applies to Browse rows. Missing and nonnumeric values stay last; tied rows preserve source order.</p><div class="field-grid"><label>Sort column<select id="dataset-sort-column"><option value="">Source order</option></select></label><label>Direction<select id="dataset-sort-direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><label>Compare as<select id="dataset-sort-type"><option value="number">Numbers</option><option value="text">Exact text</option></select></label></div></details>
     <div class="section-row"><button id="dataset-query" class="primary">Run analysis</button><button id="dataset-next" hidden>Next page</button><button id="dataset-export" disabled>Save result as JSON</button></div>
     <p id="dataset-coverage" class="note"></p><div id="dataset-output" class="dataset-output"></div>`);
   const dataOpen = el("button", "", "Data analysis"); dataOpen.id = "dataset-open"; document.querySelector(".workspace-nav").append(dataOpen);
   const toolSection = el("section", "section-card"); toolSection.innerHTML = '<strong>Selected datasets</strong><div id="dataset-turn-list"></div><p class="caption">Only checked snapshots can be queried in the next message. Selection resets after sending.</p>';
   $("turn-options-dialog").querySelector(".dialog-body").append(toolSection);
-  const selected = new Set(); let datasetKey = "", currentDataset = "", result = null, lastSpec = null, resultDataset = "", generation = 0;
+  const selected = new Set(); let datasetKey = "", currentDataset = "", result = null, lastSpec = null, resultDataset = "", generation = 0, queryRequest = 0;
   window.aprilSelectedDatasets = () => [...selected];
   window.aprilResetDatasets = () => { selected.clear(); datasetKey = ""; paint(); };
-  function clearResult() { result = lastSpec = null; resultDataset = ""; $("dataset-output").replaceChildren(); $("dataset-coverage").textContent = ""; $("dataset-next").hidden = true; $("dataset-export").disabled = true; }
+  function clearResult() { queryRequest++; result = lastSpec = null; resultDataset = ""; $("dataset-output").replaceChildren(); $("dataset-coverage").textContent = ""; $("dataset-next").hidden = true; $("dataset-export").disabled = true; }
   function columnsChanged() {
     currentDataset = $("dataset-current").value; clearResult();
     const row = (capabilities().datasets || []).find(item => item.id === currentDataset);
-    for (const id of ["dataset-columns", "dataset-group", "dataset-filter-column"]) {
+    for (const id of ["dataset-columns", "dataset-group", "dataset-filter-column", "dataset-sort-column"]) {
       const input = $(id); input.replaceChildren();
-      if (id !== "dataset-columns") { const option = el("option", "", id === "dataset-group" ? "All rows" : "No filter"); option.value = ""; input.append(option); }
+      if (id !== "dataset-columns") { const option = el("option", "", id === "dataset-group" ? "All rows" : id === "dataset-sort-column" ? "Source order" : "No filter"); option.value = ""; input.append(option); }
       for (const name of row?.columns || []) { const option = el("option", "", name); option.value = name; input.append(option); }
     }
   }
@@ -111,6 +112,7 @@
     const filter = $("dataset-filter-column").value;
     return {operation: $("dataset-operation").value, columns: [...$("dataset-columns").selectedOptions].map(o => o.value),
       group_by: $("dataset-group").value ? [$("dataset-group").value] : [],
+      order_by: $("dataset-operation").value === "rows" && $("dataset-sort-column").value ? [{column: $("dataset-sort-column").value, direction: $("dataset-sort-direction").value, type: $("dataset-sort-type").value}] : [],
       filters: filter ? [{column: filter, operator: $("dataset-filter-op").value, value: $("dataset-filter-value").value}] : [], offset, limit: 100};
   }
   function table(headers, rows) {
@@ -119,13 +121,17 @@
     return node;
   }
   async function runQuery(spec) {
-    const id = currentDataset, before = generation; if (!id) return;
-    const value = await action(() => api().query_dataset(id, spec)); if (!value || before !== generation || currentDataset !== id) return;
+    const id = currentDataset, before = generation, request = ++queryRequest; if (!id) return;
+    const value = await action(() => api().query_dataset(id, spec)); if (!value || before !== generation || request !== queryRequest || currentDataset !== id) return;
     result = value; lastSpec = structuredClone(spec); resultDataset = id;
     const root = $("dataset-output"); root.replaceChildren();
     const stats = ["name", "numeric_count", "missing_count", "nonnumeric_count", "sum", "mean", "median", "min", "max", "q1", "q3", "population_stddev"];
     if (value.operation === "rows") root.append(table(value.columns, value.rows));
     else if (value.operation === "profile") root.append(table(stats, value.columns.map(row => stats.map(key => row[key]))));
+    else if (value.operation === "quality") {
+      const keys = ["name", "missing_count", "distinct_present_count", "duplicate_present_count", "numeric_count", "nonnumeric_count", "mixed_numeric_text", "whitespace_count", "unique_complete_key"];
+      root.append(el("p", "note", `${value.duplicate_rows} duplicate rows across the selected columns.`), table(keys, value.columns.map(row => keys.map(key => row[key]))));
+    }
     else if (value.operation === "aggregate") for (const group of value.groups) { root.append(el("h4", "", Object.entries(group.key).map(([key, val]) => key + ": " + val).join(" · ") || "All rows"), table(stats, group.columns.map(row => stats.map(key => row[key])))); }
     else if (value.operation === "histogram") root.append(table(["From", "To", "Count", "Upper included"], value.bins.map(row => [row.lower, row.upper, row.count, String(row.upper_inclusive)])));
     else root.append(table(["Left", "Right", "Paired rows", "Pearson correlation"], value.pairs.map(row => [row.left, row.right, row.paired_rows, row.correlation])));
@@ -135,6 +141,8 @@
   dataOpen.onclick = () => { dataDialog.showModal(); paint(); };
   $("dataset-choose").onclick = async () => { const row = await action(() => api().choose_dataset($("dataset-sheet").value.trim())); if (row?.id) { selected.add(row.id); currentDataset = row.id; datasetKey = ""; paint(); columnsChanged(); await runQuery(querySpec()); } };
   $("dataset-current").onchange = columnsChanged;
+  for (const id of ["dataset-operation", "dataset-columns", "dataset-group", "dataset-filter-column", "dataset-filter-op", "dataset-sort-column", "dataset-sort-direction", "dataset-sort-type"]) $(id).addEventListener("change", clearResult);
+  $("dataset-filter-value").addEventListener("input", clearResult);
   $("dataset-query").onclick = () => runQuery(querySpec());
   $("dataset-next").onclick = () => result?.next_offset !== null && runQuery({...lastSpec, offset: result.next_offset});
   $("dataset-export").onclick = () => resultDataset && lastSpec && action(() => api().export_dataset_result(resultDataset, lastSpec));
@@ -202,6 +210,90 @@
     $("quick-access-toggle").disabled = busy || !shortcut.available;
     $("quick-access-toggle").textContent = shortcut.enabled ? "Disable Option-Space" : "Enable Option-Space";
     $("quick-access-status").textContent = shortcut.enabled ? "Option-Space is active for this session." : "Command-K is available inside APRIL.";
+  }
+  document.addEventListener("april:state", paint); paint();
+})();
+
+/* Exact-key joins share only the bounded query result with a selected model. */
+(() => {
+  "use strict";
+  const section = el("details", "section-card"); section.id = "dataset-join-panel";
+  section.innerHTML = `<summary>Join two open datasets</summary>
+    <p class="caption">Match exact text identifiers across two snapshots. Empty keys never match. Review duplicate keys with Data quality first. All joined rows feed the calculation; results are paginated.</p>
+    <div class="field-grid"><label>Left dataset<select id="dataset-join-left"></select></label><label>Left key<select id="dataset-join-left-key"></select></label><label>Right dataset<select id="dataset-join-right"></select></label><label>Right key<select id="dataset-join-right-key"></select></label>
+    <label>Rows to keep<select id="dataset-join-how"><option value="left">All left rows</option><option value="inner">Matching rows</option><option value="full">All rows on either side</option></select></label><label>Expected key relationship<select id="dataset-join-relationship"><option value="many_to_one">Many left to one right</option><option value="one_to_one">One left to one right</option><option value="one_to_many">One left to many right</option><option value="many_to_many">Many to many (may multiply rows)</option></select></label>
+    <label>Analysis<select id="dataset-join-operation"><option value="rows">Browse joined rows</option><option value="profile">Column statistics</option><option value="quality">Data quality</option><option value="aggregate">Grouped statistics</option></select></label><label>Value column<select id="dataset-join-value"><option value="">All columns</option></select></label><label>Group column<select id="dataset-join-group"><option value="">All rows</option></select></label></div>
+    <div class="section-row"><button id="dataset-join-run" class="primary">Join and analyze</button><button id="dataset-join-next" hidden>Next joined page</button><button id="dataset-join-export" disabled>Save joined result as JSON</button></div>
+    <p id="dataset-join-status" class="note" role="status"></p><div id="dataset-join-output" class="dataset-output"></div>`;
+  $("dataset-dialog").querySelector(".dialog-body").append(section);
+  let scope = "", rowsKey = "", epoch = 0, receipt = null;
+  function reset() {
+    epoch++; receipt = null; $("dataset-join-output").replaceChildren(); $("dataset-join-status").textContent = "";
+    $("dataset-join-next").hidden = true; $("dataset-join-export").disabled = true;
+  }
+  function fill(input, options, empty = null) {
+    const prior = input.value; input.replaceChildren();
+    if (empty !== null) { const option = el("option", "", empty); option.value = ""; input.append(option); }
+    for (const [value, text] of options) { const option = el("option", "", text); option.value = value; input.append(option); }
+    if ([...input.options].some(option => option.value === prior)) input.value = prior;
+  }
+  function keysChanged() {
+    reset(); const rows = capabilities().datasets || [], combined = [];
+    for (const side of ["left", "right"]) {
+      const row = rows.find(value => value.id === $("dataset-join-" + side).value);
+      fill($("dataset-join-" + side + "-key"), (row?.columns || []).map(name => [name, name]));
+      combined.push(...(row?.columns || []).map(name => [side + "." + name, side + "." + name]));
+    }
+    fill($("dataset-join-value"), combined, "All columns"); fill($("dataset-join-group"), combined, "All rows");
+  }
+  function spec(offset = 0) {
+    return {left_on: [$("dataset-join-left-key").value], right_on: [$("dataset-join-right-key").value], how: $("dataset-join-how").value,
+      relationship: $("dataset-join-relationship").value, query: {operation: $("dataset-join-operation").value,
+        columns: $("dataset-join-value").value ? [$("dataset-join-value").value] : [],
+        group_by: $("dataset-join-group").value ? [$("dataset-join-group").value] : [], offset, limit: 100}};
+  }
+  function table(headers, rows) {
+    const node = el("table"), head = el("tr"); for (const name of headers) head.append(el("th", "", name)); node.append(head);
+    for (const row of rows) { const line = el("tr"); for (const value of row) line.append(el("td", "", value === undefined || value === null ? "—" : String(value))); node.append(line); }
+    return node;
+  }
+  async function run(query) {
+    const left = $("dataset-join-left").value, right = $("dataset-join-right").value, before = ++epoch;
+    receipt = null; $("dataset-join-export").disabled = true; $("dataset-join-next").hidden = true;
+    const value = await action(() => api().query_dataset_join(left, right, query));
+    if (!value || before !== epoch || left !== $("dataset-join-left").value || right !== $("dataset-join-right").value) return;
+    receipt = {left, right, spec: structuredClone(query), value};
+    const root = $("dataset-join-output"); root.replaceChildren();
+    if (value.operation === "rows") root.append(table(value.columns, value.rows));
+    else if (["quality", "profile"].includes(value.operation)) {
+      const fields = value.operation === "quality" ? ["name", "missing_count", "distinct_present_count", "duplicate_present_count", "mixed_numeric_text", "unique_complete_key"] : ["name", "numeric_count", "missing_count", "sum", "mean", "min", "max"];
+      root.append(table(fields, value.columns.map(column => fields.map(key => column[key]))));
+    } else root.append(el("pre", "", JSON.stringify(value.groups, null, 2)));
+    const join = value.join;
+    $("dataset-join-status").textContent = `${join.output_rows.toLocaleString()} joined rows · ${join.matched_pairs.toLocaleString()} matching pairs · ${join.unmatched_left_rows.toLocaleString()} unmatched left · ${join.unmatched_right_rows.toLocaleString()} unmatched right. ${value.coverage} ${join.note} Sources ${join.left.sha256.slice(0, 12)} and ${join.right.sha256.slice(0, 12)}.`;
+    $("dataset-join-next").hidden = value.next_offset === null || value.next_offset === undefined;
+    $("dataset-join-export").disabled = false;
+  }
+  for (const side of ["left", "right"]) $("dataset-join-" + side).onchange = keysChanged;
+  for (const name of ["left-key", "right-key", "how", "relationship", "operation", "value", "group"]) $("dataset-join-" + name).onchange = reset;
+  $("dataset-join-run").onclick = () => run(spec());
+  $("dataset-join-next").onclick = () => { if (receipt?.value.next_offset !== undefined && receipt?.value.next_offset !== null) run({...receipt.spec, query: {...receipt.spec.query, offset: receipt.value.next_offset}}); };
+  $("dataset-join-export").onclick = () => { if (receipt) { const saved = receipt; action(() => api().export_dataset_join_result(saved.left, saved.right, saved.spec)); } };
+  function paint() {
+    const who = state.connected ? (capabilities().account_scope || state.email) : "", rows = capabilities().datasets || [];
+    if (who !== scope) { scope = who; rowsKey = ""; reset(); section.open = false; }
+    const key = JSON.stringify(rows.map(row => [row.id, row.sha256, row.columns]));
+    if (key !== rowsKey) {
+      const previousRight = $("dataset-join-right").value; rowsKey = key;
+      const options = rows.map(row => [row.id, row.name + (row.sheet ? " · " + row.sheet : "")]);
+      fill($("dataset-join-left"), options); fill($("dataset-join-right"), options);
+      if (!rows.some(row => row.id === previousRight) && rows.length > 1) $("dataset-join-right").value = rows[1].id;
+      keysChanged();
+    }
+    const busy = localBusy || state.busy || !state.connected;
+    $("dataset-join-run").disabled = busy || !rows.length;
+    $("dataset-join-next").disabled = busy || !receipt;
+    $("dataset-join-export").disabled = busy || !receipt;
   }
   document.addEventListener("april:state", paint); paint();
 })();

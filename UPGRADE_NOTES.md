@@ -1,3 +1,15 @@
+# APRIL upgrade notes
+
+## Version 2.6
+
+The current version is **2.6.0** (build **20600**). See [RELEASE_2_6.md](RELEASE_2_6.md)
+for selected-app search, compound request guidance, follow-up retrieval, broader
+live information, data joins, exported-file diagnostics, reviewed website
+delivery and optional real-time audio. Existing local records and tool grants
+are preserved; optional audio/data-provider connections require explicit setup.
+
+The notes below retain the 2.5 implementation history.
+
 # APRIL 2.5 — assistants, learning, sourced information and delivery
 
 APRIL 2.5 addresses the concrete desktop-code gaps from the comparison and

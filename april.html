@@ -175,7 +175,7 @@ function paintControls(){
  $("hint").textContent=state.connected?(ready?"Ask anything to get started.":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
  $("error").textContent=uiError||state.error||((busy&&!followup&&!$("send").hidden)?"Connecting or loading…":"");
  $("activity-open").disabled=!state.connected||!current;
- $("voice-open").disabled=!state.connected||(!capabilities().voice?.active&&busy);
+ $("voice-open").disabled=!state.connected||(!(capabilities().voice?.active||capabilities().realtime_voice?.active)&&busy);
  paintTurnOptions();paintVoice();paintGeneratedImages();
  if($("capabilities-dialog").open)paintCapabilities();
  if($("documents-dialog").open)paintDocuments();

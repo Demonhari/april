@@ -14,7 +14,7 @@ from artifacts import ArtifactError, clean
 from citations import source_url
 
 
-KINDS = {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports"}
+KINDS = {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports", "april-hourly", "april-rates", "april-standings"}
 
 
 def _object(value, required, optional=()):
@@ -105,8 +105,15 @@ def render_places(data):
     mode = data.get("transport", "driving")
     if mode not in {"driving", "walking", "transit"}:
         raise ArtifactError("Choose driving, walking or transit directions.")
+    places = _list(data["places"])
+    coordinates = []
+    for index, place in enumerate(places):
+        if isinstance(place, dict) and "latitude" in place and "longitude" in place:
+            coordinates.append((index + 1, _number(place["latitude"], -90, 90), _number(place["longitude"], -180, 180), _text(place.get("name"), 220)))
+    if coordinates:
+        result += _coordinate_overview(coordinates)
     result += '<p class="caption">Open a map or route after reviewing the place. No device location is read.</p><div class="information-grid">'
-    for place in _list(data["places"]):
+    for index, place in enumerate(places):
         _object(place, {"name", "source"}, {"address", "latitude", "longitude", "category", "detail"})
         name = _text(place["name"], 220)
         address = _text(place.get("address", ""), 500, empty=True)
@@ -120,7 +127,7 @@ def render_places(data):
             params["ll"] = destination
         elif address:
             params["address"] = address
-        result += '<article><h4>' + escape(name) + '</h4>'
+        result += '<article><h4>' + str(index + 1) + '. ' + escape(name) + '</h4>'
         if place.get("category"):
             result += '<span class="information-label">' + escape(_text(place["category"], 100)) + '</span>'
         if address:
@@ -131,6 +138,25 @@ def render_places(data):
         result += _link("https://maps.apple.com/?" + urlencode({"daddr": destination, "dirflg": {"driving": "d", "walking": "w", "transit": "r"}[mode]}), mode.capitalize() + " directions") + '</div>'
         result += _receipt(place["source"], 24 * 7) + '</article>'
     return result + '</div></section>'
+
+
+def _coordinate_overview(rows):
+    # Unwrap around the first point so places across the date line remain near
+    # each other. This is explicitly a coordinate plot, not routing geography.
+    anchor = rows[0][2]
+    values = [(number, lat, anchor + ((lon - anchor + 180) % 360 - 180), name) for number, lat, lon, name in rows]
+    west, east = min(v[2] for v in values), max(v[2] for v in values)
+    south, north = min(v[1] for v in values), max(v[1] for v in values)
+    dx, dy = max(.001, east - west), max(.001, north - south)
+    body = '<details class="information-coordinate-overview"><summary>Explore coordinates</summary><p class="caption">Coordinate overview; no street map, map tiles or device location. Numbers match the places below. Open map for streets and routes.</p><div class="rich-actions">'
+    for action, label in (("in", "Zoom in"), ("out", "Zoom out"), ("left", "Pan left"), ("right", "Pan right"), ("up", "Pan up"), ("down", "Pan down"), ("reset", "Reset")):
+        body += '<button type="button" data-coordinate-action="' + action + '">' + label + '</button>'
+    body += '</div><svg role="img" aria-label="Relative place coordinates; numbered place list follows" viewBox="0 0 600 280"><rect x="1" y="1" width="598" height="278" fill="none" stroke="currentColor" opacity=".25"/>'
+    for number, lat, lon, name in values:
+        x = 300 if east == west else 35 + 530 * (lon - west) / dx
+        y = 140 if north == south else 245 - 210 * (lat - south) / dy
+        body += '<g><title>' + escape(name) + '</title><circle cx="' + f'{x:.3f}' + '" cy="' + f'{y:.3f}' + '" r="12" fill="currentColor"/><text x="' + f'{x:.3f}' + '" y="' + f'{y-18:.3f}' + '" fill="currentColor" text-anchor="middle">' + str(number) + '</text></g>'
+    return body + '</svg></details>'
 
 
 def render_products(data):
@@ -282,6 +308,9 @@ def render_sports(data):
 
 
 def render(kind, data):
+    if kind in {"april-hourly", "april-rates", "april-standings"}:
+        from information_snapshots import RENDERERS
+        return RENDERERS[kind](data)
     return {"april-places": render_places, "april-products": render_products, "april-images": render_images,
             "april-weather": render_weather, "april-market": render_market, "april-sports": render_sports}[kind](data)
 

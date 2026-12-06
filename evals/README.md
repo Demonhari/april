@@ -1,6 +1,6 @@
 # Response checks and captured comparisons
 
-APRIL 2.5 can run the included **text cases** through its signed-in Responses
+APRIL 2.6 can run the included **text cases** through its signed-in Responses
 flow and save actual outputs, selected model and effort, input and application
 prompt fingerprints, response status, and elapsed time. It also compares
 explicitly captured APRIL/ChatGPT responses and previous APRIL runs. None of
@@ -42,7 +42,7 @@ They do not fetch a ChatGPT comparison response or scrape ChatGPT.
 
 ## Capture a matched APRIL/ChatGPT comparison
 
-1. Run `python scripts/evaluate_responses.py --list` to inspect all fifteen cases and
+1. Run `python scripts/evaluate_responses.py --list` to inspect all twenty-three cases and
    their human review criteria. Each case includes its precise history and prompt.
 2. Run `python scripts/evaluate_responses.py --template --output captures.jsonl`.
    The destination must not exist. Fill the two capture records per case with
@@ -65,10 +65,13 @@ APRIL validates the structure but does not establish their authenticity.
 
 ## Tool, evidence, memory and artifact cases
 
-Eight cases can run through the isolated text runner. Seven require manual
+Ten cases can run through the isolated text runner. Thirteen require manual
 captures: repository source honesty, current documentation, an editable brief,
 paraphrased memory recall, a numerical workbook, a stale external-action review,
-and conflicting research sources. Their setup steps and required observations
+and conflicting research sources, plus selected-app search coverage, reference
+currency freshness, duplicate-safe data joins, real-time audio interruption,
+website deployment drift and exported-file inspection. The two new text cases
+exercise compound requests and corrections across follow-ups. Their setup steps and required observations
 appear in **Response checks**. Opening that panel does not call a provider.
 
 For each manual case, record `context_sha256`: the SHA-256 of the same prepared

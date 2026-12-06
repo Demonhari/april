@@ -6,6 +6,9 @@
   const reviewDialog=$("artifact-review-dialog"),panel=el("section","artifact-feedback");
   panel.innerHTML='<h3>Request a targeted revision</h3><p class="caption">Comment on a whole page, or drag a rectangle on a rendered page to identify a detail. Preparing feedback adds the reviewed pages to your next message.</p><div class="section-row"><label>Page <select id="artifact-feedback-page"></select></label><button id="artifact-feedback-whole">Whole page</button><span id="artifact-feedback-selection" class="caption"></span></div><label class="stack-field">Comment<textarea id="artifact-feedback-comment" maxlength="1200" placeholder="Describe what should change"></textarea></label><button id="artifact-feedback-add">Add comment</button><div id="artifact-feedback-comments" class="artifact-region-list"></div><label class="stack-field">Revision request<textarea id="artifact-feedback-request" maxlength="7000" placeholder="For example: Make the marked text easier to read and shorten page 3."></textarea></label><button id="artifact-feedback-prepare" class="primary">Use feedback in next message</button><p id="artifact-feedback-status" class="note" role="status"></p>';
   if(reviewDialog)reviewDialog.querySelector(".dialog-body").insertBefore(panel,$("artifact-review-pages"));
+  const inspectionPanel=el("details","artifact-feedback");inspectionPanel.id="artifact-export-inspection";
+  inspectionPanel.append(el("summary","","Export inspection and layout checks"));
+  const inspectionBody=el("div");inspectionBody.id="artifact-export-inspection-body";inspectionPanel.append(inspectionBody);panel.prepend(inspectionPanel);
   let review=null,owner=null,comments=[],draft=null,drag=null,boxes=[],epoch=0;
   const note=value=>{$("artifact-feedback-status").textContent=value;};
   function selection(){
@@ -19,7 +22,30 @@
       remove.onclick=()=>{comments.splice(index,1);list();};root.append(item);
     });
   }
-  function reset(){++epoch;review=null;owner=null;comments=[];draft=drag=null;boxes=[];list();$("artifact-feedback-page").replaceChildren();$("artifact-feedback-comment").value="";$("artifact-feedback-request").value="";note("");selection();}
+  function reset(){++epoch;review=null;owner=null;comments=[];draft=drag=null;boxes=[];list();inspectionBody.replaceChildren();$("artifact-feedback-page").replaceChildren();$("artifact-feedback-comment").value="";$("artifact-feedback-request").value="";note("");selection();}
+  function inspect(result){
+    inspectionBody.replaceChildren();const audit=result.export_inspection;
+    if(audit){
+      inspectionBody.append(el("p","caption",audit.note));
+      const checks=el("ul");for(const check of audit.checks||[])checks.append(el("li","",check));inspectionBody.append(checks);
+      const detail=el("details");detail.append(el("summary","","Actual export inventory"),el("pre","evidence-json",JSON.stringify(audit.inventory,null,2)));inspectionBody.append(detail);
+    }
+    for(const warning of result.layout_checks||[]){
+      const line=el("div","artifact-region-item"),button=el("button","","Add check as comment");
+      line.append(el("span","",(warning.location?warning.location+" · ":"")+(warning.page_exact===false?"Locate in rendered pages: ":"Page "+warning.page+": ")+warning.check),button);
+      button.onclick=()=>{
+        if(!review||review.review_id!==result.review_id||owner!==who()||localBusy||state.busy)return;
+        const page=warning.page_exact===false?Number($("artifact-feedback-page").value):warning.page;
+        if(!(review.rendered_in_session||[]).includes(page)){note("Render this check's page before commenting on it.");return;}
+        if(comments.length>=12||new Set([...comments.map(row=>row.page),page]).size>3){note("Use at most twelve comments across three rendered pages in one request.");return;}
+        const comment=("Please inspect this check and correct it if needed: "+(warning.location?warning.location+". ":"")+warning.check).slice(0,1200);
+        if(comments.some(row=>row.page===page&&row.comment===comment)){note("This check is already included on that page.");return;}
+        comments.push({page,comment});list();note("Added a check to page "+page+". Confirm it against the rendered page before preparing feedback.");
+      };
+      inspectionBody.append(line);
+    }
+    if(!audit&&!(result.layout_checks||[]).length)inspectionBody.append(el("p","caption","No automated export inspection is available for this review."));
+  }
   function pageControls(result){
     const select=$("artifact-feedback-page");select.replaceChildren();
     for(const number of result.rendered_in_session||[]){const option=el("option","","Page "+number);option.value=String(number);select.append(option);}
@@ -41,7 +67,7 @@
     if(!result){reset();return;}
     if(!result.review_id||result.chat_id!==current||!who())return;
     if(review?.review_id!==result.review_id||owner!==who()){reset();owner=who();}
-    review=result;draft=drag=null;pageControls(result);selection();paint();
+    review=result;draft=drag=null;pageControls(result);inspect(result);selection();paint();
   });
   $("artifact-feedback-whole").onclick=()=>{draft=null;selection();};
   $("artifact-feedback-page").onchange=()=>{draft=null;selection();};

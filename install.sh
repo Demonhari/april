@@ -36,10 +36,10 @@ from pathlib import Path
 path = Path('.april-build/dist/APRIL.app/Contents/Info.plist')
 with path.open('rb') as stream:
     info = plistlib.load(stream)
-info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. Audio is transcribed on this Mac.'
+info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. On-device voice stays on this Mac. Optional real-time audio sends microphone audio to OpenAI after a separate session review.'
 info['NSSpeechRecognitionUsageDescription'] = 'APRIL uses Apple on-device speech recognition for voice conversations. It does not send your microphone audio to a server.'
-info['CFBundleShortVersionString'] = '2.5.0'
-info['CFBundleVersion'] = '20500'
+info['CFBundleShortVersionString'] = '2.6.0'
+info['CFBundleVersion'] = '20600'
 with path.open('wb') as stream:
     plistlib.dump(info, stream)
 PY

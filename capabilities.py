@@ -17,9 +17,10 @@ from media import Images, IMAGE_MODEL
 from native_secrets import secret_prompt
 from schedules import Schedules, background_installed, install_background, uninstall_background
 from work_engine import WorkLedger
+from realtime_voice_capabilities import RealtimeVoiceCapabilitiesMixin
 
 
-class CapabilitiesMixin:
+class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def _init_capabilities(self, directory):
         self.directory = Path(directory)
         self.ledger = WorkLedger(self.store)
@@ -28,6 +29,8 @@ class CapabilitiesMixin:
         self.schedules.recover()
         self.execution = CodexAgent(directory)
         self.images = Images(self.store, self.connections.backend)
+        self._init_realtime_voice()
+        self._init_information_capabilities()
         self._init_media_workflows()
         self._init_remote_work()
         self.extensions = Extensions(self.store, self.connections.backend)
@@ -56,7 +59,9 @@ class CapabilitiesMixin:
         self._reset_remote_work()
         self._close_interactive_preview()
         self._work_resume_materials = {}
+        self._clear_site_releases()
         self.end_voice()
+        self._end_realtime_voice()
         self.execution.revoke()
         if self.browser:
             self.browser.close()
@@ -98,6 +103,7 @@ class CapabilitiesMixin:
         state.update(self._desktop_capability_state())
         state.update(self._experience_state())
         state.update(self._intelligence_state())
+        state.update(self._realtime_voice_state())
         if not self.owner:
             state.update(self._workspace_hub_state(state))
             return state
@@ -458,7 +464,7 @@ class CapabilitiesMixin:
             selected_providers(checked.get("connector", ""), self.connection_state)
             if model not in {m["slug"] for m in self.models}:
                 raise ChatError("Choose an available model.")
-            if self._voice_context:
+            if self._voice_context or self._realtime_active():
                 raise ChatError("Stop the current voice session before starting another.")
             try:
                 playing=self._speaker.speaking()
@@ -705,6 +711,8 @@ class CapabilitiesMixin:
                 self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
 
     def close_capabilities(self):
+        self._end_realtime_voice()
+        self._clear_site_releases()
         self._oauth_cancel.set()
         self._reset_experience()
         self._close_interactive_preview()

@@ -57,6 +57,28 @@ class ArtifactWorkspaceBrowserTests(BrowserHarness):
         self.assertEqual(page.locator("#artifact-feedback-comments").inner_text(),"")
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='prepare_artifact_feedback')"))
 
+    def test_export_checks_become_comments_only_on_rendered_pages_and_remain_inert(self):
+        page=self.page
+        page.evaluate('''() => {
+          const prior=window.pywebview.api;
+          window.pywebview.api=new Proxy(prior,{get:(target,name)=>name==='start_artifact_review'?async(...args)=>{
+            const result=await target[name](...args);
+            result.value.export_inspection={sha256:'a'.repeat(64),checks:['Native text and objects preserved.'],inventory:[{page:1,text_boxes:3}],note:'Structure is checked; layout still needs inspection.'};
+            result.value.layout_checks=[{page:1,page_exact:true,location:'<img src=x>',check:'Inspect text contrast.'},{page:3,page_exact:true,check:'Inspect this unrendered page.'}];
+            return result;
+          }:target[name]});
+        }''')
+        self.open_review()
+        page.locator("#artifact-export-inspection > summary").click()
+        self.assertEqual(page.locator("#artifact-export-inspection img").count(),0)
+        buttons=page.get_by_role("button",name="Add check as comment",exact=True)
+        buttons.nth(0).click()
+        self.assertIn("Inspect text contrast",page.locator("#artifact-feedback-comments").inner_text())
+        buttons.nth(1).click()
+        self.assertIn("Render this check's page",page.locator("#artifact-feedback-status").inner_text())
+        self.assertNotIn("unrendered",page.locator("#artifact-feedback-comments").inner_text())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='prepare_artifact_feedback'||c.name==='send')"))
+
     def test_csv_review_and_save_are_scoped_and_source_text_is_inert(self):
         page=self.page;page.locator("#capabilities").click()
         page.locator("#csv-workbook-delimiter").select_option("tab")

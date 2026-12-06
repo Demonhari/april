@@ -139,6 +139,13 @@ class ConversationInterruptionTests(unittest.TestCase):
         self.assertIn("unavailable",result["error"])
         self.assertEqual(self.adapters,[]);self.assertIsNone(self.host._voice_context)
 
+    def test_active_realtime_session_prevents_second_microphone_session(self):
+        self.host._realtime_voice=SimpleNamespace(status=lambda:{"active":True})
+        result=self.host.start_voice("voice-chat","model",{},"en-US","interrupt")
+        self.assertIn("current voice session",result["error"])
+        self.assertEqual(self.adapters,[])
+        self.assertIsNone(self.host._voice_context)
+
     def test_stale_listener_error_cannot_end_new_utterance(self):
         self.start();old=self.adapters[-1];old.result("First request",True)
         current=self.host._voice

@@ -54,6 +54,8 @@ def start_review(owner,chat_id,spec,assets=None):
         raise ArtifactError("Choose an Office or PDF file review.")
     raw=file_bytes(spec,assets)
     if len(raw)>MAX_FILE:raise ArtifactError("File exceeds the 20 MiB review limit.")
+    from artifact_export_audit import inspect_export
+    inspection=inspect_export(spec,raw)
     pdf=raw if spec["format"]=="pdf" else _office_pdf(raw,spec["format"])
     if not isinstance(pdf,bytes) or not pdf.startswith(b"%PDF-") or len(pdf)>MAX_FILE:
         raise ArtifactError("Renderer returned an invalid bounded PDF.")
@@ -64,10 +66,18 @@ def start_review(owner,chat_id,spec,assets=None):
         if not 1<=count<=500:raise ValueError()
     except Exception:
         raise ArtifactError("The rendered file has an unsupported page count or encoding.") from None
+    if spec["format"]=="pptx" and count!=len(spec["slides"]):
+        raise ArtifactError("The rendered presentation does not have one PDF page per exported slide.")
+    if spec["format"]!="pdf":
+        rendered_inspection=inspect_export({**spec,"format":"pdf"},pdf)
+        inspection["rendered_pdf"]={"sha256":rendered_inspection["sha256"],"page_count":count,
+                                    "inventory":rendered_inspection["inventory"]}
+        inspection["warnings"]=(inspection["warnings"]+rendered_inspection["warnings"])[:40]
     important=[n for n,s in enumerate(spec.get("slides",[]),1) if s.get("layout") in {"table","chart","image","custom","dashboard"} and n<=count]
     order=list(dict.fromkeys([1,count,*important,*range(1,count+1)]))
     row={"owner":owner,"chat_id":chat_id,"created":time.monotonic(),"raw":raw,"pdf":pdf,"spec":spec,
-         "sha256":hashlib.sha256(raw).hexdigest(),"page_count":count,"order":order,"rendered":[],"busy":False,"warnings":_warnings(spec)}
+         "sha256":hashlib.sha256(raw).hexdigest(),"page_count":count,"order":order,"rendered":[],"busy":False,
+         "inspection":inspection,"warnings":(_warnings(spec)+inspection["warnings"])[:60]}
     with _lock:
         _prune()
         owned=[key for key,item in _sessions.items() if item["owner"]==owner]
@@ -109,7 +119,7 @@ def next_review(owner,chat_id,ident):
             return {"review_id":ident,"title":row["spec"]["title"],"format":row["spec"]["format"],"sha256":row["sha256"],
                     "page_count":row["page_count"],"pages":output,"rendered_pages":selected,"rendered_in_session":list(row["rendered"]),
                     "remaining_pages":remaining,"next_review_id":ident if remaining else "","all_pages_rendered":not remaining,
-                    "layout_checks":row["warnings"],"note":"These images come from the same cached export. Rendering is evidence for visual inspection, not proof of correct layout. Inspect each batch; continue until remaining_pages is empty. The file can be saved byte-for-byte from this review for 15 minutes."}
+                    "layout_checks":row["warnings"],"export_inspection":row["inspection"],"note":"These images come from the same cached export. Rendering is evidence for visual inspection, not proof of correct layout. Inspect each batch; continue until remaining_pages is empty. The file can be saved byte-for-byte from this review for 15 minutes."}
     finally:
         with _lock:row["busy"]=False
 

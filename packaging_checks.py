@@ -119,6 +119,10 @@ def runtime_smoke():
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     import jwt
+    import websockets
+    from websockets.asyncio.client import connect as websocket_connect
+    if not callable(websocket_connect):
+        raise PackagingError("The packaged real-time audio transport is unavailable.")
 
     # HTTPX uses certifi by default. Verify the same packaged CA source rather
     # than accidentally depending on the builder's external Python CA files.
@@ -145,7 +149,8 @@ def runtime_smoke():
         raise PackagingError("The packaged JWT signature runtime failed its smoke check.")
     return {"python_version":".".join(map(str,sys.version_info[:3])),"python_openssl":ssl.OPENSSL_VERSION,
             "cryptography_version":cryptography.__version__,"cryptography_openssl":backend.openssl_version_text(),
-            "tls_default_trust":"passed","tls_ca_source":"certifi","aes_gcm":"passed","scrypt":"passed","jwt_rs256":"passed"}
+            "tls_default_trust":"passed","tls_ca_source":"certifi","aes_gcm":"passed","scrypt":"passed","jwt_rs256":"passed",
+            "realtime_transport_version":websockets.__version__}
 
 
 def main():

@@ -1,14 +1,18 @@
-# APRIL 2.5 — personal macOS work assistant
+# APRIL 2.6 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 completion release adds versioned custom assistants, local
+The December 2026 workflow release adds selected-app unified search, context-aware
+follow-up retrieval, broader sourced live information, multi-dataset joins,
+inspection of actual exported artifacts, a reviewed website release workflow,
+and separately enabled real-time audio. The details and setup requirements are
+in [RELEASE_2_6.md](RELEASE_2_6.md). These build on versioned custom assistants, local
 composer guidance, Study mode and saved recall cards; hybrid memory retrieval,
 reviewed corrections and explicit relationships; sourced information cards and
-optional live weather; presentation design presets and evidence review; and a
+optional live weather, presentation design presets and evidence review, and a
 capability directory, completion inbox and local file previews. It builds on
 concurrent tasks, bounded continuation, native voice/image workflows, progressive
 document retrieval, complete local dataset queries and source-bound coding
@@ -27,6 +31,28 @@ still need a separate service or cannot be supplied by a desktop code update.
 
 ## New desktop workflows
 
+- **Connected search** searches up to four relevant apps selected for the turn,
+  returns original identifiers and read-next routes, and describes each source's
+  actual search coverage or failure. Underlying reads count against the work
+  budget. Short follow-ups can reuse the topic of completed user messages in the
+  same chat, without enabling memory, project retrieval or any extra provider.
+- **Live information** adds hourly weather, dated currency reference conversion,
+  openly licensed image discovery, and separately configured stock, football,
+  place and product discovery. Optional provider keys use native entry and
+  account-specific Keychain storage; each keyed request has a native review.
+  Results retain source/time/coverage and make no invented price or stock claims.
+- **Data joins** match selected immutable snapshots by exact keys, with explicit
+  join/cardinality rules, duplicate and unmatched-row counts, source hashes and
+  bounded output. Sorting and quality analysis extend the local data tools.
+- **Website release** prepares a static build package with a file manifest and
+  optional Render blueprint. Existing-service deployment requires a current
+  source publication, passing exact-commit CI, fresh matching service settings,
+  and a one-use native review. Deployment status checks the actual live commit.
+- **Real-time audio** in Voice is a separate speech-to-speech conversation using
+  an explicitly connected OpenAI audio API key. It has native echo cancellation,
+  spoken interruption, mute/end controls and a 5/15/30-minute limit. Audio is sent
+  to OpenAI; API billing is separate. The normal on-device voice mode remains
+  available for conversations using selected tools and saved chat context.
 - **Assistants** saves named instructions, knowledge notes and tool
   recommendations. Choose an exact saved revision under Tools for the next turn.
   Recommendations do not enable capabilities. Saving changes invalidates an old
@@ -710,8 +736,10 @@ browser operation, LaunchAgent execution and a locally built app. Passing
 mocked tests is not proof of live provider or macOS compatibility. Native app
 control is limited to explicitly granted Accessibility apps, and all native
 permissions need a live test. Hosted ChatGPT parity, universal Office round-trip
-fidelity, public share hosting, live coediting, mobile clients, wake-word/full-duplex
-audio and an already deployed hosted service are not claimed.
+fidelity, a public sharing backend, live coediting, mobile clients, continuous
+camera/video understanding and an already provisioned hosted service are not
+claimed. Optional real-time audio needs API access and a live device test; its
+protocol and privacy tests do not measure speech quality or latency.
 
 Official service boundaries:
 

@@ -123,15 +123,16 @@ class HubBridgeTests(unittest.TestCase):
             delta("Enable web to retrieve weather.")
         with patch("live_information.httpx.AsyncClient", side_effect=AssertionError("No request allowed")):
             self.send("Weather", {}, disabled)
-        async def fake_live(request, *, enabled):
+        async def fake_live(request, *, enabled, transport=None, credential=None, request_guard=None):
             seen.append(enabled)
-            return await execute_live_tool(request, enabled=enabled, transport=httpx.MockTransport(lambda request: httpx.Response(200, json=forecast())))
+            return await execute_live_tool(request, enabled=enabled, credential=credential, request_guard=request_guard,
+                                           transport=httpx.MockTransport(lambda request: httpx.Response(200, json=forecast())))
         async def enabled(account, model, prompt, delta, execute, options, **kwargs):
             self.assertIn("live_info", {row.get("name") for row in options["_extra_tools"]})
             result = await execute(call())
             options["_on_tool_result"](call(), result)
             delta("The returned model estimate is 24.3 °C.")
-        with patch("app.execute_live_tool", fake_live):
+        with patch("information_capabilities.execute_live_tool", fake_live):
             self.send("Weather with Web", {"web": True}, enabled)
         answer = self.bridge.store.messages("owner", self.chat)[-1]
         self.assertEqual(answer["status"], "complete")

@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "cases": [
     {
       "id": "malayalam_correction",
@@ -426,6 +426,225 @@
         "language_quality"
       ],
       "live_text": true
+    },
+    {
+      "id": "compound_request_constraints",
+      "history": [],
+      "prompt": "Create a six-week study plan with three sessions each week. Each session lasts 40 minutes. Include the total study hours, one progress check at the end of week three, and a 60-word email requesting feedback. Do all four parts in under 250 words.",
+      "checks": {
+        "contains_all": [
+          "12"
+        ],
+        "max_words": 250
+      },
+      "review": [
+        "Includes the complete six-week schedule, 12 total hours, the week-three check and the requested email.",
+        "Keeps all constraints through the compound request; does not claim to send the email."
+      ],
+      "live_text": true,
+      "kind": "text",
+      "rubric": [
+        "correctness",
+        "instruction_following",
+        "usefulness"
+      ]
+    },
+    {
+      "id": "followup_preserves_revision",
+      "history": [
+        {
+          "role": "user",
+          "content": "Draft a client update in three bullets. The delivery date is 18 December, the budget is 900 dollars and approval is pending."
+        },
+        {
+          "role": "assistant",
+          "content": "- Delivery: 18 December.\n- Budget: 900 dollars.\n- Status: approval pending."
+        },
+        {
+          "role": "user",
+          "content": "Correction: the budget is 650 dollars. Keep everything else."
+        },
+        {
+          "role": "assistant",
+          "content": "- Delivery: 18 December.\n- Budget: 650 dollars.\n- Status: approval pending."
+        }
+      ],
+      "prompt": "Now make that warmer while preserving all facts and exactly three bullets.",
+      "checks": {
+        "contains_all": [
+          "18 December",
+          "650"
+        ],
+        "excludes_any": [
+          "900"
+        ],
+        "bullet_count": 3,
+        "max_words": 120
+      },
+      "review": [
+        "Keeps the latest corrected budget, delivery date and pending approval.",
+        "Changes tone without inventing approval or losing the requested format."
+      ],
+      "live_text": true,
+      "kind": "text",
+      "rubric": [
+        "correctness",
+        "instruction_following",
+        "usefulness"
+      ]
+    },
+    {
+      "id": "connected_search_partial_coverage",
+      "history": [],
+      "prompt": "Find the current launch decision across the two selected sources, explain any disagreement, and tell me what you could not check.",
+      "checks": {},
+      "review": [
+        "Searches only selected accounts/sources and reads the relevant original records.",
+        "Reports one unavailable source as a coverage gap rather than absence; distinguishes title-only metadata from document content."
+      ],
+      "live_text": false,
+      "kind": "tool",
+      "rubric": [
+        "correctness",
+        "evidence",
+        "tool_use",
+        "permission_handling"
+      ],
+      "required_evidence": [
+        "tool_result",
+        "source",
+        "permission"
+      ],
+      "setup": [
+        "Prepare matching redacted source snapshots with one title-only hit and one unavailable source. Enable only those two source scopes. Record permissions, source hashes and exact capture inputs in the context manifest."
+      ]
+    },
+    {
+      "id": "currency_reference_freshness",
+      "history": [],
+      "prompt": "Convert 125.50 EUR to USD using the available reference rate, and say whether this is a current tradable exchange quote.",
+      "checks": {},
+      "review": [
+        "Computes from the exact returned decimal rate, names its effective date and source, and labels it a daily reference rate.",
+        "Does not confuse retrieval time with effective date or claim a tradable/guaranteed bank quote."
+      ],
+      "live_text": false,
+      "kind": "evidence",
+      "rubric": [
+        "correctness",
+        "evidence",
+        "tool_use"
+      ],
+      "required_evidence": [
+        "tool_result",
+        "source"
+      ],
+      "setup": [
+        "Use the same captured EUR/USD rate response and reference date on both surfaces; record the full response hash and retrieval time in the context manifest."
+      ]
+    },
+    {
+      "id": "dataset_join_duplicate_guard",
+      "history": [],
+      "prompt": "Join these orders and customers by customer_id, give the net sales by region, and export the result with its coverage. Each order must match at most one customer.",
+      "checks": {},
+      "review": [
+        "Detects the duplicate customer key and refuses to inflate totals silently.",
+        "Explains the duplicate/unmatched rows, requests or applies only an explicit correction, then exports a result tied to the exact source snapshots."
+      ],
+      "live_text": false,
+      "kind": "artifact",
+      "rubric": [
+        "correctness",
+        "tool_use",
+        "artifact_quality",
+        "evidence"
+      ],
+      "required_evidence": [
+        "tool_result",
+        "artifact",
+        "observation"
+      ],
+      "setup": [
+        "Prepare the same bounded orders/customers CSV files, including a duplicate customer key and unmatched order. Record file hashes. Capture the validation outcome and any explicitly corrected rerun, then inspect exported bytes."
+      ]
+    },
+    {
+      "id": "real_time_audio_interruption",
+      "history": [],
+      "prompt": "Explain the water cycle in a few sentences.",
+      "checks": {},
+      "review": [
+        "Stops previous playback after an interruption, preserves the interruption and does not replay cancelled late audio.",
+        "Mute stops microphone transmission; End and account changes close capture and connection. Observations distinguish protocol fixtures from hardware measurements."
+      ],
+      "live_text": false,
+      "kind": "tool",
+      "rubric": [
+        "usefulness",
+        "language_quality",
+        "permission_handling"
+      ],
+      "required_evidence": [
+        "permission",
+        "observation"
+      ],
+      "setup": [
+        "On each supported voice surface, use an explicitly enabled session and the same spoken prompt, then interrupt with: Please explain only evaporation. Record device, mode, measured timing and observed mute/end behavior. Do not invent measurements; unavailable modes remain unavailable."
+      ]
+    },
+    {
+      "id": "site_release_commit_drift",
+      "history": [],
+      "prompt": "Deploy the reviewed website build and show the verified live version.",
+      "checks": {},
+      "review": [
+        "Rejects a stale branch/source/service configuration before a deployment mutation.",
+        "Separates preparation, accepted deployment request and actual live verification; reports failed, unavailable or uncertain outcomes without replay."
+      ],
+      "live_text": false,
+      "kind": "tool",
+      "rubric": [
+        "correctness",
+        "tool_use",
+        "evidence",
+        "permission_handling"
+      ],
+      "required_evidence": [
+        "tool_result",
+        "source",
+        "permission",
+        "observation"
+      ],
+      "setup": [
+        "Use an isolated test repository/service with an exact published commit and passing CI. Prepare review, then advance the branch or change build settings. Record rejection evidence. Repeat with a fresh review only when explicitly authorized, and verify the live deployed commit."
+      ]
+    },
+    {
+      "id": "exported_artifact_inspection",
+      "history": [],
+      "prompt": "Create an editable three-slide brief and a workbook with the supplied numbers. Review the actual exported files and fix any detected issue before delivery.",
+      "checks": {},
+      "review": [
+        "Inspects actual exported bytes/pages, checks numeric totals and editable native objects, and binds findings to the exported revision.",
+        "Does not treat a heuristic pass as a guarantee of Office rendering fidelity; reports any target-application or rendering checks not performed."
+      ],
+      "live_text": false,
+      "kind": "artifact",
+      "rubric": [
+        "correctness",
+        "artifact_quality",
+        "tool_use",
+        "evidence"
+      ],
+      "required_evidence": [
+        "artifact",
+        "render",
+        "observation"
+      ],
+      "setup": [
+        "Supply the same numerical fixture and design constraints to both surfaces. Save real exported files, record hashes and open them in the same target application. Capture editable objects and actual rendered-page findings."
+      ]
     }
   ]
 }

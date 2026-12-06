@@ -30,6 +30,7 @@ from reviewed_actions import validate_action, execute_action, ActionQueue, Actio
 from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 from capabilities import CapabilitiesMixin
+from information_capabilities import InformationCapabilitiesMixin
 from execution import ExecutionError
 from native_voice import VoiceError
 from browser_tools import BrowserError, BROWSER_TOOLS
@@ -62,7 +63,7 @@ from quick_access import QuickAccessError
 from response_evaluation_capabilities import ResponseEvaluationMixin
 from intelligence_capabilities import IntelligenceCapabilitiesMixin
 from workspace_hub_capabilities import WorkspaceHubCapabilitiesMixin
-from live_information import LIVE_TOOLS, LIVE_GUIDANCE, execute_live_tool, component_receipt, append_component_receipts
+from live_information import LIVE_TOOLS, LIVE_GUIDANCE, component_receipt, append_component_receipts
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -119,7 +120,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -295,12 +296,12 @@ class Bridge(WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, Respo
         try:
             with self.guard:
                 owner=self.owner
-                if self._voice_context or any("speech" in row.resources for row in self.tasks.active()):
+                if self._voice_context or self._realtime_active() or any("speech" in row.resources for row in self.tasks.active()):
                     return {"error":"End the active voice session or spoken task before reading another message aloud."}
                 self._voice_session_kwargs()
             def can_start():
                 with self.guard:
-                    return self.owner==owner and not self._voice_context and not any("speech" in row.resources for row in self.tasks.active())
+                    return self.owner==owner and not self._voice_context and not self._realtime_active() and not any("speech" in row.resources for row in self.tasks.active())
             if self._speaker.speak(text,can_start=can_start):
                 return {"value":True}
         except Exception:
@@ -805,6 +806,8 @@ class Bridge(WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, Respo
                 if options.get("images") and (selected is self.temporary or not self.images.connected(owner)):
                     raise ChatError("Use a saved conversation and connect Images separately first.")
                 if options.get("speak"):
+                    if self._realtime_active():
+                        raise ChatError("End real-time audio before starting another spoken reply.")
                     if self._voice_context and self._voice_context.get("chat_id")!=chat_id:
                         raise ChatError("Another chat owns the active voice session. End it or turn off spoken replies for this task.")
                     if self._speaker.speaking():
@@ -1100,7 +1103,7 @@ class Bridge(WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, Respo
                                     require_current()
                                     ns=call.get("namespace") or str(call.get("name","")).split(".")[0]
                                     if ns=="live_info":
-                                        result=await execute_live_tool(call,enabled=options.get("web") is True)
+                                        result=await self._execute_information_tool(owner,call,enabled=options.get("web") is True,require_current=require_current)
                                         require_current()
                                         receipt=component_receipt(result)
                                         if receipt and receipt not in live_receipts:live_receipts.append(receipt)
@@ -1138,7 +1141,7 @@ class Bridge(WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, Respo
             async def execute(call):
                 require_current()
                 if call.get("namespace")=="live_info" or str(call.get("name","")).startswith("live_info."):
-                    result=await execute_live_tool(call,enabled=options.get("web") is True)
+                    result=await self._execute_information_tool(owner,call,enabled=options.get("web") is True,require_current=require_current)
                     require_current()
                     receipt=component_receipt(result)
                     if receipt and receipt not in live_receipts:live_receipts.append(receipt)

@@ -87,3 +87,82 @@
   for (const id of ["coding-goal", "coding-goal-verification", "coding-publish-repo", "coding-publish-base"]) $(id).addEventListener("input", paint);
   document.addEventListener("april:state", paint); paint();
 })();
+
+/* A captured build can be exported; an existing host uses a separate review. */
+(() => {
+  "use strict";
+  const panel = el("details", "section-card"); panel.id = "coding-site-panel";
+  panel.innerHTML = `<summary>Website build and publication</summary>
+    <p class="caption">Run the project's build and verification in Local work, then choose its finished static output folder. This captures exact files without running website code. Repository and branch use the publication fields below.</p>
+    <label class="stack-field">Hosting build command<input id="coding-site-build" maxlength="1000" placeholder="npm ci &amp;&amp; npm run build (empty for static source)"></label>
+    <div class="section-row"><button id="coding-site-prepare">Choose built site and prepare handoff</button><button id="coding-site-export" disabled>Save website handoff ZIP</button></div>
+    <p id="coding-site-summary" class="note" role="status"></p><div id="coding-site-files"></div>
+    <details><summary>New hosting service</summary><p class="caption">The ZIP includes static files, their hashes and an optional render.yaml. Review it, publish the source to GitHub, and create a Static Site or Blueprint in your own Render account. Select public visibility and any provider charges there. APRIL has not created a service or public URL.</p><pre id="coding-site-blueprint" class="evidence-json"></pre></details>
+    <details><summary>Deploy to an existing Render Static Site</summary><p class="caption">Requires connected GitHub, Render reviewed actions, a publication matching the current source and matching provider build settings. GitHub CI for the exact commit is refreshed during preparation and again after native approval; unavailable, incomplete or nonpassing checks block deployment. This rebuilds the GitHub source on Render.</p>
+    <label>Existing service ID<input id="coding-site-service" maxlength="104" placeholder="srv-…"></label><button id="coding-site-review" disabled>Prepare deployment review</button>
+    <pre id="coding-site-review-payload" class="evidence-json"></pre><button id="coding-site-approve" hidden>Approve deployment in native dialog</button>
+    <button id="coding-site-check" hidden>Check deployment now</button><button id="coding-site-open" hidden>Open verified live site</button><p id="coding-site-deployment" class="note" role="status"></p></details>`;
+  $("coding-dialog").querySelector(".dialog-body").append(panel);
+  let scope = "", epoch = 0, release = null, review = null, deployment = null, liveURL = "";
+  function reset() {
+    epoch++; release = review = deployment = null; liveURL = "";
+    for (const id of ["coding-site-summary", "coding-site-blueprint", "coding-site-review-payload", "coding-site-deployment"]) $(id).textContent = "";
+    $("coding-site-files").replaceChildren(); $("coding-site-approve").hidden = $("coding-site-check").hidden = $("coding-site-open").hidden = true;
+    $("coding-site-export").disabled = $("coding-site-review").disabled = true;
+  }
+  function same(stamp) { return stamp === epoch && state.connected; }
+  $("coding-site-prepare").onclick = async () => {
+    reset(); const stamp = epoch;
+    const value = await action(() => api().prepare_site_release($("coding-publish-repo").value.trim(), $("coding-publish-base").value.trim(), $("coding-site-build").value));
+    if (!value || !same(stamp)) return;
+    release = value;
+    $("coding-site-summary").textContent = `${value.file_count} static files · ${value.bytes.toLocaleString()} bytes · publish directory ${value.publish_path}. Source ${value.source_digest}. Build ${value.build_digest}. ${value.note}`;
+    $("coding-site-blueprint").textContent = value.blueprint;
+    const detail = el("details"), list = el("pre", "evidence-json"); detail.append(el("summary", "", "Inspect captured file hashes"));
+    list.textContent = value.files.map(file => `${file.path} · ${file.bytes} bytes · ${file.sha256}`).join("\n"); detail.append(list); $("coding-site-files").append(detail);
+    paint();
+  };
+  $("coding-site-export").onclick = async () => {
+    if (!release) return; const stamp = epoch, id = release.id;
+    const value = await action(() => api().export_site_release(id));
+    if (value && same(stamp) && release?.id === id) $("coding-site-summary").textContent = `Saved ${value.name}. Archive SHA-256 ${value.sha256}. ${value.next_step}`;
+  };
+  $("coding-site-review").onclick = async () => {
+    if (!release) return; const stamp = epoch, id = release.id, service = $("coding-site-service").value.trim();
+    review = null; $("coding-site-review-payload").textContent = ""; $("coding-site-approve").hidden = true;
+    const value = await action(() => api().prepare_site_deployment(id, service));
+    if (!value || !same(stamp) || release?.id !== id || $("coding-site-service").value.trim() !== service) return;
+    review = value; $("coding-site-review-payload").textContent = value.preview; $("coding-site-approve").hidden = false; paint();
+  };
+  $("coding-site-approve").onclick = async () => {
+    if (!review) return; const stamp = epoch, id = review.id;
+    review = null; $("coding-site-approve").hidden = true;
+    const value = await action(() => api().approve_site_deployment(id));
+    if (!value || !same(stamp)) return;
+    deployment = value; liveURL = ""; $("coding-site-open").hidden = true; $("coding-site-check").hidden = false;
+    $("coding-site-deployment").textContent = `Deployment ${value.deploy_id} started for ${value.requested_commit}. Provider state: ${value.status || "unknown"}. Check the deployment for its actual outcome.`; paint();
+  };
+  $("coding-site-check").onclick = async () => {
+    if (!deployment) return; const stamp = epoch, id = deployment.deploy_id;
+    const value = await action(() => api().site_deployment_status(id));
+    if (!value || !same(stamp) || deployment?.deploy_id !== id) return;
+    $("coding-site-deployment").textContent = `${value.deployment_succeeded ? "Exact commit is live" : "Deployment status: " + value.status} · ${value.requested_commit}. ${value.commit_matches ? "Provider commit matches." : "Provider commit has not matched the requested commit."} ${value.note}`;
+    liveURL = value.deployment_succeeded && /^https:\/\//i.test(value.site_url || "") ? value.site_url : ""; $("coding-site-open").hidden = !liveURL; paint();
+  };
+  $("coding-site-open").onclick = () => { if (liveURL) api().open_link(liveURL); };
+  for (const id of ["coding-site-build", "coding-publish-repo", "coding-publish-base"]) $(id).addEventListener("input", reset);
+  $("coding-site-service").addEventListener("input", () => { epoch++; review = null; $("coding-site-review-payload").textContent = ""; $("coding-site-approve").hidden = true; });
+  function paint() {
+    const cap = capabilities(), coding = cap.coding || {};
+    const identity = (state.connected ? cap.account_scope || state.email : "") + ":" + (coding.folder || "");
+    if (identity !== scope) { scope = identity; reset(); $("coding-site-build").value = ""; $("coding-site-service").value = ""; panel.open = false; }
+    const busy = localBusy || state.busy || !state.connected || !coding.enabled;
+    $("coding-site-prepare").disabled = busy;
+    $("coding-site-export").disabled = busy || !release;
+    $("coding-site-review").disabled = busy || !release;
+    $("coding-site-approve").disabled = busy || !review;
+    $("coding-site-check").disabled = busy || !deployment;
+    $("coding-site-open").disabled = busy || !liveURL;
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

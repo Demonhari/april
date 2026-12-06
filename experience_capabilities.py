@@ -5,6 +5,7 @@ import sys
 from attachments import attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError
 from chat import ChatError
 from dataset_analysis import DatasetSession, load_dataset, analyze
+from dataset_join import analyze_join
 from quick_access import CarbonShortcut, QuickAccessError
 from video_review import prepare_video, frame_attachments
 
@@ -94,6 +95,35 @@ class ExperienceCapabilitiesMixin:
             if not self._save_bytes(path, data):
                 return False
             return {"saved": True, "name": path.name, "source_sha256": snapshot.sha256}
+        return self._action(action)
+
+    def query_dataset_join(self, left_id, right_id, spec):
+        def action():
+            owner = self._require()
+            snapshots = self._datasets.snapshots(owner, [left_id, right_id])
+            result = analyze_join(snapshots[left_id], snapshots[right_id], spec)
+            if owner != self.owner:
+                raise ChatError("The account changed. Run the join again.")
+            return result
+        return self._action(action)
+
+    def export_dataset_join_result(self, left_id, right_id, spec):
+        def action():
+            owner = self._require()
+            snapshots = self._datasets.snapshots(owner, [left_id, right_id])
+            result = analyze_join(snapshots[left_id], snapshots[right_id], spec)
+            data = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+            path = self._pick("SAVE", save_filename="april-joined-analysis.json")
+            if path is None:
+                return False
+            if owner != self.owner:
+                raise ChatError("The account changed before saving.")
+            # Closed selections cannot be exported by a delayed save dialog.
+            self._datasets.snapshots(owner, [left_id, right_id])
+            if not self._save_bytes(path, data):
+                return False
+            return {"saved": True, "name": path.name, "join_sha256": result["dataset"]["sha256"],
+                    "source_sha256": [snapshots[left_id].sha256, snapshots[right_id].sha256]}
         return self._action(action)
 
     def choose_video(self, count=4, start=0, end=None):

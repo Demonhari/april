@@ -24,7 +24,7 @@ def read_only_call(call, providers=()):
     if namespace in {"github", "workspace", "april", "knowledge", "datasets"}:
         return True  # These fixed namespaces contain no mutation handlers.
     if namespace == "live_info":
-        return name in {"search_locations", "weather"}
+        return name in {"search_locations", "weather", "hourly_weather", "convert_currency", "search_images"}
     if namespace == "memory":
         return name == "source_statements"
     if namespace == "connected":

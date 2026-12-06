@@ -194,11 +194,11 @@ def _filter(dataset, filters):
 
 
 def analyze(dataset, spec):
-    if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins"}:
+    if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins", "order_by"}:
         raise DataError("Invalid dataset query.")
     operation = spec.get("operation", "profile")
-    if operation not in {"profile", "rows", "aggregate", "histogram", "correlation"}:
-        raise DataError("Choose profile, rows, aggregate, histogram or correlation.")
+    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation"}:
+        raise DataError("Choose profile, quality, rows, aggregate, histogram or correlation.")
     columns = spec.get("columns", [])
     if (not isinstance(columns, list) or len(columns) > MAX_COLUMNS or len(set(map(str, columns))) != len(columns)
             or any(not isinstance(c, str) or c not in dataset.columns for c in columns)):
@@ -214,6 +214,26 @@ def analyze(dataset, spec):
     if type(bins) is not int or not 1 <= bins <= 50:
         raise DataError("Use 1–50 histogram bins.")
     rows = _filter(dataset, spec.get("filters", []))
+    order = spec.get("order_by", [])
+    if not isinstance(order, list) or len(order) > 3 or (order and operation != "rows"):
+        raise DataError("Use up to three sorting rules with the rows operation.")
+    seen_sort = set()
+    for rule in order:
+        if (not isinstance(rule, dict) or set(rule) != {"column", "direction", "type"}
+                or not isinstance(rule["column"], str) or rule["column"] not in dataset.columns
+                or rule["column"] in seen_sort or rule["direction"] not in ("asc", "desc")
+                or rule["type"] not in ("text", "number")):
+            raise DataError("Each sort needs a distinct column, direction asc/desc and type text/number.")
+        seen_sort.add(rule["column"])
+    # Stable passes implement multi-column sorting. Missing/non-numeric values
+    # remain last in either direction; tied values keep source row order.
+    for rule in reversed(order):
+        index = dataset.columns.index(rule["column"])
+        key = (lambda row, i=index: number(row[i])) if rule["type"] == "number" else (lambda row, i=index: row[i] if row[i].strip() else None)
+        present, missing = [], []
+        for row in rows:
+            (missing if key(row) is None else present).append(row)
+        rows = tuple(sorted(present, key=key, reverse=rule["direction"] == "desc") + missing)
     indices = [dataset.columns.index(column) for column in columns]
     result = {"dataset": dataset.metadata(), "operation": operation, "matched_rows": len(rows),
               "total_rows": len(dataset.rows), "filters": spec.get("filters", []),
@@ -229,10 +249,27 @@ def analyze(dataset, spec):
                 break
             page.append(values)
             characters += cost
-        result.update(columns=columns, rows=page,
+        result.update(columns=columns, rows=page, order_by=order,
                       offset=offset, next_offset=offset+len(page) if offset+len(page) < len(rows) else None)
     elif operation == "profile":
         result["columns"] = [{"name": name, **_stats([row[i] for row in rows], len(rows))} for name, i in zip(columns, indices)]
+    elif operation == "quality":
+        output = []
+        for name, index in zip(columns, indices):
+            values = [row[index] for row in rows]
+            present = [value for value in values if value.strip()]
+            unique = set(present)
+            numeric = sum(number(value) is not None for value in present)
+            output.append({"name": name, "missing_count": len(rows)-len(present),
+                "present_count": len(present), "distinct_present_count": len(unique),
+                "duplicate_present_count": len(present)-len(unique), "numeric_count": numeric,
+                "nonnumeric_count": len(present)-numeric,
+                "mixed_numeric_text": bool(numeric and numeric != len(present)),
+                "whitespace_count": sum(value != value.strip() for value in values),
+                "unique_complete_key": len(present) == len(rows) == len(unique) and bool(rows)})
+        projected = {tuple(row[i] for i in indices) for row in rows}
+        result.update(columns=output, duplicate_rows=len(rows)-len(projected),
+            note="Distinct and duplicate values use exact text, excluding blank values. Duplicate rows use the selected columns; no values are cleaned or coerced. A unique complete key describes this snapshot only.")
     elif operation == "aggregate":
         if len(columns) > 10:
             raise DataError("Choose at most ten value columns for aggregation.")
@@ -338,7 +375,8 @@ class DatasetSession:
 
 DATASET_TOOLS = [{"type": "namespace", "name": "datasets", "description": "Query the immutable datasets explicitly selected for this turn. Full local calculations; only returned results go to the model. No filesystem paths, SQL, Python or writes.", "tools": [
     _function("list", "List the exact authorized dataset snapshots and their columns, worksheet and coverage.", {}),
-    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|rows|aggregate|histogram|correlation; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}})
+    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
+    _function("join", "Join two snapshots selected for this turn, then analyze all joined rows locally. join_json: {left_on:[column],right_on:[column],how:inner|left|full,relationship:one_to_one|many_to_one|one_to_many|many_to_many,query:{...analyze query}}. Up to three exact text keys; blanks never match. Default many_to_one rejects duplicate right keys; many_to_many must be explicit and is bounded. Result columns are prefixed left. and right.; provenance and unmatched counts are included. No dataset is written or shared beyond the returned query result.", {"left_id": {"type": "string"}, "right_id": {"type": "string"}, "join_json": {"type": "string"}})
 ]}]
 
 
@@ -351,6 +389,13 @@ def dispatch_dataset(snapshots, call):
         args = json.loads(raw)
         if name == "list" and args == {}:
             return {"datasets": [item.metadata() for item in snapshots.values()]}
+        if name == "join" and isinstance(args, dict) and set(args) == {"left_id", "right_id", "join_json"}:
+            if any(not isinstance(args[key], str) or args[key] not in snapshots for key in ("left_id", "right_id")):
+                raise DataError("Both datasets must be selected for this turn.")
+            if not isinstance(args["join_json"], str) or len(args["join_json"]) > 16_000:
+                raise DataError("Invalid join query.")
+            from dataset_join import analyze_join
+            return analyze_join(snapshots[args["left_id"]], snapshots[args["right_id"]], json.loads(args["join_json"]))
         if name != "analyze" or not isinstance(args, dict) or set(args) != {"dataset_id", "query_json"}:
             raise DataError("Unknown dataset operation.")
         ident = args["dataset_id"]

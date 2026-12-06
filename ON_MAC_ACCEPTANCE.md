@@ -1,4 +1,44 @@
-# APRIL 2.5 live acceptance
+# APRIL 2.6 live acceptance
+
+## New 2.6 checks
+
+Use an isolated test account/repository/service and intentionally selected local
+fixtures. Record observed results; do not mark these complete from unit tests.
+
+- Connect each optional information provider in its native secure field. Opening
+  settings must make no provider request. Decline a lookup and confirm no read
+  occurs. Accept a lookup and inspect its actual data/source/date. Revoke a
+  connection during a multi-request lookup and verify subsequent reads stop.
+- Select two connected sources, including one unavailable source. Search a known
+  topic and verify scope, source IDs, actual coverage, pagination and reported
+  failure. Read originals before accepting the synthesized answer.
+- Join prepared datasets with duplicate and unmatched keys. Check cardinality
+  rejection, exact totals, row caps and exported source hashes. Change a query
+  while it runs and confirm a stale result does not become the active export.
+- Export a workbook, slide deck, DOCX and PDF. Inspect both diagnostics and the
+  actual target-application rendering/editability. Bind review comments to the
+  correct exported revision; repeat after an edit.
+- Prepare a website package and inspect its ZIP manifest and optional blueprint.
+  Test stale source, changed branch, failed CI and changed service settings before
+  deployment. After an explicitly approved test deployment, verify the service's
+  actual live commit rather than only its accepted deployment request.
+- Start optional real-time audio using a dedicated API key and the five-minute
+  limit. Confirm the native billing/microphone disclosure and macOS permission.
+  Test Apple Silicon and Intel devices/headsets where available. Reject or revoke
+  permission and verify that no local/cloud mode starts as an automatic fallback.
+- Interrupt before the first spoken audio, during a sentence and near its end.
+  Confirm late cancelled audio does not play. Check microphone mute/unmute, the
+  persistent End control, and End/Mute while another text chat is working. Change
+  audio devices, disconnect the network, reach the time limit, sign out and close
+  the app; capture and playback must stop without automatic reconnection.
+- Confirm real-time audio sends no saved chat/history, memory, file or app data;
+  it creates no stored audio/captions. Check the separate Keychain scope, then
+  disconnect and confirm the key is removed. Run the normal on-device voice/tool
+  workflow again to check coexistence and unchanged language behavior.
+
+The [23 response cases](evals/README.md) include reproducible input manifests and
+manual evidence requirements for the new workflows. Audio latency and quality
+need actual measurements, and cannot be inferred from protocol tests.
 
 These checks establish behavior that offline tests and ad-hoc-signed CI builds cannot
 establish. Run them on the intended Mac and account after updating the checkout.

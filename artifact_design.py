@@ -5,6 +5,7 @@ accepted. No HTML, CSS, paths, remote assets or executable template language.
 """
 import math
 import re
+import unicodedata
 
 from artifacts import ArtifactError, clean
 
@@ -81,9 +82,10 @@ def quality_warnings(spec):
     style={**DEFAULTS,**spec.get("design",{})}
     if spec.get("format")=="pptx" and spec.get("theme")=="dark" and "design" not in spec:
         style.update(ink="F2F5F8",background="101E2B")
-    def add(page,message):
-        if len(issues)<40 and {"page":page,"check":message} not in issues:
-            issues.append({"page":page,"check":message})
+    def add(page,message,location=""):
+        if len(issues)<40 and not any(row["page"]==page and row["check"]==message and row.get("location","")==location for row in issues):
+            issues.append({"page":page,"check":message,"location":location,
+                           "page_exact":spec.get("format")=="pptx","source":"layout heuristic"})
     if contrast_ratio(style["ink"],style["background"])<4.5:
         add(1,"Body text has low palette contrast; inspect legibility throughout the export.")
     if contrast_ratio(style["accent"],style["background"])<3:
@@ -101,9 +103,10 @@ def quality_warnings(spec):
                 for element in text_elements:
                     size=element["font_size"]
                     if size<14:add(page,"Small custom text; inspect legibility at presentation size.")
-                    capacity=max(1,element["width"]*72/(size*.52))
-                    lines=sum(max(1,math.ceil(len(line)/capacity)) for line in element["text"].split("\n"))
-                    if lines*size*1.2>element["height"]*72:
+                    capacity=max(1,(element["width"]*72-14.4)/(size*.52))
+                    units=lambda line:sum(2 if unicodedata.east_asian_width(char) in {"W","F"} else 0 if unicodedata.combining(char) else 1 for char in line)
+                    lines=sum(max(1,math.ceil(units(line)/capacity)) for line in element["text"].split("\n"))
+                    if lines*size*1.2>element["height"]*72-7.2:
                         add(page,"Custom text may overflow or shrink to fit; inspect the actual rendered slide.")
                     # A shape fully behind this text can supply its real backdrop.
                     backdrop=style["background"]
@@ -113,6 +116,13 @@ def quality_warnings(spec):
                                 and prior["y"]+prior["height"]>=element["y"]+element["height"]):backdrop=prior["fill"]
                     if contrast_ratio(element["color"],backdrop)<3:
                         add(page,"Custom text has low contrast against its known background; inspect layering.")
+                    element_index=slide["elements"].index(element)
+                    for later in slide["elements"][element_index+1:]:
+                        if (later["type"]=="shape" and later.get("shape") in {"rectangle","rounded_rectangle"}
+                                and later["x"]<=element["x"] and later["y"]<=element["y"]
+                                and later["x"]+later["width"]>=element["x"]+element["width"]
+                                and later["y"]+later["height"]>=element["y"]+element["height"]):
+                            add(page,"A later opaque shape covers this text box. Move the shape behind the text or revise the layering.","Component "+str(element_index+1))
                 for index,a in enumerate(text_elements):
                     for b in text_elements[index+1:]:
                         area=max(0,min(a["x"]+a["width"],b["x"]+b["width"])-max(a["x"],b["x"]))*max(0,min(a["y"]+a["height"],b["y"]+b["height"])-max(a["y"],b["y"]))
@@ -129,9 +139,24 @@ def quality_warnings(spec):
             elif layout=="dashboard" and any(len(m["value"])>18 or len(m["detail"])>160 for m in slide["metrics"]):
                 add(page,"Dense dashboard metric; inspect values and supporting detail for shrink-to-fit.")
     elif spec.get("format") in {"pdf","docx"}:
-        for block in spec.get("blocks",[]):
+        blocks=spec.get("blocks",[])
+        for index,block in enumerate(blocks):
             if block["type"]=="table" and len(block["headers"])>6 and style["orientation"]=="portrait":
                 add(1,"Wide document table on portrait pages; inspect wrapping or use landscape orientation.")
+            if block["type"]=="heading" and (index==len(blocks)-1 or blocks[index+1]["type"]=="page_break"):
+                add(1,"A heading has no following content before the next explicit page break or end of document. Check heading placement.","Block "+str(index+1)+"; rendered page must be inspected")
+            if block["type"]=="page_break" and (index==len(blocks)-1 or blocks[index+1]["type"]=="page_break"):
+                add(1,"Consecutive or trailing explicit page breaks may create an unintended blank page.","Block "+str(index+1)+"; rendered page must be inspected")
+    elif spec.get("format")=="xlsx":
+        sheets=spec.get("sheets",[{"name":"Data",**{key:spec[key] for key in ("rows","layout") if key in spec}}])
+        for sheet in sheets:
+            rows=sheet["rows"];layout=sheet.get("layout",{});width=len(rows[0])
+            if width>8 and layout.get("orientation",style["orientation"])=="portrait":
+                add(1,"This wide worksheet prints on one page across; portrait scaling may make its text too small. Inspect the rendered workbook or use landscape printing.","Worksheet "+sheet["name"])
+            if len(rows)>40 and not layout.get("freeze_panes","A2"):
+                add(1,"A long worksheet has no frozen header; consider freezing the first row for navigation.","Worksheet "+sheet["name"])
+            if any(isinstance(cell,dict) and "number_format" in cell and isinstance(cell.get("value"),str) and cell["number_format"] not in {"General"} for row in rows for cell in row):
+                add(1,"A numeric display format is assigned to literal text. Formatting does not convert text to numeric values; confirm the intended cell types.","Worksheet "+sheet["name"])
     return issues
 
 
