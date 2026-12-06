@@ -10,11 +10,11 @@ window.uiDecks = {[testDeckId]: {id:testDeckId,revision:1,updated:1,title:"Biolo
   {id:"c".repeat(32),front:"What stores hereditary information?",back:"DNA <img src=x>",source:"My notes",due_now:true,progress:{revision:0,reviews:0,lapses:0,streak:0,due:0}},
   {id:"d".repeat(32),front:"What surrounds a cell?",back:"A cell membrane.",source:"",due_now:true,progress:{revision:0,reviews:0,lapses:0,streak:0,due:0}}
 ]}};
-function syncIntelligenceMock(){
+window.syncIntelligenceMock = () => {
  uiState.capabilities.assistants=Object.values(uiAssistants).map(({instructions,knowledge,...row})=>row);
  uiState.capabilities.study_decks=Object.values(uiDecks).map(({cards,...row})=>row);
-}
-syncIntelligenceMock();
+};
+window.syncIntelligenceMock();
 const intelligenceBase=window.pywebview.api;
 window.pywebview.api=new Proxy(intelligenceBase,{get:(target,name)=>{
  if(!["list_assistants","get_assistant","save_assistant","delete_assistant","composer_guidance","list_study_decks","get_study_deck","save_study_deck","delete_study_deck","review_study_card"].includes(name))return target[name];
@@ -26,22 +26,22 @@ window.pywebview.api=new Proxy(intelligenceBase,{get:(target,name)=>{
   if(name==="save_assistant"){
    const [data,id,expected]=args,old=id?uiAssistants[id]:null;
    if(old&&old.revision!==expected)return {error:"This assistant changed. Reload."};
-   const row={...data,id:id||"e".repeat(32),revision:old?old.revision+1:1,updated:2};uiAssistants[row.id]=row;syncIntelligenceMock();return {value:structuredClone(row)};
+   const row={...data,id:id||"e".repeat(32),revision:old?old.revision+1:1,updated:2};uiAssistants[row.id]=row;window.syncIntelligenceMock();return {value:structuredClone(row)};
   }
-  if(name==="delete_assistant"){delete uiAssistants[args[0]];syncIntelligenceMock();return {value:true};}
+  if(name==="delete_assistant"){delete uiAssistants[args[0]];window.syncIntelligenceMock();return {value:true};}
   if(name==="composer_guidance")return {value:{kind:"research",local_only:true,note:"Suggestions stay local. Review before sending.",suggestions:[{capability:"web",label:"Web search",ready:true,reason:"May help",action:"Review turn options"}],followups:["Compare the strongest evidence.","Check current primary sources."]}};
   if(name==="list_study_decks")return {value:uiState.capabilities.study_decks};
   if(name==="get_study_deck")return {value:structuredClone(uiDecks[args[0]])};
   if(name==="save_study_deck"){
    const [data,id,expected]=args,old=id?uiDecks[id]:null;
    const row={...data,id:id||"f".repeat(32),revision:old?old.revision+1:1,updated:2,count:data.cards.length,due:data.cards.length,reviewed:0,cards:data.cards.map((card,index)=>({...card,id:String(index).padStart(32,"0"),due_now:true,progress:{revision:0,reviews:0,lapses:0,streak:0,due:0}}))};
-   uiDecks[row.id]=row;syncIntelligenceMock();return {value:structuredClone(row)};
+   uiDecks[row.id]=row;window.syncIntelligenceMock();return {value:structuredClone(row)};
   }
-  if(name==="delete_study_deck"){delete uiDecks[args[0]];syncIntelligenceMock();return {value:true};}
+  if(name==="delete_study_deck"){delete uiDecks[args[0]];window.syncIntelligenceMock();return {value:true};}
   if(name==="review_study_card"){
    const [id,revision,cardId,progressRevision,grade]=args,deck=uiDecks[id],card=deck.cards.find(card=>card.id===cardId);
    if(deck.revision!==revision||card.progress.revision!==progressRevision)return {error:"Already graded."};
-   card.progress={...card.progress,revision:progressRevision+1,reviews:card.progress.reviews+1,due:Date.now()/1000+86400,last_grade:grade};card.due_now=false;deck.due--;deck.reviewed++;syncIntelligenceMock();return {value:{card_id:cardId,progress:structuredClone(card.progress),self_graded:true}};
+   card.progress={...card.progress,revision:progressRevision+1,reviews:card.progress.reviews+1,due:Date.now()/1000+86400,last_grade:grade};card.due_now=false;deck.due--;deck.reviewed++;window.syncIntelligenceMock();return {value:{card_id:cardId,progress:structuredClone(card.progress),self_graded:true}};
   }
  };
 }});
@@ -139,7 +139,7 @@ class IntelligenceBrowserTests(BrowserHarness):
         self.page.locator("#study-open").click()
         self.page.locator("#study-list button").first.click()
         self.page.wait_for_function("!!uiPendingActions.get_study_deck")
-        self.page.evaluate("uiState.capabilities.account_scope='other';uiState.email='other@example.invalid';uiAssistants={};uiDecks={};syncIntelligenceMock();refreshState();")
+        self.page.evaluate("uiState.capabilities.account_scope='other';uiState.email='other@example.invalid';uiAssistants={};uiDecks={};window.syncIntelligenceMock();refreshState();")
         self.page.wait_for_function("state.capabilities.account_scope==='other'")
         self.page.evaluate("uiPendingActions.get_study_deck({value:{id:testDeckId,title:'Previous secret',revision:1,cards:[],count:0,due:0,reviewed:0}})")
         self.page.wait_for_function("!uiPendingActions.get_study_deck")
@@ -188,7 +188,7 @@ class IntelligenceBrowserTests(BrowserHarness):
     def test_changed_profile_never_silently_selects_newer_revision(self):
         self.open_assistant()
         self.page.locator("#assistant-use").click()
-        self.page.evaluate("uiAssistants[testAssistantId].revision=2;syncIntelligenceMock();refreshState();")
+        self.page.evaluate("uiAssistants[testAssistantId].revision=2;window.syncIntelligenceMock();refreshState();")
         self.page.wait_for_function("document.getElementById('assistant-turn-note').textContent.includes('changed')")
         self.assertEqual(self.page.evaluate("genOptions().assistant.revision"), 1)
         self.assertFalse(self.page.locator("#tool-execute").is_checked())
