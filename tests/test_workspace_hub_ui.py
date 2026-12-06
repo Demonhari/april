@@ -31,7 +31,8 @@ class WorkspaceHubUITests(BrowserHarness):
 
     def test_directory_filters_and_navigation_never_grant_access(self):
         page = self.page
-        self.assertLessEqual(set(page.evaluate("uiCalls.map(call=>call.name)")), {"state", "refresh_models"})
+        # Local preference discovery has no provider or device access.
+        self.assertLessEqual(set(page.evaluate("uiCalls.map(call=>call.name)")), {"state", "refresh_models", "get_intelligence_preferences"})
         page.locator("#directory-open").click()
         page.locator("#directory-query").fill("weather")
         self.assertEqual(page.locator("#directory-list .hub-card").count(), 1)

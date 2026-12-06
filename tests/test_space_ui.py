@@ -90,7 +90,7 @@ class SpaceBrowserTests(BrowserHarness):
         self.assertIn("Use the supplied data", page.get_by_label("Page text (Markdown)", exact=True).input_value())
         page.locator("#space-export-format").select_option("md"); page.locator("#space-export").click()
         page.wait_for_function("uiCalls.some(c=>c.name==='space_export') && !localBusy")
-        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='space_export').args[1:]"), [4, "md"])
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='space_export').args.slice(1)"), [4, "md"])
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='attach_library')"))
 
     def test_grid_editor_preserves_numbers_and_requires_explicit_formula_type(self):

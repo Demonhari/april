@@ -60,7 +60,8 @@ class ProductionBrowserTests(BrowserHarness):
     def test_startup_does_not_request_device_permissions_or_read_private_apps(self):
         calls = set(self.page.evaluate("uiCalls.map(call=>call.name)"))
         self.assertIn("state", calls)
-        self.assertLessEqual(calls, {"state", "refresh_models"})
+        # The opt-in composer reads only this account's local preference.
+        self.assertLessEqual(calls, {"state", "refresh_models", "get_intelligence_preferences"})
         self.assertFalse(self.page.locator("#tool-desktop").is_checked())
         self.assertFalse(self.page.locator("#browser-remember").is_checked())
         self.assertFalse(self.page.locator("#browser-live").is_checked())
