@@ -24,24 +24,40 @@ def request_contract(text, *, max_items=12, max_chars=3200):
     if type(max_items) is not int or not 1 <= max_items <= 24 or type(max_chars) is not int or not 200 <= max_chars <= 6000:
         raise ChatError("Use a bounded request checklist.")
     inspected = text[:16000]
-    # Fenced code and quoted examples must not turn into new owner requirements.
-    fenced = [(m.start(), m.end()) for m in re.finditer(r"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)", inspected)]
+    # Fenced examples and block quotes are evidence, not requirements.
+    # Preserve original offsets; list markers and version dots are not
+    # sentence boundaries.
+    fence = None
     candidates = []
-    for match in re.finditer(r"[^\n.!?]+(?:[.!?]+|$)", inspected):
-        raw = match.group()
-        stripped = raw.strip()
-        if not stripped or stripped.startswith((">", '"', "'")) or any(start <= match.start() < end for start, end in fenced):
+    offset = 0
+    for line in inspected.splitlines(keepends=True):
+        start = offset
+        offset += len(line)
+        stripped = line.strip()
+        marker = re.match(r"(\x60{3,}|~{3,})(.*)$", stripped)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
             continue
-        leading = len(raw) - len(raw.lstrip())
+        if marker:
+            fence = marker[1]
+            continue
+        if not stripped or stripped.startswith((">", '"', "'")):
+            continue
+        start += len(line) - len(line.lstrip())
         prefix = re.match(r"(?:[-*•]\s+|\d+[.)]\s+)", stripped)
         if prefix:
-            leading += prefix.end()
+            start += prefix.end()
             stripped = stripped[prefix.end():]
-        if not stripped:
-            continue
-        kind = "constraint" if _CONSTRAINT.search(stripped) else "deliverable" if _DELIVERABLE.search(stripped) else "question" if stripped.endswith("?") else "request"
-        candidates.append({"kind": kind, "quote": stripped, "start": match.start() + leading,
-                           "end": match.start() + leading + len(stripped)})
+        for match in re.finditer(r".+?(?:[.!?]+(?=\s|$)|$)", stripped):
+            raw = match.group()
+            quote = raw.strip()
+            if not quote or quote.startswith((">", '"', "'")):
+                continue
+            leading = len(raw) - len(raw.lstrip())
+            left = start + match.start() + leading
+            kind = "constraint" if _CONSTRAINT.search(quote) else "deliverable" if _DELIVERABLE.search(quote) else "question" if quote.endswith("?") else "request"
+            candidates.append({"kind": kind, "quote": quote, "start": left, "end": left + len(quote)})
     # Keep the opening request and recent requirements when a long request
     # exceeds the preview budget. Never label this as complete coverage.
     indexes = {0} if candidates else set()

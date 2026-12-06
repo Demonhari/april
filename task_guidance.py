@@ -35,6 +35,28 @@ def task_kind(query):
     return task_intents(query)[0]
 
 
+def presentation_guidance(query):
+    """Response-form hints only, never additional tools or grants."""
+    text = query[:16000] if isinstance(query, str) else ""
+    hints = []
+    if re.search(r"\b(?:plain text|no (?:charts?|tables?|images?|visuals?)|text only|just (?:the )?answer)\b", text, re.I):
+        hints.append("Honor the explicit plain or limited output request; do not add decorative components.")
+    else:
+        if re.search(r"\b(?:compare|comparison|versus|pros and cons)\b", text, re.I):
+            hints.append("For comparable attributes use a compact table when useful; explain decisive differences in prose.")
+        if re.search(r"\b(?:chart|graph|plot|visuali[sz]e|trend|distribution|breakdown)\b", text, re.I):
+            hints.append("Use supported charts or diagrams only for actual supplied or computed data; label units and assumptions.")
+        if re.search(r"\b(?:draft|write|rewrite|polish|revise)\b.{0,100}\b(?:email|message|letter|memo|proposal|post)\b", text, re.I):
+            hints.append("Produce the complete copyable draft in an editable draft block when useful.")
+        if re.search(r"\b(?:create|generate|export|save|make|deliver)\b.{0,100}\b(?:pdf|docx|word document|xlsx|excel|spreadsheet|pptx|powerpoint|slide deck|presentation)\b", text, re.I):
+            hints.append("Prepare the actual requested artifact in a supported editable format, check available validation evidence, and never claim a file was saved before native export.")
+    if re.search(r"\b(?:today|latest|current|right now|live|as of|this week)\b", text, re.I):
+        hints.append("Treat recency as material; compare dates using authorized sources. If current evidence is unavailable, state a dated limitation rather than inventing a current result.")
+    if re.search(r"\b(?:implement|push|deploy|publish|send|book|delete|run)\b", text, re.I):
+        hints.append("Separate requested actions from prose: use actual approved routes and receipts. A draft, local edit or accepted request is not proof of publication or completion.")
+    return ("\nResponse presentation hints (heuristic; actual request and permissions take precedence): " + " ".join(hints)) if hints else ""
+
+
 def workflow_guidance(query, options):
     kinds = task_intents(query, semantic=options.get("semantic_planning", False))
     mode = options.get("mode")
@@ -59,7 +81,7 @@ def workflow_guidance(query, options):
                    "then teach in small steps with active recall and feedback. Adapt to the learner's answers; offer a hint before the solution when appropriate. "
                    "Give a direct answer if requested. If asked for saved flashcards, provide a JSON array of objects with front, back and optional source fields, "
                    "suitable for the Study cards editor; explain that the learner must review and save the cards. Do not claim cards were saved or learning was mastered.")
-    return result + contract_guidance(query)
+    return result + presentation_guidance(query) + contract_guidance(query)
 
 
 def registered_tools(schemas, web=False):
@@ -103,7 +125,7 @@ def execution_plan(query, options, schemas):
     select = lambda *prefixes: [name for name in actual if any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)]
     steps = []
     if any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
-        steps.append({"phase": "gather", "tools": select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search"),
+        steps.append({"phase": "gather", "tools": select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render"),
                       "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
     if "data" in kinds:
         steps.append({"phase": "compute", "tools": select("datasets", "april", "execution.run"),

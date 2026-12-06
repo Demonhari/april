@@ -14,8 +14,8 @@ _FOLLOWUP = re.compile(
 _RESET = re.compile(r"\b(new topic|new question|forget (?:that|this|the previous)|switch topics|unrelated question)\b"
                     r"|പുതിയ വിഷയം|പുതിയ ചോദ്യം|புதிய தலைப்பு|புதிய கேள்வி|नया विषय|नया सवाल", re.I)
 _EXPLICIT_CONTINUATION = re.compile(
-    r"^(?:(?:please|now|yes|okay|ok)[, .]+)*(?:continue\b|carry on\b|go ahead\b|"
-    r"(?:implement|finish|complete|revise|update|expand|apply)\s+(?:all\s+)?(?:of\s+)?(?:that|those|these|the same|the above|the previous)\b)", re.I)
+    r"^(?:(?:please|now|yes|okay|ok|let['’]?s|let us)[, .]+)*(?:continue\b|carry on\b|go ahead\b|"
+    r"(?:implement|finish|complete|revise|update|expand|apply)\s+(?:all\s+)?(?:of\s+)?(?:that(?:['’]?s missing)?|those|these|the same|the above|the previous|the remaining|what(?:['’]?s)? missing)\b)", re.I)
 _CONSTRAINT = re.compile(
     r"\b(?:only|must|never|without|avoid|preserve|do not|don't|instead|at most|at least|no more than)\b"
     r"|\bkeep\s+(?:the|all|my|our|it|this|that)\b"
@@ -79,16 +79,17 @@ def retrieval_query(query, messages, *, max_chars=6000):
     selected = sorted({item[0]: item for item in ([anchor] if anchor else []) + constraints + tail}.values())
     if not selected:
         return result
-    budget = max_chars - len(query) - 2
+    budget = max_chars - len(query)
     fragments = []
     ids = []
     retained = []
     for position, (index, text, ident) in enumerate(selected):
-        if budget <= 0:
+        if budget <= 1:
+            result["context_truncated"] = True
             break
-        # Leave room for every selected steering turn, especially the newest.
+        # Reserve one separator per retained fragment.
         remaining = len(selected) - position
-        allowance = min(2400, budget if remaining == 1 else max(1, budget // remaining))
+        allowance = min(2400, max(1, budget // remaining - 1), budget - 1)
         fragment = text[:allowance]
         fragments.append(fragment)
         budget -= len(fragment) + 1
@@ -102,7 +103,7 @@ def retrieval_query(query, messages, *, max_chars=6000):
             if any(item[0] == index for item in constraints):
                 result["retained_constraints"].append({"message_id": ident, "excerpt": fragment})
     if fragments:
-        result.update(query="\n".join([*fragments, query])[-max_chars:], used_history=True, source_message_ids=ids)
+        result.update(query="\n".join([*fragments, query]), used_history=True, source_message_ids=ids)
     result["omitted_followup_messages"] = len(set(chain) - set(retained))
     result["context_truncated"] |= result["omitted_followup_messages"] > 0
     return result
