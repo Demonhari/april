@@ -51,7 +51,7 @@ def duplicate_groups(rows):
     return result[:100]
 
 
-def reconciliation_groups(rows, now=0):
+def reconciliation_groups(rows, now=0, *, semantic=False, embedder=None):
     """Suggestions for owner review only; similar wording is not equivalence."""
     groups = {}
     for row in rows:
@@ -69,7 +69,43 @@ def reconciliation_groups(rows, now=0):
                        "records": [{"id": row["id"], "revision": row["revision"], "content": row["content"],
                                     "state": row["state"], "updated": row["updated"], "provenance": provenance(row)} for row in group[:20]],
                        "remaining": max(0, len(group) - 20)})
-    return result[:100]
+    # The same idea may have been saved with different keys. Surface exact or
+    # strongly related wording without automatically merging, deleting or
+    # selecting a replacement fact. All proposals retain their exact revisions.
+    eligible = sorted((row for group in groups.values() for row in group),
+                      key=lambda row: (-row["updated"], row["id"]))
+    candidates = eligible[:80]
+    from semantic_recall import related_pairs
+    similarity = related_pairs([row["content"] for row in candidates], enabled=semantic, embedder=embedder)
+    pair_scores = {(pair["left"], pair["right"]): pair["similarity"] for pair in similarity["pairs"]}
+    vocabulary = [terms(row["content"]) - _STOP for row in candidates]
+    related = []
+    for index, left in enumerate(candidates):
+        for other_index in range(index + 1, len(candidates)):
+            right = candidates[other_index]
+            if (left.get("scope_project", "") != right.get("scope_project", "") or
+                    canonical_memory_key(left["memory_key"]) == canonical_memory_key(right["memory_key"])):
+                continue
+            exact = normalized_content(left["content"]) == normalized_content(right["content"])
+            shared = vocabulary[index] & vocabulary[other_index]
+            union = vocabulary[index] | vocabulary[other_index]
+            lexical = len(shared) / max(1, len(union))
+            score = pair_scores.get((index, other_index))
+            if not exact and not (len(shared) >= 3 and lexical >= .65) and score is None:
+                continue
+            method = "exact wording" if exact else "shared wording" if lexical >= .65 else "on-device similarity"
+            related.append((2 if exact else 1 if lexical >= .65 else 0, lexical, {
+                "key": canonical_memory_key(left["memory_key"]), "scope_project": left.get("scope_project", ""),
+                "kind": "related_wording", "method": method,
+                "reason": "Related wording uses different memory keys. Review both statements; similarity does not establish equivalence or choose a correction.",
+                "records": [{"id": row["id"], "revision": row["revision"], "key": row["memory_key"],
+                             "content": row["content"], "state": row["state"], "updated": row["updated"],
+                             "provenance": provenance(row)} for row in (left, right)], "remaining": 0,
+                "coverage": {"candidate_memories": len(candidates), "eligible_memories": len(eligible),
+                             "truncated": len(eligible) > len(candidates),
+                             "semantic_examined": similarity["examined"], "semantic_note": similarity["reason"]}}))
+    related.sort(key=lambda item: (-item[0], -item[1], item[2]["records"][0]["id"], item[2]["records"][1]["id"]))
+    return (result + [item[2] for item in related])[:100]
 
 
 def rank_memories(rows, query, project="", now=0, max_records=24, max_chars=9000, *, semantic=False, embedder=None):

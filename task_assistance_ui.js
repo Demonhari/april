@@ -1,0 +1,29 @@
+/* Optional local task matching and effort suggestions; no tool grants. */
+(() => {
+  "use strict";
+  const panel = el("section", "section-card"); panel.id = "task-assistance";
+  panel.innerHTML = '<h3>Task assistance</h3><label class="check-label"><input id="task-semantic" type="checkbox">Use on-device semantic task matching when available</label><label class="check-label"><input id="task-effort" type="checkbox">Choose a supported thinking effort for this request</label><p class="caption">Task matching uses installed Mac language models and local multilingual fallback. Effort recommendations apply only with Auto selected. These controls do not enable any app or tool.</p><button id="task-preview">Preview task choices</button><div id="task-preview-result" class="note" role="status"></div>';
+  $("turn-options-dialog").querySelector(".dialog-body").append(panel);
+  let identity = null, request = 0;
+  window.aprilPlanningOptions = () => ({semantic_planning: $("task-semantic").checked, adaptive_effort: $("task-effort").checked});
+  $("task-preview").onclick = async () => {
+    const session = ++request, owner = identity, text = $("input").value, model = $("model").value, options = genOptions();
+    const value = await readAction(() => api().preview_task_settings(text, model, options));
+    if (!value || session !== request || owner !== identity || text !== $("input").value || model !== $("model").value || JSON.stringify(options) !== JSON.stringify(genOptions())) return;
+    const root = $("task-preview-result"); root.replaceChildren();
+    root.append(el("p", "", "Detected work: " + value.intents.join(", ") + "."));
+    root.append(el("p", "", "Thinking: " + value.reasoning.effort + ". " + value.reasoning.reason));
+    root.append(el("p", "caption", value.matching + ". " + (value.semantic?.reason || "") + " No request was sent."));
+  };
+  for (const id of ["task-semantic", "task-effort"]) $(id).onchange = () => { request++; $("task-preview-result").replaceChildren(); };
+  function paint() {
+    const who = state.connected ? capabilities().account_scope || state.email : null;
+    if (who !== identity) {
+      identity = who; request++;
+      $("task-semantic").checked = false; $("task-effort").checked = false;
+      $("task-preview-result").replaceChildren();
+    }
+    for (const id of ["task-semantic", "task-effort", "task-preview"]) $(id).disabled = !who || localBusy || state.busy;
+  }
+  document.addEventListener("april:state", paint); paint();
+})();

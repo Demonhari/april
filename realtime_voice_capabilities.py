@@ -1,10 +1,18 @@
 """Native-only setup and explicit-session controls for optional cloud audio."""
+import asyncio
+import copy
+import hashlib
+import json
 import sys
 import threading
+import time
+import uuid
 
 from chat import ChatError
 from native_secrets import secret_prompt
 from realtime_voice import RealtimeKeys, RealtimeSession, MODEL, VOICES
+from realtime_context import (checked_scope, context_snapshot, connected_read_tools,
+                              chat_revision, save_transcript, TRANSCRIPTION_MODEL, FinishedRealtimeTranscript)
 
 
 class RealtimeVoiceCapabilitiesMixin:
@@ -13,6 +21,8 @@ class RealtimeVoiceCapabilitiesMixin:
         self._realtime_voice = None
         self._realtime_control = threading.RLock()
         self._realtime_generation = 0
+        self._realtime_finished = None
+        self._realtime_transcript_review = None
 
     def _realtime_active(self):
         session = getattr(self, "_realtime_voice", None)
@@ -27,9 +37,22 @@ class RealtimeVoiceCapabilitiesMixin:
                     lambda: self._realtime_keys.connected(self.owner))
             except Exception:
                 value["error"] = "Reconnect the real-time audio key in Voice."
-            session = getattr(self, "_realtime_voice", None)
+            finished = getattr(self, "_realtime_finished", None)
+            if finished and time.monotonic() - finished["created"] > 900:
+                finished["session"].discard_transcript()
+                self._realtime_finished = self._realtime_transcript_review = None
+                finished = None
+            session = getattr(self, "_realtime_voice", None) or (finished["session"] if finished else None)
+            if session and getattr(session, "ended_at", None) is not None and time.monotonic() - session.ended_at > 900:
+                session.discard_transcript()
+                self._realtime_voice = self._realtime_transcript_review = None
+                session = None
             if session and session.owner == self.owner:
                 value.update(session.status())
+                if value.get("active") and value.get("chat_id"):
+                    value["visual_candidates"] = [{"index": index, "name": row["name"], "size": row["size"],
+                        "kind": "video frame" if row.get("video_frame") else "image"}
+                        for index, row in enumerate(getattr(self, "pending_files", [])) if row.get("part", {}).get("type") == "input_image"]
         return {"realtime_voice": value}
 
     def connect_realtime_voice(self):
@@ -69,7 +92,7 @@ class RealtimeVoiceCapabilitiesMixin:
             except Exception:
                 return {"error": "Audio stopped, but the Keychain connection could not be removed. Try disconnecting again."}
 
-    def start_realtime_voice(self, voice="marin", minutes=15):
+    def start_realtime_voice(self, voice="marin", minutes=15, chat_id=None, scope=None):
         def action():
             owner = self._require()
             with self._realtime_control:
@@ -78,6 +101,23 @@ class RealtimeVoiceCapabilitiesMixin:
                 raise ChatError("Real-time microphone audio requires the macOS app.")
             if voice not in VOICES or type(minutes) is not int or minutes not in (5, 15, 30):
                 raise ChatError("Choose a supported voice and session time limit.")
+            selected_scope = checked_scope(scope)
+            linked = scope is not None
+            snapshot = {"events": [], "history_messages": 0, "history_omitted": 0,
+                        "context_characters": 0, "memory_included": False}
+            providers, identities, tools, mapping = (), {}, [], {}
+            if linked:
+                if not isinstance(chat_id, str) or not chat_id or self._chat_store(owner, chat_id) is not self.store:
+                    raise ChatError("Select an ordinary saved conversation for shared voice context, captions or visual questions.")
+                snapshot = context_snapshot(self.store, owner, chat_id, selected_scope)
+                from connections import selected_providers
+                providers = selected_providers(selected_scope["connector"], self.connection_state)
+                for provider in providers:
+                    record = self.connections.get(owner, provider)
+                    if not record:
+                        raise ChatError("Reconnect the selected voice app.")
+                    identities[provider] = self._realtime_connection_identity(record)
+                tools, mapping = connected_read_tools(providers)
             if self._realtime_active() or self._voice_context:
                 raise ChatError("End the current voice conversation before starting another.")
             if self._speaker.speaking() or any("speech" in task.resources for task in self.tasks.active()):
@@ -85,20 +125,81 @@ class RealtimeVoiceCapabilitiesMixin:
             token = self._realtime_keys.read(owner)
             if not token:
                 raise ChatError("Connect a dedicated real-time audio API key first.")
-            if not self._confirm_native("Start separately billed real-time audio?",
-                "Your microphone audio will be sent directly to OpenAI's " + MODEL + " for up to " + str(minutes) +
+            disclosure = ("Your microphone audio will be sent directly to OpenAI's " + MODEL + " for up to " + str(minutes) +
                 " minutes. API billing is separate from your ChatGPT plan. APRIL uses the voice “" + voice +
                 "” with native echo cancellation and spoken interruption. Mute pauses microphone transmission; "
-                "End closes the session. APRIL does not save its audio or captions. This is a separate conversation "
-                "without your chat history, files, memory or connected tools. Use on-device voice for selected app tasks."):
+                "End closes the session. APRIL never saves raw audio. ")
+            if linked:
+                chat_title = self.store._require(owner, chat_id)["title"]
+                disclosure += ("Linked conversation: " + chat_title + " (" + chat_id + "). You selected " + str(snapshot["history_messages"]) + " completed messages from this chat (" +
+                    str(snapshot["history_omitted"]) + " older/over-budget messages omitted), " +
+                    ("a bounded approved-memory snapshot" if snapshot["memory_included"] else "no memory") + ", and read-only apps: " +
+                    (", ".join(providers) or "none") + ". Each concrete app read requires its own native review and may send its result to the audio model. "
+                    "Existing chat attachments and other conversations are not shared. Selected app reads may return bounded document excerpts. "
+                    "No browser, desktop, local code or external write access is included. "
+                    "Images/screens/video frames require a separate explicit submission. ")
+                disclosure += ("Live captions use separately billed " + TRANSCRIPTION_MODEL + " transcription. Captions remain in memory until you review and save them in this conversation; unsaved captions expire. "
+                    if selected_scope["transcript"] else "Live conversation captions will not be retained. ")
+                disclosure += "Starting replaces any earlier unsaved voice transcript."
+            else:
+                disclosure += "APRIL does not save its captions. This is a separate conversation without your chat history, files, memory or connected tools. Use on-device voice for selected app tasks."
+            if not self._confirm_native("Start separately billed real-time audio?", disclosure):
                 return False
             if self.owner != owner or self._realtime_keys.read(owner) != token:
                 raise ChatError("The account or audio connection changed during review. Start again.")
+            if linked:
+                current_snapshot = context_snapshot(self.store, owner, chat_id, selected_scope)
+                if current_snapshot != snapshot:
+                    raise ChatError("The selected conversation or memory changed during review. Start again.")
+                for provider, identity in identities.items():
+                    if self._realtime_connection_identity(self.connections.get(owner, provider)) != identity:
+                        raise ChatError("A selected app connection changed during review. Start again.")
             from native_realtime_audio import NativeRealtimeAudio
             with self._realtime_control:
                 if generation != self._realtime_generation:
                     raise ChatError("Real-time audio start was cancelled. Choose Start again when ready.")
-                self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes)
+                if self._realtime_voice and hasattr(self._realtime_voice, "discard_transcript"):
+                    self._realtime_voice.discard_transcript()
+                if self._realtime_finished:
+                    self._realtime_finished["session"].discard_transcript()
+                self._realtime_finished = self._realtime_transcript_review = None
+                if linked:
+                    from realtime_conversation import ContextRealtimeSession
+                    def current():
+                        return self.owner == owner and self._realtime_generation == generation and self._realtime_voice is session
+                    async def read(spec, args, require_current):
+                        require_current()
+                        provider = spec["provider"]
+                        def check():
+                            require_current()
+                            if not current() or self._realtime_connection_identity(self.connections.get(owner, provider)) != identities.get(provider):
+                                raise ChatError("This voice app connection changed or was revoked.")
+                        check()
+                        detail = json.dumps({"provider": provider, "read": spec["name"], "arguments": args}, ensure_ascii=False, indent=2)
+                        approved = await asyncio.to_thread(self._confirm_native, "Read selected app for real-time voice?",
+                            "The following exact read sends its bounded result to the separately billed audio model. No external writes are allowed.\n" + detail)
+                        check()
+                        if not approved:
+                            return {"error": "The owner declined this read. No app request was performed."}
+                        from connections import dispatch_many
+                        async def token_for(requested):
+                            if requested != provider:
+                                raise ChatError("This voice read cannot change providers.")
+                            check()
+                            value = await asyncio.to_thread(self.connections.token, owner, provider)
+                            check()
+                            return value
+                        result = await dispatch_many({"namespace": "connected_" + provider,
+                            "name": spec["name"], "arguments": json.dumps(args, ensure_ascii=False)}, providers, token_for)
+                        check()
+                        return result
+                    session = ContextRealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes,
+                        context_events=snapshot["events"], context_summary={key: value for key, value in snapshot.items() if key not in ("events", "revision")},
+                        transcript=selected_scope["transcript"], tools=tools, tool_mapping=mapping,
+                        tool_handler=read if tools else None, chat_id=chat_id, scope_current=current)
+                    self._realtime_voice = session
+                else:
+                    self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes)
                 self._realtime_voice.start()
             return True
         return self._action(action)
@@ -115,6 +216,12 @@ class RealtimeVoiceCapabilitiesMixin:
         except ChatError as exc:
             return {"error": str(exc)}
 
+    @staticmethod
+    def _realtime_connection_identity(record):
+        if not isinstance(record, dict):
+            return None
+        return record.get("connection_id") or hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
     def _end_realtime_voice(self):
         with self._realtime_control:
             self._realtime_generation += 1
@@ -122,7 +229,100 @@ class RealtimeVoiceCapabilitiesMixin:
             self._realtime_voice = None
             if session:
                 session.stop()
+                if hasattr(session, "discard_transcript"):
+                    session.discard_transcript()
+            if self._realtime_finished:
+                self._realtime_finished["session"].discard_transcript()
+            self._realtime_transcript_review = None
+            self._realtime_finished = None
 
     def end_realtime_voice(self):
-        self._end_realtime_voice()
+        with self._realtime_control:
+            session = self._realtime_voice
+            transcript = None
+            if session and getattr(session, "transcript_enabled", False) and session.owner == self.owner:
+                session.stop()
+                transcript = FinishedRealtimeTranscript(session)
+            self._end_realtime_voice()
+            if transcript:
+                self._realtime_finished = {"session": transcript, "created": time.monotonic()}
         return {"value": True}
+
+    def _reviewable_realtime_session(self):
+        owner = self._require()
+        finished = self._realtime_finished
+        session = self._realtime_voice or (finished["session"] if finished and time.monotonic() - finished["created"] <= 900 else None)
+        if session and getattr(session, "ended_at", None) is not None and time.monotonic() - session.ended_at > 900:
+            session.discard_transcript()
+            session = None
+        if not session or session.owner != owner or not getattr(session, "transcript_enabled", False) or session.transcript_saved:
+            raise ChatError("No unsaved voice transcript is available for this account.")
+        if session.status()["active"]:
+            raise ChatError("End real-time audio before reviewing its transcript.")
+        if getattr(session, "ended_at", None) is None:
+            raise ChatError("Wait for audio cleanup to finish before reviewing its transcript.")
+        self.store._require(owner, session.chat_id)
+        return owner, session
+
+    def review_realtime_transcript(self):
+        def action():
+            owner, session = self._reviewable_realtime_session()
+            rows = copy.deepcopy(session.status()["transcript"])
+            review = {"id": uuid.uuid4().hex, "owner": owner, "chat_id": session.chat_id, "session": session,
+                      "title": self.store._require(owner, session.chat_id)["title"],
+                      "rows": rows, "revision": chat_revision(self.store, owner, session.chat_id), "created": time.monotonic()}
+            self._realtime_transcript_review = review
+            return {"id": review["id"], "chat_id": session.chat_id, "rows": rows,
+                    "note": "Review recognition errors before using these captions. Interrupted assistant captions stay incomplete. No audio is saved."}
+        return self._action(action)
+
+    def save_realtime_transcript(self, review_id):
+        def action():
+            owner, session = self._reviewable_realtime_session()
+            review = self._realtime_transcript_review
+            if not review or review["id"] != review_id or review["owner"] != owner or review["session"] is not session or time.monotonic() - review["created"] > 900:
+                raise ChatError("Review this voice transcript again before saving.")
+            captions = "\n\n".join(row["role"] + " (" + row["status"] + "): " + row["text"] for row in review["rows"] if row["text"])
+            if not captions:
+                raise ChatError("No speech captions are available to save.")
+            text = "Conversation: " + review["title"] + " (" + session.chat_id + ")\n\n" + captions
+            if not self._confirm_native("Save reviewed voice captions in this conversation?", text):
+                return False
+            if self.owner != owner or self._realtime_transcript_review is not review:
+                raise ChatError("The account or transcript review changed. Review it again.")
+            result = save_transcript(self.store, owner, session.chat_id, review["rows"], review["revision"])
+            session.transcript_saved = True
+            self._realtime_transcript_review = None
+            return result
+        return self._action(action)
+
+    def submit_realtime_visual(self, chat_id, question, indices):
+        def action():
+            owner = self._require()
+            session = self._realtime_voice
+            if not session or session.owner != owner or getattr(session, "chat_id", None) != chat_id or not session.status()["active"]:
+                raise ChatError("Start real-time audio linked to this saved conversation before submitting visual input.")
+            if not isinstance(indices, list) or not 1 <= len(indices) <= 4 or any(type(index) is not int or not 0 <= index < len(self.pending_files) for index in indices) or len(set(indices)) != len(indices):
+                raise ChatError("Select one to four queued images or reviewed video frames.")
+            if not isinstance(question, str) or not 1 <= len(question.strip()) <= 4000:
+                raise ChatError("Add a visual question of 1–4,000 characters.")
+            from image_editing import image_bytes
+            from media import visual_feedback
+            selected = [self.pending_files[index] for index in sorted(indices)]
+            parts = [{"type": "input_image", "image_url": visual_feedback(image_bytes(row))} for row in selected]
+            # Native-owned video manifests preserve actual timestamps when the
+            # caller selected reviewed video frames; arbitrary files stay out.
+            from video_review import visual_timeline
+            timeline = visual_timeline(selected)
+            if timeline:
+                parts.insert(0, {"type": "input_text", "text": timeline})
+            fingerprint = hashlib.sha256(json.dumps([self.pending_files[index] for index in sorted(indices)], sort_keys=True).encode()).hexdigest()
+            if not self._confirm_native("Send selected visuals to real-time audio?",
+                "Send " + str(len(selected)) + " selected image(s) to the active separately billed audio session: " +
+                ", ".join(row["name"] for row in selected) + ". Only these still images and a supplied video timestamp manifest are sent. "
+                "There is no continuous screen/camera access or video audio. Question: " + str(question)[:4000]):
+                return False
+            if self.owner != owner or session is not self._realtime_voice or any(index >= len(self.pending_files) for index in indices) or hashlib.sha256(json.dumps([self.pending_files[index] for index in sorted(indices)], sort_keys=True).encode()).hexdigest() != fingerprint:
+                raise ChatError("The selected visual input or voice session changed. Review it again.")
+            return session.submit_visual(parts, question)
+        return self._action(action, allow_during_work=True)

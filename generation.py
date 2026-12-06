@@ -9,10 +9,11 @@ def generation_options(value, model=None):
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
                "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
-               "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study"}
+               "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study",
+               "semantic_planning", "adaptive_effort"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study", "semantic_planning", "adaptive_effort"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")

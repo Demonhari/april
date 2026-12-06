@@ -88,11 +88,27 @@ class IntelligenceCapabilitiesMixin:
                 selection = checked["assistant"]
                 self._assistant_profiles().context(owner, selection)
                 recommended = self._assistant_profiles().get(owner, selection["id"])["recommended_tools"]
-            return composer_suggestions(text, available, selected, recommended)
+            return composer_suggestions(text, available, selected, recommended, semantic=checked.get("semantic_planning",False))
         return self._action(action, allow_during_work=True)
 
     def list_study_decks(self):
         return self._action(lambda: self._study_decks().list(self._require()), allow_during_work=True)
+
+    def preview_task_settings(self,text,model,options=None):
+        def action():
+            from generation import generation_options
+            from reasoning_profile import choose_effort
+            from task_intelligence import classify_task
+            self._require()
+            if not isinstance(text,str) or len(text)>16000:
+                raise ChatError("Preview a request of at most 16,000 characters.")
+            selected=next((row for row in self.models if row["slug"]==model),None)
+            if selected is None:raise ChatError("Choose an available model.")
+            checked=generation_options(options,selected)
+            value=classify_task(text,semantic=checked.get("semantic_planning",False))
+            return {"intents":value["intents"],"matching":value["method"],"semantic":value["semantic"],
+                    "reasoning":choose_effort(selected,text,checked),"local_only":True,"grants_changed":False}
+        return self._action(action,allow_during_work=True)
 
     def get_study_deck(self, ident):
         return self._action(lambda: self._study_decks().get(self._require(), ident), allow_during_work=True)

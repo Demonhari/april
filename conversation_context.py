@@ -7,10 +7,12 @@ the user's message and never used to grant a capability.
 import re
 
 _FOLLOWUP = re.compile(
-    r"\b(it|that|those|these|this|them|same|continue|again|more|above|earlier|previous|instead|shorter|longer)\b"
-    r"|^(?:and\b|also\b|what about\b|how about\b|now\b|yes\b|no\b|okay\b|ok\b|go ahead\b|make\b|do\b|implement\b)"
+    r"\b(it|that(?:'s|s)?|those|these|this|them|same|continue|again|more|above|earlier|previous|instead|shorter|longer)\b"
+    r"|^(?:and\b|also\b|what about\b|how about\b|yes\b|no\b|okay\b|ok\b|go ahead\b)"
+    r"|^(?:now\s+)?(?:proceed|carry on|continue)[.! ]*$"
     r"|(?:ഇത്|അത്|തുടരുക|ഇനി|அதை|இதை|தொடர|इसे|उसे|आगे|जारी)", re.I)
-_RESET = re.compile(r"\b(new topic|new question|forget (?:that|this|the previous)|switch topics|unrelated question)\b", re.I)
+_RESET = re.compile(r"\b(new topic|new question|forget (?:that|this|the previous)|switch topics|unrelated question)\b"
+                    r"|പുതിയ വിഷയം|പുതിയ ചോദ്യം|புதிய தலைப்பு|புதிய கேள்வி|नया विषय|नया सवाल", re.I)
 
 
 def is_contextual_followup(query):
@@ -24,11 +26,15 @@ def retrieval_query(query, messages, *, max_chars=6000):
     if type(max_chars) is not int or not 500 <= max_chars <= 12000:
         raise ValueError("Use a bounded retrieval query budget.")
     result = {"query": query[:max_chars], "used_history": False, "source_message_ids": [],
+              "history_rows_examined": 0, "history_limit": 80, "history_truncated": False,
               "scope": "current conversation; completed user messages only"}
     if not is_contextual_followup(query):
         return result
     previous = []
-    for row in list(messages)[-12:]:
+    messages = list(messages)
+    recent = messages[-80:]
+    result.update(history_rows_examined=len(recent), history_truncated=len(messages) > len(recent))
+    for row in recent:
         if not isinstance(row, dict) or row.get("role") != "user" or row.get("status") != "complete":
             continue
         text = row.get("body", row.get("content", ""))

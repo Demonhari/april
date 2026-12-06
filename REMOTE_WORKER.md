@@ -10,18 +10,49 @@ persistent storage and then connect it in APRIL's **Hosted read-only work** pane
 The server uses the same bounded `chat_with_tools` inference path and fixed
 read/computation dispatch as APRIL's local schedules. A submitted job contains a
 title, prompt, authorized model, explicit provider list and web-search choice.
-Each job is limited to fifteen minutes and 250,000 result characters. It has no
+A job defaults to one segment and fifteen minutes. Worker 1.1 accepts optional,
+explicitly reviewed limits of 1–12 segments and 1–120 total minutes. Output remains
+bounded to 250,000 result characters across segments. It has no
 shell, coding runtime, desktop, browser, image billing, MCP extensions or provider
 write tools. Returned documents/pages/messages remain untrusted evidence.
 
-SQLite records queued, running, completed, failed, interrupted and cancelled
+SQLite records queued, running, completed, paused, failed, interrupted and cancelled
 jobs. A restart marks unfinished runs interrupted; it does not silently replay
-them. Recurring schedules pause after failures or interruptions. Request IDs
+them. Completed read receipts and bounded checkpoints are persisted during the
+run, so they survive process interruption. Recurring schedules pause after
+unfinished outcomes. Request IDs
 deduplicate the same submission; uncertain client requests are not automatically
 replayed. Remote results can be imported explicitly, or completed results can be
 collected after a separate opt-in while APRIL is open. Imports are deduplicated
 by owner, server and job ID. Incomplete remote output is stored as
 incomplete local assistant history.
+
+### Continue incomplete work
+
+Upgrade and restart the worker from this version, then reconnect it in APRIL so
+the desktop discovers recovery support. Legacy workers keep their original
+submission format and do not receive new limit fields.
+
+Choose **Review and continue** on an incomplete finished job. Native review
+shows its original task, model, selected apps, web choice, saved checkpoint and
+available receipt count. Confirmation submits a new job bound to that reviewed
+snapshot. The server revalidates current scopes and rejects stale reviews or a
+second continuation of the same parent. A continuation's uncertain network
+response is recorded locally; refresh jobs to check the outcome rather than
+automatically sending it again.
+
+Saved observations are historical, untrusted evidence. Pending tool names are
+planning hints; no raw call arguments are replayed. A continuation may perform
+fresh reads under the original scope when needed. Original incomplete output
+stays incomplete. Selected longer jobs continue only within the reviewed time
+and segment limits and stop when they receive no new evidence. Credential
+expiry, missing providers or server interruption still need operator review.
+
+The recovery endpoints are authenticated `GET /v1/jobs/{id}/recovery` and
+`POST /v1/jobs/{id}/resume` with exactly `digest` and `request_key`. The digest
+binds the existing evidence and original specification; the client cannot change
+model, providers or web permissions in that request. This is a bounded worker,
+not a distributed queue or an automatically refreshed cloud identity service.
 
 ## Provision credentials explicitly
 

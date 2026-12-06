@@ -99,7 +99,7 @@ def automatic_continuation(options, checkpoint, automation, *, cancelled=False, 
         return "Automatic continuation is off."
     if cancelled:
         return "Stopped by the owner."
-    if blocked:
+    if blocked or checkpoint.get("reason")=="browser_handoff":
         return "This task needs review or additional input."
     now = time.monotonic() if now is None else now
     if now-automation["started"] >= options.get("max_minutes", 20)*60:

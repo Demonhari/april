@@ -172,6 +172,8 @@ def inspect_export(args,assets=None):
 
 from local_tools import _function
 ARTIFACT_TOOLS=[{"type":"namespace","name":"artifacts","description":"Render validated generated documents locally for visual inspection. No arbitrary file, program or network access; installed renderers are required.","tools":[
+    _function("propose_layout_repair","Propose bounded, explainable layout fixes for a validated PDF or Office specification. Preserves text, formulas and image references; returns a new spec and changes without saving. It uses layout heuristics, not pixel inspection. Render the proposed export with review_export and inspect its actual pages before claiming the issue is fixed.",
+        {"spec_json":{"type":"string"}}),
     _function("inspect_export","Inspect up to three pages of a proposed april-artifact export for layout problems before presenting the final version. Empty pages selects the first three available pages. Image references use current-turn attachments.",
         {"spec_json":{"type":"string"},"pages":{"type":"array","items":{"type":"integer"}}}),
     _function("review_export","Review every page of one immutable export across batches of three. Start with spec_json and empty review_id. Continue with returned next_review_id and empty spec_json. First batch prioritizes first/last pages and content-heavy slides. Inspect returned images, fix issues in the spec and start a new review. Never claim coverage of remaining pages.",
@@ -179,6 +181,16 @@ ARTIFACT_TOOLS=[{"type":"namespace","name":"artifacts","description":"Render val
 
 
 def run_artifact_tool(name,args,assets=None,owner=None,chat_id=None):
+    if name=="propose_layout_repair":
+        import json
+        from artifact_repair import propose_repairs
+        if not isinstance(args,dict) or set(args)!={"spec_json"} or not isinstance(args["spec_json"],str) or len(args["spec_json"])>240000:
+            raise ArtifactError("Supply one bounded artifact specification.")
+        try:
+            spec=json.loads(args["spec_json"])
+        except (ValueError,TypeError,RecursionError):
+            raise ArtifactError("Artifact specification must be valid JSON.") from None
+        return propose_repairs(spec)
     if name=="inspect_export":return inspect_export(args,assets)
     if name=="review_export":
         from artifact_quality import run_review

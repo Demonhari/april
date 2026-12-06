@@ -211,13 +211,19 @@
     reviewGroups.replaceChildren();
     for (const group of memoryData.review_groups || []) {
       const card = el("section", "section-card"); card.append(el("strong", "", group.key), el("p", "caption", group.reason));
+      if (group.method) card.append(el("p", "caption", "Suggested by " + group.method + "; review both original statements."));
+      if (group.coverage) {
+        const coverage = group.coverage;
+        card.append(el("p", "caption", "Compared " + Number(coverage.candidate_memories || 0) + " of " + Number(coverage.eligible_memories || 0) + " eligible memories" +
+          (coverage.truncated ? " · recent candidate limit reached" : "") + ". " + (coverage.semantic_note || "")));
+      }
       card.append(button("Review these statements", () => {
         selectedMemories.clear();
         for (const item of group.records || []) { const row = memoryData.records.find(row => row.id === item.id && row.revision === item.revision); if (row) selectedMemories.set(row.id, row); }
         renderMemories(); showSelectedMemories(true); reviewContent.focus();
       })); reviewGroups.append(card);
     }
-    if (!(memoryData.review_groups || []).length) reviewGroups.append(el("p", "caption", "No conflicting keys. Select records manually to review paraphrases or an explicit relationship."));
+    if (!(memoryData.review_groups || []).length) reviewGroups.append(el("p", "caption", "No related statements found in this bounded review. Select records manually to review other paraphrases or an explicit relationship."));
     for (const [id, old] of selectedMemories) if (!memoryData.records.some(row => row.id === id && row.revision === old.revision && ["active", "suggested"].includes(row.state) && !row.expired)) selectedMemories.delete(id);
     showSelectedMemories(); relationshipList.replaceChildren();
     for (const row of memoryData.relationships || []) {

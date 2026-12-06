@@ -32,8 +32,8 @@ class ResponseQualityReviewTests(unittest.TestCase):
 
     def test_case_catalog_distinguishes_real_manual_workflows_from_live_text(self):
         rows = cases()
-        self.assertEqual(len(rows), 23)
-        self.assertEqual(sum(row["live_text"] for row in rows), 10)
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(sum(row["live_text"] for row in rows), 40)
         self.assertEqual({row["kind"] for row in rows}, {"text", "tool", "evidence", "artifact", "memory"})
         for row in rows:
             if row["kind"] != "text":

@@ -64,6 +64,7 @@ from response_evaluation_capabilities import ResponseEvaluationMixin
 from intelligence_capabilities import IntelligenceCapabilitiesMixin
 from workspace_hub_capabilities import WorkspaceHubCapabilitiesMixin
 from live_information import LIVE_TOOLS, LIVE_GUIDANCE, component_receipt, append_component_receipts
+from render_cache import MessageRenderCache
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -149,10 +150,12 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
         self.cancel = False
         self.tasks = TaskRegistry()
         self._native_review_lock = threading.RLock()
+        self._message_render_cache = MessageRenderCache()
         self._init_capabilities(directory)
         self._identity()
 
     def _identity(self):
+        self._message_render_cache.clear()
         if self.owner:
             from artifact_quality import clear_owner
             clear_owner(self.owner)
@@ -505,7 +508,7 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                     valid=True
                     for row in messages:
                         if row["role"]=="assistant" and row["body"]:
-                            row["html"]=render(row["body"])
+                            row["html"]=self._message_render_cache.render(self.owner,chat_id,row,render)
                 except ChatError:
                     pass
             task_view=self.tasks.view(self.owner,chat_id)
@@ -817,6 +820,9 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                     raise ChatError("Select an extension connected to this account.")
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 guidance_request=text if text is not None else next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
+                from reasoning_profile import choose_effort
+                options["_reasoning_choice"]=choose_effort(selected_model,guidance_request,options)
+                options["_effective_effort"]=options["_reasoning_choice"]["effort"]
                 intelligence_context=self._intelligence_guidance(owner,options,guidance_request)
                 if options.get("assistant") or options.get("study"):
                     options["_intelligence_fingerprint"]=self._intelligence_fingerprint(owner,options)
@@ -854,6 +860,8 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
+                if options.get("adaptive_effort"):
+                    ledger.step(owner,run_id,"Thinking effort",options["_reasoning_choice"],kind="configuration")
                 options["_run_id"]=run_id
                 self.busy,self.cancel=True,False
                 self.activity="Thinking…"
@@ -1028,9 +1036,9 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                             import knowledge_tools,memory_tools
                             module=knowledge_tools if namespace=="knowledge" else memory_tools
                             return await asyncio.to_thread(module.run_tool,selected,owner,chat_id,name,args)
-                        if namespace=="work" and name=="checkpoint" and options.get("mode") in {"work","research","code"}:
-                            result=ledger.checkpoint(owner,run_id,args)
-                            task_checkpoint=args
+                        if namespace=="work" and options.get("mode") in {"work","research","code"}:
+                            result=ledger.run_tool(owner,run_id,name,args)
+                            if name=="checkpoint":task_checkpoint=args
                             return result
                         if namespace=="browser" and options.get("browser") and self.browser:
                             return await self.browser.run(owner,call)
@@ -1081,7 +1089,7 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                             verification=self._code_verification_begin(owner,chat_id,task)
                             try:
                                 result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
-                                    thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("effort") in (None,"auto") else options["effort"],ephemeral=selected is self.temporary)
+                                    thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("_effective_effort",options.get("effort")) in (None,"auto") else options.get("_effective_effort",options.get("effort","auto")),ephemeral=selected is self.temporary)
                                 self._code_verification_finish(verification,result)
                             except (Exception,asyncio.CancelledError):
                                 self._code_verification_finish(verification)
@@ -1115,6 +1123,7 @@ class Bridge(InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, Intell
                                     "providers":providers,"connector":options.get("connector",""),"write_providers":(),
                                     "workspace_snapshot":options.get("workspace_snapshot"),"research_domains":options.get("research_domains",[]),
                                     "_delegation_child":True,"effort":options.get("effort","auto"),
+                                    "_effective_effort":options.get("_effective_effort",options.get("effort","auto")),
                                     "_model_capabilities":options.get("_model_capabilities")}
                                 if options.get("web"):
                                     child_options["_extra_tools"]=list(LIVE_TOOLS)

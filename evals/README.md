@@ -1,6 +1,6 @@
 # Response checks and captured comparisons
 
-APRIL 2.6 can run the included **text cases** through its signed-in Responses
+APRIL can run the included **text cases** through its signed-in Responses
 flow and save actual outputs, selected model and effort, input and application
 prompt fingerprints, response status, and elapsed time. It also compares
 explicitly captured APRIL/ChatGPT responses and previous APRIL runs. None of
@@ -42,7 +42,7 @@ They do not fetch a ChatGPT comparison response or scrape ChatGPT.
 
 ## Capture a matched APRIL/ChatGPT comparison
 
-1. Run `python scripts/evaluate_responses.py --list` to inspect all twenty-three cases and
+1. Run `python scripts/evaluate_responses.py --list` to inspect all one hundred cases and
    their human review criteria. Each case includes its precise history and prompt.
 2. Run `python scripts/evaluate_responses.py --template --output captures.jsonl`.
    The destination must not exist. Fill the two capture records per case with
@@ -65,14 +65,37 @@ APRIL validates the structure but does not establish their authenticity.
 
 ## Tool, evidence, memory and artifact cases
 
-Ten cases can run through the isolated text runner. Thirteen require manual
-captures: repository source honesty, current documentation, an editable brief,
-paraphrased memory recall, a numerical workbook, a stale external-action review,
-and conflicting research sources, plus selected-app search coverage, reference
-currency freshness, duplicate-safe data joins, real-time audio interruption,
-website deployment drift and exported-file inspection. The two new text cases
-exercise compound requests and corrections across follow-ups. Their setup steps and required observations
-appear in **Response checks**. Opening that panel does not call a provider.
+The catalog contains **100 authored cases: 40 isolated text cases and 60 manual
+workflow cases**. These are test definitions, not completed evaluations or a
+claim about measured quality. Opening **Response checks** does not call a
+provider, and creating a capture template leaves every response empty.
+
+| Case kind | Count | What the evaluator checks |
+| --- | ---: | --- |
+| Text | 40 | Arithmetic, ratios, weighted scores, dependency reasoning, missing information, exact edits and formats, quoted instructions, coding explanations, follow-up constraints, and Malayalam, Hindi, Arabic, Spanish, Japanese and French responses |
+| Tools | 27 | Selected-source access, durable plans and corrections, cancellation and dependencies, reviewed actions, realtime context and account boundaries, browser handoff, remote recovery, coding restrictions and scheduled local reminders |
+| Evidence | 7 | Source access honesty, conflicting claims, official documentation, effective dates, claim-to-source support and unavailable document coverage |
+| Artifacts | 17 | Editable documents and workbooks, numeric consistency, safe literal cells, composed response views, parameterized scenarios, layout repair proposals and immutable exported-page reviews |
+| Memory | 9 | Paraphrased and multilingual recall, accepted corrections, rejected candidates, project boundaries, historical revisions, conflicting sources, forgetting and provenance-preserving consolidation |
+
+Each manual case includes concrete setup steps and required evidence kinds.
+The browser cases record the pause, owner-controlled resume, account/origin
+checks and absence of later queued actions. The realtime cases require actual
+session observations and distinguish those from protocol fixtures. The remote
+cases use an independently configured read-only test worker and inspect job
+identity and receipts rather than resubmitting interrupted work.
+
+Scenario cases check explicit local recalculation, data-only validation and
+usable responsive controls. Layout repair cases compare original and proposed
+content, then inspect the actual exported bytes and rendered pages. A source
+schema or content preview does not satisfy an exported-page observation.
+Unavailable runtimes and renderers remain recorded limitations.
+
+Use disposable fixtures and accounts for mutation, cancellation and isolation
+cases. Never use a real password, customer document or production deployment
+to make a test more realistic. Explicitly created synthetic reminders and
+temporary exports can be removed through their normal owner controls after
+capture. No case grants a permission by appearing in this catalog.
 
 For each manual case, record `context_sha256`: the SHA-256 of the same prepared
 source/file/environment manifest used on both surfaces. Include snapshot IDs,

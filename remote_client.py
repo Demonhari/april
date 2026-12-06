@@ -132,6 +132,10 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
+        if info.get("recovery_supported") is True:
+            config["info"]["recovery_supported"]=True
+            config["info"]["max_total_seconds"]=min(7200,info["max_total_seconds"]) if type(info.get("max_total_seconds")) is int and info["max_total_seconds"]>0 else 900
+            config["info"]["max_segments"]=min(12,info["max_segments"]) if type(info.get("max_segments")) is int and info["max_segments"]>0 else 1
         try:self.backend.set_password(SERVICE,namespace(owner),json.dumps(config))
         except Exception:raise RemoteError("The worker key could not be saved in Keychain.") from None
         self.cache[namespace(owner)]=config
@@ -148,6 +152,11 @@ class RemoteClient:
     async def submit(self,owner,spec,*,schedule=None,transport=None):
         config=copy.deepcopy(self.config(owner));info=config["info"]
         checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"]})
+        if "limits" in checked and not info.get("recovery_supported"):
+            raise RemoteError("Update and reconnect the worker to use longer work limits.")
+        if "limits" in checked and (checked["limits"]["max_minutes"]*60>info.get("max_total_seconds",900)
+                                  or checked["limits"]["max_segments"]>info.get("max_segments",1)):
+            raise RemoteError("Choose work limits within this worker's advertised time and segment bounds.")
         key=uuid.uuid4().hex
         payload={"job":checked,"request_key":key}
         kind="job"
@@ -168,6 +177,38 @@ class RemoteClient:
         return result
 
     async def jobs(self,owner,transport=None):return await self.request(owner,"GET","/v1/jobs",transport=transport)
+    async def recovery(self,owner,ident,transport=None):
+        config=copy.deepcopy(self.config(owner))
+        if not config["info"].get("recovery_supported"):
+            raise RemoteError("Update and reconnect this worker to review recovery plans.")
+        ident=_ident(ident)
+        plan=await self.request(owner,"GET","/v1/jobs/"+ident+"/recovery",config=config,transport=transport)
+        self._assert_connection(owner,config)
+        if (plan.get("id")!=ident or not isinstance(plan.get("digest"),str)
+                or not re.fullmatch(r"[0-9a-f]{64}",plan["digest"])):
+            raise RemoteError("The worker returned an invalid recovery plan.")
+        validate_job(plan.get("spec"))
+        return plan
+
+    async def resume(self,owner,ident,digest,transport=None):
+        ident=_ident(ident);config=copy.deepcopy(self.config(owner))
+        if not config["info"].get("recovery_supported") or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+            raise RemoteError("Review the worker's current recovery plan first.")
+        key=uuid.uuid4().hex
+        payload={"digest":digest,"request_key":key}
+        with self.store.lock,self.store.db:
+            self.store.db.execute("INSERT INTO remote_requests(id,owner,endpoint,kind,created,state,payload_digest) VALUES(?,?,?,'continuation',?,'pending',?)",
+                (key,owner,config["endpoint"],time.time(),hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()))
+        try:
+            self._assert_connection(owner,config)
+            value=await self.request(owner,"POST","/v1/jobs/"+ident+"/resume",payload,config=config,transport=transport)
+            remote_id=_ident(value.get("id"))
+            self._assert_connection(owner,config)
+        except Exception:
+            with self.store.lock,self.store.db:self.store.db.execute("UPDATE remote_requests SET state='uncertain' WHERE id=? AND owner=?",(key,owner))
+            raise
+        with self.store.lock,self.store.db:self.store.db.execute("UPDATE remote_requests SET state='confirmed',remote_id=? WHERE id=? AND owner=?",(remote_id,key,owner))
+        return value
     async def schedules(self,owner,transport=None):return await self.request(owner,"GET","/v1/schedules",transport=transport)
     async def change_schedule(self,owner,ident,enabled,transport=None):
         if type(enabled) is not bool:raise RemoteError("Choose enabled or paused.")
@@ -181,7 +222,7 @@ class RemoteClient:
         self._assert_connection(owner, config)
         if ensure_current:ensure_current()
         result=await self.request(owner,"GET","/v1/jobs/"+ident,config=config,transport=transport)
-        if result.get("id")!=ident or result.get("state") not in {"completed","failed","interrupted","cancelled"}:raise RemoteError("Wait for this job to finish before importing its result.")
+        if result.get("id")!=ident or result.get("state") not in {"completed","failed","interrupted","cancelled","paused"}:raise RemoteError("Wait for this job to finish before importing its result.")
         if completed_only and result["state"] != "completed":raise RemoteError("Automatic import accepts only completed results.")
         spec=validate_job(result.get("spec"))
         text=result.get("result","")

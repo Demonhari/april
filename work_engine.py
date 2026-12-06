@@ -95,6 +95,8 @@ class WorkLedger:
                     checkpoint TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
                     created REAL NOT NULL);
             """)
+        from work_plans import WorkPlans
+        self.plans = WorkPlans(self)
         self.recover()
 
     def recover(self):
@@ -110,6 +112,7 @@ class WorkLedger:
                 result = {**(result if isinstance(result, dict) else {}),
                           "interrupted": True, "note": "The app stopped before the outcome was recorded. Check provider state before retrying; no write was replayed."}
                 self.store.db.execute("UPDATE action_receipts SET status='uncertain',result=? WHERE id=?", (bounded(result, 16000), row["id"]))
+            self.plans.recover()
 
     def begin(self, owner, chat_id, work_id=None):
         ident, now = str(uuid.uuid4()), time.time()
@@ -134,9 +137,29 @@ class WorkLedger:
             raise ChatError("Invalid work step status.")
         with self.store.lock, self.store.db:
             self._run(owner, run_id)
-            self.store.db.execute("INSERT INTO work_steps(run_id,owner,kind,label,status,evidence,created) VALUES(?,?,?,?,?,?,?)",
+            cursor = self.store.db.execute("INSERT INTO work_steps(run_id,owner,kind,label,status,evidence,created) VALUES(?,?,?,?,?,?,?)",
                 (run_id, owner, str(kind)[:50], str(label)[:200], status, bounded(evidence), time.time()))
             self.store.db.execute("UPDATE work_runs SET updated=? WHERE id=?", (time.time(), run_id))
+            return cursor.lastrowid
+
+    def run_tool(self, owner, run_id, name, args):
+        """Route fixed local progress tools; this never executes a saved plan."""
+        if not isinstance(args, dict):
+            raise ChatError("Invalid work tool arguments.")
+        with self.store.lock:
+            run = self._run(owner, run_id)
+            self.store._require(owner, run["chat_id"])
+            if run["status"] != "running":
+                raise ChatError("This work run is no longer active.")
+        if name == "checkpoint":
+            return self.checkpoint(owner, run_id, args)
+        if name == "plan_status" and not args:
+            return self.plans.get(owner, run_id)
+        if name == "plan" and set(args) == {"goal", "steps", "expected_revision"}:
+            return self.plans.save(owner, run_id, args["goal"], args["steps"], args["expected_revision"])
+        if name == "plan_progress" and set(args) == {"item_id", "expected_revision", "status", "observation", "evidence_ids"}:
+            return self.plans.update(owner, run_id, **args)
+        raise ChatError("Unsupported local work operation.")
 
     def checkpoint(self, owner, run_id, value):
         if (not isinstance(value, dict) or set(value)-{"summary", "next_step", "steps", "status", "sources"}
@@ -322,15 +345,27 @@ class WorkLedger:
                                         (owner, chat_id)).fetchall()
             output = []
             for row in runs:
-                steps = self.store.db.execute("SELECT kind,label,status,evidence,created FROM work_steps WHERE owner=? AND run_id=? ORDER BY id DESC LIMIT 100",
+                steps = self.store.db.execute("SELECT id,kind,label,status,evidence,created FROM work_steps WHERE owner=? AND run_id=? ORDER BY id DESC LIMIT 100",
                                              (owner, row["id"])).fetchall()
                 output.append({**dict(row), "checkpoint": json.loads(row["checkpoint"]),
                                "steps": [{**dict(s), "evidence": json.loads(s["evidence"])} for s in reversed(steps)]})
+                # A chat may have moved projects since a historical run. Keep
+                # that plan out of current context without hiding run receipts.
+                try:
+                    plan = self.plans.get(owner, row["id"])
+                    if plan["revision"]:
+                        output[-1]["plan"] = plan
+                except ChatError:
+                    output[-1]["plan_unavailable"] = "The saved plan belongs to an earlier project scope."
             return {"runs": output, "receipts": self.receipts(owner, chat_id)}
 
     def context(self, owner, chat_id, max_chars=18000):
         details = self.detail(owner, chat_id)
+        # Current plan state is useful continuation context. Old plan revisions
+        # and repeated evidence catalogues stay in Activity rather than crowding
+        # out unresolved action receipts or the user's latest instructions.
         runs = [{"status": r["status"], "checkpoint": r["checkpoint"],
+                 "plan": {key: r["plan"][key] for key in ("revision", "goal", "items", "next_steps", "note")} if r.get("plan") else None,
                  "evidence": r["steps"][-8:]} for r in details["runs"][:2]]
         receipts = [{k: r[k] for k in ("provider", "action", "status", "result", "created")} for r in details["receipts"][:12]]
         unresolved = self.unresolved_receipts(owner, chat_id, 10)
@@ -364,6 +399,7 @@ class WorkLedger:
         except ChatError:
             continuation = None
         return {"status": latest["status"] if latest else "not_started",
+                "plan": latest.get("plan") if latest else None,
                 "summary": checkpoint.get("summary", ""), "next_step": checkpoint.get("next_step", ""),
                 "sources": checkpoint.get("sources", []), "needs_provider_check": uncertain,
                 "unresolved_action_count": unresolved["count"], "unresolved_actions_truncated": unresolved["truncated"],
@@ -384,3 +420,6 @@ WORK_TOOLS = [{"type": "namespace", "name": "work", "description": "Save local t
         "steps": {"type": "array", "items": {"type": "string"}},
         "sources": {"type": "array", "items": {"type": "string"}}},
         "required": ["summary", "next_step", "status", "steps", "sources"], "additionalProperties": False}}]}]
+
+from work_plans import plan_tools
+WORK_TOOLS[0]["tools"].extend(plan_tools())

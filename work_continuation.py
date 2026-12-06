@@ -5,11 +5,12 @@ import json
 MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan",
-                        "auto_continue","max_segments","max_minutes","datasets","assistant","study"})
+                        "auto_continue","max_segments","max_minutes","datasets","assistant","study",
+                        "semantic_planning","adaptive_effort"})
 _STATEFUL_READS = {
-    # Context selection is repeatable and still goes through each tool's own
-    # grant/native-review checks. It does not write external application data.
-    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame"},
+    # Context selection and handing control to the owner are repeatable; each
+    # tool keeps its grant/native-review checks and writes no external data.
+    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff"},
     "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},

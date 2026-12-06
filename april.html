@@ -110,6 +110,7 @@ const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$
  research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value,
  ...(window.aprilAutoOptions?window.aprilAutoOptions():{}),
  ...(window.aprilIntelligenceOptions?window.aprilIntelligenceOptions():{}),
+ ...(window.aprilPlanningOptions?window.aprilPlanningOptions():{}),
  datasets:window.aprilSelectedDatasets?window.aprilSelectedDatasets():[]});
 function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();if(window.aprilResetIntelligence)window.aprilResetIntelligence();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
@@ -701,6 +702,7 @@ function paintActivity(){
  for(const run of data.runs||[]){const section=el("section","activity-run");section.append(el("h3","",run.status.replaceAll("_"," ")+" · "+new Date(run.started*1000).toLocaleString()));
   if(run.checkpoint?.summary)section.append(el("p","note",run.checkpoint.summary));if(run.checkpoint?.next_step)section.append(el("p","caption","Next: "+run.checkpoint.next_step));
   if(run.checkpoint?.steps?.length)section.append(evidenceDetails("Saved plan",run.checkpoint.steps));
+  if(run.plan?.items?.length){const plan=el("section","section-card");plan.append(el("h4","","Task plan · revision "+run.plan.revision),el("p","note",run.plan.goal));for(const part of run.plan.items){const row=el("div","activity-step");row.append(el("span","pill",part.status.replaceAll("_"," ")),el("strong","",part.title),el("p","caption","Acceptance: "+part.acceptance));if(part.observation)row.append(el("p","note",part.observation));if(part.evidence_ids?.length)row.append(el("p","caption","Recorded evidence: "+part.evidence_ids.join(", ")));plan.append(row);}plan.append(el("p","caption",run.plan.note));section.append(plan);}
   for(const step of run.steps||[]){const item=el("div","activity-step");item.append(el("span","pill",step.status.replaceAll("_"," ")),el("span","",step.label));if(step.evidence!==null&&step.evidence!==undefined)item.append(evidenceDetails("Evidence",step.evidence));section.append(item);}root.append(section);
  }
  if((data.receipts||[]).length)root.append(el("h3","","Action receipts"));

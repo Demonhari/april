@@ -97,7 +97,7 @@ async def fetch(endpoint, params, *, credential=None, transport=None, decimal_nu
     if guard:
         guard()
     provider = _endpoint_provider(endpoint)
-    headers = {"Accept": "application/json", "User-Agent": "APRIL/2.6 (personal information lookup)"}
+    headers = {"Accept": "application/json", "User-Agent": "APRIL/2.7 (personal information lookup)"}
     if provider:
         if credential is None:
             raise ProviderError("Connect " + PROVIDERS[provider]["label"] + " in Connections before using this lookup.")

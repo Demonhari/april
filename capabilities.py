@@ -184,6 +184,18 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             self.browser = None
         return self._action(action)
 
+    def resume_browser_handoff(self, handoff_id):
+        def action():
+            owner=self._require()
+            session=self.browser
+            if not session or session.owner!=owner:
+                raise ChatError("Enable Browser for this account before resuming.")
+            result=asyncio.run(session.resume_handoff(owner,handoff_id))
+            if self.owner!=owner or self.browser is not session:
+                raise ChatError("The browser session changed. Review its current state again.")
+            return result
+        return self._action(action)
+
     def connect_images(self):
         def action():
             owner = self._require()

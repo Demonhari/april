@@ -11,6 +11,9 @@
     <section class="section-card"><div class="section-row"><h3 class="grow">Remote jobs and receipts</h3><button id="remote-work-refresh">Refresh</button></div><div id="remote-work-jobs"></div></section>
     <section class="section-card"><h3>Remote schedules</h3><div id="remote-work-schedules"></div></section></div>`;
   document.body.append(panel);
+  const limits = el("div", "field-grid"); limits.id = "remote-work-limits";
+  limits.innerHTML = '<label>Stop after minutes<input id="remote-work-minutes" type="number" min="1" max="120" value="15"></label><label>Maximum work segments<input id="remote-work-segments" type="number" min="1" max="12" value="1"></label><p class="caption">Additional segments continue only while new evidence is found. Time and plan limits apply to the whole run.</p>';
+  $("remote-work-submit").before(limits);
   const collection = el("section", "section-card");
   collection.innerHTML = '<h3>Collect completed results</h3><p class="caption">While APRIL is open, optionally check this worker for completed jobs and bring the results into local Remote conversations. Your current conversation stays open. This never starts new remote work.</p><label>Check every minutes<input id="remote-import-interval" type="number" min="1" max="60" value="5"></label><div class="section-row"><button id="remote-import-enable">Enable automatic import</button><button id="remote-import-disable">Pause imports</button><button id="remote-import-check">Check now</button></div><p id="remote-import-status" class="note" role="status"></p>';
   panel.querySelector('.dialog-body').insertBefore(collection, panel.querySelector('.dialog-body > .section-card:nth-of-type(2)'));
@@ -18,7 +21,8 @@
   const cap = () => capabilities().remote_worker || {};
   const same = saved => saved === generation && state.connected;
   const spec = () => ({title: $("remote-work-title").value.trim(), prompt: $("remote-work-prompt").value.trim(), model: $("remote-work-model").value,
-    providers: [...$("remote-work-providers").querySelectorAll("input:checked")].map(node => node.value), web: $("remote-work-web").checked});
+    providers: [...$("remote-work-providers").querySelectorAll("input:checked")].map(node => node.value), web: $("remote-work-web").checked,
+    ...(cap().info?.recovery_supported ? {limits: {max_minutes: Number($("remote-work-minutes").value), max_segments: Number($("remote-work-segments").value)}} : {})});
   open.onclick = () => { paint(); panel.showModal(); };
   $("remote-work-close").onclick = () => panel.close();
   $("remote-work-connect").onclick = () => action(() => api().connect_remote_worker($("remote-work-endpoint").value.trim()));
@@ -42,12 +46,17 @@
       row.append(el("strong", "grow", String(job.title || "Remote task")), el("span", "caption", String(job.state || "unknown")));
       card.append(row);
       if (job.error) card.append(el("p", "note", String(job.error)));
-      if (["completed", "failed", "interrupted", "cancelled"].includes(job.state)) {
+      if (["completed", "failed", "interrupted", "cancelled", "paused"].includes(job.state)) {
         const importResult = el("button", "", "Import result into chat");
         importResult.onclick = async () => { const saved = generation, result = await action(() => api().import_remote_result(job.id)); if (result?.chat_id && same(saved)) { panel.close(); select(result.chat_id); } };
         const remove = el("button", "", "Remove remote receipt");
         remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_job(job.id)) && same(saved)) await refresh(); };
         card.append(importResult, remove);
+        if (job.state !== "completed" && cap().info?.recovery_supported) {
+          const resume = el("button", "", "Review and continue");
+          resume.onclick = async () => { const saved = generation; const value = await action(() => api().resume_remote_job(job.id)); if (value?.id && same(saved)) await refresh(); };
+          card.append(resume);
+        }
       } else {
         const cancel = el("button", "", "Cancel job"); cancel.disabled = job.state === "cancelling";
         cancel.onclick = async () => { const saved = generation; if (await action(() => api().cancel_remote_job(job.id)) && same(saved)) await refresh(); }; card.append(cancel);
@@ -89,6 +98,7 @@
       for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       $("remote-work-model").dataset.key = "";
+      $("remote-work-minutes").value = "15"; $("remote-work-segments").value = "1";
       $("remote-import-interval").value = String((value.auto_import?.interval_seconds || 300) / 60);
     }
     $("remote-work-state").textContent = value.connected ? "Connected to " + value.endpoint + " · read-only tasks" : "No worker connected. Provision a service first; connecting does not deploy one.";
@@ -113,6 +123,13 @@
       (importing.enabled ? "Automatic import enabled · " + (importing.imported_count || 0) + " results collected" +
        (importing.last_checked ? " · last checked " + new Date(importing.last_checked * 1000).toLocaleString() : " · first check is due") : "Automatic import is off.");
     $("remote-work-web").disabled = busy || !value.info?.allow_web;
+    $("remote-work-limits").hidden = !value.info?.recovery_supported;
+    const maxMinutes = Math.max(1, Math.min(120, Math.floor((value.info?.max_total_seconds || 900) / 60)));
+    const maxSegments = Math.max(1, Math.min(12, value.info?.max_segments || 1));
+    $("remote-work-minutes").max = String(maxMinutes); $("remote-work-segments").max = String(maxSegments);
+    if (Number($("remote-work-minutes").value) > maxMinutes) $("remote-work-minutes").value = String(maxMinutes);
+    if (Number($("remote-work-segments").value) > maxSegments) $("remote-work-segments").value = String(maxSegments);
+    $("remote-work-minutes").disabled = busy; $("remote-work-segments").disabled = busy;
     if (!state.connected) panel.close();
   }
   document.addEventListener("april:state", paint); paint();

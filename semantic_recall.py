@@ -169,3 +169,64 @@ passages are embedded per request, keeping work bounded on Intel Macs.
                 "history_rows_available": len(rows), "truncated": len(rows) > 80 or len(candidates) >= 160}
     except Exception:
         return fallback
+
+
+def related_pairs(texts, *, enabled=False, embedder=None, threshold=.86, limit=80):
+    """Find candidate paraphrases for human review with at most 80 vectors.
+
+    Each candidate is embedded once. Different scripts are not compared, and
+    installed-language availability is reported instead of downloading a model.
+    The output is never a declaration of equivalence or factual correctness.
+    """
+    values = list(texts)
+    if type(limit) is not int or not 1 <= limit <= 80:
+        raise ValueError("Use a memory similarity limit between one and eighty.")
+    result = {"pairs": [], "examined": 0, "usable_vectors": 0, "limit": limit,
+              "truncated": len(values) > limit, "mode": "keyword",
+              "reason": "On-device related-memory matching is off."}
+    if not enabled and embedder is None:
+        return result
+    groups = {}
+    for index, text in enumerate(values[:limit]):
+        if not isinstance(text, str):
+            continue
+        script = "latin"
+        # Avoid suggesting cross-language equivalence from unrelated vector
+        # spaces. Native language detection still chooses each group's model.
+        for name, low, high in (("malayalam", 0x0D00, 0x0D7F), ("tamil", 0x0B80, 0x0BFF),
+                                ("devanagari", 0x0900, 0x097F)):
+            if any(low <= ord(char) <= high for char in text):
+                script = name
+                break
+        groups.setdefault(script, []).append((index, text))
+    unavailable = 0
+    for rows in groups.values():
+        local, _ = (embedder, "Explicit local embedding") if embedder else _system_embedder(rows[0][1])
+        if local is None:
+            unavailable += 1
+            continue
+        try:
+            vectors = []
+            for index, text in rows:
+                result["examined"] += 1
+                vector = local(text[:1200])
+                if cosine(vector, vector) is not None:
+                    vectors.append((index, vector))
+                    result["usable_vectors"] += 1
+            for position, (left, vector) in enumerate(vectors):
+                for right, other in vectors[position + 1:]:
+                    score = cosine(vector, other)
+                    if score is not None and score >= threshold:
+                        result["pairs"].append({"left": left, "right": right, "similarity": round(score, 6)})
+        except Exception:
+            # Keep lexical review available; do not expose framework errors or
+            # retain an incomplete batch of semantic pair suggestions.
+            result.update(pairs=[], mode="keyword", reason="Related-memory similarity failed; using wording matches.")
+            return result
+    result["pairs"].sort(key=lambda pair: (-pair["similarity"], pair["left"], pair["right"]))
+    result["pairs"] = result["pairs"][:100]
+    result["mode"] = "semantic" if result["usable_vectors"] else "keyword"
+    result["reason"] = ("Bounded installed sentence similarity; candidate relationships require owner review."
+                        if result["usable_vectors"] else "No usable installed language embedding; using wording matches.")
+    result["unavailable_language_groups"] = unavailable
+    return result

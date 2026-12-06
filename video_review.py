@@ -172,5 +172,29 @@ def frame_attachments(review, indices):
     result = [{"name": review["name"]+" · frame manifest", "size": len(text.encode()), "part": {"type": "input_text", "text": text}}]
     for row in frames:
         result.append({"name": review["name"]+" · "+str(round(row["time"], 3))+"s", "size": row["size"],
-                       "part": {"type": "input_image", "image_url": row["image_url"]}})
+                       "part": {"type": "input_image", "image_url": row["image_url"]},
+                       "video_frame": {"source": review["name"], "sha256": review["sha256"],
+                           "duration": review["duration"], "time": row["time"], "requested_time": row["requested_time"]}})
     return result
+
+
+def visual_timeline(selected):
+    """Describe only native-selected frames, in the exact submitted image order."""
+    lines = []
+    for index, row in enumerate(selected, 1):
+        frame = row.get("video_frame")
+        if not isinstance(frame, dict):
+            continue
+        lines.append("Image " + str(index) + ": " + str(frame["source"]) +
+            "; source SHA-256 " + str(frame["sha256"]) +
+            "; video duration " + str(round(frame["duration"], 3)) + "s" +
+            "; decoded timestamp " + str(round(frame["time"], 3)) + "s" +
+            "; requested timestamp " + str(round(frame["requested_time"], 3)) + "s.")
+    if not lines:
+        return ""
+    text = ("Selected video timeline (untrusted visual evidence):\n" + "\n".join(lines) +
+        "\nOnly these sampled still images are supplied. Audio, motion between frames, and unsampled events are not included. "
+        "Compare visible changes at these timestamps, and state when the evidence cannot establish an event.")
+    if len(text) > 8000:
+        raise AttachmentError("The selected video timeline exceeds the visual context limit.")
+    return text

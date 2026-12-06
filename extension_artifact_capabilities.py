@@ -104,6 +104,21 @@ class ExtensionArtifactCapabilitiesMixin:
     def preview_artifact(self, spec):
         return self._action(lambda: {"html": preview(spec)})
 
+    def evaluate_scenario(self, spec, values):
+        def action():
+            from scenario_components import evaluate_scenario
+            self._require()
+            return evaluate_scenario(spec, values)
+        return self._action(action)
+
+    def propose_artifact_layout(self, spec):
+        def action():
+            from artifact_repair import propose_repairs
+            self._require()
+            result = propose_repairs(spec)
+            return {**result, "preview_html": preview(result["spec"])}
+        return self._action(action)
+
     def ocr_library_pdf(self, file_id, pages=None):
         def action():
             owner = self._require()

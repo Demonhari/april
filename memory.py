@@ -478,7 +478,8 @@ class MemoryStoreMixin:
                     "sources_preserved": len(rows), "result": result}
 
     def memory_review_groups(self, owner):
-        return reconciliation_groups(self.memory_list(owner), time.time())
+        return reconciliation_groups(self.memory_list(owner), time.time(),
+                                     semantic=self.settings(owner).get("semantic_recall", False))
 
     def memory_reconciliation_history(self, owner):
         with self.lock:

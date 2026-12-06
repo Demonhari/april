@@ -153,7 +153,7 @@ def quality_warnings(spec):
             rows=sheet["rows"];layout=sheet.get("layout",{});width=len(rows[0])
             if width>8 and layout.get("orientation",style["orientation"])=="portrait":
                 add(1,"This wide worksheet prints on one page across; portrait scaling may make its text too small. Inspect the rendered workbook or use landscape printing.","Worksheet "+sheet["name"])
-            if len(rows)>40 and not layout.get("freeze_panes","A2"):
+            if len(rows)>40 and layout.get("freeze_panes","A2") in {"", "A1"}:
                 add(1,"A long worksheet has no frozen header; consider freezing the first row for navigation.","Worksheet "+sheet["name"])
             if any(isinstance(cell,dict) and "number_format" in cell and isinstance(cell.get("value"),str) and cell["number_format"] not in {"General"} for row in rows for cell in row):
                 add(1,"A numeric display format is assigned to literal text. Formatting does not convert text to numeric values; confirm the intended cell types.","Worksheet "+sheet["name"])

@@ -59,6 +59,27 @@ class RemoteWorkCapabilitiesMixin:
     def remote_worker_jobs(self):return self._remote_action(lambda:asyncio.run(self.remote_work.jobs(self._require())),allow_during_work=True)
     def remote_worker_schedules(self):return self._remote_action(lambda:asyncio.run(self.remote_work.schedules(self._require())),allow_during_work=True)
 
+    def resume_remote_job(self,ident):
+        def action():
+            owner=self._require()
+            connection=self.remote_work.connection_identity(owner)
+            plan=asyncio.run(self.remote_work.recovery(owner,ident))
+            if self.owner!=owner or self.remote_work.connection_identity(owner)!=connection:
+                raise ChatError("The account or worker connection changed.")
+            if plan.get("continuation"):
+                raise ChatError("This job already has a continuation. Refresh and review that receipt.")
+            review={key:plan.get(key) for key in ("id","state","spec","checkpoint","evidence_count","evidence_omitted")}
+            if plan.get("evidence_omission_count_known") is False:
+                review["evidence_omitted"]="at least "+str(plan.get("evidence_omitted",1))+" (legacy record coverage is unknown)"
+            if not self._confirm_native("Continue this incomplete remote job?",
+                json.dumps(review,ensure_ascii=False,indent=2)+
+                "\n\nA new read-only run uses this saved evidence and the same selected permissions. It consumes plan allowance. No pending call is replayed; the original result remains incomplete."):
+                return False
+            if self.owner!=owner or self.remote_work.connection_identity(owner)!=connection:
+                raise ChatError("The account or worker connection changed.")
+            return asyncio.run(self.remote_work.resume(owner,ident,plan["digest"]))
+        return self._remote_action(action)
+
     def submit_remote_job(self,spec):
         def action():
             owner=self._require();checked=validate_job(spec);endpoint=self.remote_work.config(owner)["endpoint"]
@@ -140,7 +161,7 @@ class RemoteWorkCapabilitiesMixin:
         if not hasattr(self,"_record_completion") or not value.get("chat_id"):
             return
         try:
-            status={"completed":"complete","failed":"failed","interrupted":"stopped","cancelled":"stopped"}.get(value.get("state"),"complete")
+            status={"completed":"complete","failed":"failed","interrupted":"stopped","cancelled":"stopped","paused":"paused"}.get(value.get("state"),"failed")
             self._record_completion(owner,"remote:"+value["chat_id"],"remote",status,value["chat_id"])
         except Exception:
             pass  # Completion delivery never changes the imported result.

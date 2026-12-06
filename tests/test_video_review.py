@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from attachments import AttachmentError
-from video_review import sample_times, prepare_video, frame_attachments, _native_frames
+from video_review import sample_times, prepare_video, frame_attachments, visual_timeline, _native_frames
 
 
 class VideoReviewTests(unittest.TestCase):
@@ -30,6 +30,12 @@ class VideoReviewTests(unittest.TestCase):
         self.assertIn("unsampled", rows[0]["part"]["text"])
         self.assertIn(review["sha256"], rows[0]["part"]["text"])
         self.assertTrue(rows[1]["part"]["image_url"].startswith("data:image/png;base64,"))
+        selected_timeline = visual_timeline([{"part": {"type": "input_image"}}, rows[2]])
+        self.assertIn("Image 2", selected_timeline)
+        self.assertIn("decoded timestamp 7.1s", selected_timeline)
+        self.assertNotIn("decoded timestamp 2.1s", selected_timeline)
+        self.assertIn("unsampled", selected_timeline)
+        self.assertEqual(visual_timeline([{"part": {"type": "input_image"}}]), "")
         for indices in ([], [True], [0,0], [2], ["0"]):
             with self.assertRaises(AttachmentError): frame_attachments(review, indices)
 

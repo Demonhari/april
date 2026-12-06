@@ -1,15 +1,18 @@
-# APRIL 2.6 — personal macOS work assistant
+# APRIL 2.7 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 workflow release adds selected-app unified search, context-aware
-follow-up retrieval, broader sourced live information, multi-dataset joins,
-inspection of actual exported artifacts, a reviewed website release workflow,
-and separately enabled real-time audio. The details and setup requirements are
-in [RELEASE_2_6.md](RELEASE_2_6.md). These build on versioned custom assistants, local
+The December 2026 workflow release adds durable task plans with evidence receipts,
+optional local semantic task matching and automatic thinking-effort selection,
+reviewed context and selected app reads in real-time voice, browser handoff,
+interactive scenario calculations, artifact layout repair proposals, and durable
+remote-job recovery. The details and setup requirements are in
+[RELEASE_2_7.md](RELEASE_2_7.md). These build on selected-app unified search,
+multi-dataset joins, exact-export inspection, reviewed website releases,
+versioned custom assistants, local
 composer guidance, Study mode and saved recall cards; hybrid memory retrieval,
 reviewed corrections and explicit relationships; sourced information cards and
 optional live weather, presentation design presets and evidence review, and a
@@ -31,6 +34,31 @@ still need a separate service or cannot be supplied by a desktop code update.
 
 ## New desktop workflows
 
+- **Task assistance** in Tools can match paraphrased requests using installed
+  on-device sentence embeddings, with an explicit multilingual lexical fallback.
+  A separate opt-in selects a supported low/medium/high thinking effort when
+  Auto is selected; manual effort wins. Preview explains both choices locally
+  without a model call or a new tool grant.
+- **Task plans** in Work, Research and Code record dependent steps, acceptance
+  criteria and same-run evidence IDs. Revision checks prevent stale updates;
+  changed goals or prerequisites invalidate downstream claims. Activity shows
+  the plan alongside actual tool receipts. A model can request review, but cannot
+  certify its own outcome as owner-accepted.
+- **Voice context** explicitly selects completed messages from the current saved
+  chat, approved memory and connected apps for real-time audio. App reads remain
+  bounded and individually reviewed. Optional captions can be reviewed and saved
+  once; images, screen captures and video frames require their own submission.
+- **Response composition** combines supported data components in one response.
+  Scenario calculators evaluate bounded arithmetic locally, and layout repair
+  creates a proposed copy that can be rendered from exact exported bytes before
+  saving. Generated scripts never run in the application WebView.
+- **Browser handoff** pauses all browser inspection for a manual step. The owner
+  resumes through a native review, then continues with fresh page controls.
+  Subsequent calls and automatic work continuation stop at the handoff.
+- **Remote recovery** persists completed read receipts during execution. After
+  interruption, review a continuation with the same model/app/web choices.
+  Optional reviewed limits allow up to twelve segments over 120 minutes;
+  repeated evidence and unfinished jobs pause instead of silently restarting.
 - **Connected search** searches up to four relevant apps selected for the turn,
   returns original identifiers and read-next routes, and describes each source's
   actual search coverage or failure. Underlying reads count against the work
@@ -48,11 +76,12 @@ still need a separate service or cannot be supplied by a desktop code update.
   optional Render blueprint. Existing-service deployment requires a current
   source publication, passing exact-commit CI, fresh matching service settings,
   and a one-use native review. Deployment status checks the actual live commit.
-- **Real-time audio** in Voice is a separate speech-to-speech conversation using
+- **Real-time audio** in Voice uses a speech-to-speech API connection with
   an explicitly connected OpenAI audio API key. It has native echo cancellation,
   spoken interruption, mute/end controls and a 5/15/30-minute limit. Audio is sent
   to OpenAI; API billing is separate. The normal on-device voice mode remains
   available for conversations using selected tools and saved chat context.
+  Real-time context/captions/app selection is optional and off by default.
 - **Assistants** saves named instructions, knowledge notes and tool
   recommendations. Choose an exact saved revision under Tools for the next turn.
   Recommendations do not enable capabilities. Saving changes invalidates an old

@@ -176,3 +176,8 @@ class NativeRealtimeAudio(DuplexAudio):
         if type(heard) is not int:
             raise RealtimeVoiceError("Native audio could not be interrupted.")
         return heard
+
+    def playback_complete(self, item):
+        """Whether all queued output has actually reached the audio device."""
+        with self.lock:
+            return item in self._played_by_item and self._pending == 0 and not self._closed

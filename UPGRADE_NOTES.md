@@ -1,8 +1,30 @@
 # APRIL upgrade notes
 
-## Version 2.6
+## Version 2.7
 
-The current version is **2.6.0** (build **20600**). See [RELEASE_2_6.md](RELEASE_2_6.md)
+The current version is **2.7.0** (build **20700**). See
+[RELEASE_2_7.md](RELEASE_2_7.md) for exact workflows and limitations.
+
+| Area | Added behavior | Setup or practical boundary |
+| --- | --- | --- |
+| Task coordination | Revision-checked dependency plans, acceptance criteria and actual evidence IDs; Activity plan display; broader follow-up goal retention. | Existing explicit tool selection and reviewed writes remain. Plans describe intended work; evidence and owner acceptance establish outcomes. |
+| Task matching and thinking | Optional native semantic matching with multilingual fallback; local explanations and catalog-bounded effort selection. | Installed language-model availability varies. Auto selects at most high; manual effort wins. No hosted router or extra model calls. |
+| Memory review | Bounded related-statement candidates across memory keys, optional native semantic matching, visible method/coverage. | Candidates do not establish a contradiction and never rewrite approved facts automatically. |
+| Voice | Opt-in saved-chat/memory snapshots, selected read-only app tools, reviewed captions, explicit image/frame questions. | Separately billed audio/transcription API; live device/provider acceptance is still needed. No continuous video or hidden microphone capture. |
+| Outputs | Composed data components, safe parameterized scenario calculations, proposed artifact layout repairs with exact-export review. | Bounded supported formulas and layouts. Heuristic layout checks are not visual proof; inspect exported pages. |
+| Browser | Owner handoff pauses every browser read/action and the current task. Resumption reviews the current origin and invalidates old controls. | Existing network restrictions apply during handoff. A login needing unsupported navigation can still require separate setup. |
+| Remote work | Durable read checkpoints, reviewed continuation receipts, opt-in time/segment limits, repeated-evidence stop. | Upgrade/restart the independently provisioned worker and reconnect to expose these features. No token-refresh service or hosted account is created. |
+| Rendering | Account-scoped bounded cache of completed response HTML. | Streaming updates remain uncached; account changes clear the cache. No performance or latency benchmark is claimed. |
+
+Database changes are additive. Existing history, account scopes and optional
+vault support remain. Remote job recovery is an explicit new read-only run;
+old incomplete answers retain their status and pending calls are not replayed.
+The expanded response case set supplies prompts and assessment criteria, not
+invented captures or a measured ChatGPT-equivalence score.
+
+## Previous version 2.6
+
+Version **2.6.0** used build **20600**. See [RELEASE_2_6.md](RELEASE_2_6.md)
 for selected-app search, compound request guidance, follow-up retrieval, broader
 live information, data joins, exported-file diagnostics, reviewed website
 delivery and optional real-time audio. Existing local records and tool grants

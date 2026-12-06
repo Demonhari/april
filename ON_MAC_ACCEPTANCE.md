@@ -1,6 +1,56 @@
-# APRIL 2.6 live acceptance
+# APRIL 2.7 live acceptance
 
-## New 2.6 checks
+## New 2.7 checks
+
+Record the actual commit, architecture, macOS version, selected model, optional
+connections and observed outcome. Offline tests do not complete these checks.
+
+- Enable semantic task matching and preview English, Malayalam, mixed-language
+  and paraphrased requests. Confirm the local matching method/fallback is shown,
+  unavailable embeddings do not trigger a download, and preview grants no tools.
+  With automatic effort enabled, compare Auto against a manual effort and a
+  restricted model catalog. Only a supported value may reach inference.
+- Give Work a dependent task and inspect its Activity plan, acceptance criteria
+  and receipt IDs. Change a prerequisite and the goal; stale downstream results
+  must require review again. Pause, restart and resume without replaying actions.
+  Confirm configuration and plan bookkeeping cannot stand in for work evidence.
+- Review paraphrased approved memories under different keys. Inspect method and
+  coverage, decline a suggested reconciliation, and confirm no fact changes.
+  Scope/expiry/revision protections must still apply after restart/account switch.
+- Start real-time audio with all context toggles off; verify the independent
+  mode remains available. Start a separate linked session selecting history,
+  memory, captions and one test app. Native review must state exact scope and
+  separate API billing before microphone capture. Decline an app read and verify
+  no request occurs; change the connection during review and verify it stops.
+- End a captioned session, review its exact transcript and save it once. Try a
+  stale review after editing the chat. Interrupted assistant speech must remain
+  incomplete in stored history, and sign-out must clear unsaved captions/reviews.
+- Submit one selected image and then reviewed timestamped video frames to a
+  linked audio session. Cancelling the native review sends nothing. Ordinary
+  pending attachments must not be included automatically. Confirm the answer
+  describes only submitted frames and does not claim continuous video/audio.
+- Ask for a scenario calculator with units and assumptions, edit inputs and
+  calculate without a provider call. Test an invalid denominator. Open a composed
+  response containing a table, chart and scenario, then switch chats/accounts;
+  edited values and late results must remain within their original scope.
+- Request a layout proposal for a dense deck or document. Check that text/data
+  is preserved, inspect actual exported pages and save a separate proposed copy.
+  A heuristic passing check must not be described as visual inspection.
+- Trigger browser handoff at an approved test login page. All browser reads,
+  screenshots, downloads and later calls must pause. Complete the manual step,
+  choose Resume browser and inspect the native current-origin review. Old control
+  IDs must fail; a fresh snapshot precedes subsequent action. Decline resumption
+  once and close the handed-off tab once to exercise both recovery messages.
+- Upgrade the separately provisioned worker, reconnect it and submit a bounded
+  multi-segment read-only job. Interrupt the worker after a read, restart and
+  confirm no job resumes automatically. Review a continuation, inspect preserved
+  evidence/omissions and unchanged scopes, and confirm duplicate or stale review
+  cannot create another continuation. Rotate credentials and test revocation.
+
+The [response case catalog](evals/README.md) provides matched prompts and manual
+evidence requirements. It contains no pre-filled live outputs or parity score.
+
+## Retained 2.6 checks
 
 Use an isolated test account/repository/service and intentionally selected local
 fixtures. Record observed results; do not mark these complete from unit tests.
@@ -31,12 +81,12 @@ fixtures. Record observed results; do not mark these complete from unit tests.
   persistent End control, and End/Mute while another text chat is working. Change
   audio devices, disconnect the network, reach the time limit, sign out and close
   the app; capture and playback must stop without automatic reconnection.
-- Confirm real-time audio sends no saved chat/history, memory, file or app data;
-  it creates no stored audio/captions. Check the separate Keychain scope, then
+- Confirm independent real-time mode sends no saved chat/history, memory, file
+  or app data and creates no stored audio/captions. Check the separate Keychain scope, then
   disconnect and confirm the key is removed. Run the normal on-device voice/tool
   workflow again to check coexistence and unchanged language behavior.
 
-The [23 response cases](evals/README.md) include reproducible input manifests and
+The [response cases](evals/README.md) include reproducible input manifests and
 manual evidence requirements for the new workflows. Audio latency and quality
 need actual measurements, and cannot be inferred from protocol tests.
 
