@@ -171,8 +171,15 @@ def run_job(bridge, job):
                 error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
         finally:
             _clear_busy(bridge, error, running, status)
-        if not error and should_notify:
-            notify_finished(job["title"])
+        if error or should_notify:
+            if hasattr(bridge, "_record_completion"):
+                try:
+                    bridge._record_completion(owner, "schedule:"+ident+":"+str(run_id or job.get("last_run", "")),
+                        "schedule", "failed" if error else status, chat_id)
+                except Exception:
+                    pass  # Notification failure never retries or alters scheduled work.
+            elif not error:
+                notify_finished(job["title"])
 
 
 def tick(bridge, immediate=False):

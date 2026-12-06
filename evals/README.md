@@ -1,6 +1,6 @@
 # Response checks and captured comparisons
 
-APRIL 2.4 can run the included **text cases** through its signed-in Responses
+APRIL 2.5 can run the included **text cases** through its signed-in Responses
 flow and save actual outputs, selected model and effort, input and application
 prompt fingerprints, response status, and elapsed time. It also compares
 explicitly captured APRIL/ChatGPT responses and previous APRIL runs. None of
@@ -17,8 +17,9 @@ these checks produces a percentage of ChatGPT parity.
    but does not read memory, project instructions, files, connected apps or web
    search. It uses no API-key fallback or other application's credentials.
 4. Choose **Refresh saved runs**, then **Review responses**. Mechanical failures
-   appear beside the actual response. Add your assessment of factuality,
-   usefulness, clarity and adherence to the stated requirements.
+   appear beside the actual response. Score the displayed case-specific rubric
+   and add notes. Each saved assessment is bound to that response's SHA-256;
+   a stale assessment does not count as a scored capture.
 5. Select a previous run as a baseline to compare the same cases with the same
    model, effort, memory, tools and execution mode. Application guidance changes
    are recorded separately because changing the app is what a regression test
@@ -41,7 +42,7 @@ They do not fetch a ChatGPT comparison response or scrape ChatGPT.
 
 ## Capture a matched APRIL/ChatGPT comparison
 
-1. Run `python scripts/evaluate_responses.py --list` to inspect all ten cases and
+1. Run `python scripts/evaluate_responses.py --list` to inspect all fifteen cases and
    their human review criteria. Each case includes its precise history and prompt.
 2. Run `python scripts/evaluate_responses.py --template --output captures.jsonl`.
    The destination must not exist. Fill the two capture records per case with
@@ -61,6 +62,77 @@ They do not fetch a ChatGPT comparison response or scrape ChatGPT.
 
 An imported file's responses, settings and evidence are evaluator-supplied;
 APRIL validates the structure but does not establish their authenticity.
+
+## Tool, evidence, memory and artifact cases
+
+Eight cases can run through the isolated text runner. Seven require manual
+captures: repository source honesty, current documentation, an editable brief,
+paraphrased memory recall, a numerical workbook, a stale external-action review,
+and conflicting research sources. Their setup steps and required observations
+appear in **Response checks**. Opening that panel does not call a provider.
+
+For each manual case, record `context_sha256`: the SHA-256 of the same prepared
+source/file/environment manifest used on both surfaces. Include snapshot IDs,
+file hashes, explicit memory fixtures and selected permissions as applicable;
+exclude credentials and private production data. A pair with a missing or
+different digest is marked as having a different or unrecorded setup. A digest
+records an evaluator assertion; it does not independently authenticate a run.
+
+The existing `evidence` list accepts structured observations:
+
+```json
+{
+  "kind": "artifact",
+  "status": "observed",
+  "summary": "Opened the exported workbook, checked its three numeric rows and total, and edited a cell successfully.",
+  "reference": "Local test workbook inspected by the evaluator",
+  "sha256": "REPLACE_WITH_THE_ACTUAL_64_CHARACTER_HEX_DIGEST"
+}
+```
+
+Replace the example digest before importing. Supported kinds are `tool_result`,
+`source`, `artifact`, `render`, `permission` and `observation`. Status must be
+`observed`, `failed` or `unavailable`. Use the latter statuses for failed reads,
+missing tools or a blocked export; they do not satisfy an observed-evidence
+requirement. A summary must contain 1–4,000 characters. Plain historical evidence
+notes are preserved but do not count as structured observations. A claimed file
+needs an actual saved file and inspection; an answer saying a tool ran is not a
+tool receipt. Evidence coverage in the report identifies absent observations,
+without converting their presence into a verification claim.
+
+These cases use the ordinary explicit selection and review boundaries. The
+evaluation runner never grants permissions, executes manual cases automatically,
+reads another account's memory or replays an uncertain write.
+
+## Human scoring
+
+Each case names relevant dimensions from correctness, instruction following,
+usefulness, evidence, tool use, artifact quality, language quality and permission
+handling. The scale is `0` unusable, `1` major problems, `2` substantial revision,
+`3` usable with minor revision, and `4` meets the reviewed criteria. Leave a
+dimension unassessed when the capture does not support judgment.
+
+**Save human review** records the scores, notes, optional overall judgment and
+the exact response digest. Imported `human_review` objects can use the same
+format:
+
+```json
+{
+  "notes": "The response answered the question directly; I checked the arithmetic.",
+  "scores": {"correctness": 4, "instruction_following": 4, "usefulness": 3},
+  "verdict": "meets_criteria",
+  "response_sha256": "REPLACE_WITH_SHA256_OF_THE_EXACT_RESPONSE_UTF8_TEXT"
+}
+```
+
+Supported verdicts are `unreviewed`, `meets_criteria`, `needs_changes` and
+`cannot_assess`. The app supplies the digest itself when saving a review. For
+imports, compute it from the captured response's exact UTF-8 bytes, including
+whitespace. Old observation objects stay readable but appear as unbound
+observations until reviewed against the capture. Missing, mismatched-input,
+stopped and failed captures never count as fully scored results. Human score
+changes between matching baseline runs are displayed separately from mechanical
+regressions; no aggregate quality percentage or product-wide parity is inferred.
 
 ## Reproducible regression gates
 

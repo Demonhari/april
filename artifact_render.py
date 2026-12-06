@@ -275,7 +275,9 @@ def _presentation(spec,buf,assets):
     from artifact_design import DEFAULTS
     design={**DEFAULTS,**spec.get("design",{})}
     ink=RGBColor.from_string(design["ink"] if "design" in spec else "F2F5F8" if dark else "162B3A")
-    muted=RGBColor.from_string("B9C8D5" if dark else "4F6474")
+    background_hex=design["background"] if "design" in spec else "101E2B" if dark else "FFFFFF"
+    from artifact_design import contrast_ratio
+    muted=RGBColor.from_string("B9C8D5" if contrast_ratio("B9C8D5",background_hex)>contrast_ratio("4F6474",background_hex) else "4F6474")
     accent=RGBColor.from_string(design["accent"])
     def text(slide,value,x,y,w,h,size=24,bold=False,color=None):
         box=slide.shapes.add_textbox(Inches(x),Inches(y),Inches(w),Inches(h))
@@ -319,6 +321,21 @@ def _presentation(spec,buf,assets):
             if layout=="bullets":
                 content="\n".join("• "+v for v in row["bullets"])
                 text(slide,content,.85,1.7,11.6,4.9,24 if len(content)<1000 else 18)
+            elif layout=="dashboard":
+                metrics=row["metrics"]
+                columns=1 if len(metrics)==1 else 2 if len(metrics) in {2,4} else 3
+                rows=(len(metrics)+columns-1)//columns
+                width=(11.93-(columns-1)*.25)/columns
+                height=4.45 if rows==1 else 2.1
+                panel_hex=''.join(f'{round(int(background_hex[i:i+2],16)*.94+int(design["accent"][i:i+2],16)*.06):02X}' for i in (0,2,4))
+                for index,metric in enumerate(metrics):
+                    x=.7+(index%columns)*(width+.25);y=1.65+(index//columns)*(height+.25)
+                    panel=slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE,Inches(x),Inches(y),Inches(width),Inches(height))
+                    panel.fill.solid();panel.fill.fore_color.rgb=RGBColor.from_string(panel_hex);panel.line.fill.background()
+                    text(slide,metric["label"],x+.2,y+.16,width-.4,.45,16,True,color=muted)
+                    text(slide,metric["value"],x+.2,y+.7,width-.4,.75,34,True,color=ink)
+                    if metric["detail"]:text(slide,metric["detail"],x+.2,y+1.5,width-.4,max(.4,height-1.65),15,color=muted)
+                if row["insight"]:text(slide,row["insight"],.75,6.25,11.85,.55,16,color=muted)
             elif layout=="two_column":
                 for key,x in (("left",.8),("right",6.9)):
                     content="\n".join(row[key])

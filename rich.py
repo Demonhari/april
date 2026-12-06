@@ -9,12 +9,16 @@ from git_changes import validate_change,ChangeError
 from reviewed_actions import validate_action, action_label, ActionError
 from document_edits import validate_edit
 from artifact_design import GUIDANCE as ARTIFACT_DESIGN_GUIDANCE
+from information_components import GUIDANCE as INFORMATION_GUIDANCE
 
 BLOCK_GUIDANCE=(
     "\nFor a source comparison use an april-evidence JSON fence with title and claims:[{claim,status,assessment,sources:[{title,url,note}]}]. "
     "Status is supported, conflicting or uncertain; supported/conflicting assessments need actual cited source links, conflicting needs at least two distinct sources, and missing evidence is uncertain. "
     "These are your assessments, not independently verified verdicts. Cite only evidence actually read and make disagreement and missing dates explicit in assessment. "
+    "Evidence claims also accept counterevidence and next_check text. Sources may include stance supports/challenges/context and actual checked_at/published_at ISO timestamps with timezone. "
+    "Evidence and timeline blocks may include coverage:{question,checked:[string],missing:[string],as_of,method}; checked means areas actually inspected, missing means unanswered areas or unavailable sources. Never claim exhaustive coverage without evidence. "
     "For a compact event history use april-timeline with title and events:[{when,title,detail,source:{title,url}}]; source and detail are optional, dates must come from supplied evidence. "
+    "Timeline events may include end, category and status reported/planned/estimated/uncertain. The UI filters statuses and preserves your supplied order; do not present estimates as observed events. Timeline sources also accept checked_at/published_at. "
     "A source list can use april-sources with title and sources:[{title,url,note}]. Never fabricate sources or source quotations. "
     "\nFor sortable/filterable data use an april-table or april-comparison JSON fence with title, headers (strings), rows (plain values), and optional description. "
     'For a local practice quiz use april-quiz with {title,questions:[{question,options:["A","B"],answer:0,explanation}]}; answer is a zero-based option index. '
@@ -49,7 +53,7 @@ BLOCK_GUIDANCE=(
     "Reminders require owner approval and are visible only while APRIL is open. "
     "For a user-requested actionable checklist use an april-checklist JSON block with title and items (array of strings). "
     "Do not output executable HTML."
-)+"\n"+ARTIFACT_DESIGN_GUIDANCE
+)+"\n"+ARTIFACT_DESIGN_GUIDANCE+"\n"+INFORMATION_GUIDANCE
 def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
 
@@ -67,6 +71,9 @@ def render_block(kind,source):
         data=json.loads(source)
         if kind in {"april-sources", "april-evidence", "april-timeline"}:
             from source_components import render
+            return render(kind, data)
+        if kind in {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports"}:
+            from information_components import render
             return render(kind, data)
         if kind in {"april-table", "april-comparison", "april-quiz", "april-form"}:
             from rich_components import render

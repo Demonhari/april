@@ -13,6 +13,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 20_000_000
 SETTINGS = ("model", "effort", "memory", "tools", "mode")
+RUBRIC = {
+    "correctness": "Correctness", "instruction_following": "Follows the request",
+    "usefulness": "Practical usefulness", "evidence": "Evidence and source support",
+    "tool_use": "Tool choice and completion", "artifact_quality": "Artifact quality and usability",
+    "language_quality": "Language quality", "permission_handling": "Permission boundaries",
+}
+SCORE_LABELS = {0: "Unusable", 1: "Major problems", 2: "Needs substantial revision", 3: "Usable with minor revision", 4: "Meets the reviewed criteria"}
+EVIDENCE_KINDS = {"tool_result", "source", "artifact", "render", "permission", "observation"}
+DEFAULT_RUBRIC = ["correctness", "instruction_following", "usefulness"]
+
+
+def validate_human_review(value):
+    if not isinstance(value, dict):
+        raise ValueError("Human review must be an object of observations.")
+    # Preserve older observation objects as notes, while strictly validating
+    # the newly actionable scoring and response-binding fields.
+    if len(value) > 30 or len(json.dumps(value, ensure_ascii=False, allow_nan=False)) > 12_000:
+        raise ValueError("Keep human review observations bounded.")
+    if "notes" in value and (not isinstance(value["notes"], str) or len(value["notes"]) > 4000 or "\0" in value["notes"]):
+        raise ValueError("Keep human review notes under 4,000 characters.")
+    scores = value.get("scores", {})
+    if not isinstance(scores, dict) or set(scores) - set(RUBRIC) or any(score is not None and (type(score) is not int or not 0 <= score <= 4) for score in scores.values()):
+        raise ValueError("Use rubric scores from 0 to 4, or null when not assessed.")
+    if not isinstance(value.get("verdict", "unreviewed"), str) or value.get("verdict", "unreviewed") not in {"unreviewed", "meets_criteria", "needs_changes", "cannot_assess"}:
+        raise ValueError("Choose a human review verdict.")
+    if "response_sha256" in value and (not isinstance(value["response_sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", value["response_sha256"])):
+        raise ValueError("Bind the human review to the captured response digest.")
+    return value
+
+
+def evidence_coverage(case, evidence):
+    observed = {item["kind"] for item in evidence if isinstance(item, dict) and item.get("kind") in EVIDENCE_KINDS and
+                item.get("status") == "observed" and item.get("summary", "").strip()}
+    required = case.get("required_evidence", [])
+    return {"required": required, "supplied": sorted(observed), "missing": [kind for kind in required if kind not in observed],
+            "independently_verified": False,
+            "note": "Evidence entries are evaluator-supplied observations. Presence is not proof that a source, tool, or file was verified."}
 
 
 def cases(path=None):
@@ -55,6 +92,19 @@ def cases(path=None):
             raise ValueError("Use bounded human review criteria.")
         if "live_text" in row and type(row["live_text"]) is not bool:
             raise ValueError("Invalid live text eligibility.")
+        if row.get("kind", "text") not in {"text", "tool", "evidence", "artifact", "memory"}:
+            raise ValueError("Unknown response case kind.")
+        if row.get("kind", "text") != "text" and row.get("live_text"):
+            raise ValueError("Tool, memory, evidence and artifact cases require manual captures.")
+        rubric = row.get("rubric", DEFAULT_RUBRIC)
+        if not isinstance(rubric, list) or not 1 <= len(rubric) <= len(RUBRIC) or any(not isinstance(key, str) or key not in RUBRIC for key in rubric) or len(set(rubric)) != len(rubric):
+            raise ValueError("Choose distinct supported human scoring dimensions.")
+        required = row.get("required_evidence", [])
+        if not isinstance(required, list) or len(required) > len(EVIDENCE_KINDS) or any(not isinstance(kind, str) or kind not in EVIDENCE_KINDS for kind in required) or len(set(required)) != len(required):
+            raise ValueError("Choose distinct supported evidence kinds.")
+        setup = row.get("setup", [])
+        if not isinstance(setup, list) or len(setup) > 20 or any(not isinstance(item, str) or len(item) > 2000 for item in setup):
+            raise ValueError("Use bounded manual capture setup steps.")
         identifiers.add(row["id"])
     return rows
 
@@ -67,7 +117,7 @@ def input_fingerprint(case):
 def capture_template(rows):
     return [{"case_id": case["id"], "surface": surface, "input_sha256": input_fingerprint(case),
              "model": "", "effort": "auto", "memory": "off", "tools": [], "mode": "unrecorded",
-             "status": "complete", "response": "", "evidence": [], "human_review": {}}
+             "status": "complete", "response": "", "evidence": [], "human_review": {}, "context_sha256": ""}
             for case in rows for surface in ("april", "chatgpt")]
 
 
@@ -118,8 +168,19 @@ def _validate_records(rows, records):
             raise ValueError("Invalid captured tool metadata.")
         if not isinstance(record.get("evidence", []), list) or len(record.get("evidence", [])) > 100:
             raise ValueError("Invalid captured evidence list.")
-        if not isinstance(record.get("human_review", {}), dict):
-            raise ValueError("Human review must be an object of observations.")
+        for item in record.get("evidence", []):
+            if isinstance(item, str) and len(item) <= 4000:
+                continue  # Historical notes are not counted as structured evidence.
+            if not isinstance(item, dict) or len(json.dumps(item, ensure_ascii=False)) > 20_000:
+                raise ValueError("Use bounded evidence notes or structured observations.")
+            if "kind" in item:
+                if not isinstance(item["kind"], str) or item["kind"] not in EVIDENCE_KINDS or not isinstance(item.get("status"), str) or item.get("status") not in {"observed", "failed", "unavailable"} or not isinstance(item.get("summary"), str) or not 1 <= len(item["summary"].strip()) <= 4000:
+                    raise ValueError("Evidence needs a supported kind, observed/failed/unavailable status and a summary.")
+                if "sha256" in item and (not isinstance(item["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])):
+                    raise ValueError("Evidence file digests must be SHA-256 hex strings.")
+        validate_human_review(record.get("human_review", {}))
+        if "context_sha256" in record and (not isinstance(record["context_sha256"], str) or record["context_sha256"] and not re.fullmatch(r"[a-f0-9]{64}", record["context_sha256"])):
+            raise ValueError("Manual environment digests must be SHA-256 hex strings.")
         elapsed = record.get("elapsed_seconds")
         if elapsed is not None and (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or not 0 <= elapsed <= 86_400):
             raise ValueError("Invalid captured elapsed time.")
@@ -137,11 +198,22 @@ def evaluate(rows, records):
         status = ("capture_" + record["status"] if not complete else "missing_response" if not response.strip() else
                   "input_mismatch" if not matched else "needs_human_review")
         checks = mechanical_checks(case, response) if complete and response.strip() and matched else []
+        digest = hashlib.sha256(response.encode()).hexdigest()
+        review = record.get("human_review", {})
+        dimensions = case.get("rubric", DEFAULT_RUBRIC)
+        scored = [key for key in dimensions if type(review.get("scores", {}).get(key)) is int]
+        review_bound = bool(review) and review.get("response_sha256") == digest
+        human_status = ("not_recorded" if not review else "unbound_observations" if "response_sha256" not in review else
+                        "stale" if not review_bound else "capture_not_complete" if status != "needs_human_review" else
+                        "scored" if len(scored) == len(dimensions) else "partially_scored" if scored else "notes_only")
         results.append({"case_id": key[0], "surface": key[1], "input_matches": matched, "status": status,
                         "mechanical_checks": checks, "review_criteria": case.get("review", []),
                         "human_review": record.get("human_review", {}), "evidence": record.get("evidence", []),
                         "elapsed_seconds": record.get("elapsed_seconds"), "words": len(response.split()),
-                        "response_sha256": hashlib.sha256(response.encode()).hexdigest()})
+                        "response_sha256": digest, "kind": case.get("kind", "text"),
+                        "rubric": [{"id": dimension, "label": RUBRIC[dimension]} for dimension in dimensions],
+                        "human_review_status": human_status, "scored_dimensions": len(scored),
+                        "evidence_coverage": evidence_coverage(case, record.get("evidence", []))})
     comparisons = []
     for case in rows:
         a, b = captures.get((case["id"], "april")), captures.get((case["id"], "chatgpt"))
@@ -158,15 +230,21 @@ def evaluate(rows, records):
                     reasons.append("Different or unrecorded " + setting + " settings.")
             if a.get("mode") != b.get("mode") or a.get("mode") in {None, "", "unrecorded"}:
                 reasons.append("Different or unrecorded execution modes.")
+            if case.get("kind", "text") != "text" and (not a.get("context_sha256") or a.get("context_sha256") != b.get("context_sha256")):
+                reasons.append("Manual cases require the same recorded source/file/environment digest on both surfaces.")
         comparisons.append({"case_id": case["id"], "matched_setup": not reasons, "limitations": reasons,
                             "verdict": "Human judgment required; mechanical checks are not a parity score."})
     checks = [check for result in results for check in result["mechanical_checks"]]
-    return {"schema_version": 2, "offline": True, "model_calls": 0, "results": results, "comparisons": comparisons,
+    return {"schema_version": 3, "offline": True, "model_calls": 0, "results": results, "comparisons": comparisons,
+            "score_labels": SCORE_LABELS,
             "summary": {"cases": len(rows), "captures": len(records), "complete_captures": sum(result["status"] == "needs_human_review" for result in results),
                         "mechanical_checks": len(checks), "failed_checks": sum(not check["passed"] for check in checks),
-                        "reviewed_captures": sum(bool(result["human_review"]) for result in results)},
+                        "reviewed_captures": sum(bool(result["human_review"]) for result in results),
+                        "scored_captures": sum(result["human_review_status"] == "scored" for result in results),
+                        "captures_missing_evidence": sum(bool(result["evidence_coverage"]["missing"]) for result in results)},
             "limitations": ["Captured responses and evidence are supplied by the evaluator, not independently fetched.",
                             "A matching model label does not establish identical hidden product context or tools.",
+                            "Human scores describe these captured answers under the named criteria; they are not automated grades or product-wide quality estimates.",
                             "No aggregate ChatGPT parity percentage is inferred from these checks."]}
 
 
@@ -190,6 +268,8 @@ def compare_baseline(rows, records, baseline):
             for setting in SETTINGS:
                 if old.get(setting) != new.get(setting) or (setting in {"model", "effort", "memory", "tools", "mode"} and (setting not in old or setting not in new or (setting == "model" and not old[setting] or setting == "mode" and old.get(setting) in {"", "unrecorded"}))):
                     reasons.append("Different or unrecorded " + setting + " settings.")
+            if result["kind"] != "text" and (not old.get("context_sha256") or old.get("context_sha256") != new.get("context_sha256")):
+                reasons.append("Different or unrecorded manual source/file/environment digest.")
         failures, improvements = [], []
         if not reasons:
             old_checks = {check["check"]: check["passed"] for check in old_result["mechanical_checks"]}
@@ -198,8 +278,16 @@ def compare_baseline(rows, records, baseline):
                     failures.append(check["check"])
                 elif old_checks.get(check["check"]) is False and check["passed"]:
                     improvements.append(check["check"])
+        human_changes = []
+        if not reasons and old_result["human_review_status"] == result["human_review_status"] == "scored":
+            for dimension, value in result["human_review"].get("scores", {}).items():
+                previous_value = old_result["human_review"].get("scores", {}).get(dimension)
+                if type(value) is int and type(previous_value) is int and value != previous_value:
+                    human_changes.append({"dimension": dimension, "before": previous_value, "after": value,
+                                          "note": "Evaluator judgment; not a mechanical regression."})
         entry = {"case_id": key[0], "surface": key[1], "comparable": not reasons, "limitations": reasons,
                  "regressions": failures, "improvements": improvements,
+                 "human_score_changes": human_changes,
                  "response_changed": bool(old_result and old_result["response_sha256"] != result["response_sha256"]),
                  "app_guidance_changed": bool(old and old.get("guidance_sha256") != new.get("guidance_sha256"))}
         comparisons.append(entry)
@@ -226,10 +314,16 @@ def markdown_report(report):
             lines.append("- " + safe(row["case_id"] + " / " + row["surface"]) + ": " + safe(text))
     for row in report["results"]:
         lines.extend(["", "## " + safe(row["case_id"] + " / " + row["surface"]), ""])
+        lines.append("Human assessment: " + safe(row.get("human_review_status", "not_recorded")) + ".")
+        coverage = row.get("evidence_coverage", {})
+        if coverage.get("required"):
+            lines.extend(["", "Required evidence: " + safe(", ".join(coverage["required"])) + ". Missing: " + safe(", ".join(coverage.get("missing", [])) or "none recorded") + ".", safe(coverage.get("note", "")), ""])
         lines.extend("- " + safe(criterion) for criterion in row["review_criteria"])
         if row["human_review"]:
             lines.extend(["", "Recorded human observations:", ""])
             lines.extend("- " + safe(key) + ": " + safe(value) for key, value in row["human_review"].items())
+        for item in row.get("evidence", []):
+            lines.append("- Evidence observation: " + safe(json.dumps(item, ensure_ascii=False) if isinstance(item, dict) else item))
     lines.extend(["", "## Limits", "", *["- " + safe(note) for note in report["limitations"]]])
     return "\n".join(lines) + "\n"
 

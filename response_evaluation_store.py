@@ -1,10 +1,11 @@
 """Account-scoped captures from explicit evaluation runs or native file imports."""
+import hashlib
 import json
 import time
 import uuid
 
 from chat import ChatError
-from response_evaluation import evaluate, compare_baseline
+from response_evaluation import evaluate, compare_baseline, validate_human_review
 
 
 class ResponseRuns:
@@ -78,8 +79,11 @@ class ResponseRuns:
         return {"run": run, "report": report, "baseline_id": baseline}
 
     def review(self, owner, ident, case_id, surface, note):
-        if not isinstance(note, str) or len(note) > 4000 or "\x00" in note:
+        structured = isinstance(note, dict)
+        if not structured and (not isinstance(note, str) or len(note) > 4000 or "\x00" in note):
             raise ChatError("Keep human review notes under 4,000 characters.")
+        if structured and set(note) - {"notes", "scores", "verdict", "expected_response_sha256"}:
+            raise ChatError("Use notes, rubric scores, a verdict and the reviewed response digest.")
         with self.store.lock, self.store.db:
             run = self.get(owner, ident)
             if run["status"] == "running":
@@ -87,7 +91,21 @@ class ResponseRuns:
             capture = next((row for row in run["captures"] if row["case_id"] == case_id and row["surface"] == surface), None)
             if capture is None:
                 raise ChatError("Captured response not found.")
-            capture["human_review"] = {"notes": note.strip(), "reviewed_at": time.time()} if note.strip() else {}
+            digest = hashlib.sha256(capture.get("response", "").encode()).hexdigest()
+            if structured:
+                if note.get("expected_response_sha256") != digest:
+                    raise ChatError("This captured response changed. Reload it before saving the human review.")
+                review = {key: value for key, value in note.items() if key != "expected_response_sha256"}
+            else:
+                review = {"notes": note.strip()} if note.strip() else {}
+            try:
+                validate_human_review(review)
+            except (ValueError, TypeError):
+                raise ChatError("Use bounded notes and rubric scores from 0 to 4, with a supported verdict.") from None
+            if review:
+                review.update(response_sha256=digest, reviewed_at=time.time())
+            capture["human_review"] = review
+            evaluate(run["cases"], run["captures"])
             self.store.db.execute("UPDATE response_evaluations SET captures=?,updated=? WHERE owner=? AND id=?",
                 (json.dumps(run["captures"], ensure_ascii=False), time.time(), owner, ident))
         return True

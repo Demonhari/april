@@ -109,7 +109,10 @@ class RemoteWorkCapabilitiesMixin:
             def check():
                 if self.owner != owner or self._remote_poll_generation != generation:
                     raise RemoteError("The account or worker connection changed.")
-            return asyncio.run(self.remote_work.import_result(owner, ident, ensure_current=check, commit_lock=self.guard))
+            value=asyncio.run(self.remote_work.import_result(owner, ident, ensure_current=check, commit_lock=self.guard))
+            if value.get("imported"):
+                self._remote_completion(owner,value)
+            return value
         return self._remote_action(action,allow_during_work=True)
 
     def configure_remote_result_import(self, enabled, interval_seconds=300):
@@ -133,6 +136,15 @@ class RemoteWorkCapabilitiesMixin:
     def check_remote_results_now(self):
         return self._remote_action(lambda:self._tick_remote_imports(force=True),allow_during_work=True)
 
+    def _remote_completion(self, owner, value):
+        if not hasattr(self,"_record_completion") or not value.get("chat_id"):
+            return
+        try:
+            status={"completed":"complete","failed":"failed","interrupted":"stopped","cancelled":"stopped"}.get(value.get("state"),"complete")
+            self._record_completion(owner,"remote:"+value["chat_id"],"remote",status,value["chat_id"])
+        except Exception:
+            pass  # Completion delivery never changes the imported result.
+
     def _tick_remote_imports(self, force=False):
         """Start at most one bounded poll; never hold the UI guard over network."""
         with self.guard:
@@ -148,7 +160,8 @@ class RemoteWorkCapabilitiesMixin:
                 raise RemoteError("Automatic result collection stopped because the account or connection changed.")
         def run():
             try:
-                asyncio.run(self.remote_importer.poll(owner, self.remote_work, check, commit_lock=self.guard))
+                asyncio.run(self.remote_importer.poll(owner, self.remote_work, check, commit_lock=self.guard,
+                    on_import=lambda value:self._remote_completion(owner,value)))
             except Exception:
                 # Token/provider content is intentionally not logged. A changed
                 # account, stopped grant or closed database owns no late result.

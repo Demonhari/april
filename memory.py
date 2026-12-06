@@ -13,7 +13,7 @@ import uuid
 from chat import ChatError
 from memory_language import (sentences, terms, explicit_self_statement, classify_sentence,
                              language_preference, canonical_memory_key)
-from memory_selection import rank_memories, duplicate_groups, provenance, normalized_content
+from memory_selection import rank_memories, duplicate_groups, reconciliation_groups, provenance, normalized_content
 
 MAX_MEMORIES = 300
 _SENSITIVE = re.compile(
@@ -200,6 +200,14 @@ class MemoryStoreMixin:
                     id TEXT PRIMARY KEY, owner TEXT NOT NULL,
                     target_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
                     snapshots TEXT NOT NULL, created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_relationships(
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                    source_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                    target_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                    source_revision INTEGER NOT NULL, target_revision INTEGER NOT NULL,
+                    relation TEXT NOT NULL, note TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                    created REAL NOT NULL, CHECK(source_id<>target_id));
+                CREATE INDEX IF NOT EXISTS memory_relationship_owner ON memory_relationships(owner,created);
                 CREATE TABLE IF NOT EXISTS context_diagnostics(
                     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
                     owner TEXT NOT NULL, data TEXT NOT NULL, updated REAL NOT NULL);
@@ -209,6 +217,10 @@ class MemoryStoreMixin:
                                       ("expires_at", "REAL"), ("pinned", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     self.db.execute("ALTER TABLE memories ADD COLUMN " + name + " " + declaration)
+            consolidation_columns = {row[1] for row in self.db.execute("PRAGMA table_info(memory_consolidations)")}
+            for name, declaration in (("kind", "TEXT NOT NULL DEFAULT 'duplicate'"), ("result", "TEXT NOT NULL DEFAULT '{}'")):
+                if name not in consolidation_columns:
+                    self.db.execute("ALTER TABLE memory_consolidations ADD COLUMN " + name + " " + declaration)
 
     def _memory_policy(self, owner, policy, current=None):
         value = {"scope_project": current["scope_project"] if current else "",
@@ -327,7 +339,24 @@ class MemoryStoreMixin:
             raise ChatError("Use a bounded request and project to inspect memory context.")
         with self.lock:
             rows = [dict(row) for row in self.db.execute("SELECT * FROM memories WHERE owner=? ORDER BY updated DESC LIMIT 300", (owner,))]
-        return rank_memories(rows, query, project, time.time())
+            semantic = self.settings(owner).get("semantic_recall", False)
+            relationships = self.memory_relationships(owner)
+        result = rank_memories(rows, query, project, time.time(), semantic=semantic)
+        selected = {row["id"] for row in result["records"]}
+        result["relationships"] = []
+        for relationship in relationships:
+            # A relationship never pulls otherwise unrelated memories into a
+            # request or revives an expired/stale record.
+            if relationship["state"] != "current" or not {relationship["source_id"], relationship["target_id"]} <= selected:
+                continue
+            fragment = "Owner-noted relationship: " + relationship["source_key"] + " " + relationship["relation"].replace("_", " ") + " " + relationship["target_key"] + ": " + relationship["note"]
+            if result["characters"] + len(fragment) + 1 > result["character_limit"]:
+                continue
+            result["text"] += "\n" + fragment
+            result["characters"] += len(fragment) + 1
+            result["relationships"].append(relationship)
+        result["budget"]["characters_used"] = result["characters"]
+        return result
 
     def memory_context(self, owner, query, project=""):
         return self.memory_context_details(owner, query, project)["text"]
@@ -384,13 +413,124 @@ class MemoryStoreMixin:
             # often an owner restores and consolidates the same records.
             if self.db.execute("SELECT count(*) FROM memory_consolidations WHERE owner=?", (owner,)).fetchone()[0] >= 1000:
                 raise ChatError("Memory consolidation history is full. Keep the separate records.")
-            self.db.execute("INSERT INTO memory_consolidations VALUES(?,?,?,?,?)",
+            self.db.execute("INSERT INTO memory_consolidations(id,owner,target_id,snapshots,created) VALUES(?,?,?,?,?)",
                             (str(uuid.uuid4()), owner, keep_id, json.dumps(rows, ensure_ascii=False), now))
             self.db.executemany("UPDATE memories SET state='superseded',revision=revision+1,updated=? WHERE owner=? AND id=?",
                                 [(now, owner, row["id"]) for row in rows if row["id"] != keep_id])
             self.db.execute("UPDATE memories SET pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
                             (int(any(row["pinned"] for row in rows)), now, owner, keep_id))
             return {"kept": keep_id, "superseded": [row["id"] for row in rows if row["id"] != keep_id], "sources_preserved": len(rows)}
+
+    def _reviewed_memory_rows(self, owner, expected, *, states=("active", "suggested"), maximum=20):
+        if (not isinstance(expected, list) or not 2 <= len(expected) <= maximum or
+                any(not isinstance(item, dict) or set(item) != {"id", "revision"} or
+                    not isinstance(item["id"], str) or len(item["id"]) > 80 or
+                    type(item["revision"]) is not int for item in expected) or
+                len({item["id"] for item in expected}) != len(expected)):
+            raise ChatError("Select two to twenty distinct current memory revisions.")
+        rows = []
+        for item in expected:
+            row = self.db.execute("SELECT * FROM memories WHERE owner=? AND id=?", (owner, item["id"])).fetchone()
+            if not row or row["state"] not in states or row["revision"] != item["revision"]:
+                raise ChatError("These memories changed. Reload and review the current versions.")
+            if row["expires_at"] is not None and row["expires_at"] <= time.time():
+                raise ChatError("Expired memories need an expiration review first.")
+            rows.append(dict(row))
+        if len({row["scope_project"] for row in rows}) != 1:
+            raise ChatError("Choose memories with the same project scope.")
+        return rows
+
+    def memory_reconcile(self, owner, expected, key, content, category="fact", relation="consolidates"):
+        """Apply exact owner-written wording, retaining every reviewed source.
+
+        This deliberately differs from duplicate detection: no algorithm decides
+        that paraphrases are equivalent or that the newest statement is true.
+        An owner may combine related wording or explicitly select a correction.
+        """
+        key, content = _key(key), _content(content)
+        if category not in _CATEGORIES or relation not in {"consolidates", "corrects"}:
+            raise ChatError("Choose a reviewed consolidation or correction and a valid category.")
+        with self.lock, self.db:
+            rows = self._reviewed_memory_rows(owner, expected)
+            # The first reviewed record is the explicit keeper. Its source quote
+            # stays attached even when the owner edits the replacement wording.
+            target = rows[0]
+            selected = {row["id"] for row in rows}
+            other = self.db.execute("SELECT id,memory_key,content FROM memories WHERE owner=? AND state='active' AND scope_project=? AND (expires_at IS NULL OR expires_at>?)",
+                                    (owner, target["scope_project"], time.time())).fetchall()
+            if any(row["id"] not in selected and canonical_memory_key(row["memory_key"]) == key and row["content"] != content for row in other):
+                raise ChatError("Another active memory conflicts with this result. Include it in the review before replacing it.")
+            if self.db.execute("SELECT count(*) FROM memory_consolidations WHERE owner=?", (owner,)).fetchone()[0] >= 1000:
+                raise ChatError("Memory consolidation history is full. Keep the separate records.")
+            expiries = [row["expires_at"] for row in rows if row["expires_at"] is not None]
+            expires = min(expiries) if expiries else None
+            now, ident = time.time(), str(uuid.uuid4())
+            result = {"memory_key": key, "content": content, "category": category,
+                      "scope_project": target["scope_project"], "expires_at": expires,
+                      "pinned": any(row["pinned"] for row in rows), "revision": target["revision"] + 1}
+            self.db.execute("INSERT INTO memory_consolidations(id,owner,target_id,snapshots,created,kind,result) VALUES(?,?,?,?,?,?,?)",
+                            (ident, owner, target["id"], json.dumps(rows, ensure_ascii=False), now, relation, json.dumps(result, ensure_ascii=False)))
+            self.db.executemany("UPDATE memories SET state='superseded',revision=revision+1,updated=? WHERE owner=? AND id=?",
+                                [(now, owner, row["id"]) for row in rows[1:]])
+            self.db.execute("UPDATE memories SET memory_key=?,content=?,category=?,state='active',expires_at=?,pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
+                            (key, content, category, expires, int(result["pinned"]), now, owner, target["id"]))
+            return {"kept": target["id"], "review_id": ident, "superseded": [row["id"] for row in rows[1:]],
+                    "sources_preserved": len(rows), "result": result}
+
+    def memory_review_groups(self, owner):
+        return reconciliation_groups(self.memory_list(owner), time.time())
+
+    def memory_reconciliation_history(self, owner):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM memory_consolidations WHERE owner=? ORDER BY created DESC LIMIT 30", (owner,)).fetchall()
+            return [{"id": row["id"], "target_id": row["target_id"], "created": row["created"], "kind": row["kind"],
+                     "result": json.loads(row["result"]), "sources": [{key: item.get(key) for key in
+                        ("id", "memory_key", "content", "revision", "source_chat", "source_message", "source_quote", "state")}
+                        for item in json.loads(row["snapshots"])]} for row in rows]
+
+    def memory_link(self, owner, expected, relation, note):
+        """Save only an explicit owner assertion, bound to both exact records."""
+        if relation not in {"related_to", "depends_on", "contradicts"} or not isinstance(note, str) or not 1 <= len(note.strip()) <= 500 or "\0" in note:
+            raise ChatError("Choose a relationship and explain its explicit evidence in 1–500 characters.")
+        with self.lock, self.db:
+            source, target = self._reviewed_memory_rows(owner, expected, states=("active",), maximum=2)
+            existing = self.db.execute("SELECT id,revision FROM memory_relationships WHERE owner=? AND source_id=? AND target_id=? AND relation=?",
+                                       (owner, source["id"], target["id"], relation)).fetchone()
+            if existing:
+                self.db.execute("UPDATE memory_relationships SET source_revision=?,target_revision=?,note=?,revision=revision+1,created=? WHERE owner=? AND id=?",
+                                (source["revision"], target["revision"], note.strip(), time.time(), owner, existing["id"]))
+                return existing["id"]
+            if self.db.execute("SELECT count(*) FROM memory_relationships WHERE owner=?", (owner,)).fetchone()[0] >= 300:
+                raise ChatError("Remove old memory relationships before adding another (limit 300).")
+            ident = str(uuid.uuid4())
+            self.db.execute("INSERT INTO memory_relationships(id,owner,source_id,target_id,source_revision,target_revision,relation,note,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                            (ident, owner, source["id"], target["id"], source["revision"], target["revision"], relation, note.strip(), time.time()))
+            return ident
+
+    def memory_relationships(self, owner):
+        with self.lock:
+            rows = self.db.execute("""SELECT r.*,a.memory_key AS source_key,b.memory_key AS target_key,
+                a.revision AS current_source_revision,b.revision AS current_target_revision,
+                a.state AS source_state,b.state AS target_state,a.expires_at AS source_expiry,b.expires_at AS target_expiry,
+                a.scope_project AS source_scope,b.scope_project AS target_scope
+                FROM memory_relationships r JOIN memories a ON a.id=r.source_id AND a.owner=r.owner
+                JOIN memories b ON b.id=r.target_id AND b.owner=r.owner WHERE r.owner=? ORDER BY r.created DESC LIMIT 300""", (owner,)).fetchall()
+            now = time.time()
+            return [{**dict(row), "state": "current" if
+                row["source_revision"] == row["current_source_revision"] and row["target_revision"] == row["current_target_revision"] and
+                row["source_state"] == row["target_state"] == "active" and row["source_scope"] == row["target_scope"] and
+                all(row[field] is None or row[field] > now for field in ("source_expiry", "target_expiry")) else "needs_review",
+                "provenance": "Explicit owner relationship; not independently verified"} for row in rows]
+
+    def memory_unlink(self, owner, ident, revision):
+        if not isinstance(ident, str) or type(revision) is not int:
+            raise ChatError("Choose a current memory relationship.")
+        with self.lock, self.db:
+            row = self.db.execute("SELECT revision FROM memory_relationships WHERE owner=? AND id=?", (owner, ident)).fetchone()
+            if not row or row["revision"] != revision:
+                raise ChatError("This relationship changed. Reload it before removing it.")
+            self.db.execute("DELETE FROM memory_relationships WHERE owner=? AND id=?", (owner, ident))
+            return True
 
     def memory_suggest_quote(self, owner, chat_id, source_message, quote, key, category="fact"):
         """Model-proposed categorization can only save the user's exact statement.

@@ -62,7 +62,7 @@ class RemoteResultImporter:
                 self.store.db.execute("UPDATE remote_import_preferences SET last_checked=?,failures=failures+1,last_error=? WHERE owner=? AND revision=?",
                     (self.clock(), "Result collection could not finish. Check local storage and the worker connection before trying again.", owner, row["revision"]))
 
-    async def poll(self, owner, client, ensure_current, *, commit_lock=None, transport=None):
+    async def poll(self, owner, client, ensure_current, *, commit_lock=None, transport=None, on_import=None):
         row = self._row(owner)
         if not row or not row["enabled"]:
             return {"imported": 0, "checked": False}
@@ -103,6 +103,11 @@ class RemoteResultImporter:
                     value = await client.import_result(owner, ident, transport, config=config, ensure_current=check,
                         commit_lock=commit_lock, completed_only=True)
                     imported += int(value["imported"])
+                    if value["imported"] and on_import is not None:
+                        try:
+                            on_import(value)
+                        except Exception:
+                            pass  # The completed import remains authoritative.
         except (RemoteError, TimeoutError) as exc:
             failed = True
             paused = isinstance(exc, RemoteError) and exc.status in (401, 403)

@@ -80,12 +80,62 @@
     el("p", "caption", "Pinning prioritizes this statement within its scope. Approval and relevance do not independently verify a fact. Save scope only preserves a suggestion's review state."), replaceLabel, editorActions); memory.body.append(editor);
   const duplicatesPanel = el("section", "section-card"), duplicates = el("div"); duplicates.id = "memory-duplicates";
   duplicatesPanel.append(el("h3", "", "Duplicate review"), el("p", "caption", "Combine only matching text with the same memory key, project and expiration. The chosen record stays active; other records and original source snapshots are retained."), duplicates); memory.body.append(duplicatesPanel);
+  const selectedMemories = new Map(), reviewPanel = el("section", "section-card"), reviewGroups = el("div"), reviewSelection = el("div");
+  reviewPanel.id = "memory-reconciliation"; reviewGroups.id = "memory-review-groups"; reviewSelection.id = "memory-review-selection";
+  const reviewKey = input("memory-review-key", "input", 120), reviewContent = input("memory-review-content", "textarea", 2000), reviewCategory = el("select"), reviewKind = el("select"), reviewKeep = el("select");
+  reviewCategory.id = "memory-review-category"; reviewKind.id = "memory-review-kind"; reviewKeep.id = "memory-review-keep";
+  options(reviewCategory, [["fact", "Fact"], ["preference", "Preference"], ["project", "Project"]]);
+  options(reviewKind, [["consolidates", "Combine wording I reviewed"], ["corrects", "Replace older statements with my correction"]]);
+  function showSelectedMemories(fill = false) {
+    const selected = [...selectedMemories.values()], oldKeep = reviewKeep.value;
+    reviewKeep.replaceChildren();
+    for (const row of selected) options(reviewKeep, [[row.id, row.memory_key + " · revision " + row.revision]]);
+    if (selectedMemories.has(oldKeep)) reviewKeep.value = oldKeep;
+    reviewSelection.replaceChildren(el("p", "caption", selected.length + " selected. Select two to twenty records with the same project scope. The earliest expiration is retained."));
+    for (const row of selected) reviewSelection.append(el("p", "note", row.memory_key + " · revision " + row.revision + ": " + row.content));
+    if (fill && selected.length) {
+      const row = selectedMemories.get(reviewKeep.value) || selected[0];
+      reviewKey.value = row.memory_key; reviewContent.value = row.content; reviewCategory.value = row.category;
+    }
+  }
+  reviewKeep.onchange = () => showSelectedMemories(true);
+  const clearSelected = button("Clear selection", () => { selectedMemories.clear(); reviewKey.value = reviewContent.value = relationshipNote.value = ""; renderMemories(); });
+  const reviewApply = button("Review and save this wording", async () => {
+    const scope = accountScope(), selected = [...selectedMemories.values()], keeper = reviewKeep.value;
+    selected.sort((a, b) => Number(b.id === keeper) - Number(a.id === keeper));
+    if (selected.length < 2 || selected.length > 20) return;
+    const revisions = selected.map(row => ({id: row.id, revision: row.revision}));
+    const final = {key: reviewKey.value, content: reviewContent.value, category: reviewCategory.value, kind: reviewKind.value};
+    const approved = await dialog("Save this reviewed memory?", "Your final wording:\n" + final.key + ": " + final.content + "\n\nReplaces these exact revisions:\n" + selected.map(row => row.memory_key + " (revision " + row.revision + "): " + row.content).join("\n") + "\n\nThe selected keeper becomes active. Other selected records become superseded. Original source snapshots are retained; expiry is never extended automatically.", null);
+    if (!approved || scope !== accountScope()) return;
+    const result = await action(() => api().reconcile_memories(revisions, final.key, final.content, final.category, final.kind));
+    if (result && scope === accountScope()) { selectedMemories.clear(); reviewKey.value = reviewContent.value = ""; await loadMemories(); }
+  }, "primary"); reviewApply.id = "memory-review-apply";
+  const relationshipKind = el("select"), relationshipNote = input("memory-relationship-note", "textarea", 500), relationshipList = el("div"), reconciliationHistory = el("div");
+  relationshipKind.id = "memory-relationship-kind"; relationshipList.id = "memory-relationships"; reconciliationHistory.id = "memory-review-history";
+  options(relationshipKind, [["related_to", "Related to"], ["depends_on", "Depends on"], ["contradicts", "Contradicts"]]);
+  const relationshipSave = button("Review and link selected memories", async () => {
+    const scope = accountScope(), selected = [...selectedMemories.values()];
+    if (selected.length !== 2) return;
+    const revisions = selected.map(row => ({id: row.id, revision: row.revision})), relation = relationshipKind.value, note = relationshipNote.value;
+    const approved = await dialog("Save your explicit relationship?", selected[0].memory_key + " " + relation.replaceAll("_", " ") + " " + selected[1].memory_key + "\n\nYour evidence: " + note + "\n\nThis is your assertion. APRIL does not infer or independently verify it. If either memory changes, this relationship needs review again.", null);
+    if (!approved || scope !== accountScope()) return;
+    if (await action(() => api().link_memories(revisions, relation, note)) && scope === accountScope()) { relationshipNote.value = ""; await loadMemories(); }
+  }); relationshipSave.id = "memory-relationship-save";
+  reviewPanel.append(el("h3", "", "Review corrections and related wording"), el("p", "caption", "APRIL suggests review when a key has different statements. You choose the final wording. Select records below or use a review group; similarity and recency never silently establish a fact."), reviewGroups, reviewSelection, clearSelected,
+    field("Record to keep and edit", reviewKeep), field("Final memory key", reviewKey), field("Exact wording to use", reviewContent), field("Category", reviewCategory), field("Reason for replacement", reviewKind), reviewApply,
+    el("h3", "", "Explicit relationships"), el("p", "caption", "Choose exactly two approved records in order, then state the evidence for their relationship. Relationships cannot enable tools or add unrelated memories to a request."), field("First selected memory…", relationshipKind), field("Your explicit evidence", relationshipNote), relationshipSave, relationshipList,
+    el("h3", "", "Recent review history"), reconciliationHistory);
+  memory.body.append(reviewPanel);
   const previewPanel = el("section", "section-card"), previewQuery = input("memory-preview-query", "textarea", 12000), previewResult = el("div"); previewResult.id = "memory-preview-result";
   const previewButton = button("Preview memory for this request", async () => {
     const scope = accountScope(), chat = current;
     const value = await action(() => api().preview_memory_context(chat, previewQuery.value));
     if (!value || scope !== accountScope() || chat !== current) return;
     previewResult.replaceChildren(el("p", "note", value.selected + " memories selected for " + (value.project || "this ungrouped chat") + ". " + value.method));
+    if (value.coverage) previewResult.append(el("p", "caption", value.coverage.lexical_examined + " / " + value.coverage.stored + " stored records eligible for lexical lookup · " + value.coverage.semantic_examined + " checked with local embeddings · " + value.coverage.relevant + " relevant candidates."));
+    if (value.budget) previewResult.append(el("p", "caption", value.budget.records_used + " / " + value.budget.records_limit + " memory slots · " + value.budget.characters_used + " / " + value.budget.characters_limit + " characters."));
+    if (value.retrieval) previewResult.append(el("p", "caption", value.retrieval.reason + " " + value.retrieval.language_note + (value.retrieval.truncated ? " The local embedding candidate budget was reached." : "")));
     for (const row of value.records || []) {
       const card = el("section", "section-card");
       card.append(el("strong", "", row.memory_key), el("p", "note", row.content), el("p", "caption", (row.reasons || []).join(" · ")),
@@ -116,6 +166,11 @@
     for (const row of selected) {
       const card = el("section", "section-card"), head = el("div", "section-row"), actions = el("div", "section-row"); card.dataset.memoryId = row.id;
       head.append(el("strong", "grow", row.memory_key), el("span", "pill", row.state)); card.append(head, el("p", "note", row.content));
+      if (["active", "suggested"].includes(row.state) && !row.expired) {
+        const choice = el("input"), label = el("label", "check-label"); choice.type = "checkbox"; choice.dataset.reviewMemory = row.id; choice.checked = selectedMemories.has(row.id);
+        choice.onchange = () => { if (choice.checked) selectedMemories.set(row.id, row); else selectedMemories.delete(row.id); showSelectedMemories(selectedMemories.size === 1); paint(); };
+        label.append(choice, document.createTextNode(" Select for correction or relationship review")); card.append(label);
+      }
       const origin = row.source_message ? "User message " + row.source_message : row.source_quote ? "Original conversation was removed" : "Owner entry";
       card.append(el("p", "caption", (row.provenance?.label || origin) + " · revision " + row.revision),
         el("p", "caption", (row.scope_project ? "Project: " + row.scope_project : "All projects when relevant") + (row.pinned ? " · pinned" : "") +
@@ -153,6 +208,29 @@
       card.append(el("p", "note", group.content), field("Keep", selectedKeep), combine); duplicates.append(card);
     }
     if (!(memoryData.duplicates || []).length) duplicates.append(el("p", "caption", "No exact duplicate approvals."));
+    reviewGroups.replaceChildren();
+    for (const group of memoryData.review_groups || []) {
+      const card = el("section", "section-card"); card.append(el("strong", "", group.key), el("p", "caption", group.reason));
+      card.append(button("Review these statements", () => {
+        selectedMemories.clear();
+        for (const item of group.records || []) { const row = memoryData.records.find(row => row.id === item.id && row.revision === item.revision); if (row) selectedMemories.set(row.id, row); }
+        renderMemories(); showSelectedMemories(true); reviewContent.focus();
+      })); reviewGroups.append(card);
+    }
+    if (!(memoryData.review_groups || []).length) reviewGroups.append(el("p", "caption", "No conflicting keys. Select records manually to review paraphrases or an explicit relationship."));
+    for (const [id, old] of selectedMemories) if (!memoryData.records.some(row => row.id === id && row.revision === old.revision && ["active", "suggested"].includes(row.state) && !row.expired)) selectedMemories.delete(id);
+    showSelectedMemories(); relationshipList.replaceChildren();
+    for (const row of memoryData.relationships || []) {
+      const card = el("section", "section-card"); card.append(el("strong", "", row.source_key + " " + row.relation.replaceAll("_", " ") + " " + row.target_key), el("p", "note", row.note), el("p", row.state === "current" ? "caption" : "inline-error", row.state === "current" ? row.provenance : "Needs review: a linked memory changed or expired. This relationship is not used."));
+      card.append(button("Remove relationship", async () => { const scope = accountScope(); if (await action(() => api().remove_memory_relationship(row.id, row.revision)) && scope === accountScope()) await loadMemories(); })); relationshipList.append(card);
+    }
+    reconciliationHistory.replaceChildren();
+    for (const review of memoryData.reconciliation_history || []) {
+      const details = el("details"), heading = el("summary", "", review.kind.replaceAll("_", " ") + " · " + new Date(review.created * 1000).toLocaleString()); details.append(heading);
+      if (review.result?.content) details.append(el("p", "note", "Approved wording: " + review.result.content));
+      for (const source of review.sources || []) details.append(el("p", "caption", source.memory_key + " · revision " + source.revision + ": " + source.content + (source.source_quote && source.source_quote !== source.content ? " · Original quote: " + source.source_quote : "")));
+      reconciliationHistory.append(details);
+    }
     paint();
   }
 
@@ -348,6 +426,7 @@
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
       responseDetail.value = "adaptive"; responseLanguage.value = "auto"; responseTone.value = "natural";
       duplicates.replaceChildren(); previewQuery.value = ""; previewResult.replaceChildren();
+      selectedMemories.clear(); reviewGroups.replaceChildren(); reviewSelection.replaceChildren(); relationshipList.replaceChildren(); reconciliationHistory.replaceChildren(); reviewKeep.replaceChildren(); reviewKey.value = reviewContent.value = relationshipNote.value = "";
       dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
       records.replaceChildren(); memoryCount.textContent = "";
       summaryText.textContent = summaryMeta.textContent = ""; recovery.replaceChildren();
@@ -362,6 +441,8 @@
       node.disabled = busy;
     }
     continueSaved.disabled = busy || !recoveryPlan?.can_continue || !state.models.length;
+    reviewApply.disabled = busy || selectedMemories.size < 2 || selectedMemories.size > 20;
+    relationshipSave.disabled = busy || selectedMemories.size !== 2 || [...selectedMemories.values()].some(row => row.state !== "active");
     evidenceOpen.disabled = busy || !current; evidenceMore.disabled = busy || !evidenceCursor;
     readRange.disabled = busy || !evidenceFiles.value; rangeNext.disabled = busy || !evidenceRange?.next_start || !evidenceFiles.value; useEvidence.disabled = busy || !evidenceRange?.text;
     reviewNext.disabled = busy || !reviewId || !reviewRemaining.length; reviewSave.disabled = busy || !reviewId;

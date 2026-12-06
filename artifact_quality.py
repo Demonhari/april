@@ -40,15 +40,8 @@ def _get(owner,chat_id,ident):
 
 
 def _warnings(spec):
-    issues=[]
-    if spec["format"]=="pptx":
-        for number,slide in enumerate(spec["slides"],1):
-            if len(slide["title"])>100:issues.append({"page":number,"check":"Long slide title; verify wrapping."})
-            if slide["layout"]=="custom":
-                for element in slide["elements"]:
-                    if element["type"]=="text" and (element["font_size"]<14 or len(element["text"])/max(.1,element["width"]*element["height"])>100):
-                        issues.append({"page":number,"check":"Dense or small custom text; inspect legibility and clipping."})
-    return issues[:40]
+    from artifact_design import quality_warnings
+    return quality_warnings(spec)
 
 
 def start_review(owner,chat_id,spec,assets=None):
@@ -71,7 +64,7 @@ def start_review(owner,chat_id,spec,assets=None):
         if not 1<=count<=500:raise ValueError()
     except Exception:
         raise ArtifactError("The rendered file has an unsupported page count or encoding.") from None
-    important=[n for n,s in enumerate(spec.get("slides",[]),1) if s.get("layout") in {"table","chart","image","custom"} and n<=count]
+    important=[n for n,s in enumerate(spec.get("slides",[]),1) if s.get("layout") in {"table","chart","image","custom","dashboard"} and n<=count]
     order=list(dict.fromkeys([1,count,*important,*range(1,count+1)]))
     row={"owner":owner,"chat_id":chat_id,"created":time.monotonic(),"raw":raw,"pdf":pdf,"spec":spec,
          "sha256":hashlib.sha256(raw).hexdigest(),"page_count":count,"order":order,"rendered":[],"busy":False,"warnings":_warnings(spec)}

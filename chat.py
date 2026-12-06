@@ -560,6 +560,8 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         tool_instructions=tool_instructions.replace("You have no private GitHub access or write tools.",
             "You can read repositories allowed by the selected GitHub credential. You cannot write through function tools.")
     personalization=options.get("personalization","")
+    from task_guidance import tool_inventory_guidance
+    personalization+=tool_inventory_guidance([*github_tools,*LOCAL_TOOLS,*extra_tools],options.get("web",False))
     personalization+=("\nThis work segment allows "+str(budget["round_limit"])+" model rounds, "+
         str(budget["call_limit"])+" tool calls and "+str(budget["evidence_limit"])+
         " tool-evidence characters. Save a progress checkpoint before nearing these limits when work.checkpoint is available. "+

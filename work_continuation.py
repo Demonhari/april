@@ -5,7 +5,7 @@ import json
 MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan",
-                        "auto_continue","max_segments","max_minutes","datasets"})
+                        "auto_continue","max_segments","max_minutes","datasets","assistant","study"})
 _STATEFUL_READS = {
     # Context selection is repeatable and still goes through each tool's own
     # grant/native-review checks. It does not write external application data.

@@ -15,6 +15,8 @@ class MemoryWorkCapabilitiesMixin:
         """
         value={"owner":owner,"providers":sorted(options.get("providers",())),
                "writes":sorted(options.get("write_providers",()))}
+        if options.get("_intelligence_fingerprint"):
+            value["intelligence"] = options["_intelligence_fingerprint"]
         value["connections"]={provider:(self.connections.get(owner,provider) or {}).get("connection_id","legacy-connection")
                               for provider in options.get("providers",())}
         if options.get("execute"):
@@ -111,6 +113,10 @@ class MemoryWorkCapabilitiesMixin:
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "records": self.store.memory_list(owner), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
+                    "review_groups": self.store.memory_review_groups(owner),
+                    "relationships": self.store.memory_relationships(owner),
+                    "reconciliation_history": self.store.memory_reconciliation_history(owner),
+                    "semantic_recall": self.store.settings(owner).get("semantic_recall", False),
                     "response_preferences":self.store.settings(owner)["response_preferences"],
                     "method": "Multilingual self-statements and model-categorized exact quotes; suggestions require review. Context applies relevance, project scope and expiration."}
         return self._action(action)
@@ -134,6 +140,15 @@ class MemoryWorkCapabilitiesMixin:
 
     def consolidate_memories(self, keep_id, revisions):
         return self._action(lambda: self.store.memory_consolidate(self._require(), keep_id, revisions))
+
+    def reconcile_memories(self, revisions, key, content, category="fact", relation="consolidates"):
+        return self._action(lambda: self.store.memory_reconcile(self._require(), revisions, key, content, category, relation))
+
+    def link_memories(self, revisions, relation, note):
+        return self._action(lambda: self.store.memory_link(self._require(), revisions, relation, note))
+
+    def remove_memory_relationship(self, ident, revision):
+        return self._action(lambda: self.store.memory_unlink(self._require(), ident, revision))
 
     def save_response_preferences(self, preferences):
         def action():

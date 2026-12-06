@@ -46,6 +46,7 @@ class CapabilitiesMixin:
         self._init_production()
         self._init_desktop_capabilities()
         self._init_experience()
+        self._init_workspace_hub()
 
     def _reset_capabilities(self):
         if not hasattr(self, "execution"):
@@ -96,7 +97,9 @@ class CapabilitiesMixin:
         state["interactive_preview"]=self._interactive_preview_state()
         state.update(self._desktop_capability_state())
         state.update(self._experience_state())
+        state.update(self._intelligence_state())
         if not self.owner:
+            state.update(self._workspace_hub_state(state))
             return state
         try:
             state["images"] = self._cached_capability(("images", self.owner), lambda: self.images.connected(self.owner))
@@ -119,6 +122,7 @@ class CapabilitiesMixin:
                     state["generated_images"] = self.images.list(self.owner, chat_id)
             except ChatError:
                 pass
+        state.update(self._workspace_hub_state(state))
         return state
 
     def _pick(self, kind, **kwargs):

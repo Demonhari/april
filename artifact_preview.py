@@ -6,6 +6,24 @@ from artifacts import ArtifactError, validate
 
 
 TEMPLATES = {
+    "executive-dashboard": {"name":"Executive dashboard", "format":"pptx", "title":"Executive review", "design":{"preset":"executive"}, "slides":[
+        {"title":"Executive review", "layout":"title", "subtitle":"Reporting period · Owner · Decision needed"},
+        {"title":"Outcomes and evidence", "layout":"dashboard", "metrics":[
+            {"label":"Primary outcome","value":"Not supplied","detail":"Replace with a measured result and period."},
+            {"label":"Target","value":"Not supplied","detail":"Record the agreed target and baseline."},
+            {"label":"Confidence","value":"Not assessed","detail":"State source quality and missing evidence."},
+            {"label":"Next milestone","value":"Not scheduled","detail":"Record owner, date and success measure."}],
+         "insight":"Use actual supplied evidence for every metric; unavailable values remain explicit."},
+        {"title":"Decisions and next actions", "layout":"table", "headers":["Decision","Evidence needed","Owner","By"], "rows":[["","","",""]]}]},
+    "decision-brief": {"name":"Decision brief with evidence", "format":"docx", "title":"Decision brief", "design":{"preset":"editorial"}, "blocks":[
+        {"type":"heading","text":"Decision and recommendation","level":1},
+        {"type":"paragraph","text":"State the decision needed, the recommendation and who owns it."},
+        {"type":"heading","text":"Evidence and alternatives","level":1},
+        {"type":"table","headers":["Option","Evidence","Tradeoff"],"rows":[["","",""]]},
+        {"type":"heading","text":"Counterevidence and uncertainty","level":1},
+        {"type":"paragraph","text":"Identify facts that challenge the recommendation and unresolved questions."},
+        {"type":"heading","text":"Action and review","level":1},
+        {"type":"table","headers":["Action","Owner","Due","Success measure"],"rows":[["","","",""]]}]},
     "meeting-notes": {"name": "Meeting notes", "format": "docx", "title": "Meeting notes", "blocks": [
         {"type": "heading", "text": "Meeting notes", "level": 1},
         {"type": "paragraph", "text": "Date: \nAttendees: \nPurpose: "},
@@ -118,6 +136,9 @@ def preview(spec):
                 output.append(_blocks([{"type": "bullets", "items": slide["bullets"]}]))
             elif layout == "two_column":
                 output.append('<div class="preview-columns">'+''.join('<div>'+_blocks([{"type":"bullets","items":slide[key]}])+'</div>' for key in ("left","right"))+'</div>')
+            elif layout == "dashboard":
+                output.append(_table(["Metric","Value","Detail"],[[m["label"],m["value"],m["detail"]] for m in slide["metrics"]]))
+                if slide["insight"]:output.append('<p>'+escape(slide["insight"])+'</p>')
             elif layout == "table":
                 output.append(_table(slide["headers"], slide["rows"]))
             elif layout == "chart":

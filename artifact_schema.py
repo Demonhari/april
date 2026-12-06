@@ -300,13 +300,17 @@ def validate(spec):
         raise ArtifactError("Presentation supports 1–40 slides.")
     output=[]
     for item in slides:
-        if not isinstance(item,dict) or set(item)-{"title","layout","subtitle","bullets","left","right","headers","rows","chart","attachment","caption","notes","elements"}:
+        if not isinstance(item,dict) or set(item)-{"title","layout","subtitle","bullets","left","right","headers","rows","chart","attachment","caption","notes","elements","metrics","insight"}:
             raise ArtifactError("Invalid slide fields.")
         layout=item.get("layout","bullets")
         row={"title":clean(item.get("title",""),180),"layout":layout}
         if layout=="custom":
             from artifact_design import slide_elements
             row["elements"]=slide_elements(item.get("elements"))
+        elif layout=="dashboard":
+            from artifact_design import dashboard_metrics
+            row["metrics"]=dashboard_metrics(item.get("metrics"))
+            row["insight"]=clean(item.get("insight",""),350)
         elif layout in ("title","section"):
             row["subtitle"]=clean(item.get("subtitle",""),2000)
         elif layout=="bullets":

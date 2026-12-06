@@ -1,11 +1,29 @@
-# APRIL 2.4 — response quality, evidence and desktop workflow completion
+# APRIL 2.5 — assistants, learning, sourced information and delivery
 
-APRIL 2.4 addresses the concrete desktop-code gaps from the comparison and
+APRIL 2.5 addresses the concrete desktop-code gaps from the comparison and
 corrects the distinction between missing, already implemented, setup-dependent
 and unmeasured capabilities. It adds real workflows and regression checks;
 it does not assert identical model behavior or inherit hosted ChatGPT services.
 
-## New in 2.4
+## New in 2.5
+
+| Area | Implemented workflow | Setup and evidence boundaries |
+| --- | --- | --- |
+| Custom assistants and guidance | Account-scoped versioned profiles with instructions, knowledge notes, templates and tool recommendations. Explicit composer suggestions use local rules; submitted requests include the actual tool inventory. Profiles are checked before a turn starts and included in continuation scope. | Profile recommendations never enable a tool. Editing/deleting a selected profile invalidates its old revision. The selected model still determines the response's reasoning quality. |
+| Learning | Per-turn Study guidance and persistent, manually reviewed flashcard decks. Reveal answers, record recall grades and revisit due cards. Reordering unchanged cards preserves progress; changed content resets that card. | Self-report is not a mastery measurement. Imported JSON is reviewed by the owner before saving. Profiles and decks are local records, not a hosted assistant or learning service. |
+| Memory quality | Hybrid lexical/optional on-device semantic ranking, coverage/fallback diagnostics, reviewed paraphrase/correction consolidation, explicit memory relationships and revision-bound history. | All active memory remains approved, scoped and unexpired. Changed relationships do not silently target a new revision. Native embeddings depend on language availability. Selective profile exports retain their existing scope and do not include new relationship audits. |
+| Live and rich information | Source/timestamp-bearing places, products, image references, market/sports snapshots; explicit Open-Meteo location search and weather tools. Exact successful weather receipts render even after an unfinished model code fence, with a visible display cap. | Web must be selected. Weather supplies model estimates and 1–7 UTC forecast days, not sensor observations or alerts. Other card types present supplied evidence, not newly provisioned feeds. Remote media/maps open only on clicks. |
+| Research and artifacts | Evidence coverage, counterevidence and source stances; persistent timeline/status filters. Five design presets, editable dashboard slides, executive/decision templates and contrast/density/missing-content checks. | Coverage descriptions are model/source assertions to verify. Design checks are heuristics; actual exported-file/page review and target Office inspection remain necessary. |
+| Discovery, files and delivery | Searchable capability directory, stored connection-check status, setup navigation, file filtering/sorting/local excerpt previews and a durable completion inbox. Imported remote results and local schedules share the inbox. | Directory readiness does not perform live probes. Temporary chats never create durable alerts. Desktop notifications are opt-in, generic, and depend on macOS settings; ordinary successful chat receipts are also opt-in. |
+| Response evaluation | Expanded cases, explicit imported tool/artifact evidence, response-digest-bound human rubric scores and evidence coverage reporting. | Real manual captures are necessary for tool/file/visual cases. Text matches, test counts and subjective scores do not establish a universal ChatGPT parity percentage. |
+
+New local tables are additive and included in the existing SQLite vault. Assistant
+profiles, study progress and reconciliation audits are not silently added to
+selective project/profile transfer formats. The Inbox retains at most 300
+receipts per account and shows at most 100. Notifications cannot retry work,
+change permissions or turn a partial result into a completed conversation.
+
+## Retained 2.4 experience improvements
 
 | Area | Implemented behavior | Coverage and limits |
 | --- | --- | --- |
@@ -193,7 +211,7 @@ while APRIL is running and the matching connection/preference is still valid.
 ## Updating and validation
 
 Quit APRIL, update the checkout and run `./run.sh`, or use `./update.sh` to rebuild.
-The app version is **2.4.0**. Schema additions are additive; this release does not
+The app version is **2.5.0** (build **20500**). Schema additions are additive; this release does not
 delete existing chats, images, projects, credentials or the legacy branch.
 
 Run `./verify.sh` for the offline suite. CI additionally requires runnable

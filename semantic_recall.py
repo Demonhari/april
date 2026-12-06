@@ -51,17 +51,67 @@ def cosine(a, b):
     return sum(x*y for x, y in zip(a, b)) / denom
 
 
+def score_candidates(query, texts, *, enabled=False, embedder=None, threshold=0.45, limit=160):
+    """Explain a bounded optional local lookup without persisting vectors.
+
+    Scores express similarity, never factual confidence or multilingual model
+    coverage. Invalid vectors and unsupported languages retain lexical recall.
+    The caller supplies already account/scope/expiry-filtered candidate text.
+    """
+    values = list(texts)
+    result = {"mode": "keyword", "scores": {}, "requested": bool(enabled or embedder),
+              "candidates": len(values), "examined": 0, "usable_vectors": 0,
+              "limit": limit, "truncated": False,
+              "reason": "On-device similarity is off; using local keyword and shared-language concepts.",
+              "language_note": "Installed language embeddings are not assumed to translate between languages."}
+    if not enabled and embedder is None:
+        return result
+    if not isinstance(query, str) or not query.strip():
+        result["reason"] = "Enter a request to check sentence similarity."
+        return result
+    if embedder is None:
+        embedder, result["reason"] = _system_embedder(query)
+    else:
+        result["reason"] = "Using the explicitly supplied local embedding function."
+    if embedder is None:
+        return result
+    try:
+        query_vector = embedder(query[:1200])
+        if cosine(query_vector, query_vector) is None:
+            result["reason"] = "No usable query embedding; using keyword recall."
+            return result
+        for index, value in enumerate(values[:limit]):
+            result["examined"] += 1
+            score = cosine(query_vector, embedder(value[:1200]))
+            if score is not None:
+                result["usable_vectors"] += 1
+                if score >= threshold:
+                    result["scores"][index] = round(score, 6)
+        result["truncated"] = len(values) > limit
+        if result["scores"]:
+            result["mode"] = "semantic"
+        else:
+            result["reason"] = "No sentence similarities met the relevance threshold; using keyword recall."
+    except Exception:
+        # Do not expose framework exception strings or claim partial model work
+        # as a successful retrieval mode.
+        result["scores"] = {}
+        result["reason"] = "Local sentence similarity could not finish; using keyword recall."
+    return result
+
+
 def rerank_recall(query, rows, keyword_matches, limit=5, embedder=None):
     """Rerank bounded keyword/recent passages and retrieve semantic-only matches.
 
 The injected embedder supports deterministic offline tests. At most 160
 passages are embedded per request, keeping work bounded on Intel Macs.
 """
-    fallback = {"mode": "keyword", "matches": list(keyword_matches)[:limit]}
+    fallback = {"mode": "keyword", "matches": list(keyword_matches)[:limit],
+                "reason": "Keyword recall; no usable local sentence similarities."}
     if not isinstance(query, str) or not query.strip():
         return fallback
     if embedder is None:
-        embedder, _ = _system_embedder(query)
+        embedder, fallback["reason"] = _system_embedder(query)
     if embedder is None:
         return fallback
     candidates = list(keyword_matches)[:30]
@@ -92,8 +142,14 @@ passages are embedded per request, keeping work bounded on Intel Macs.
             # A usable query vector alone is not evidence that semantic
             # retrieval worked for this language or these historical passages.
             return fallback
+        # Rank fusion retains direct keyword evidence while admitting genuine
+        # paraphrases, instead of discarding lexical matches for raw cosine.
+        ordered = sorted(scored, key=lambda value: value[0], reverse=True)
+        fused = {(title, passage): 1 / (20 + rank) for rank, (_, title, passage) in enumerate(ordered, 1)}
+        for rank, item in enumerate(keyword_matches, 1):
+            fused[item] = fused.get(item, 0) + 1 / (20 + rank)
         best, sources = [], {}
-        for _, title, passage in sorted(scored, key=lambda value: value[0], reverse=True):
+        for title, passage in sorted(fused, key=lambda item: (-fused[item], item)):
             if sources.get(title,0) >= 3 or (title,passage) in best:
                 continue
             sources[title]=sources.get(title,0)+1
@@ -106,6 +162,10 @@ passages are embedded per request, keeping work bounded on Intel Macs.
             if sources.get(title,0)<3 and (title,passage) not in best:
                 best.append((title, passage))
                 sources[title]=sources.get(title,0)+1
-        return {"mode": "semantic", "matches": best}
+        return {"mode": "semantic", "matches": best, "method": "keyword + on-device semantic",
+                "reason": "Combined lexical and installed sentence similarity ranks.",
+                "semantic_candidates": len(candidates), "semantic_matches": len(scored),
+                "candidate_limit": 160, "history_rows_examined": min(80, len(rows)),
+                "history_rows_available": len(rows), "truncated": len(rows) > 80 or len(candidates) >= 160}
     except Exception:
         return fallback

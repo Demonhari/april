@@ -90,7 +90,9 @@ class DocumentKnowledgeTests(unittest.TestCase):
         self.assertIn("parcel", result["matches"][0][1])
         self.assertEqual(cosine([0], [0]), None)
         fallback = rerank_recall("query", rows, [("Source", "exact keyword")], embedder=lambda _:None)
-        self.assertEqual(fallback, {"mode":"keyword", "matches":[("Source", "exact keyword")]})
+        self.assertEqual(fallback["mode"], "keyword")
+        self.assertEqual(fallback["matches"], [("Source", "exact keyword")])
+        self.assertEqual(fallback["reason"], "Keyword recall; no usable local sentence similarities.")
 
 
 if __name__ == "__main__":

@@ -120,7 +120,9 @@ class MalayalamMemoryTests(unittest.TestCase):
         matches=[("Preferences","എനിക്ക് മലയാളത്തിൽ മറുപടി വേണം.")]
         value=rerank_recall(query,[{"title":matches[0][0],"body":matches[0][1]}],matches,
                             embedder=lambda text:[1.,0.] if text==query else None)
-        self.assertEqual(value,{"mode":"keyword","matches":matches})
+        self.assertEqual(value["mode"], "keyword")
+        self.assertEqual(value["matches"], matches)
+        self.assertEqual(value["reason"], "Keyword recall; no usable local sentence similarities.")
 
 
 class ModelAwareContextTests(unittest.TestCase):

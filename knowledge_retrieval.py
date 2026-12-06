@@ -24,6 +24,8 @@ def retrieve_passages(query, chunks, *, limit=8, per_file=3, semantic=False, emb
     examines at most 160 candidates, spread across documents and positions; its
     coverage is explicitly reported instead of implying exhaustive embeddings.
     """
+    if type(limit) is not int or not 1 <= limit <= 100 or type(per_file) is not int or not 1 <= per_file <= 100:
+        raise ValueError("Choose bounded positive passage and per-file limits.")
     if type(offset) is not int or not 0 <= offset <= 2000:
         raise ValueError("Invalid retrieval offset.")
     if not isinstance(query, str) or not query.strip():
@@ -41,7 +43,7 @@ def retrieve_passages(query, chunks, *, limit=8, per_file=3, semantic=False, emb
         if overlap:
             ranked.append((score, row))
     ranked.sort(key=lambda value: (-value[0], value[1]["file_id"], value[1]["ordinal"]))
-    method, count, reason = "keyword", 0, "Semantic retrieval is off."
+    method, count, reason, semantic_match_count = "keyword", 0, "Semantic retrieval is off.", 0
     if semantic:
         from semantic_recall import _system_embedder, cosine
         if embedder is None:
@@ -86,7 +88,11 @@ def retrieve_passages(query, chunks, *, limit=8, per_file=3, semantic=False, emb
                     ident = (row["file_id"], row["ordinal"])
                     fused.setdefault(ident, [0, row])[0] += 1/(20+position)
                 ranked = sorted(fused.values(), key=lambda item: (-item[0], item[1]["file_id"], item[1]["ordinal"]))
-                method = "keyword + on-device semantic"
+                semantic_match_count = len(semantic_scores)
+                if semantic_scores:
+                    method = "keyword + on-device semantic"
+                else:
+                    reason = "No sentence similarities met the relevance threshold; keyword results are retained."
             except Exception:
                 reason = "On-device embeddings were unavailable for this query; keyword results are retained."
     # A new result page may use the same document again. Earlier returned
@@ -118,5 +124,10 @@ def retrieve_passages(query, chunks, *, limit=8, per_file=3, semantic=False, emb
     chosen = page
     return {"matches": chosen, "method": method, "examined_chunks": len(rows),
             "semantic_candidates": count, "semantic_reason": reason,
+            "semantic_matches": semantic_match_count,
+            "coverage": {"indexed_passages": len(rows), "lexical_examined": len(rows),
+                         "semantic_examined": count, "semantic_limit": 160,
+                         "semantic_partial": bool(semantic and count < len(rows)),
+                         "returned": len(chosen), "returned_limit": limit},
             "total_matches":len(eligible), "offset":offset,
             "next_offset":offset+len(chosen) if offset+len(chosen)<len(eligible) else None}

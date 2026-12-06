@@ -23,6 +23,8 @@ def read_only_call(call, providers=()):
     name = str(call.get("name", "")).split(".")[-1]
     if namespace in {"github", "workspace", "april", "knowledge", "datasets"}:
         return True  # These fixed namespaces contain no mutation handlers.
+    if namespace == "live_info":
+        return name in {"search_locations", "weather"}
     if namespace == "memory":
         return name == "source_statements"
     if namespace == "connected":

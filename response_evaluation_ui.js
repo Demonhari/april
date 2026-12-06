@@ -19,6 +19,9 @@
       checkbox.type = "checkbox"; checkbox.value = item.id; checkbox.disabled = !item.live_text; checkbox.dataset.liveText = item.live_text ? "yes" : "no";
       label.prepend(checkbox); heading.append(label, document.createTextNode(item.live_text ? "" : " · manual capture"));
       row.append(heading, el("pre", "evidence-json", JSON.stringify(item.history, null, 2)), el("p", "", item.prompt));
+      if (item.kind) row.append(el("p", "caption", "Case type: " + item.kind));
+      for (const step of item.setup || []) row.append(el("p", "caption", "Setup: " + step));
+      if (item.required_evidence?.length) row.append(el("p", "caption", "Capture evidence: " + item.required_evidence.join(", ") + ". Import these observations with the response; text-only runs do not exercise this workflow."));
       for (const criterion of item.review || []) row.append(el("p", "caption", criterion));
       root.append(row);
     }
@@ -48,6 +51,7 @@
     const root = $("response-eval-report"); root.replaceChildren();
     const report = value.report, summary = report.summary || {};
     root.append(el("h3", "", "Captured results"), el("p", "note", summary.complete_captures + " complete captures · " + summary.mechanical_checks + " mechanical checks · " + summary.failed_checks + " failed checks"));
+    if (summary.scored_captures != null) root.append(el("p", "caption", summary.scored_captures + " captures with every rubric dimension scored · " + (summary.captures_missing_evidence || 0) + " captures missing requested evidence. Scores reflect the evaluator's judgment of these answers."));
     const actions = el("div", "section-row");
     for (const [kind, title] of [["captures", "Export captured JSONL"], ["markdown", "Save review report"]]) {
       const button = el("button", "", title); button.onclick = () => action(() => api().export_response_evaluation(ident, kind, baseline), true); actions.append(button);
@@ -55,18 +59,43 @@
     root.append(actions);
     if (report.baseline) {
       root.append(el("h4", "", "Baseline comparison"));
-      for (const item of report.baseline.comparisons || []) root.append(el("p", item.regressions.length ? "inline-error" : "caption", item.case_id + " / " + item.surface + ": " + (item.regressions.length ? "Regressed: " + item.regressions.join(", ") : !item.comparable ? item.limitations.join(" ") : "No mechanical regression detected.")));
+      for (const item of report.baseline.comparisons || []) {
+        root.append(el("p", item.regressions.length ? "inline-error" : "caption", item.case_id + " / " + item.surface + ": " + (item.regressions.length ? "Regressed: " + item.regressions.join(", ") : !item.comparable ? item.limitations.join(" ") : "No mechanical regression detected.")));
+        for (const change of item.human_score_changes || []) root.append(el("p", "caption", change.dimension + ": " + change.before + " → " + change.after + ". " + change.note));
+      }
       root.append(el("p", "caption", report.baseline.note));
     }
+    for (const comparison of report.comparisons || []) root.append(el("p", "caption", comparison.case_id + ": " + (comparison.matched_setup ? "Both surfaces have matching recorded setup. " : (comparison.limitations || []).join(" ") + " ") + comparison.verdict));
     for (const capture of value.run.captures || []) {
       const finding = report.results.find(item => item.case_id === capture.case_id && item.surface === capture.surface);
       const card = el("section", "section-card"); card.append(el("h4", "", capture.case_id + " / " + capture.surface), el("p", "caption", finding.status + (capture.elapsed_seconds == null ? "" : " · " + capture.elapsed_seconds + " seconds")));
       card.append(el("pre", "evidence-json", capture.response || "No response was captured."));
       for (const check of finding.mechanical_checks) card.append(el("p", check.passed ? "caption" : "inline-error", (check.passed ? "Passed: " : "Failed: ") + check.check));
       for (const criterion of finding.review_criteria) card.append(el("p", "caption", "Review: " + criterion));
+      if (finding.evidence_coverage?.required?.length) {
+        const coverage = finding.evidence_coverage;
+        card.append(el("p", coverage.missing.length ? "inline-error" : "caption", coverage.missing.length ? "Evidence still needed: " + coverage.missing.join(", ") : "Requested evidence observations are present."), el("p", "caption", coverage.note));
+      }
+      for (const evidence of capture.evidence || []) card.append(el("pre", "evidence-json", typeof evidence === "string" ? evidence : JSON.stringify(evidence, null, 2)));
+      const scoreFields = new Map();
+      for (const dimension of finding.rubric || []) {
+        const label = el("label", "stack-field", dimension.label), score = el("select"); score.dataset.rubricDimension = dimension.id; score.setAttribute("aria-label", dimension.label + " score");
+        const unscored = el("option", "", "Not assessed"); unscored.value = ""; score.append(unscored);
+        for (const [value, text] of Object.entries(report.score_labels || {0: "Unusable", 1: "Major problems", 2: "Needs substantial revision", 3: "Usable with minor revision", 4: "Meets reviewed criteria"})) { const option = el("option", "", value + " · " + text); option.value = value; score.append(option); }
+        const savedScore = capture.human_review?.scores?.[dimension.id]; score.value = Number.isInteger(savedScore) ? String(savedScore) : "";
+        score.disabled = value.run.status === "running"; scoreFields.set(dimension.id, score); label.append(score); card.append(label);
+      }
+      const verdict = el("select"), verdictLabel = el("label", "stack-field", "Your judgment"); verdict.setAttribute("aria-label", "Human review verdict");
+      for (const [id, text] of [["unreviewed", "No overall judgment"], ["meets_criteria", "Meets this case's reviewed criteria"], ["needs_changes", "Needs changes"], ["cannot_assess", "Cannot assess from this capture"]]) { const option = el("option", "", text); option.value = id; verdict.append(option); }
+      verdict.value = capture.human_review?.verdict || "unreviewed"; verdictLabel.append(verdict);
+      if (finding.rubric?.length) card.append(verdictLabel, el("p", "caption", "Human review: " + (finding.human_review_status || "not_recorded") + ". A score does not verify a tool result or establish product parity."));
       const notes = el("textarea"); notes.maxLength = 4000; notes.value = capture.human_review?.notes || ""; notes.placeholder = "Your assessment of correctness, clarity and usefulness";
       const save = el("button", "", "Save human review"); save.disabled = value.run.status === "running";
-      save.onclick = async () => { const stamp = generation; const saved = await action(() => api().save_response_review(ident, capture.case_id, capture.surface, notes.value)); if (saved && same(stamp)) await show(ident); };
+      save.onclick = async () => {
+        const stamp = generation, scores = Object.fromEntries([...scoreFields].filter(([, control]) => control.value !== "").map(([key, control]) => [key, Number(control.value)]));
+        const review = finding.response_sha256 ? {notes: notes.value, scores, verdict: verdict.value, expected_response_sha256: finding.response_sha256} : notes.value;
+        const saved = await action(() => api().save_response_review(ident, capture.case_id, capture.surface, review)); if (saved && same(stamp)) await show(ident);
+      };
       card.append(notes, save); root.append(card);
     }
     for (const limitation of report.limitations || []) root.append(el("p", "caption", limitation));

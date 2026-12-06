@@ -9,10 +9,10 @@ def generation_options(value, model=None):
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
                "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
-               "auto_continue", "max_segments", "max_minutes", "datasets"}
+               "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")
@@ -33,6 +33,8 @@ def generation_options(value, model=None):
             or any(not isinstance(e, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", e) for e in extensions)):
         raise ChatError("Select at most twelve extensions.")
     skills = value.get("skills", [])
+    from assistant_profiles import validate_assistant_selection
+    assistant = validate_assistant_selection(value.get("assistant"))
     datasets = value.get("datasets", [])
     if (not isinstance(datasets,list) or len(datasets)>3 or any(not isinstance(item,str) or not re.fullmatch(r"[a-f0-9]{32}",item) for item in datasets)):
         raise ChatError("Select at most three open dataset snapshots.")
@@ -53,5 +55,5 @@ def generation_options(value, model=None):
         selected = value.get(name, default)
         if type(selected) is not int or not minimum <= selected <= maximum:
             raise ChatError("Choose " + name.replace("_", " ") + " between " + str(minimum) + " and " + str(maximum) + ".")
-    return {**value, "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)), "datasets":list(dict.fromkeys(datasets)),
+    return {**value, "assistant": assistant, "study": value.get("study", False), "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)), "datasets":list(dict.fromkeys(datasets)),
             "research_domains": list(dict.fromkeys(d.lower() for d in domains)), "research_plan": plan}

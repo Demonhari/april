@@ -1,4 +1,4 @@
-# APRIL 2.4 live acceptance
+# APRIL 2.5 live acceptance
 
 These checks establish behavior that offline tests and ad-hoc-signed CI builds cannot
 establish. Run them on the intended Mac and account after updating the checkout.
@@ -6,7 +6,48 @@ Record the commit, macOS version, architecture, audio device, model and observed
 result. Do not record tokens, private provider responses or microphone audio in
 the repository. A skipped check remains unverified.
 
-## New 2.4 experience checks
+## New 2.5 completion checks
+
+1. Create an assistant from a template, edit its knowledge notes and recommended
+   tools, and select it for one turn. Confirm recommended apps/tools remain off.
+   Update its revision before sending and verify the old selection is rejected
+   without consuming queued attachments. Pause/resume a task with the same
+   revision; changing the profile must require a new selection.
+2. Click Suggestions on research, code and data requests. Verify no model call
+   or external lookup starts before Send and suggestions reflect selected tools.
+   Enable Study mode, save a reviewed three-card deck, reveal/grade each card,
+   restart and confirm due/progress state. Change one card and verify only its
+   progress resets. Switch accounts and confirm no prior profile/card leaks.
+3. Add a paraphrase and a correction to approved memories. Preview context,
+   inspect lexical/semantic coverage, review the proposed replacement, and
+   reconcile using the current revisions. Add a supported relationship, edit a
+   referenced memory and verify the stale relationship is excluded. Test an
+   unavailable native embedding language and confirm visible local fallback.
+4. With Web off, request weather and verify no live-info request runs. Enable Web
+   and ask for an ambiguous place; inspect candidates before selecting the right
+   location. Check current model-estimate label, units, UTC forecast dates,
+   actual request/source URL and timestamp against Open-Meteo. A denied request
+   must remain unavailable, without fabricated values. Confirm old saved cards
+   show their original timestamps. Maps/images must not load without a click.
+5. Produce a sourced evidence comparison and timeline. Filter coverage/status,
+   refresh and verify the filter remains. Export a preset dashboard as PPTX and
+   a decision brief; compare native slide/table content, wrapping and contrast
+   with the preview and quality warnings in the intended Office application.
+6. Search Directory and open provider/runtime setup. Confirm local stored status
+   does not perform a health probe or grant access. Filter/sort the File library
+   and preview excerpts; confirm previewing does not attach/send a file.
+7. Complete saved research/work and a schedule; check Inbox status and result
+   navigation. Enable generic desktop notifications, background APRIL and check
+   macOS notification delivery/settings. No title, account or message text should
+   appear in the native alert. Temporary chats must leave no inbox receipt.
+   Import the same remote result twice and confirm a single receipt. Switch
+   accounts while a result arrives and verify no cross-account notification.
+8. Capture a real response check, attach the required tool/artifact evidence and
+   enter rubric scores. Replace the imported response with a different digest
+   and verify the old human score is not applied. Assess the resulting answer
+   quality using matched prompts/models/settings rather than the unit-test count.
+
+## Retained 2.4 experience checks
 
 1. Open Command-K, search for Data analysis, navigate with the arrow keys and
    Enter, then search for a saved conversation. In Capabilities enable

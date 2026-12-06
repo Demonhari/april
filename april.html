@@ -109,8 +109,9 @@ const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$
  desktop:!!(capabilities().desktop?.enabled&&document.getElementById("tool-desktop")?.checked),parallel:$("tool-parallel").checked,
  research_domains:$("research-domains").value.split(/[,\s]+/).map(v=>v.trim()).filter(Boolean),research_plan:$("research-plan").value,
  ...(window.aprilAutoOptions?window.aprilAutoOptions():{}),
+ ...(window.aprilIntelligenceOptions?window.aprilIntelligenceOptions():{}),
  datasets:window.aprilSelectedDatasets?window.aprilSelectedDatasets():[]});
-function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
+function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();if(window.aprilResetIntelligence)window.aprilResetIntelligence();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
 const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365"};
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;}
@@ -417,7 +418,8 @@ function paintConnections(){
 }
 let libraryMatches=null;
 function paintLibrary(){
- const visible=(state.library||[]).filter(file=>libraryMatches===null||libraryMatches.has(file.id));
+ const matches=(state.library||[]).filter(file=>libraryMatches===null||libraryMatches.has(file.id));
+ const visible=window.aprilFilterLibrary?window.aprilFilterLibrary(matches):matches;
  const root=$("library-list"),key=JSON.stringify([visible,localBusy,state.busy]);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
  $("library-import").disabled=$("library-search").disabled=localBusy||state.busy;
  for(const file of visible){
@@ -428,7 +430,8 @@ function paintLibrary(){
   attach.onclick=async()=>{const result=await action(()=>api().attach_library(file.id));if(result)$("library-dialog").close();};
   remove.onclick=()=>action(()=>api().delete_library(file.id));
   const reindex=el("button","","Reindex");reindex.disabled=localBusy||state.busy;reindex.onclick=()=>action(()=>api().reindex_library(file.id));
-  row.append(info,attach,reindex,remove);root.append(row);
+  const preview=el("button","","Preview");preview.disabled=localBusy||!window.aprilPreviewLibrary;preview.onclick=()=>window.aprilPreviewLibrary(file);
+  row.append(info,preview,attach,reindex,remove);root.append(row);
  }
  if(!visible.length)root.append(el("p","caption",libraryMatches===null?"No saved files yet.":"No matching files."));
 }

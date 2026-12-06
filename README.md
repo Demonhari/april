@@ -1,18 +1,20 @@
-# APRIL 2.4 — personal macOS work assistant
+# APRIL 2.5 — personal macOS work assistant
 
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The December 2026 quality release adds claim-level source citations, evidence
-comparisons, reviewed memory selection and project scope, source-bound coding
-acceptance checks, actual response evaluation runs, complete local dataset
-queries, quick access and timestamped video-frame review. It builds on concurrent
-tasks, bounded continuation, native voice/image workflows, progressive document
-retrieval and exact-file review. Tested source stays connected to reviewed
-publication, and an independently hosted read-only worker can deliver completed
-results automatically while APRIL is open.
+The December 2026 completion release adds versioned custom assistants, local
+composer guidance, Study mode and saved recall cards; hybrid memory retrieval,
+reviewed corrections and explicit relationships; sourced information cards and
+optional live weather; presentation design presets and evidence review; and a
+capability directory, completion inbox and local file previews. It builds on
+concurrent tasks, bounded continuation, native voice/image workflows, progressive
+document retrieval, complete local dataset queries and source-bound coding
+acceptance. Tested source stays connected to reviewed publication, and an
+independently hosted read-only worker can deliver completed results
+automatically while APRIL is open.
 Some capabilities need an optional runtime, a macOS permission, or a
 separate service connection. APRIL does not inherit every hosted ChatGPT feature
 or import ChatGPT conversations, memory, projects, or entitlements.
@@ -25,6 +27,36 @@ still need a separate service or cannot be supplied by a desktop code update.
 
 ## New desktop workflows
 
+- **Assistants** saves named instructions, knowledge notes and tool
+  recommendations. Choose an exact saved revision under Tools for the next turn.
+  Recommendations do not enable capabilities. Saving changes invalidates an old
+  selection and a paused task cannot silently adopt a changed assistant.
+- **Suggestions** inspects the current composer text locally when clicked and
+  explains relevant available/selected capabilities. It does not contact a model,
+  enable tools, or send a message. The submitted model request also receives the
+  actual registered tool inventory and task guidance.
+- **Study mode** is a per-turn teaching preference. **Study cards** saves
+  reviewed question/answer/source JSON, reveals answers on request and schedules
+  practice from the learner's explicit recall grade. A grade records self-report,
+  not independently verified mastery. Profiles and study records stay in this
+  account's local database; selective profile/project transfers do not include them.
+- **Directory** searches built-in capabilities, provider connections and
+  allowlisted extensions by local readiness. Open an existing setup screen from
+  a card; connecting, probing and granting permissions remain explicit actions.
+- **Inbox** collects saved work/research/coding completions, schedule updates and
+  imported remote results, including failures and pauses. It excludes temporary
+  chats and deduplicates delivery. Generic macOS notifications and successful
+  ordinary-chat receipts are separate preferences, both off initially.
+- **File library** filters by type, sorts by date/name/size and previews a bounded
+  local text excerpt. Previewing never attaches or submits the file.
+- **Web weather** resolves the requested place and retrieves Open-Meteo model
+  estimates/forecasts only with Web selected. Validated cards preserve units,
+  timestamps and the actual source URL. Place, product, image-reference, market
+  and sports cards can present supplied sourced data; those renderers do not
+  constitute independent live feeds or automatically load remote images/maps.
+- **Artifact design** offers five reusable presets, editable dashboard slides
+  and executive/decision templates, with contrast, density and missing-content
+  checks before export. Inspect the exported result in its target application.
 - **Command-K** opens action/conversation search; **Command-Shift-N** starts a
   conversation and **Command-L** focuses the composer. Enable **Option-Space**
   in Capabilities for session-only global quick chat. It registers one shortcut
@@ -44,6 +76,10 @@ still need a separate service or cannot be supplied by a desktop code update.
   skips code, citation metadata and URLs.
 - **Memory** includes response detail/language/tone, project-only memories,
   expiration, pinning, duplicate review and a local context-selection preview.
+  Hybrid recall reports its lexical/semantic contribution and fallback coverage.
+  Review suggested paraphrases or corrections before reconciling them into an
+  approved replacement; explicit relationships are revision bound and stale
+  relationships are excluded from active context.
   Auto language follows the latest user request, including English and Malayalam.
 - **Coding workspace → Acceptance checks** binds required commands and explicit
   owner observations to the current source digest. If checks are defined,
