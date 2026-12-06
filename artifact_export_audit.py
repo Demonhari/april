@@ -104,13 +104,22 @@ def inspect_export(spec, raw):
                 expected_images = sum(element["type"] == "image" for element in expected.get("elements", [])) if expected["layout"] == "custom" else int(expected["layout"] == "image")
                 if images != expected_images or charts != int(expected["layout"] == "chart") or tables != int(expected["layout"] == "table"):
                     raise ArtifactError("An exported slide lost a requested image, editable chart or table.")
+                if layout == "table":
+                    from artifact_render import _cell
+                    table = next(shape.table for shape in slide.shapes if shape.has_table)
+                    expected_rows = [expected["headers"], *expected["rows"]]
+                    if len(table.rows) != len(expected_rows) or len(table.columns) != len(expected["headers"]):
+                        raise ArtifactError("An exported presentation table changed dimensions.")
+                    if any(table.cell(r, c).text != _cell(value).replace("\r\n", "\n").replace("\r", "\n")
+                           for r, values in enumerate(expected_rows) for c, value in enumerate(values)):
+                        raise ArtifactError("An exported presentation table changed requested cell text.")
                 for index, shape in enumerate(slide.shapes, 1):
                     if min(shape.left, shape.top) < -9144 or shape.left+shape.width > deck.slide_width+9144 or shape.top+shape.height > deck.slide_height+9144:
                         warn("An exported object extends beyond the slide. Inspect and reposition it.", page, "Shape " + str(index))
                 output["inventory"].append({"page": page, "text_boxes": len(texts), "images": images, "editable_charts": charts, "editable_tables": tables})
                 if expected.get("notes") and slide.notes_slide.notes_text_frame.text != expected["notes"]:
                     raise ArtifactError("The exported presentation changed the requested speaker notes.")
-            check("Slide count, requested visible text, native image/chart/table counts and speaker notes match the presentation.")
+            check("Slide count, requested visible text, native image/chart/table counts, table cell text and speaker notes match the presentation.")
             check("Inspected exported object bounds against each slide's actual dimensions.")
         elif spec["format"] == "docx":
             from docx import Document
@@ -134,10 +143,15 @@ def inspect_export(spec, raw):
             for table, expected in zip(doc.tables, expected_tables):
                 if len(table.rows) != len(expected["rows"])+1 or len(table.columns) != len(expected["headers"]):
                     raise ArtifactError("An exported document table has unexpected dimensions.")
+                from artifact_render import _cell
+                for row, values in zip(table.rows, [expected["headers"], *expected["rows"]]):
+                    if any(cell.text != _cell(value).replace("\r\n", "\n").replace("\r", "\n")
+                           for cell, value in zip(row.cells, values)):
+                        raise ArtifactError("An exported document table changed requested cell text.")
             if len(doc.inline_shapes) != sum(block["type"] == "image" for block in blocks):
                 raise ArtifactError("The exported document did not preserve its selected images.")
             output["inventory"] = [{"paragraphs": len(doc.paragraphs), "editable_tables": len(doc.tables), "images": len(doc.inline_shapes), "sections": len(doc.sections)}]
-            check("Requested paragraph text, native document table dimensions and selected image count match the document.")
+            check("Requested paragraph text, native document table dimensions and cell text, and selected image count match the document.")
         elif spec["format"] == "pdf":
             from pypdf import PdfReader
             doc = PdfReader(io.BytesIO(raw), strict=True)

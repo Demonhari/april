@@ -96,6 +96,19 @@ class DatasetJoinTests(unittest.TestCase):
         self.assertTrue(values["mixed_numeric_text"])
         self.assertEqual(values["numeric_count"], 3)
 
+    def test_frequency_uses_all_present_values_and_paginates_exact_counts(self):
+        data = dataset("freq", ["group", "value"], [["keep", "A"], ["keep", "A"], ["keep", "a"], ["keep", " "], ["skip", "A"]])
+        spec = {"operation": "frequency", "columns": ["value"], "limit": 1,
+                "filters": [{"column": "group", "operator": "eq", "value": "keep"}]}
+        first = analyze(data, spec)
+        self.assertEqual((first["matched_rows"], first["present_count"], first["missing_count"]), (4, 3, 1))
+        self.assertEqual(first["values"], [{"value": "A", "count": 2, "fraction_of_present": 2/3}])
+        second = analyze(data, {**spec, "offset": first["next_offset"]})
+        self.assertEqual(second["values"][0]["value"], "a")
+        self.assertIsNone(second["next_offset"])
+        with self.assertRaises(DataError):
+            analyze(data, {**spec, "columns": ["group", "value"]})
+
     def test_export_rejects_account_change_or_closed_selection_during_save(self):
         class Host(ExperienceCapabilitiesMixin):
             owner = "owner"

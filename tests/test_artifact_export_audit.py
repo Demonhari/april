@@ -54,6 +54,22 @@ class ExportAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ArtifactError, "visible text"):
             inspect_export(spec, output.getvalue())
 
+    def test_native_table_content_is_checked_not_just_dimensions(self):
+        from docx import Document
+        from pptx import Presentation
+        document = validate({"format": "docx", "title": "Audit", "blocks": [{"type": "table", "headers": ["Item"], "rows": [["Original"]]}]})
+        original = file_bytes(document); inspect_export(document, original)
+        doc = Document(io.BytesIO(original)); doc.tables[0].cell(1, 0).text = "Changed"
+        output = io.BytesIO(); doc.save(output)
+        with self.assertRaisesRegex(ArtifactError, "cell text"):
+            inspect_export(document, output.getvalue())
+        spec = validate({"format": "pptx", "title": "Audit", "slides": [{"title": "Source", "layout": "table", "headers": ["Item"], "rows": [["Original"]]}]})
+        original = file_bytes(spec); inspect_export(spec, original)
+        deck = Presentation(io.BytesIO(original)); next(shape.table for shape in deck.slides[0].shapes if shape.has_table).cell(1, 0).text = "Changed"
+        output = io.BytesIO(); deck.save(output)
+        with self.assertRaisesRegex(ArtifactError, "cell text"):
+            inspect_export(spec, output.getvalue())
+
     def test_exported_geometry_and_source_layering_produce_actionable_diagnostics(self):
         from pptx import Presentation
         spec = validate({"format": "pptx", "title": "Layers", "slides": [{"title": "Layer order", "layout": "custom", "elements": [

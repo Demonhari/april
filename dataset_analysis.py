@@ -4,6 +4,7 @@ The model receives opaque snapshot IDs and query results, never paths or a SQL/
 Python execution surface. Calculations use all matching rows, with explicit
 coverage when result rows are paginated or grouped output is truncated.
 """
+from collections import Counter
 from dataclasses import dataclass
 import csv
 import hashlib
@@ -197,8 +198,8 @@ def analyze(dataset, spec):
     if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins", "order_by"}:
         raise DataError("Invalid dataset query.")
     operation = spec.get("operation", "profile")
-    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation"}:
-        raise DataError("Choose profile, quality, rows, aggregate, histogram or correlation.")
+    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation", "frequency"}:
+        raise DataError("Choose profile, quality, rows, aggregate, histogram, correlation or frequency.")
     columns = spec.get("columns", [])
     if (not isinstance(columns, list) or len(columns) > MAX_COLUMNS or len(set(map(str, columns))) != len(columns)
             or any(not isinstance(c, str) or c not in dataset.columns for c in columns)):
@@ -296,6 +297,26 @@ def analyze(dataset, spec):
             characters += cost
         result.update(group_by=groups, group_count=len(ordered), offset=offset,
                       next_offset=offset+len(page) if offset+len(page) < len(ordered) else None, groups=page)
+    elif operation == "frequency":
+        if len(columns) != 1 or groups:
+            raise DataError("Choose exactly one frequency column without grouping.")
+        counts = Counter(row[indices[0]] for row in rows if row[indices[0]].strip())
+        present = sum(counts.values())
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        page, characters = [], 0
+        for value, count in ordered[offset:offset+limit]:
+            item = {"value": value, "count": count, "fraction_of_present": count / present}
+            cost = len(json.dumps(item, ensure_ascii=False))
+            if characters + cost > 100_000:
+                if not page:
+                    raise DataError("This frequency value exceeds the output budget.")
+                break
+            page.append(item)
+            characters += cost
+        result.update(column=columns[0], distinct_present_count=len(ordered), present_count=present,
+                      missing_count=len(rows)-present, values=page, offset=offset,
+                      next_offset=offset+len(page) if offset+len(page) < len(ordered) else None,
+                      note="Frequency counts cover all filtered rows. Exact text values retain case and whitespace; blank values are counted separately. Fractions use all present values, not only the returned page.")
     elif operation == "histogram":
         if len(columns) != 1:
             raise DataError("Choose exactly one histogram column.")
@@ -375,7 +396,7 @@ class DatasetSession:
 
 DATASET_TOOLS = [{"type": "namespace", "name": "datasets", "description": "Query the immutable datasets explicitly selected for this turn. Full local calculations; only returned results go to the model. No filesystem paths, SQL, Python or writes.", "tools": [
     _function("list", "List the exact authorized dataset snapshots and their columns, worksheet and coverage.", {}),
-    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
+    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation|frequency; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Frequency reports exact categorical counts and paginated fractions for one column. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
     _function("join", "Join two snapshots selected for this turn, then analyze all joined rows locally. join_json: {left_on:[column],right_on:[column],how:inner|left|full,relationship:one_to_one|many_to_one|one_to_many|many_to_many,query:{...analyze query}}. Up to three exact text keys; blanks never match. Default many_to_one rejects duplicate right keys; many_to_many must be explicit and is bounded. Result columns are prefixed left. and right.; provenance and unmatched counts are included. No dataset is written or shared beyond the returned query result.", {"left_id": {"type": "string"}, "right_id": {"type": "string"}, "join_json": {"type": "string"}})
 ]}]
 
