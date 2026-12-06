@@ -167,13 +167,35 @@ class SpaceWorkspace:
             chat = self._chat(owner, chat_id)
             # Item ownership is independent of provenance. Project='' is the
             # account's personal collection, including orphaned original chats.
-            rows = self.store.db.execute("""
-                SELECT id,chat_id,project,kind,title,revision,digest,updated
-                FROM space_items
-                WHERE owner=? AND project=? AND (?='' OR instr(lower(title),?)>0)
-                ORDER BY updated DESC LIMIT 200
-            """, (owner, chat["project"], query.strip().lower(), query.strip().lower())).fetchall()
-            return {"project": chat["project"], "items": [dict(row) for row in rows],
+            needle = query.strip().casefold()
+            fields = "id,chat_id,project,kind,title,revision,digest,updated" + (",payload" if needle else "")
+            rows = self.store.db.execute(
+                "SELECT " + fields + " FROM space_items WHERE owner=? AND project=? ORDER BY updated DESC LIMIT 200",
+                (owner, chat["project"])).fetchall()
+            items = []
+            for row in rows:
+                item = dict(row)
+                if needle:
+                    payload = item.pop("payload")
+                    if needle in item["title"].casefold():
+                        item["matched_in"] = "title"
+                    else:
+                        # Search saved content values, not JSON property names,
+                        # other projects, remote sources or linked file contents.
+                        pending = [json.loads(payload)]
+                        while pending:
+                            value = pending.pop()
+                            if isinstance(value, dict):
+                                pending.extend(value.values())
+                            elif isinstance(value, list):
+                                pending.extend(value)
+                            elif isinstance(value, (str, int, float)) and needle in str(value).casefold():
+                                item["matched_in"] = "content"
+                                break
+                        if "matched_in" not in item:
+                            continue
+                items.append(item)
+            return {"project": chat["project"], "items": items,
                     "note": "Local pages, workbooks and presentations. Opening Space makes no model or provider request."}
 
     def _source(self, owner, project, chat_id, kind, ident):

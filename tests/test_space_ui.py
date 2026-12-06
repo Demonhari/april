@@ -21,7 +21,7 @@ window.pywebview.api=new Proxy(beforeSpaceApi,{get:(target,name)=>{
  return async(...args)=>{
   uiCalls.push({name,args:structuredClone(args)});
   if(uiHoldActions.includes(name)){const value=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return value;}
-  if(name==="space_list")return {value:{project:"Work",items:Object.values(uiSpace).map(({id,chat_id,project,kind,title,revision,updated})=>({id,chat_id,project,kind,title,revision,updated}))}};
+  if(name==="space_list"){const query=(args[1]||"").toLowerCase();return {value:{project:"Work",items:Object.values(uiSpace).filter(row=>!query||row.title.toLowerCase().includes(query)||JSON.stringify(row.content).toLowerCase().includes(query)).map(({id,chat_id,project,kind,title,revision,updated})=>({id,chat_id,project,kind,title,revision,updated,...(query?{matched_in:title.toLowerCase().includes(query)?"title":"content"}:{})}))}};}
   if(name==="space_get")return {value:structuredClone(uiSpace[args[0]])};
   if(name==="space_sources")return {value:[{kind:"draft",id:"draft1",title:"Source notes"}]};
   if(name==="space_save"){
@@ -60,6 +60,17 @@ class SpaceBrowserTests(BrowserHarness):
         self.open_space()
         self.page.locator("#space-new-kind").select_option(kind)
         self.page.locator("#space-new").click()
+
+    def test_search_saved_content_is_explicit_and_opens_a_matching_item(self):
+        page = self.page; self.open_space()
+        page.locator("#space-search").fill("Original paragraph")
+        self.assertEqual(page.locator("#space-list button").count(), 0)
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='space_list'&&c.args.length>1)"))
+        page.locator("#space-search-content").click()
+        page.wait_for_function("document.querySelector('#space-search-note').textContent.includes('1 saved title/content matches')")
+        page.locator('[data-space-id="page1"]').click()
+        page.wait_for_function("document.querySelector('#space-title').value==='Plan'")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send')"))
 
     def test_page_edit_source_links_history_and_explicit_export(self):
         page = self.page; self.new_item("page")

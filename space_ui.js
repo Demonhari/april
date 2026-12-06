@@ -8,7 +8,7 @@
   panel.setAttribute("aria-labelledby", "space-heading");
   panel.innerHTML = `<div class="dialog-head"><h2 id="space-heading">Space</h2><button id="space-close">Close</button></div>
     <div class="dialog-body"><p id="space-scope" class="caption"></p><p class="caption">Saved items and their history stay in this Space when the original conversation is moved or deleted. Use any saved conversation in this project to edit them.</p>
-    <div class="space-layout"><aside class="space-sidebar"><label>Find an item<input id="space-search" type="search" maxlength="180"></label>
+    <div class="space-layout"><aside class="space-sidebar"><label>Find an item<input id="space-search" type="search" maxlength="180"></label><div class="space-toolbar"><button id="space-search-content" type="button">Search saved content</button></div><p id="space-search-note" class="caption" role="status"></p>
       <div class="space-toolbar"><select id="space-new-kind" aria-label="New item type"><option value="page">Page</option><option value="workbook">Workbook</option><option value="presentation">Presentation</option></select><button id="space-new">New</button><button id="space-reload">Refresh list</button></div><div id="space-list" class="space-list"></div></aside>
     <main><p id="space-status" class="caption space-status" role="status"></p><p id="space-empty" class="space-empty">Create a page, workbook or presentation, or open an item from this project.</p>
     <div id="space-editor" hidden><label id="space-import-target-label" class="space-field" hidden>Save this response as<select id="space-import-target"></select></label>
@@ -28,6 +28,7 @@
   const scope = () => [owner(), current, (state.chats || []).find(chat => chat.id === current)?.project || "", !!state.temporary].join(":");
   let identity = null, epoch = 0, item = null, baseline = null, dirty = false, items = [], sources = [], imported = null;
   let sheetIndex = 0, rowStart = 0, columnStart = 0, slideIndex = 0, selectedCell = null, loadSequence = 0;
+  let searchSequence = 0, contentMatches = null;
   const status = text => { $("space-status").textContent = text || ""; };
   function changed() { dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
   function guarded() { const captured = epoch; return () => captured === epoch && !!owner() && !!current; }
@@ -55,9 +56,11 @@
   function options(select, entries, selected) { select.replaceChildren(); for (const [value, label] of entries) { const option = el("option", "", label); option.value = value; select.append(option); } if (selected !== undefined) select.value = selected; }
   function paintList() {
     const root = $("space-list"), query = $("space-search").value.trim().toLocaleLowerCase(); root.replaceChildren();
-    for (const row of items.filter(row => !query || row.title.toLocaleLowerCase().includes(query))) {
+    const found = contentMatches?.query === query ? contentMatches.items : items.filter(row => !query || row.title.toLocaleLowerCase().includes(query));
+    $("space-search-note").textContent = contentMatches?.query === query ? found.length + " saved title/content matches" : query ? "Title filter · Search saved content for more." : "";
+    for (const row of found) {
       const node = button(root, row.title, () => openItem(row.id)); node.classList.toggle("selected", row.id === item?.id);
-      node.append(el("div", "caption", labels[row.kind] + " · revision " + row.revision)); node.dataset.spaceId = row.id;
+      node.append(el("div", "caption", labels[row.kind] + " · revision " + row.revision + (row.matched_in === "content" ? " · content match" : ""))); node.dataset.spaceId = row.id;
     }
     if (!root.childElementCount) root.append(el("p", "caption", query ? "No matching items." : "No saved items yet."));
   }
@@ -85,6 +88,7 @@
   }
   async function refreshList() {
     const valid = guarded(), sequence = ++loadSequence, chat = current;
+    searchSequence++; contentMatches = null;
     const value = await call(() => api().space_list(chat));
     if (!value || !valid() || sequence !== loadSequence) return;
     items = value.items || []; $("space-scope").textContent = (value.project ? "Project: " + value.project : "Personal Space") + " · Saved locally in your account. Space does not publish or share items."; paintList();
@@ -233,7 +237,17 @@
   $("space-save").onclick = save;
   $("space-new").onclick = () => { if (!canReplace()) return; imported = null; $("space-import-target-label").hidden = true; setItem(fresh($("space-new-kind").value), true); status("New " + labels[item.kind].toLowerCase() + ". Save when ready."); };
   $("space-discard").onclick = () => { imported = null; $("space-import-target-label").hidden = true; if (baseline) setItem(baseline); else { item = baseline = null; dirty = false; $("space-content").replaceChildren(); paint(); } status("Unsaved edits discarded."); };
-  $("space-search").oninput = paintList; $("space-reload").onclick = refreshList; openButton.onclick = openWorkspace; $("space-close").onclick = () => panel.close();
+  $("space-search").oninput = () => { searchSequence++; contentMatches = null; paintList(); paint(); };
+  $("space-search-content").onclick = async () => {
+    const raw = $("space-search").value.trim(), query = raw.toLocaleLowerCase();
+    if (!query || !panel.open) return;
+    const valid = guarded(), serial = ++searchSequence, chat = current;
+    const value = await call(() => api().space_list(chat, raw));
+    if (!value || !valid() || serial !== searchSequence || !panel.open ||
+        $("space-search").value.trim().toLocaleLowerCase() !== query) return;
+    contentMatches = {query, items: value.items || []}; paintList();
+  };
+  $("space-reload").onclick = refreshList; openButton.onclick = openWorkspace; $("space-close").onclick = () => panel.close();
   $("space-source-add").onclick = () => { if (!item || item.references.length >= 20) return; const key = $("space-source-choice").value, ref = sources.find(row => row.kind + ":" + row.id === key); if (ref) { item.references.push(clone(ref)); changed(); paintReferences(); } };
   $("space-preview").onclick = async () => { if (!item || !$("space-fields").reportValidity()) return; const active = item, valid = guarded(), value = await call(() => api().space_preview(active.kind, active.title, active.content)); if (value && valid() && item === active) { $("space-preview-output").innerHTML = value.html; $("space-preview-output").hidden = false; } };
   $("space-preview-output").addEventListener("click", async event => { const link = event.target.closest("button[data-external-url]"); if (!link || link.disabled || !panel.open || !item || !owner()) return; event.preventDefault(); await call(() => api().open_link(link.dataset.externalUrl)); });
@@ -258,11 +272,11 @@
     for (const section of root.querySelectorAll(".draft-block")) { const saveButton = el("button", "space-response-save", "Edit in Space"); saveButton.disabled = message.status !== "complete" || state.temporary; saveButton.onclick = () => { if (owner() === activeOwner && current === activeChat) importResponse({format: "md", title: section.querySelector("strong")?.textContent || "Draft", body: section.querySelector("textarea")?.value || ""}, message); }; section.append(saveButton); }
   };
   function paint() {
-    const next = scope(); if (next !== identity) { identity = next; epoch++; loadSequence++; item = baseline = imported = null; dirty = false; items = sources = []; $("space-content").replaceChildren(); $("space-list").replaceChildren(); $("space-references").replaceChildren(); $("space-preview-output").replaceChildren(); $("space-preview-output").hidden = true; $("space-title").value = $("space-instruction").value = $("space-search").value = ""; $("space-history").replaceChildren(); $("space-source-choice").replaceChildren(); $("space-import-target").replaceChildren(); $("space-import-target-label").hidden = true; status(""); if (panel.open) panel.close(); }
+    const next = scope(); if (next !== identity) { identity = next; epoch++; loadSequence++; searchSequence++; contentMatches = null; $("space-search-note").textContent = ""; item = baseline = imported = null; dirty = false; items = sources = []; $("space-content").replaceChildren(); $("space-list").replaceChildren(); $("space-references").replaceChildren(); $("space-preview-output").replaceChildren(); $("space-preview-output").hidden = true; $("space-title").value = $("space-instruction").value = $("space-search").value = ""; $("space-history").replaceChildren(); $("space-source-choice").replaceChildren(); $("space-import-target").replaceChildren(); $("space-import-target-label").hidden = true; status(""); if (panel.open) panel.close(); }
     const ready = !!owner() && !!current && !state.temporary, busy = localBusy || !ready;
     openButton.disabled = busy; openButton.title = state.temporary ? "Space is available in saved conversations." : "Open the current project's local workspace";
     $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
-    $("space-new").disabled = $("space-reload").disabled = busy; $("space-save").disabled = busy || !item || !dirty;
+    $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
     const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore"]) $(id).disabled = busy || !saved;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;

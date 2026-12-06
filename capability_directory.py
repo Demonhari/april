@@ -42,6 +42,10 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
     add("voice", "Native speech and dictation", "Device", voice.get("available"),
         "On-device macOS recognition and native spoken replies. Availability depends on installed language support.", "voice",
         "Microphone and speech access start from your explicit action. No cloud recognition fallback.")
+    realtime = capabilities.get("realtime_voice") or {}
+    add("realtime-audio", "Real-time audio conversations", "Device", realtime.get("connected"),
+        "Speech-to-speech audio uses a separately configured API connection, with optional reviewed conversation context and captions.", "voice",
+        "Connect the audio service explicitly. Microphone permission, API billing and session scope are separate from text sign-in.")
     add("browser", "Browser interaction", "Device", capabilities.get("browser"),
         "A visible browser with bounded tools and reviewed actions.", "capabilities",
         "Enable a session and select Browser for the turn; each sensitive action remains reviewed.")

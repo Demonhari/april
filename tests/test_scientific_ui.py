@@ -41,6 +41,13 @@ class ScientificBrowserTests(BrowserHarness):
         self.assertEqual(section.get_by_label("Group", exact=True).input_value(), "Field")
         self.assertEqual(section.get_by_label("Inspect point", exact=True).input_value(), "0")
 
+    def test_map_link_uses_only_the_explicitly_selected_coordinates(self):
+        page = self.page; section = page.locator(".map-block")
+        section.get_by_label("Inspect point", exact=True).select_option("0")
+        link = section.get_by_role("button", name="Open coordinates in OpenStreetMap")
+        self.assertEqual(link.get_attribute("data-external-url"), "https://www.openstreetmap.org/?mlat=35&mlon=-80#map=14/35/-80")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='open_link')"))
+
     def test_spatial_rotation_changes_projection_and_preserves_exact_coordinates(self):
         page = self.page; section = page.locator(".plot3d-block")
         page.wait_for_selector('.plot3d-block circle[role="button"]')

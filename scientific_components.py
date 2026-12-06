@@ -107,7 +107,7 @@ def render_map(data):
         svg.append('<circle cx="' + str(x) + '" cy="' + str(y) + '" r="5" class="spatial-point" data-point="' + str(index) + '"><title>' + escape(point["label"]) + '</title></circle>')
     svg.append('</svg>')
     return ('<section class="rich-card map-block" data-spec="' + _payload(spec) + '"><strong>' + escape(spec["title"]) + '</strong><p>' + escape(spec["description"]) + '</p><div class="spatial-controls"></div><div class="spatial-view">' + ''.join(svg) + '</div><output class="spatial-selection" aria-live="polite">Select a point to inspect its coordinates.</output>' +
-            '<p class="caption">Offline longitude/latitude projection. No roads, map tiles, route service or live location. Coordinates are supplied data; source links do not certify them.</p>' +
+            '<p class="caption">Offline longitude/latitude projection. No roads, map tiles, route service or live location inside APRIL. A selected coordinate can open an external map on request. Coordinates are supplied data; source links do not certify them.</p>' +
             _table(["Point", "Latitude", "Longitude", "Group"], [[p["label"], p["latitude"], p["longitude"], p["group"]] for p in spec["points"]]) + '</section>')
 
 

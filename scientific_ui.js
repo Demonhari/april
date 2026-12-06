@@ -25,6 +25,13 @@
       if (!point || view.group && point.group !== view.group) { selection.textContent = "Select a point to inspect its coordinates."; return; }
       selection.append(el("strong", "", point.label || "Point " + (view.point + 1)), el("div", "", isMap ? "Latitude " + point.latitude + " · Longitude " + point.longitude : spec.axes.map((label, i) => label + ": " + point[["x", "y", "z"][i]]).join(" · ")));
       if (point.group) selection.append(el("div", "caption", point.group)); if (point.detail) selection.append(el("p", "", point.detail));
+      if (isMap && Number.isFinite(point.latitude) && Math.abs(point.latitude) <= 90 && Number.isFinite(point.longitude) && Math.abs(point.longitude) <= 180) {
+        const mapLink = el("button", "external-link", "Open coordinates in OpenStreetMap");
+        mapLink.type = "button"; mapLink.disabled = message.status !== "complete";
+        mapLink.dataset.externalUrl = "https://www.openstreetmap.org/?mlat=" + encodeURIComponent(point.latitude) + "&mlon=" + encodeURIComponent(point.longitude) + "#map=14/" + encodeURIComponent(point.latitude) + "/" + encodeURIComponent(point.longitude);
+        mapLink.title = "Open these supplied coordinates in your browser; this does not verify the location or calculate a route.";
+        selection.append(mapLink);
+      }
       if (point.source) { const link = el("button", "external-link", point.source.title); link.type = "button"; link.dataset.externalUrl = point.source.url; link.disabled = message.status !== "complete"; selection.append(link); }
     };
     const select = index => { if (!valid()) return; view.point = index; remember(key, {...view}); picker.value = String(index); draw(); };

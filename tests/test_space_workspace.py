@@ -50,6 +50,18 @@ class SpaceStoreTests(unittest.TestCase):
         self.assertEqual(len(self.space.list("alice", second)["items"]), 1)
         self.assertEqual(len(self.space.list("alice", loose)["items"]), 1)
 
+    def test_content_search_uses_saved_values_with_unicode_and_project_scope(self):
+        plan = self.page("Plan", "The STRAẞE and Malayalam മലയാളം")
+        other = self.store.create("alice", "Other")
+        self.space.save("alice", other, "page", "Secret", {"body": "STRAẞE"})
+        result = self.space.list("alice", self.chat, "strasse")["items"]
+        self.assertEqual([(row["id"], row["matched_in"]) for row in result], [(plan["id"], "content")])
+        self.assertNotIn("payload", result[0])
+        self.assertEqual(self.space.list("alice", self.chat, "മലയാളം")["items"][0]["id"], plan["id"])
+        self.assertEqual(self.space.list("alice", self.chat, "body")["items"], [])
+        with self.assertRaises(ChatError):
+            self.space.list("bob", self.chat, "strasse")
+
     def test_revision_conflict_restore_and_reopen_preserve_history(self):
         first = self.page()
         second = self.page(body="Second version", ident=first["id"], expected_revision=1)
