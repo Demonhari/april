@@ -28,6 +28,31 @@ _TEMPLATES = (
 )
 
 
+_CONTEXT_COMPLETIONS = {
+    "code": (
+        "Compare the implementation with the requested behavior.",
+        "Explain the source evidence and the smallest complete fix.",
+        "Review the relevant code and the remaining verification gaps.",
+    ),
+    "research": (
+        "Compare the sources and distinguish confirmed facts from assumptions.",
+        "Explain the strongest evidence and what remains uncertain.",
+    ),
+    "data": (
+        "Compare the results using the same units and row coverage.",
+        "Explain the calculation and the meaning of the result.",
+    ),
+    "write": (
+        "Review the wording for clarity while keeping the original meaning.",
+        "Explain the changes in the revised version.",
+    ),
+    "learn": (
+        "Explain the concept using a worked example.",
+        "Compare the examples and check my understanding.",
+    ),
+}
+
+
 def predict_completions(draft, messages=(), *, enabled=False, limit=3):
     if not isinstance(draft, str) or len(draft) > 16000:
         raise ChatError("Use a draft of at most 16,000 characters for local predictions.")
@@ -69,6 +94,24 @@ def predict_completions(draft, messages=(), *, enabled=False, limit=3):
             add(text, "earlier user wording in this chat", ident)
             if len(result["suggestions"]) >= limit:
                 break
+    # Contextual completions contain only fixed safe wording. Never splice
+    # prior private text into a new suggestion or reuse an action request.
+    # Use a single-word prefix so explicit multiword drafts are not crowded
+    # out by heuristic suggestions; exact prior user wording still wins.
+    if len(result["suggestions"]) < limit and prefix.strip().isalpha():
+        from task_intelligence import classify_task
+        for row in reversed(recent):
+            if not isinstance(row, dict) or row.get("role") != "user" or row.get("status") != "complete":
+                continue
+            value = row.get("body", row.get("content", ""))
+            if not isinstance(value, str) or not 3 <= len(value) <= 600 or _SENSITIVE.search(value) or _ACTION.search(value):
+                continue
+            kind = classify_task(value)["intents"][0]
+            for text in _CONTEXT_COMPLETIONS.get(kind, ()):
+                add(text, "local context-aware writing suggestion")
+                if len(result["suggestions"]) >= limit:
+                    break
+            break
     for text in _TEMPLATES:
         if text.startswith("Continue") and not any(isinstance(row, dict) and row.get("role") == "user" and row.get("status") == "complete" for row in recent):
             continue

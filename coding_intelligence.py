@@ -47,7 +47,10 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
         # Apply the passage cap after removing overlapping hits.
         best = sorted(matches, key=lambda row: (-row[0], row[1]))
         if not best and (path_score or semantic or embedder is not None) and lines:
-            best = [(path_score, 0)]
+            positions = [0]
+            if semantic or embedder is not None:
+                positions.extend((len(lines)//2, max(0, len(lines)-4)))
+            best = [(path_score, pos) for pos in dict.fromkeys(positions)]
         used = []
         for score, index in best:
             if len(used) >= 3:
@@ -60,13 +63,31 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
                 "sha256": value["sha256"], "excerpt": _redact_text("\n".join(lines[start:end]))[:1400], "keyword_score": score})
     candidates.sort(key=lambda row: (-row["keyword_score"], row["path"], row["line"]))
     pool = candidates[:160]
+    if (semantic or embedder is not None) and len(candidates)>160:
+        # Reserve half the embedding budget for file-diverse passages. A
+        # single large matching file or alphabetical run cannot fill it.
+        pool = candidates[:80]
+        seen = {(row["path"], row["line"]) for row in pool}
+        groups = {}
+        for row in candidates:
+            if (row["path"], row["line"]) not in seen:
+                groups.setdefault(row["path"], []).append(row)
+        for position in range(3):
+            for group in groups.values():
+                if len(pool)>=160:
+                    break
+                if position<len(group):
+                    pool.append(group[position])
+            if len(pool)>=160:
+                break
+    keyword_ranks = {(row["path"],row["line"]): i for i,row in enumerate(candidates)}
     similarity = score_candidates(query, [row["path"] + "\n" + row["excerpt"] for row in pool], enabled=semantic, embedder=embedder, limit=160)
     ranked = []
     for index, row in enumerate(pool):
         score = similarity["scores"].get(index)
         if not row["keyword_score"] and score is None:
             continue
-        rank = (1 / (20 + index) if row["keyword_score"] else 0) + (score / 10 if score is not None else 0)
+        rank = (1 / (20 + keyword_ranks[(row["path"],row["line"])]) if row["keyword_score"] else 0) + (score / 10 if score is not None else 0)
         ranked.append((rank, {**row, "similarity": score}))
     ranked.sort(key=lambda row: -row[0])
     matches = [row for _, row in ranked[:20]]

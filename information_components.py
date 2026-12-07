@@ -101,12 +101,16 @@ def _start(data, kind, required, optional=()):
 
 
 def render_places(data):
-    result = _start(data, "information-places", {"places"}, {"transport"})
+    result = _start(data, "information-places", {"places"}, {"transport", "ordered_route"})
     mode = data.get("transport", "driving")
     if mode not in {"driving", "walking", "transit"}:
         raise ArtifactError("Choose driving, walking or transit directions.")
     places = _list(data["places"])
+    ordered_route = data.get("ordered_route", False)
+    if type(ordered_route) is not bool or ordered_route and not 2 <= len(places) <= 5:
+        raise ArtifactError("An ordered route requires two to five places and an explicit boolean.")
     coordinates = []
+    destinations = []
     for index, place in enumerate(places):
         if isinstance(place, dict) and "latitude" in place and "longitude" in place:
             coordinates.append((index + 1, _number(place["latitude"], -90, 90), _number(place["longitude"], -180, 180), _text(place.get("name"), 220)))
@@ -127,6 +131,7 @@ def render_places(data):
             params["ll"] = destination
         elif address:
             params["address"] = address
+        destinations.append(destination)
         result += '<article><h4>' + str(index + 1) + '. ' + escape(name) + '</h4>'
         if place.get("category"):
             result += '<span class="information-label">' + escape(_text(place["category"], 100)) + '</span>'
@@ -137,7 +142,21 @@ def render_places(data):
         result += '<div class="rich-actions">' + _link("https://maps.apple.com/?" + urlencode(params), "Open map")
         result += _link("https://maps.apple.com/?" + urlencode({"daddr": destination, "dirflg": {"driving": "d", "walking": "w", "transit": "r"}[mode]}), mode.capitalize() + " directions") + '</div>'
         result += _receipt(place["source"], 24 * 7) + '</article>'
-    return result + '</div></section>'
+    result += '</div>'
+    if ordered_route:
+        result += '<p class="caption">Ordered route uses the listed stops only. Opening it shares those stops with the external map provider. No travel time, distance or availability was checked by APRIL.</p>'
+        params = {"api": "1", "origin": destinations[0], "destination": destinations[-1],
+                  "travelmode": mode}
+        if len(destinations)>2:
+            params["waypoints"] = "|".join(destinations[1:-1])
+        url = "https://www.google.com/maps/dir/?" + urlencode(params)
+        # A literal pipe is ambiguous in the map provider's waypoint syntax.
+        # Keep existing per-place links if a valid complete handoff is too long.
+        if len(url)<=2048 and not any("|" in value for value in destinations):
+            result += '<div class="rich-actions">' + _link(url, "Open ordered route in Google Maps") + '</div>'
+        else:
+            result += '<p class="caption">The complete route cannot be encoded safely; use the individual map links above.</p>'
+    return result + '</section>'
 
 
 def _coordinate_overview(rows):
@@ -165,18 +184,22 @@ def render_products(data):
     if len(set(criteria)) != len(criteria):
         raise ArtifactError("Product criteria must be distinct.")
     result += '<p class="caption">Source-backed comparison snapshot. Prices, availability and terms may change; verify with the seller.</p><div class="information-grid">'
+    comparison = []
     for row in _list(data["products"], 10):
         _object(row, {"name", "values", "source"}, {"price", "seller", "availability", "summary"})
         if not isinstance(row["values"], list) or len(row["values"]) != len(criteria):
             raise ArtifactError("Every product needs one value per comparison criterion.")
-        result += '<article><h4>' + escape(_text(row["name"], 220)) + '</h4>'
+        name = _text(row["name"], 220)
+        displayed_price = "Not supplied"
+        result += '<article><h4>' + escape(name) + '</h4>'
         if "price" in row:
             price = _object(row["price"], {"amount", "currency"})
             amount = _number(price["amount"], 0, 1e12)
             currency = price["currency"]
             if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
                 raise ArtifactError("Use a three-letter price currency.")
-            result += '<p class="information-value">' + escape(currency + " " + format(amount, ",.2f")) + '</p>'
+            displayed_price = currency + " " + format(amount, ",.2f")
+            result += '<p class="information-value">' + escape(displayed_price) + '</p>'
         for key in ("seller", "availability", "summary"):
             if row.get(key):
                 result += '<p>' + escape(_text(row[key], 1200 if key == "summary" else 220)) + '</p>'
@@ -184,7 +207,20 @@ def render_products(data):
         for label, value in zip(criteria, row["values"]):
             result += '<div><dt>' + escape(label) + '</dt><dd>' + escape(_text(value, 700)) + '</dd></div>'
         result += '</dl>' + _receipt(row["source"], 24) + '</article>'
-    return result + '</div></section>'
+        comparison.append((name, displayed_price, [_text(value, 700) for value in row["values"]]))
+    result += '</div>'
+    if len(comparison)>1:
+        result += '<details><summary>Compare side by side</summary><p class="caption">Same supplied values and source snapshots as the cards above. Missing prices are not zero; currencies are not converted.</p><div class="table-scroll"><table><thead><tr><th scope="col">Criterion</th>'
+        result += ''.join('<th scope="col">'+escape(name)+'</th>' for name,_,_ in comparison)
+        result += '</tr></thead><tbody><tr><th scope="row">Price</th>'
+        result += ''.join('<td>'+escape(price)+'</td>' for _,price,_ in comparison)
+        result += '</tr>'
+        for index, label in enumerate(criteria):
+            result += '<tr><th scope="row">'+escape(label)+'</th>'
+            result += ''.join('<td>'+escape(values[index])+'</td>' for _,_,values in comparison)
+            result += '</tr>'
+        result += '</tbody></table></div></details>'
+    return result + '</section>'
 
 
 def render_images(data):
@@ -315,4 +351,4 @@ def render(kind, data):
             "april-weather": render_weather, "april-market": render_market, "april-sports": render_sports}[kind](data)
 
 
-GUIDANCE = """Source-backed information cards use only facts actually supplied or retrieved. Every source is {title,url,checked_at} with a genuine ISO timestamp including timezone for when that source was checked; optional published_at and note. Never invent source times, prices, scores, opening hours or image-review claims. These are snapshots; disclose unavailable data in ordinary prose instead of fabricating it. Emit april-places {title,places:[{name,address?,latitude?,longitude?,category?,detail?,source}],transport?:driving|walking|transit}; an address or coordinate pair is required. Fixed Map and Directions buttons open only on user click. Emit april-products {title,criteria:[string],products:[{name,values:[string],source,price?:{amount,currency},seller?,availability?,summary?}]}; values align with the criteria. Image-reference cards use april-images {title,images:[{title,alt,image_url,source,creator?,license?,review_note?}]}; they link to images without loading remote pixels. A review_note must describe what was actually inspected. Factual snapshots use april-market {title,quotes:[{symbol,name,price,currency,as_of,source,exchange?,change?,change_percent?,session?}]} and april-sports {title,events:[{competition,home,away,start,status,source,home_score?,away_score?,venue?}]}; status is scheduled/live/final/postponed/cancelled, and live/final need both scores. Sports times need a UTC offset. Quotes are not a real-time feed. Use april-weather only with the exact validated component returned by live_info.weather; never synthesize a live weather estimate. All information blocks accept optional description; unsupported fields are rejected."""
+GUIDANCE = """Source-backed information cards use only facts actually supplied or retrieved. Every source is {title,url,checked_at} with a genuine ISO timestamp including timezone for when that source was checked; optional published_at and note. Never invent source times, prices, scores, opening hours or image-review claims. These are snapshots; disclose unavailable data in ordinary prose instead of fabricating it. Emit april-places {title,places:[{name,address?,latitude?,longitude?,category?,detail?,source}],transport?:driving|walking|transit,ordered_route?:boolean}; an address or coordinate pair is required. Set ordered_route true only for an explicitly requested route through two to five listed stops in that order. Fixed Map and Directions buttons open only on user click; the route is computed by the external provider, not APRIL. Emit april-products {title,criteria:[string],products:[{name,values:[string],source,price?:{amount,currency},seller?,availability?,summary?}]}; values align with the criteria. Image-reference cards use april-images {title,images:[{title,alt,image_url,source,creator?,license?,review_note?}]}; they link to images without loading remote pixels. A review_note must describe what was actually inspected. Factual snapshots use april-market {title,quotes:[{symbol,name,price,currency,as_of,source,exchange?,change?,change_percent?,session?}]} and april-sports {title,events:[{competition,home,away,start,status,source,home_score?,away_score?,venue?}]}; status is scheduled/live/final/postponed/cancelled, and live/final need both scores. Sports times need a UTC offset. Quotes are not a real-time feed. Use april-weather only with the exact validated component returned by live_info.weather; never synthesize a live weather estimate. All information blocks accept optional description; unsupported fields are rejected."""

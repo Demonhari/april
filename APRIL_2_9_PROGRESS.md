@@ -38,3 +38,36 @@ packaging test is inferred from source changes.
 Run `./verify.sh` and inspect exact-commit CI. Added regression tests cover
 local and browser behavior, scope, source extraction, content preservation,
 calculations and deliberate interaction. Repeat `ON_MAC_ACCEPTANCE.md`.
+
+
+## Second desktop improvement batch
+
+- Opt-in cross-chat recall includes up to 120 relevant older messages from the
+  next 1,600 same-account, same-project, nonarchived completed message prefixes
+  after the recent 400. The older candidates use a bounded lexical filter.
+  Semantic retrieval reserves slots across the candidate window and visits
+  different messages before repeated windows. No duplicate text index is
+  persisted, and this does not imply exhaustive or cross-language recall.
+- Execution guidance now includes actual registered connected-app namespaces
+  and distinguishes repository inspection from an implementation request.
+  Composer suggestions can use the last eligible user request's local task
+  classification to prioritize fixed writing completions; no source text is
+  copied into these contextual templates or sent to a provider.
+- Place cards can hand off an explicitly requested ordered route (two to five
+  stops) to an external map provider after a deliberate click. Product cards
+  offer a side-by-side view of the same values, including missing prices and
+  currencies. No route calculation, inventory check or live map tiles occur.
+- Coding semantic search samples distant passages and reserves part of the
+  embedding budget for different files. Results retain existing source-hash
+  and workspace identity checks; this is still a selected single-workspace
+  local search, not an isolated hosted multi-repository agent.
+- Artifact review reports likely partial text obstruction by later shapes
+  and uses exact component positions for duplicate custom slide elements.
+  Voice health separates observed timing and timeout counts by endpointing
+  mode without storing transcript text in the measurements.
+
+These are incremental desktop changes, not a release-version bump or a claim
+of live ChatGPT parity. The existing hosted-service, collaboration, entitlement,
+continuous camera, and actual-device acceptance boundaries remain. The
+owner must still run the on-Mac acceptance steps and real matched response
+checks. See tests/test_desktop_parity_batch.py.

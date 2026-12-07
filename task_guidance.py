@@ -64,7 +64,7 @@ def workflow_guidance(query, options):
         kinds = [mode, *(kind for kind in kinds if kind not in {mode, "general"})]
     authorized = selected_capabilities(options)
     modes = {
-        "code": "Ground changes in actual source, identify the acceptance condition, inspect dependencies, implement a complete change, and use relevant available tests. Preserve user edits. Report actual commands and outcomes; a proposed test is not a passing test.",
+        "code": "Ground findings in actual source and inspect dependencies. If implementation was requested, identify the acceptance condition, implement a complete change and use relevant available tests. For an inspection or comparison, report findings without treating the review as authorization to edit or publish. Preserve user edits. Report actual commands and outcomes; a proposed test is not a passing test.",
         "research": "Resolve the question through dated sources where available. Plan useful independent searches, compare primary evidence, check material contradictions and identify unanswered parts. Distinguish page retrieval from source verification. For each important claim keep its actual source, relevant passage, date, coverage and any conflicting source. Read originals rather than relying on discovery snippets. Revisit the plan when sources disagree or leave a decisive question unanswered. Deliver the synthesis with citations close to the supported claims.",
         "data": "Check column types, missing values and the true row coverage before computing. Use selected dataset tools for full-table calculations where available. Label units, assumptions and sample limits. Connect each chart to the computation and actual source.",
         "learn": "Explain at the learner's level, use a concrete example and check understanding. Correct misconceptions directly. Respect requests for a direct answer or a different learning format.",
@@ -123,14 +123,24 @@ def execution_plan(query, options, schemas):
         kinds = list(dict.fromkeys([options["mode"], *(kind for kind in kinds if kind != "general")]))
     actual = registered_tools(schemas, options.get("web", False))
     select = lambda *prefixes: [name for name in actual if any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)]
+    # Connector tools are registered under connected or connected_<provider>,
+    # not just the provider's display name. Use the real selected schema only.
+    connected_reads = [name for name in actual if
+                       name.startswith("connected.") or name.startswith("connected_")]
     steps = []
     if any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
-        steps.append({"phase": "gather", "tools": select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render"),
+        steps.append({"phase": "gather", "tools": list(dict.fromkeys([*select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render"), *connected_reads])),
                       "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
     if "data" in kinds:
         steps.append({"phase": "compute", "tools": select("datasets", "april", "execution.run"),
                       "done_when": "Calculations use the intended rows and units, with concrete computation results and stated coverage."})
-    if "code" in kinds:
+    change_requested = bool(re.search(
+        r"\b(?:implement|fix|repair|patch|refactor|modify|change|update|build|create|write|run|test|push|commit|deploy|publish)\b",
+        query[:16000], re.I))
+    inspection_only = bool(re.search(
+        r"\b(?:read.only|review only|inspection only|do not (?:edit|change|modify|commit|push)|no (?:edits|changes|commits))\b",
+        query[:16000], re.I))
+    if "code" in kinds and change_requested and not inspection_only:
         steps.append({"phase": "change", "tools": select("execution.run", "artifacts"),
                       "done_when": "The requested change or exact reviewable proposal is complete, with available verification receipts."})
     if "write" in kinds or "learn" in kinds:

@@ -41,7 +41,7 @@ def recall_passages(query,rows,limit=5,max_body=50000,per_source=3):
     candidates=[]
     for row in rows:
         body=row["body"][:max_body]
-        title=row["title"][:160]
+        title=row["title"][:220]
         title_terms=set(recall_tokens(title))
         for start in range(0,len(body),650):
             passage=body[start:start+900]
@@ -64,6 +64,36 @@ def recall_passages(query,rows,limit=5,max_body=50000,per_source=3):
         best.append((title,passage))
         if len(best)>=limit:break
     return best
+
+def recall_history_rows(db, owner, chat_id, project, query):
+    """Recent history plus bounded, relevant older messages in the same scope.
+
+    Read existing message rows rather than storing a second copy of private
+    text. The caller holds the store lock and has explicitly enabled recall.
+    The older window examines up to 1,600 additional message prefixes and
+    returns at most 120; it is not an exhaustive search or persistent index.
+    """
+    scope = """
+        FROM messages m JOIN chats c ON c.id=m.chat_id
+        WHERE c.owner=? AND c.id<>? AND c.project=? AND c.archived=0
+          AND m.status='complete' AND m.role IN ('user','assistant')
+    """
+    recent = db.execute(
+        "SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,50000) AS body "
+        + scope + " ORDER BY m.id DESC LIMIT 400", (owner,chat_id,project)).fetchall()
+    terms = list(dict.fromkeys(t for t in recall_tokens(query[:12000]) if len(t)>=4))[:8]
+    if len(recent) < 400 or not terms:
+        return recent
+    score = " + ".join("(instr(lower(body),?)>0)" for _ in terms)
+    older = db.execute(
+        "WITH older AS (SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,12000) AS body "
+        + scope + " AND m.id<? ORDER BY m.id DESC LIMIT 1600), "
+        "scored AS (SELECT older.*, (" + score + ") AS relevance FROM older) "
+        "SELECT id,role,chat_id,title,body FROM scored WHERE relevance>0 "
+        "ORDER BY relevance DESC,id DESC LIMIT 120",
+        (owner,chat_id,project,recent[-1]["id"],*terms)).fetchall()
+    return [*recent,*older]
+
 
 class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
     def __init__(self,path):
@@ -593,12 +623,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             if project and project[0]:
                 parts.append("Project instructions:\n"+project[0])
             if prefs["recall"]:
-                rows=self.db.execute("""
-                    SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,50000) AS body FROM messages m JOIN chats c ON c.id=m.chat_id
-                    WHERE c.owner=? AND c.id<>? AND c.project=? AND c.archived=0
-                      AND m.status='complete' AND m.role IN ('user','assistant') ORDER BY m.id DESC LIMIT 400
-                """,(owner,chat_id,chat["project"])).fetchall()
-                source_rows=[{**dict(row),"title":row["title"]+" · "+row["role"]+" message "+str(row["id"])} for row in rows]
+                rows=recall_history_rows(self.db,owner,chat_id,chat["project"],context_query)
+                source_rows=[{**dict(row),"title":row["title"][:150]+" · "+row["role"]+" message "+str(row["id"])} for row in rows]
                 matches=recall_passages(context_query,source_rows)
                 method="keyword recall"
                 if prefs["semantic_recall"]:

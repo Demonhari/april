@@ -100,7 +100,9 @@ def quality_warnings(spec):
                 text_elements=[e for e in slide["elements"] if e["type"]=="text"]
                 if not any(e.get("text","").strip() or e["type"]=="image" for e in slide["elements"]):
                     add(page,"This custom slide has no visible text or image content.")
-                for element in text_elements:
+                for element_index,element in enumerate(slide["elements"]):
+                    if element["type"]!="text":
+                        continue
                     size=element["font_size"]
                     if size<14:add(page,"Small custom text; inspect legibility at presentation size.")
                     capacity=max(1,(element["width"]*72-14.4)/(size*.52))
@@ -110,19 +112,22 @@ def quality_warnings(spec):
                         add(page,"Custom text may overflow or shrink to fit; inspect the actual rendered slide.")
                     # A shape fully behind this text can supply its real backdrop.
                     backdrop=style["background"]
-                    for prior in slide["elements"][:slide["elements"].index(element)]:
+                    for prior in slide["elements"][:element_index]:
                         if (prior["type"]=="shape" and prior["x"]<=element["x"] and prior["y"]<=element["y"]
                                 and prior["x"]+prior["width"]>=element["x"]+element["width"]
                                 and prior["y"]+prior["height"]>=element["y"]+element["height"]):backdrop=prior["fill"]
                     if contrast_ratio(element["color"],backdrop)<3:
                         add(page,"Custom text has low contrast against its known background; inspect layering.")
-                    element_index=slide["elements"].index(element)
                     for later in slide["elements"][element_index+1:]:
                         if (later["type"]=="shape" and later.get("shape") in {"rectangle","rounded_rectangle"}
                                 and later["x"]<=element["x"] and later["y"]<=element["y"]
                                 and later["x"]+later["width"]>=element["x"]+element["width"]
                                 and later["y"]+later["height"]>=element["y"]+element["height"]):
                             add(page,"A later opaque shape covers this text box. Move the shape behind the text or revise the layering.","Component "+str(element_index+1))
+                        elif later["type"]=="shape" and later.get("shape") in {"rectangle","rounded_rectangle"}:
+                            overlap=max(0,min(element["x"]+element["width"],later["x"]+later["width"])-max(element["x"],later["x"]))*max(0,min(element["y"]+element["height"],later["y"]+later["height"])-max(element["y"],later["y"]))
+                            if overlap>.20*element["width"]*element["height"]:
+                                add(page,"A later shape overlaps part of this text box; inspect the rendered slide for obscured text.","Component "+str(element_index+1))
                 for index,a in enumerate(text_elements):
                     for b in text_elements[index+1:]:
                         area=max(0,min(a["x"]+a["width"],b["x"]+b["width"])-max(a["x"],b["x"]))*max(0,min(a["y"]+a["height"],b["y"]+b["height"])-max(a["y"],b["y"]))

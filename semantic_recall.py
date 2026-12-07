@@ -118,15 +118,30 @@ passages are embedded per request, keeping work bounded on Intel Macs.
     seen = set(candidates)
     # Include passages without a shared word so this can find paraphrases;
     # recent history is an explicitly bounded candidate pool, not all history.
-    for row in rows[:80]:
+    # Keep recent context but reserve half the history slots for older
+    # candidates, including relevant older lexical hits. Visit one position
+    # per message before adding middle/end windows from the same message.
+    rows = list(rows)
+    sampled = rows[:40]
+    tail = rows[40:]
+    if len(tail) <= 40:
+        sampled.extend(tail)
+    else:
+        sampled.extend(tail[round(i * (len(tail)-1) / 39)] for i in range(40))
+    windows = []
+    for row in sampled:
         title, body = row["title"][:220], row["body"][:50000]
-        for start in dict.fromkeys((0, max(0, len(body)//2-450), max(0, len(body)-900))):
-            item = (title, body[start:start+900])
-            if item[1].strip() and item not in seen:
-                candidates.append(item)
-                seen.add(item)
+        windows.append([(title, body[start:start+900]) for start in
+                        dict.fromkeys((0, max(0, len(body)//2-450), max(0, len(body)-900)))])
+    for position in range(3):
+        for group in windows:
             if len(candidates) >= 160:
                 break
+            if position < len(group):
+                item = group[position]
+                if item[1].strip() and item not in seen:
+                    candidates.append(item)
+                    seen.add(item)
         if len(candidates) >= 160:
             break
     try:
@@ -165,7 +180,7 @@ passages are embedded per request, keeping work bounded on Intel Macs.
         return {"mode": "semantic", "matches": best, "method": "keyword + on-device semantic",
                 "reason": "Combined lexical and installed sentence similarity ranks.",
                 "semantic_candidates": len(candidates), "semantic_matches": len(scored),
-                "candidate_limit": 160, "history_rows_examined": min(80, len(rows)),
+                "candidate_limit": 160, "history_rows_examined": len(sampled),
                 "history_rows_available": len(rows), "truncated": len(rows) > 80 or len(candidates) >= 160}
     except Exception:
         return fallback
