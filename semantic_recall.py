@@ -122,12 +122,17 @@ passages are embedded per request, keeping work bounded on Intel Macs.
     # candidates, including relevant older lexical hits. Visit one position
     # per message before adding middle/end windows from the same message.
     rows = list(rows)
-    sampled = rows[:40]
-    tail = rows[40:]
-    if len(tail) <= 40:
-        sampled.extend(tail)
-    else:
-        sampled.extend(tail[round(i * (len(tail)-1) / 39)] for i in range(40))
+    historical = [r for r in rows if dict(r).get("_semantic_sample")]
+    regular = [r for r in rows if not dict(r).get("_semantic_sample")]
+    sampled = regular[:40]
+    tail = regular[40:]
+    # Explicitly reserve capacity for non-lexical old messages, rather than
+    # accidentally sampling them out a second time.
+    slots = 40 - min(40, len(historical))
+    if slots > 0 and tail:
+        count = min(slots, len(tail))
+        sampled.extend(tail[round(i * (len(tail)-1) / max(1,count-1))] for i in range(count))
+    sampled.extend(historical[:40])
     windows = []
     for row in sampled:
         title, body = row["title"][:220], row["body"][:50000]

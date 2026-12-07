@@ -51,6 +51,33 @@ class RecallTests(unittest.TestCase):
         store.save_settings("owner",prefs)
         self.assertNotIn("blue fixture",store.personalization("owner",current,"zephyr calibration"))
 
+    def test_opted_in_sampling_admits_old_paraphrase_without_keyword_overlap(self):
+        store = WorkspaceStore(":memory:")
+        self.addCleanup(store.db.close)
+        current = store.create("owner")
+        history = store.create("owner")
+        stranger = store.create("stranger")
+        with store.lock, store.db:
+            def add(chat, body):
+                return store.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
+                                        (chat,"user",body,"complete")).lastrowid
+            expected = add(history,"The audio allowance is separate.")
+            forbidden = add(stranger,"The audio allowance is separate.")
+            for i in range(405):
+                add(history,"Unrelated message " + str(i))
+        lexical = recall_history_rows(store.db,"owner",current,"","voice credits")
+        self.assertNotIn(expected,{r["id"] for r in lexical})
+        sampled = recall_history_rows(store.db,"owner",current,"","voice credits",semantic=True)
+        self.assertNotIn(forbidden,{r["id"] for r in sampled})
+        self.assertLessEqual(len(sampled),560)
+        rows = [dict(row) for row in sampled]
+        self.assertTrue(any(r["id"] == expected and r.get("_semantic_sample") for r in rows))
+        def embed(text):
+            return [1,0] if text in ("voice credits","The audio allowance is separate.") else [0,1]
+        result = rerank_recall("voice credits",rows,[],embedder=embed)
+        self.assertTrue(any(passage == "The audio allowance is separate." for _,passage in result["matches"]))
+        self.assertLessEqual(result["semantic_candidates"],160)
+
     def test_semantic_sampling_reaches_older_rows_without_exceeding_budget(self):
         rows=[{"title":"Message "+str(i),"body":"unrelated "+str(i)} for i in range(199)]
         rows.append({"title":"Older evidence","body":"specific paraphrase"})

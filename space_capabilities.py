@@ -66,7 +66,7 @@ class SpaceCapabilitiesMixin:
             from artifact_preview import preview
             self._require()
             content_checked = validate_content(kind, title, content)
-            return {"html": PAGE_MARKDOWN.render(content_checked["body"]) if kind == "page" else preview(content_checked)}
+            return {"html": PAGE_MARKDOWN.render(content_checked["body"]) if kind == "page" else preview(content_checked, calculate=kind == "workbook")}
         return self._action(action, allow_during_work=True)
 
     def space_import_artifact(self, spec):

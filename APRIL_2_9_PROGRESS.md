@@ -71,3 +71,19 @@ of live ChatGPT parity. The existing hosted-service, collaboration, entitlement,
 continuous camera, and actual-device acceptance boundaries remain. The
 owner must still run the on-Mac acceptance steps and real matched response
 checks. See tests/test_desktop_parity_batch.py.
+
+## Third desktop improvement batch
+
+- Space's explicit Preview action calculates a limited numeric formula subset
+  against validated earlier cells/worksheets, with a shared reference-visit
+  budget. Unsupported formulas, calculation errors, and dependent errors are
+  labelled; saved cells and exported formulas are not changed. Preview results
+  from stale edits are discarded. This is not a general Excel calculation engine.
+- Opt-in semantic recall reserves samples from the older bounded history window
+  even without lexical matches. Keyword-only recall is unchanged. The embedding
+  budget remains at most 160 passages; coverage is still sampled and depends on
+  installed language support. No persistent text/vector index is introduced.
+
+Live comparisons, image-backed Space items, Space transfer/sync, richer editing,
+provider discovery, runtime preparation, voice handoff and hosted work remain
+separate follow-up work. No live model, provider, or Mac test is claimed here.

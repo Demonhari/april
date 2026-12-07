@@ -108,20 +108,28 @@ def _blocks(blocks):
     return ''.join(output)
 
 
-def preview(spec):
-    """No layout engine, file/network paths, script, or formula evaluation."""
+def preview(spec, *, calculate=False):
+    """Escaped content preview; optional bounded Space-only arithmetic."""
     spec = validate(spec)
     kind = spec["format"]
     output = ['<section class="artifact-preview"><h3>'+escape(spec["title"])+'</h3>']
     if kind in {"txt", "md", "docx", "pdf"}:
         output.append(_blocks(spec["blocks"]) if "blocks" in spec else '<pre class="artifact-prose">'+escape(spec["body"])+'</pre>')
     elif kind == "xlsx":
-        for sheet in spec.get("sheets", [{"name": spec["title"], "rows": spec.get("rows", [])}]):
+        if calculate:
+            from space_formula_preview import calculated_rows
+            sheets = calculated_rows(spec)
+        else:
+            sheets = spec.get("sheets", [{"name": spec["title"], "rows": spec.get("rows", [])}])
+        for sheet in sheets:
             rows = sheet["rows"]
             output.append('<h4>'+escape(sheet["name"])+'</h4>')
             if rows:
                 output.append(_table(rows[0], rows[1:]))
-        output.append('<p class="caption">Formula expressions are shown here. Your spreadsheet application calculates the exported workbook.</p>')
+        if calculate:
+            output.append('<p class="caption">Local numeric estimates: +, −, ×, ÷, SUM, COUNT, AVERAGE, MIN, MAX and ABS. Unsupported or invalid results are marked not calculated. Exported formulas remain unchanged; verify in your spreadsheet application.</p>')
+        else:
+            output.append('<p class="caption">Formula expressions are shown here. Your spreadsheet application calculates the exported workbook.</p>')
     elif kind == "pptx":
         for index, slide in enumerate(spec["slides"], 1):
             output.append('<article class="slide-preview"><span class="caption">Slide '+str(index)+'</span><h3>'+escape(slide["title"])+'</h3>')
