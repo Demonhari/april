@@ -154,8 +154,15 @@ passages are embedded per request, keeping work bounded on Intel Macs.
         if cosine(query_vector, query_vector) is None:
             return fallback
         scored = []
+        # Identical text may appear in several conversations. Reuse its vector
+        # only within this explicitly scoped lookup; no cross-account cache,
+        # persistent vector index or additional data retention is introduced.
+        vectors = {query[:1200]: query_vector}
         for title, passage in candidates:
-            score = cosine(query_vector, embedder(passage))
+            sample = passage[:1200]
+            if sample not in vectors:
+                vectors[sample] = embedder(sample)
+            score = cosine(query_vector, vectors[sample])
             if score is not None and score >= 0.35:
                 scored.append((score, title, passage))
         if not scored:

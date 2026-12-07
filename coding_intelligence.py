@@ -19,6 +19,8 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
     folder, identity = str(workspace._require(owner)), workspace.identity
     terms = list(dict.fromkeys(re.findall(r"[\w]+", query.casefold())))[:32]
     terms = [term for term in terms if term not in {"the", "and", "for", "where", "does", "this", "how", "what", "with", "from", "are"}]
+    exact_terms = [re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)") for term in terms]
+    normalized_query = query.casefold()
     tree = workspace.tree(owner)
     candidates, manifest, examined, total, skipped = [], [], 0, 0, 0
     for entry in tree["files"]:
@@ -36,11 +38,16 @@ def source_search(workspace, owner, query, semantic=False, *, embedder=None):
         total += value["bytes"]; examined += 1
         manifest.append((value["path"], value["sha256"]))
         lines = value["body"].splitlines()
-        path_score = sum(4 for term in terms if term in value["path"].casefold())
+        path = value["path"].casefold()
+        path_score = sum(4 for term in terms if term in path)
+        if normalized_query == path or normalized_query == path.rsplit("/", 1)[-1]:
+            path_score += 16
         matches = []
         for index, line in enumerate(lines):
-            score = sum(2 for term in terms if term in line.casefold())
-            if query.casefold() in line.casefold():
+            lower = line.casefold()
+            score = sum(2 for term in terms if term in lower)
+            score += sum(3 for pattern in exact_terms if pattern.search(lower))
+            if normalized_query in lower:
                 score += 8
             if score:
                 matches.append((score + path_score, index))

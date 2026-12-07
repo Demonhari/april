@@ -198,8 +198,8 @@ def analyze(dataset, spec):
     if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins", "order_by"}:
         raise DataError("Invalid dataset query.")
     operation = spec.get("operation", "profile")
-    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation", "frequency"}:
-        raise DataError("Choose profile, quality, rows, aggregate, histogram, correlation or frequency.")
+    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation", "frequency", "regression"}:
+        raise DataError("Choose profile, quality, rows, aggregate, histogram, correlation, frequency or regression.")
     columns = spec.get("columns", [])
     if (not isinstance(columns, list) or len(columns) > MAX_COLUMNS or len(set(map(str, columns))) != len(columns)
             or any(not isinstance(c, str) or c not in dataset.columns for c in columns)):
@@ -317,6 +317,41 @@ def analyze(dataset, spec):
                       missing_count=len(rows)-present, values=page, offset=offset,
                       next_offset=offset+len(page) if offset+len(page) < len(ordered) else None,
                       note="Frequency counts cover all filtered rows. Exact text values retain case and whitespace; blank values are counted separately. Fractions use all present values, not only the returned page.")
+    elif operation == "regression":
+        if len(columns) != 2 or groups:
+            raise DataError("Choose exactly two columns (x, then y) without grouping for linear regression.")
+        paired = [(x, y) for row in rows if (x := number(row[indices[0]])) is not None
+                  and (y := number(row[indices[1]])) is not None]
+        slope = intercept = r_squared = None
+        status = "insufficient paired observations"
+        if len(paired) >= 2:
+            xs, ys = zip(*paired)
+            if min(xs) == max(xs):
+                status = "constant x"
+            else:
+                try:
+                    # Scale first to avoid squaring very large/small input values.
+                    sx, sy = max(map(abs, xs)) or 1.0, max(map(abs, ys)) or 1.0
+                    nx, ny = [x/sx for x in xs], [y/sy for y in ys]
+                    fit = statistics.linear_regression(nx, ny)
+                    proposed_slope = (fit.slope * sy) / sx
+                    proposed_intercept = fit.intercept * sy
+                    if math.isfinite(proposed_slope) and math.isfinite(proposed_intercept):
+                        slope, intercept = proposed_slope, proposed_intercept
+                        status = "fitted"
+                        if min(ys) != max(ys):
+                            try:
+                                r_squared = min(1.0, max(0.0, statistics.correlation(nx, ny)**2))
+                            except (statistics.StatisticsError, ArithmeticError):
+                                pass
+                    else:
+                        status = "fit exceeds finite numeric range"
+                except (statistics.StatisticsError, ArithmeticError, ValueError):
+                    status = "fit could not be represented at floating-point precision"
+        result.update(x=columns[0], y=columns[1], paired_rows=len(paired),
+                      excluded_rows=len(rows)-len(paired), slope=slope, intercept=intercept,
+                      r_squared=r_squared, fit_status=status,
+                      note="Ordinary least-squares fit y = intercept + slope × x using all complete filtered pairs. R-squared is unavailable for a constant outcome. This is not a forecast, causal inference or proof of fit quality outside the observed data.")
     elif operation == "histogram":
         if len(columns) != 1:
             raise DataError("Choose exactly one histogram column.")
@@ -396,7 +431,7 @@ class DatasetSession:
 
 DATASET_TOOLS = [{"type": "namespace", "name": "datasets", "description": "Query the immutable datasets explicitly selected for this turn. Full local calculations; only returned results go to the model. No filesystem paths, SQL, Python or writes.", "tools": [
     _function("list", "List the exact authorized dataset snapshots and their columns, worksheet and coverage.", {}),
-    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation|frequency; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Frequency reports exact categorical counts and paginated fractions for one column. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
+    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation|frequency|regression; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Frequency reports exact categorical counts and paginated fractions for one column. Regression uses exactly two ordered numeric columns (x then y), no groups, and reports slope, intercept, R-squared and paired-row coverage. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
     _function("join", "Join two snapshots selected for this turn, then analyze all joined rows locally. join_json: {left_on:[column],right_on:[column],how:inner|left|full,relationship:one_to_one|many_to_one|one_to_many|many_to_many,query:{...analyze query}}. Up to three exact text keys; blanks never match. Default many_to_one rejects duplicate right keys; many_to_many must be explicit and is bounded. Result columns are prefixed left. and right.; provenance and unmatched counts are included. No dataset is written or shared beyond the returned query result.", {"left_id": {"type": "string"}, "right_id": {"type": "string"}, "join_json": {"type": "string"}})
 ]}]
 

@@ -88,14 +88,33 @@ def recall_history_rows(db, owner, chat_id, project, query, *, semantic=False):
         return recent
     older = []
     if terms:
-        score = " + ".join("(instr(lower(body),?)>0)" for _ in terms)
-        older = db.execute(
-            "WITH older AS (SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,12000) AS body "
-            + scope + " AND m.id<? ORDER BY m.id DESC LIMIT 1600), "
-            "scored AS (SELECT older.*, (" + score + ") AS relevance FROM older) "
-            "SELECT id,role,chat_id,title,body FROM scored WHERE relevance>0 "
-            "ORDER BY relevance DESC,id DESC LIMIT 120",
-            (owner,chat_id,project,recent[-1]["id"],*terms)).fetchall()
+        # SQLite's built-in lower() only case-folds ASCII. Use Unicode
+        # casefold for non-ASCII queries within the same bounded, scoped
+        # history window; the existing fast SQL path handles ASCII.
+        if any(not term.isascii() for term in terms):
+            import unicodedata
+            normalize = lambda value: unicodedata.normalize("NFKC", value).casefold()
+            needles = [normalize(term) for term in terms]
+            ranked = []
+            for row in db.execute(
+                    "SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,12000) AS body "
+                    + scope + " AND m.id<? ORDER BY m.id DESC LIMIT 1600",
+                    (owner,chat_id,project,recent[-1]["id"])):
+                content = normalize(row["body"])
+                score = sum(needle in content for needle in needles)
+                if score:
+                    ranked.append((score, row["id"], row))
+            ranked.sort(key=lambda entry: (-entry[0], -entry[1]))
+            older = [entry[2] for entry in ranked[:120]]
+        else:
+            score = " + ".join("(instr(lower(body),?)>0)" for _ in terms)
+            older = db.execute(
+                "WITH older AS (SELECT m.id,m.role,m.chat_id,c.title,substr(m.body,1,12000) AS body "
+                + scope + " AND m.id<? ORDER BY m.id DESC LIMIT 1600), "
+                "scored AS (SELECT older.*, (" + score + ") AS relevance FROM older) "
+                "SELECT id,role,chat_id,title,body FROM scored WHERE relevance>0 "
+                "ORDER BY relevance DESC,id DESC LIMIT 120",
+                (owner,chat_id,project,recent[-1]["id"],*terms)).fetchall()
     if not semantic:
         return [*recent,*older]
     # Sample uniformly across the same bounded window, including its oldest

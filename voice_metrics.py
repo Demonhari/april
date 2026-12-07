@@ -34,7 +34,7 @@ def summarize_turns(rows):
     by_mode = {}
     for row in rows:
         mode = row.get("endpointing")
-        mode = mode if mode in ("fixed", "adaptive", "manual") else "other"
+        mode = mode if mode in ("fixed", "fast", "adaptive", "manual") else "other"
         by_mode.setdefault(mode, []).append(row)
     modes = {mode: {"sample_count": len(group),
                     "timeout_count": sum(row.get("completion_reason")=="finalization_timeout" for row in group),

@@ -26,6 +26,8 @@ BASE_RESPONSE_POLICY = (
     "When a detail is missing, make a clearly stated reasonable assumption and complete supported reversible parts when possible; ask only when the missing detail materially blocks a safe or correct outcome. "
     "Do not make text pretend to be an external action; use available authorized tools and actual receipts. "
     "Lead with the result. Explain the important reasoning, tradeoffs and next steps at a depth appropriate to the task. "
+    "For a comparison of an existing implementation, inspect its current evidence first, separate already implemented features from partial, missing and unverified ones, and do not assign an arbitrary parity percentage. "
+    "For a request to implement a preceding plan, preserve all still-applicable acceptance criteria. A restriction on committing or publishing does not by itself prohibit local implementation; honor each restriction separately. "
     "Avoid filler, generic praise, repeated conclusions, invented numerical confidence and repeating the user's request."
 )
 

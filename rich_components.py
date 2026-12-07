@@ -64,7 +64,7 @@ def render(kind, data):
                 raise ArtifactError("Credentials and payment details do not belong in response forms.")
             attrs = ' data-label="'+escape(label, quote=True)+'" data-field="'+ident+'"'+(' required' if required else '')
             output.append('<label>'+escape(label)+(' *' if required else ''))
-            if kind in {"text", "number"}:
+            if kind in {"text", "number", "date"}:
                 if "options" in field:
                     raise ArtifactError("Only select fields have options.")
                 output.append('<input type="'+kind+'" maxlength="2000"'+attrs+(' step="any"' if kind == "number" else '')+'>')

@@ -8,13 +8,25 @@ def immutable_read_key(call):
     """Cache only bounded analytic/workspace reads and commit-pinned Git reads."""
     raw = call.get("arguments")
     namespace = call.get("namespace") or str(call.get("name", "")).split(".")[0]
-    cacheable = namespace in {"april", "workspace", "datasets"} or (
-        namespace == "github" and isinstance(raw, str) and re.search(r'"ref"\s*:\s*"[0-9a-f]{40}"', raw))
-    if cacheable and isinstance(raw, str) and len(raw) <= 200000:
-        try:
-            return json.dumps([call.get("namespace"), call.get("name"), json.loads(raw)], sort_keys=True, ensure_ascii=True)
-        except (ValueError, TypeError, RecursionError):
-            pass
+    if not isinstance(raw, str) or len(raw) > 200000:
+        return None
+    try:
+        args = json.loads(raw)
+        if not isinstance(args, dict):
+            return None
+        name = str(call.get("name", "")).split(".")[-1]
+        cacheable = namespace in {"april", "workspace", "datasets"}
+        if namespace == "github":
+            ref = args.get("ref")
+            # A nested/quoted ref is not a pin. Root inspection also returns
+            # mutable repository status, even when the source ref is pinned.
+            cacheable = (isinstance(ref, str) and re.fullmatch(r"[0-9a-fA-F]{40}", ref)
+                         and (name in {"read_file_lines", "list_repository_tree", "search_repository"}
+                              or name == "read_repository" and bool(args.get("path"))))
+        if cacheable:
+            return json.dumps([namespace, name, args], sort_keys=True, ensure_ascii=True)
+    except (ValueError, TypeError, RecursionError):
+        pass
     return None
 
 

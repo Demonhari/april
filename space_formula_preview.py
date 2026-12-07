@@ -5,6 +5,8 @@ reported rather than guessed. Never execute formula text or follow references
 outside the already validated workbook.
 """
 import math
+from decimal import Decimal, ROUND_HALF_UP
+import statistics
 from openpyxl.formula import Tokenizer
 from openpyxl.utils.cell import range_boundaries
 
@@ -74,7 +76,7 @@ class Expression:
             value = self.resolve(token.value)
         elif token.type == "FUNC" and token.subtype == "OPEN":
             name = token.value[:-1].upper()
-            if name not in {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS"}:
+            if name not in {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "MEDIAN", "SQRT", "INT", "SIGN", "POWER", "ROUND"}:
                 raise Unavailable()
             args = [self.expr()]
             while self.peek() and self.peek().type == "SEP":
@@ -99,6 +101,23 @@ class Expression:
                 value = max(values, default=0)
             elif name == "ABS" and len(args) == 1:
                 value = abs(number(args[0]))
+            elif name == "MEDIAN" and values:
+                value = statistics.median(values)
+            elif name == "SQRT" and len(args) == 1:
+                value = math.sqrt(number(args[0]))
+            elif name == "INT" and len(args) == 1:
+                value = math.floor(number(args[0]))
+            elif name == "SIGN" and len(args) == 1:
+                scalar = number(args[0])
+                value = (scalar > 0) - (scalar < 0)
+            elif name == "POWER" and len(args) == 2:
+                value = math.pow(number(args[0]), number(args[1]))
+            elif name == "ROUND" and len(args) == 2:
+                digits = number(args[1])
+                if not digits.is_integer() or not -15 <= digits <= 15:
+                    raise Unavailable()
+                value = float(Decimal(str(number(args[0]))).quantize(
+                    Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP))
             else:
                 raise Unavailable()
             value = finite(value)
@@ -106,6 +125,10 @@ class Expression:
             raise Unavailable()
         while self.peek():
             token = self.peek()
+            if token.type == "OPERATOR-POSTFIX" and token.value == "%":
+                self.take()
+                value = finite(number(value) / 100)
+                continue
             if token.type != "OPERATOR-INFIX":
                 break
             precedence = {"+": 1, "-": 1, "*": 2, "/": 2}.get(token.value)

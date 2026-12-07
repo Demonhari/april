@@ -138,8 +138,10 @@ def execution_plan(query, options, schemas):
         r"\b(?:implement|fix|repair|patch|refactor|modify|change|update|build|create|write|run|test|push|commit|deploy|publish)\b",
         query[:16000], re.I))
     inspection_only = bool(re.search(
-        r"\b(?:read.only|review only|inspection only|do not (?:edit|change|modify|commit|push)|no (?:edits|changes|commits))\b",
+        r"\b(?:read.only|review only|inspection only|do not (?:edit|change|modify)|no (?:edits|changes))\b",
         query[:16000], re.I))
+    # An implementation can be requested without committing or publishing it.
+    # Keep that distinct from a genuine read-only investigation.
     if "code" in kinds and change_requested and not inspection_only:
         steps.append({"phase": "change", "tools": select("execution.run", "artifacts"),
                       "done_when": "The requested change or exact reviewable proposal is complete, with available verification receipts."})
@@ -169,6 +171,8 @@ def execution_guidance(query, options, schemas):
     if "work.plan" in plan["tool_names"]:
         lines.append("For substantial work with dependent deliverables, save a concise work.plan with concrete acceptance conditions. Read work.plan_status for current revision and actual evidence IDs; use work.plan_progress to keep blockers and readiness current. Revise the plan when the user changes direction. A ready-for-review step or linked receipt is not certified completion, and the plan grants no additional capabilities.")
     lines.append("Run independent reads together, then resolve dependent reads and computations in order. After a failed lookup, change the query or use a different permitted source; do not repeat an identical failed call without a concrete reason. Stop when the outcome is sufficiently verified.")
+    if re.search(r"\b(?:do not|don't|never)\s+(?:commit|push|publish|deploy)\b|\bno (?:commits|pushes)\b", query[:16000], re.I):
+        lines.append("Respect the explicit publication restriction. Prepare and verify requested edits without the prohibited commit, push, publication or deployment. A restriction on publication is not a restriction on local edits.")
     lines.append(plan["verification"] + " Present the result with source attribution close to factual claims, and include only the next steps that remain necessary.")
     return "\n".join(lines)
 

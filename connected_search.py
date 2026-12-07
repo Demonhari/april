@@ -230,18 +230,27 @@ async def execute_search(call, providers, execute, *, timeout=READ_TIMEOUT):
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
     remaining = RESULT_BUDGET
-    for source in sources:
-        kept = []
-        for record in source.get("results", []):
+    # Allocate the shared preview budget by rank across apps, not by whole
+    # provider. A large first response should not hide all later sources.
+    candidates = [source.get("results", []) for source in sources]
+    kept = [[] for _ in sources]
+    for rank in range(plan["limit"]):
+        for index, records in enumerate(candidates):
+            if rank >= len(records):
+                continue
+            record = records[rank]
             cost = len(json.dumps(record, ensure_ascii=False))
             if cost <= remaining:
-                kept.append(record)
+                kept[index].append(record)
                 remaining -= cost
             else:
-                source["omitted_from_preview"] += 1
+                sources[index]["omitted_from_preview"] += 1
+    for index, source in enumerate(sources):
         if "results" in source:
-            source["results"] = kept
-            source["shown"] = len(kept)
+            source["results"] = kept[index]
+            source["shown"] = len(kept[index])
+            if source["omitted_from_preview"]:
+                source["coverage_note"] = "This bounded preview omits results. Narrow the query or use the individual provider search and its actual continuation token when available."
     searched = [row["provider"] for row in sources if row["status"] == "searched"]
     return {"query": plan["query"], "sources": sources, "read_only": True, "untrusted": True,
             "reads_started": len(tasks), "coverage": {"requested": plan["providers"], "searched": searched,

@@ -132,3 +132,35 @@ was performed for these changes.
   update check compares that recorded commit with the public main branch.
   A different commit does not establish ancestry; this does not install an
   update or create a signed release.
+
+## Fifth desktop improvement batch
+
+- Restore the installer executable Git mode and verify every direct shell
+  entry point's checked-in and working-tree modes during offline verification.
+- Distinguish local implementation from publication restrictions; honor
+  read-only requests. Only cache actual commit-pinned Git source requests,
+  never root status or a ref hidden in nested data.
+- Improve older Unicode recall without changing account, project or recall
+  opt-in boundaries. Reuse duplicate passage vectors only within a lookup.
+- Prioritize exact filenames and symbol boundaries in source-bound code
+  search. No new workspace or execution permission is introduced.
+- Add full-filtered-dataset ordinary least-squares regression with paired-row
+  counts, finite-fit safeguards, slope, intercept and R-squared. Surface
+  regression and existing categorical frequency queries in the data UI.
+- Extend bounded local Space formula preview with median, square root,
+  integer floor, sign, power, half-away-from-zero rounding and percentages.
+  Unsupported or unrepresentable results remain explicitly unavailable.
+- Add native date fields to validated response forms; form answers still
+  require the user's explicit review and send.
+- Count fast endpointing separately in content-free session health; distribute
+  cross-app discovery preview capacity across providers by result rank.
+- Make completed-message render caching thread-safe and invalidate an
+  in-flight cache insertion after the owner clears it.
+- Add focused regression tests in tests/test_desktop_parity_next.py.
+
+These are incremental local improvements, not complete CP0–CP11 or measured
+ChatGPT parity. Persistent semantic indexing, isolated multi-repository
+execution, general sandboxed Python analytics, advanced Office/visual editing,
+seamless voice/tool execution, broader provider/browser coverage and managed
+hosted services remain separate work. Live account/model/device acceptance,
+signed distribution and exact-commit CI must be verified separately.
