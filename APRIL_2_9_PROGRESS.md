@@ -87,3 +87,48 @@ checks. See tests/test_desktop_parity_batch.py.
 Live comparisons, image-backed Space items, Space transfer/sync, richer editing,
 provider discovery, runtime preparation, voice handoff and hosted work remain
 separate follow-up work. No live model, provider, or Mac test is claimed here.
+
+## Fourth desktop improvement batch
+
+- Encrypted named-project exports and folder sync carry validated Space items
+  and their immutable revision histories. Compatible histories append;
+  divergence creates separate copies. Source IDs are remapped only within the
+  portable project. Missing sources remain unavailable snapshots, and saving
+  content does not silently refresh them. Source digests may conservatively
+  report changed after remapping; review before refreshing. Older clients
+  cannot open bundles containing Space items until updated. Personal Space,
+  transient images and permission grants are not transferred by this path.
+- A completed user caption from an ended, reviewed real-time audio session can
+  prepare an ordinary composer draft in its original saved chat. No model call,
+  tool grant, external action or transcript save occurs until the owner decides
+  what to send. This is explicit handoff, not concurrent voice tool execution.
+- Space page formatting shortcuts and direct custom-slide element positioning
+  improve local editing; the preview is not a WYSIWYG Office rendering.
+- Dropbox discovery requests the provider's available filename/content index;
+  the separate filename-only route remains. Results are metadata and the
+  provider's indexing/account coverage may vary. No extra scope is requested.
+
+Full document editing, cross-repository coding,
+managed analytical execution, wider provider discovery, hosted work and a
+signed published release remain open. Live Mac acceptance and matched response
+quality must still be measured. No provider, paid inference or hosted deployment
+was performed for these changes.
+
+- Image-backed Space items now copy up to five images from the exact completed
+  artifact response and its preceding selected user attachments. Copies are
+  bounded to 800 pixels per side and 48 KB each, embedded in immutable local
+  revisions and included in encrypted project transfer. Structured Word/PDF
+  pages and presentation image layouts retain their blocks and saved copies
+  through editing and export. Original images remain unchanged. This is not
+  full-resolution preservation or arbitrary Office round-trip editing.
+  Text revision prompts and saved-content search never include image data;
+  model revisions of image-backed items require a new explicit image selection.
+
+- Coding readiness reports recognized manifest/lockfile conflicts and fixed
+  tool-name availability on the application PATH without executing commands.
+  This is setup guidance, not dependency or sandbox validation.
+- Local and packaged build diagnostics record the Git source commit and known
+  cleanliness, without file names or paths. When no release exists, the explicit
+  update check compares that recorded commit with the public main branch.
+  A different commit does not establish ancestry; this does not install an
+  update or create a signed release.

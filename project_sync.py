@@ -3,7 +3,7 @@
 The folder's transport (for example iCloud Drive) belongs to the owner. APRIL
 does not provision a cloud account or run a background service. Each local
 installation publishes its own snapshot; differing histories become copies.
-Only project content is portable, including its generated images. Credentials, account settings, temporary
+Only project content is portable, including its generated images and Space history. Credentials, account settings, temporary
 chats, action approvals and execution permissions never enter the bundle.
 """
 import base64
@@ -142,6 +142,8 @@ def _init(store):
                 id TEXT PRIMARY KEY,owner TEXT NOT NULL,chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                 prompt TEXT NOT NULL,model TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL,created REAL NOT NULL);
         """)
+    from space_workspace import SpaceWorkspace
+    SpaceWorkspace(store)
 
 
 def _global_id(store, owner, kind, local_id):
@@ -154,7 +156,7 @@ def _global_id(store, owner, kind, local_id):
 
 
 def _lookup(store, owner, kind, global_id):
-    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images"}[kind]
+    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images", "space":"space_items"}[kind]
     row = store.db.execute("SELECT local_id FROM project_sync_objects WHERE owner=? AND kind=? AND global_id=?",
                            (owner, kind, global_id)).fetchone()
     local = row[0] if row else global_id
@@ -231,7 +233,7 @@ def _attachment(row):
 
 def _validate_payload(payload):
     required = {"schema", "owner", "project", "chats", "documents", "files", "created"}
-    if not isinstance(payload, dict) or not required <= set(payload) or set(payload)-required-{"images"} or type(payload.get("schema")) is not int or payload.get("schema") != 1:
+    if not isinstance(payload, dict) or not required <= set(payload) or set(payload)-required-{"images", "space"} or type(payload.get("schema")) is not int or payload.get("schema") != 1:
         raise SyncError("Unsupported portable project schema.")
     if not isinstance(payload["owner"], str) or not re.fullmatch(r"[0-9a-f]{64}", payload["owner"]):
         raise SyncError("Invalid project account identity.")
@@ -329,6 +331,9 @@ def _validate_payload(payload):
                 raise ValueError()
         except Exception:
             raise SyncError("Invalid or oversized generated-image content.") from None
+    from space_portability import validate_space
+    if "space" in payload:
+        validate_space(payload["space"], chat_ids, doc_ids, file_ids)
     return payload
 
 
@@ -404,6 +409,11 @@ def _export_payload(store, owner, project):
             add("images", {"id":_global_id(store,owner,"image",image["id"]), "chat_id":mapping[image["chat_id"]],
                 "prompt":image["prompt"], "model":image["model"], "mime":image["mime"],
                 "data":base64.b64encode(image["data"]).decode("ascii"), "created":image["created"]})
+        from space_portability import export_space
+        payload["space"] = []
+        export_space(store, owner, project, add)
+        if not payload["space"]:
+            del payload["space"]  # retain compatibility for older text-only bundles
     return _validate_payload(payload)
 
 
@@ -417,9 +427,11 @@ def _seen(store, owner, project, kind, global_id, digest):
                            (owner, project, kind, global_id, digest)).fetchone()
     if not row:
         return None
-    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images"}[kind]
+    table = {"chat": "chats", "document": "draft_documents", "file": "library_files", "image":"generated_images", "space":"space_items"}[kind]
     if kind == "chat":
         found = store.db.execute("SELECT id FROM chats WHERE id=? AND owner=? AND project=?", (row[0], owner, project)).fetchone()
+    elif kind == "space":
+        found = store.db.execute("SELECT id FROM space_items WHERE id=? AND owner=? AND project=?", (row[0], owner, project)).fetchone()
     elif kind == "document":
         found = store.db.execute("SELECT d.id FROM draft_documents d JOIN chats c ON c.id=d.chat_id WHERE d.id=? AND d.owner=? AND c.owner=? AND c.project=?",
                                  (row[0], owner, owner, project)).fetchone()
@@ -454,7 +466,7 @@ def _import_payload(store, owner, payload, as_shared=False):
     _init(store)
     project = payload["project"]["name"]
     result = {"project": project, "chats_added": 0, "chats_extended": 0, "documents_added": 0, "documents_updated": 0,
-              "files_added": 0, "images_added":0, "conflicts": [], "shared_copy": as_shared, "instructions_updated": False, "instructions_preserved_locally": False}
+              "files_added": 0, "images_added":0, "space_added":0, "space_updated":0, "conflicts": [], "shared_copy": as_shared, "instructions_updated": False, "instructions_preserved_locally": False}
     with store.lock, store.db:
         if as_shared:
             base = project[:70] + " (shared)"
@@ -517,9 +529,13 @@ def _import_payload(store, owner, payload, as_shared=False):
             chats[remote["id"]] = local
             if not as_shared:
                 _remember(store, owner, project, "chat", remote["id"], digest, local)
+        documents = {}
+        files = {}
         for remote in payload["documents"]:
             digest = _hash(remote)
-            if not as_shared and _seen(store, owner, project, "document", remote["id"], digest):
+            prior = None if as_shared else _seen(store, owner, project, "document", remote["id"], digest)
+            if prior:
+                documents[remote["id"]] = prior
                 continue
             local = None if as_shared else _lookup(store, owner, "document", remote["id"])
             chat_id = chats[remote["chat_id"]]
@@ -555,6 +571,7 @@ def _import_payload(store, owner, payload, as_shared=False):
                 result["documents_added"] += 1
                 if conflict:
                     result["conflicts"].append({"kind": "document", "title": remote["title"], "copy_id": local})
+            documents[remote["id"]] = local
             if not as_shared:
                 _remember(store, owner, project, "document", remote["id"], digest, local)
         for remote in payload["files"]:
@@ -581,6 +598,7 @@ def _import_payload(store, owner, payload, as_shared=False):
                 if not as_shared:
                     _remember(store, owner, project, "file", remote["id"], digest, local)
             store.db.execute("INSERT OR IGNORE INTO project_file_links VALUES(?,?,?,?)", (owner, project, local, time.time()))
+            files[remote["id"]] = local
         for remote in payload.get("images",[]):
             chat_id = chats[remote["chat_id"]]
             digest = _hash({"image":remote,"chat_id":chat_id})
@@ -602,6 +620,8 @@ def _import_payload(store, owner, payload, as_shared=False):
                     result["conflicts"].append({"kind":"image","title":remote["prompt"][:120],"copy_id":local})
             if not as_shared:
                 _remember(store,owner,project,"image",remote["id"],digest,local)
+        from space_portability import import_space
+        import_space(store, owner, project, payload.get("space", []), chats, documents, files, result, as_shared)
     return result
 
 
@@ -768,7 +788,9 @@ class SyncFolder:
                 "chats_extended": sum(item["chats_extended"] for item in imports),
                 "documents_added": sum(item["documents_added"] for item in imports),
                 "documents_updated": sum(item["documents_updated"] for item in imports),
-                "files_added": sum(item["files_added"] for item in imports), "encrypted": True,
+                "files_added": sum(item["files_added"] for item in imports),
+                "space_added": sum(item["space_added"] for item in imports),
+                "space_updated": sum(item["space_updated"] for item in imports), "encrypted": True,
                 "instructions_updated": any(item["instructions_updated"] for item in imports),
                 "instruction_conflicts": [{"project": item["project"], "incoming_instructions": item["incoming_instructions"]}
                                           for item in imports if item["instructions_preserved_locally"]],

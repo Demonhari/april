@@ -11,6 +11,7 @@ import uuid
 
 from artifacts import ArtifactError, clean, validate
 from chat import ChatError
+from space_assets import image_indices, with_assets, copy_images, without_assets, export_attachments
 
 KINDS = {"page", "workbook", "presentation"}
 MAX_BYTES = 500000
@@ -41,37 +42,33 @@ def validate_content(kind, title, content):
     encoded(content)
     try:
         if kind == "page":
-            if set(content) != {"body"}:
-                raise ChatError("A page contains a Markdown body.")
-            return {"body": clean(content["body"], 120000)}
-        fmt = "xlsx" if kind == "workbook" else "pptx"
-        # Attachments have transient turn indices. Persisting them without their
-        # bytes could silently export a different later-turn image.
-        def check(value, depth=0):
-            if depth > 20:
-                raise ChatError("Space content is nested too deeply.")
-            if isinstance(value, dict):
-                if "attachment" in value:
-                    raise ChatError("Keep image-backed artifacts in their original reviewed export; Space stores text and data only.")
-                for item in value.values():
-                    check(item, depth + 1)
-            elif isinstance(value, list):
-                for item in value:
-                    check(item, depth + 1)
-        check(content)
+            if set(content) == {"body"}:
+                return {"body": clean(content["body"], 120000)}
+            if content.get("format") not in ("docx", "pdf") or "blocks" not in content:
+                raise ChatError("A page contains a Markdown body or structured DOCX/PDF blocks.")
+            fmt = content["format"]
+        else:
+            fmt = "xlsx" if kind == "workbook" else "pptx"
+        # Validate artifact shape before touching any image bytes. An image
+        # attachment index is only meaningful with its immutable saved raster.
         if "format" in content and content["format"] != fmt:
             raise ChatError("The artifact format must match its Space item type.")
-        spec = validate({**content, "format": fmt, "title": title.strip()})
+        if kind == "workbook" and "assets" in content:
+            raise ChatError("Space workbooks do not contain raster copies.")
+        spec = validate({**without_assets(content), "format": fmt, "title": title.strip()})
+        if kind != "workbook":
+            spec = with_assets(spec, content.get("assets", []))
         if kind == "workbook":
             sheets = spec.get("sheets", [{"rows": spec.get("rows", [])}])
             if sum(len(s["rows"]) * len(s["rows"][0]) for s in sheets if s["rows"]) > 20000:
                 raise ChatError("Editable Space workbooks support up to 20,000 cells. Use the data workspace for larger datasets.")
+        encoded(spec)
         return spec
-    except ArtifactError as exc:
+    except (ArtifactError, RecursionError, TypeError) as exc:
         raise ChatError(str(exc)) from None
 
 
-def import_artifact(spec):
+def import_artifact(spec, attachments=None):
     """Convert a reviewed response artifact into an editable Space data model."""
     try:
         encoded(spec)
@@ -80,6 +77,11 @@ def import_artifact(spec):
         spec = validate(spec)
         kind = {"xlsx": "workbook", "pptx": "presentation"}.get(spec["format"], "page")
         content = spec
+        if image_indices(spec):
+            if attachments is None:
+                raise ChatError("Open a completed response with its original selected image attachments.")
+            content = copy_images(spec, attachments)
+            return {"kind": kind, "title": spec["title"], "content": validate_content(kind, spec["title"], content)}
         if kind == "page":
             body = spec.get("body", "")
             if "blocks" in spec:
@@ -182,7 +184,7 @@ class SpaceWorkspace:
                     else:
                         # Search saved content values, not JSON property names,
                         # other projects, remote sources or linked file contents.
-                        pending = [json.loads(payload)]
+                        pending = [without_assets(json.loads(payload))]
                         while pending:
                             value = pending.pop()
                             if isinstance(value, dict):
@@ -236,7 +238,7 @@ class SpaceWorkspace:
                     [{"kind": "draft", "id": row["id"], "title": row["title"]} for row in drafts] +
                     [{"kind": "file", "id": row["id"], "title": row["name"]} for row in files])[:500]
 
-    def _references(self, owner, project, chat_id, references, ident):
+    def _references(self, owner, project, chat_id, references, ident, preserve=None):
         if not isinstance(references, list) or len(references) > 20:
             raise ChatError("Use up to twenty explicit source references.")
         result, seen = [], set()
@@ -247,7 +249,10 @@ class SpaceWorkspace:
             if key in seen or key == ("item", ident):
                 raise ChatError("A source can be linked once and cannot reference itself.")
             seen.add(key)
-            result.append(self._source(owner, project, chat_id, *key))
+            # An existing captured snapshot can remain linked even if its
+            # source was removed or was unavailable during a portable import.
+            # Only an explicit refresh or a new link resolves a live source.
+            result.append((preserve or {}).get(key) or self._source(owner, project, chat_id, *key))
         return result
 
     def _capacity(self, owner, payload, refs):
@@ -279,9 +284,9 @@ class SpaceWorkspace:
                 # Re-saving content must not silently approve a newer linked
                 # source. Existing links keep their captured revision until the
                 # explicit refresh action (which itself needs current revision).
-                candidates = self._references(owner, chat["project"], chat_id, references, ident)
                 original = {(r["kind"], r["id"]): r for r in old_refs}
-                refs = [r if refresh else original.get((r["kind"], r["id"]), r) for r in candidates]
+                refs = self._references(owner, chat["project"], chat_id, references, ident,
+                                        preserve=None if refresh else original)
             payload = encoded(content)
             refs_json = encoded(refs)
             fingerprint = digest({"kind": kind, "title": title.strip(), "content": content, "references": refs})
@@ -332,6 +337,8 @@ class SpaceWorkspace:
             selected_chat = self._context(owner, row, chat_id)
             if type(expected_revision) is not int or row["revision"] != expected_revision:
                 raise ChatError("This Space item changed. Reload before preparing a revision.")
+            if row["content"].get("assets"):
+                raise ChatError("Edit image-backed items locally. To request a model revision, explicitly attach the original selected images in a new turn. Saved raster copies are never sent through a text revision prompt.")
             context = []
             remaining = 20000
             for ref in row["references"]:
@@ -340,7 +347,7 @@ class SpaceWorkspace:
                 try:
                     latest = self._source(owner, row["project"], row["chat_id"], ref["kind"], ref["id"])
                     if ref["kind"] == "item":
-                        value = encoded(self.get(owner, ref["id"])["content"])
+                        value = encoded(without_assets(self.get(owner, ref["id"])["content"]))
                     elif ref["kind"] == "draft":
                         value = self.store.draft_get(owner, ref["id"])["body"]
                     else:
@@ -356,7 +363,7 @@ class SpaceWorkspace:
             body = encoded(row["content"])
             if len(body) > 60000:
                 raise ChatError("This item is too large for a revision request. Revise a smaller copy or edit it in Space.")
-            kind = "an april-draft block" if row["kind"] == "page" else "an april-artifact block in " + row["content"]["format"] + " format"
+            kind = "an april-draft block" if row["kind"] == "page" and "blocks" not in row["content"] else "an april-artifact block in " + row["content"]["format"] + " format"
             return {"chat_id": selected_chat, "prompt":
                 "Revise my saved Space item using the following request: " + instructions.strip() +
                 "\nReturn the complete proposed replacement as " + kind + ". I will review and save it to Space myself. "
@@ -395,7 +402,18 @@ class SpaceWorkspace:
             if row["kind"] == "page":
                 if not isinstance(fmt, str) or fmt not in {"md", "txt", "docx", "pdf"}:
                     raise ChatError("Choose a page export format.")
+                if "blocks" in row["content"]:
+                    if fmt not in {"docx", "pdf"}:
+                        raise ChatError("Structured Space pages export to Word or PDF to preserve their blocks and images.")
+                    return validate({**without_assets(row["content"]), "format": fmt, "title": row["title"]})
                 return validate({"format": fmt, "title": row["title"], "body": row["content"]["body"]})
             if fmt and fmt != row["content"]["format"]:
                 raise ChatError("Choose this item's editable Office format.")
-            return validate(row["content"])
+            return validate(without_assets(row["content"]))
+
+    def artifact_assets(self, owner, ident, expected_revision):
+        with self.store.lock:
+            row = self.get(owner, ident)
+            if type(expected_revision) is not int or row["revision"] != expected_revision:
+                raise ChatError("This Space item changed. Reload before exporting.")
+            return export_attachments(row["content"].get("assets", []))

@@ -143,7 +143,8 @@
     $("history-vault-status").textContent = cap.vault?.note || "Local history uses SQLite.";
     $("history-encrypt").disabled = busy || !!cap.vault?.encrypted || cap.vault?.available === false;
     $("history-encrypt").textContent = cap.vault?.encrypted ? "Encryption enabled" : "Enable encrypted history";
-    $("maintenance-version").textContent = "APRIL " + (cap.version || "2.0.0");
+    const build=cap.build_identity||{};
+    $("maintenance-version").textContent = "APRIL " + (cap.version || "2.0.0") + (build.commit ? " · source "+build.commit.slice(0,7)+(build.dirty===true?" · local changes":build.dirty===null?" · cleanliness unknown":"") : " · source commit unknown");
     $("maintenance-update").textContent = cap.update?.note || "Updates are checked only when you ask.";
     $("maintenance-release").hidden = !cap.update?.url;
     const select = $("auto-sync-projects"), key = JSON.stringify(state.projects || []);

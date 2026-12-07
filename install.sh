@@ -10,6 +10,7 @@ april_prepare_venv
 # bindings with static libraries so PyInstaller cannot flatten unlike copies.
 .venv-chat/bin/python packaging_checks.py --prepare-cryptography
 .venv-chat/bin/python packaging_checks.py --runtime-smoke
+.venv-chat/bin/python build_identity.py --write-build
 set --
 if [ -n "${APRIL_SIGN_IDENTITY:-}" ]; then
   set -- --codesign-identity "$APRIL_SIGN_IDENTITY" --osx-entitlements-file "$PWD/scripts/entitlements.plist"
@@ -21,6 +22,7 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
   --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
+  --add-data "$PWD/.april-build/build_identity.json:." \
   --add-data "$PWD/evals/response_cases.json:evals" \
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \

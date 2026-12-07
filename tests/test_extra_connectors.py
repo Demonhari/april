@@ -79,6 +79,16 @@ class ExtraConnectorTests(unittest.IsolatedAsyncioTestCase):
             await read_extra("dropbox","read_file_text",{"path":"/notes.txt"},self.token,large)
         self.assertEqual(len(self.requests),count+1)
 
+    async def test_dropbox_index_search_uses_fixed_read_route_and_preserves_name_only_search(self):
+        def handler(request):
+            self.assertEqual(request.url.path,"/2/files/search_v2")
+            return httpx.Response(200,json={"matches":[],"has_more":False})
+        transport=self.transport(handler)
+        for name,only in (("search_files",True),("search_file_contents",False)):
+            result=await read_extra("dropbox",name,{"query":"decision","cursor":""},self.token,transport)
+            self.assertEqual(result["files"],[])
+            self.assertIs(json.loads(self.requests[-1].content)["options"]["filename_only"],only)
+
     async def test_microsoft_paging_reconstructs_fixed_path_and_does_not_forward_next_url(self):
         def handler(request):
             self.assertEqual(request.url.host,"graph.microsoft.com");self.assertEqual(request.url.path,"/v1.0/me/messages")

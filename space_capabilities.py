@@ -1,11 +1,13 @@
 """Explicit native bridge for the account-scoped local Space workspace."""
 from pathlib import Path
 from html import escape
+import json
 
 from markdown_it import MarkdownIt
 
-from artifacts import file_bytes, suggested_name
-from chat import ChatError
+from artifacts import ArtifactError, file_bytes, suggested_name, validate
+from chat import ChatError, MARKDOWN
+from space_assets import image_indices, without_assets
 from citations import source_url
 from space_workspace import SpaceWorkspace, validate_content, import_artifact
 
@@ -66,19 +68,58 @@ class SpaceCapabilitiesMixin:
             from artifact_preview import preview
             self._require()
             content_checked = validate_content(kind, title, content)
-            return {"html": PAGE_MARKDOWN.render(content_checked["body"]) if kind == "page" else preview(content_checked, calculate=kind == "workbook")}
+            if kind == "page" and "blocks" not in content_checked:
+                return {"html": PAGE_MARKDOWN.render(content_checked["body"])}
+            return {"html": preview(without_assets(content_checked), calculate=kind == "workbook",
+                                    assets=content_checked.get("assets"))}
         return self._action(action, allow_during_work=True)
 
-    def space_import_artifact(self, spec):
+    def space_import_artifact(self, spec, chat_id=None, message_id=None):
         def action():
-            self._require()
-            return import_artifact(spec)
+            owner = self._require()
+            if not isinstance(spec, dict) or not isinstance(spec.get("format"), str):
+                raise ChatError("Choose a supported response artifact.")
+            checked = validate(spec)
+            if not image_indices(checked):
+                return import_artifact(checked)
+            if not isinstance(chat_id, str) or type(message_id) is not int:
+                raise ChatError("Choose an image-backed artifact from a completed saved response.")
+            # Resolve the exact stored artifact and the actual preceding user
+            # turn. Never resolve an attachment index against pending files.
+            with self.store.lock:
+                self.store._require(owner, chat_id)
+                rows = self.store.messages(owner, chat_id)
+                pos = next((i for i,row in enumerate(rows) if row["id"] == message_id and
+                            row["role"] == "assistant" and row["status"] == "complete"), None)
+                if pos is None:
+                    raise ChatError("The completed source response is unavailable.")
+                match = False
+                for token in MARKDOWN.parse(rows[pos]["body"]):
+                    if token.type != "fence" or token.info.strip().lower() != "april-artifact" or len(token.content) > 220000:
+                        continue
+                    try:
+                        if validate(json.loads(token.content)) == checked:
+                            match = True
+                            break
+                    except (ArtifactError, ValueError, TypeError, KeyError, RecursionError):
+                        continue
+                if not match:
+                    raise ChatError("The selected artifact does not match the saved response.")
+                user = next((row for row in reversed(rows[:pos]) if row["role"] == "user" and row["status"] == "complete"), None)
+                if user is None:
+                    raise ChatError("The original selected images are unavailable.")
+                attachments = self.store._files(user["id"])
+            result = import_artifact(checked, attachments)
+            if self._require() != owner:
+                raise ChatError("The account changed. Open the artifact again.")
+            return result
         return self._action(action, allow_during_work=True)
 
     def space_export(self, ident, expected_revision, fmt=None):
         def action():
             owner = self._require()
             spec = self.space_workspace.artifact(owner, ident, expected_revision, fmt)
+            assets = self.space_workspace.artifact_assets(owner, ident, expected_revision)
             selected = self._pick("SAVE", save_filename=suggested_name(spec))
             if selected is None:
                 return False
@@ -87,16 +128,17 @@ class SpaceCapabilitiesMixin:
             # A native dialog may allow the app to process other UI activity.
             # Recheck the exact item revision before rendering or writing bytes.
             current_spec = self.space_workspace.artifact(owner, ident, expected_revision, fmt)
-            if current_spec != spec:
+            if current_spec != spec or self.space_workspace.artifact_assets(owner, ident, expected_revision) != assets:
                 raise ChatError("The Space item changed. Export its latest saved version.")
             path = Path(selected)
             suffix = "." + spec["format"]
             if path.suffix.lower() != suffix:
                 path = path.with_name(path.name + suffix)
-            data = file_bytes(spec)
+            data = file_bytes(spec, assets=assets) if assets else file_bytes(spec)
             if self._require() != owner:
                 raise ChatError("The account changed. Choose the export again.")
-            self.space_workspace.artifact(owner, ident, expected_revision, fmt)
+            if self.space_workspace.artifact(owner, ident, expected_revision, fmt) != spec or self.space_workspace.artifact_assets(owner, ident, expected_revision) != assets:
+                raise ChatError("The Space item changed. Export its latest saved version.")
             return self._save_bytes(path, data)
         return self._action(action)
 

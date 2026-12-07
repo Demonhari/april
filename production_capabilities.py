@@ -16,6 +16,8 @@ from git_workspace import capture_source
 from git_changes import ChangeError
 import storage_vault
 import setup_bootstrap
+from build_identity import identity as build_identity, compare_source
+from environment_readiness import inspect_environment
 from publication_checks import publication_checks
 
 VERSION = "2.8.0"
@@ -46,7 +48,7 @@ class ProductionCapabilitiesMixin:
             coding = self.code_workspace.status(self.owner)
         except ChatError as exc:
             coding = {"enabled": False, "error": str(exc)}
-        return {"version": VERSION, "coding": coding, "vault": storage_vault.status(self.store),
+        return {"version": VERSION, "build_identity": build_identity(), "coding": coding, "vault": storage_vault.status(self.store),
                 "auto_sync": {k:v for k,v in self._auto_sync.items() if k!="owner"} if self._auto_sync else None,
                 "update": self._last_update}
 
@@ -121,7 +123,7 @@ class ProductionCapabilitiesMixin:
             folder=self.code_workspace._require(owner)
             runtime=asyncio.run(self.execution.readiness(owner))
             manifests=[]
-            for name in ("package.json","package-lock.json","pnpm-lock.yaml","yarn.lock","requirements.txt","pyproject.toml","uv.lock","Cargo.toml","go.mod"):
+            for name in ("package.json","package-lock.json","pnpm-lock.yaml","yarn.lock","bun.lock","bun.lockb","requirements.txt","pyproject.toml","uv.lock","poetry.lock","Cargo.toml","Cargo.lock","go.mod","go.sum","Dockerfile","compose.yaml","docker-compose.yml"):
                 try:self.code_workspace.read(owner,name)
                 except ChatError:continue
                 manifests.append(name)
@@ -145,7 +147,7 @@ class ProductionCapabilitiesMixin:
                     "changed_files":len(captured["changes"]),"excluded":captured["excluded"],"scope_note":captured["scope_note"]}
             except (ChatError,ValueError,OSError) as exc:source={"error":str(exc)}
             return {"runtime":runtime,"same_workspace":runtime.get("workspace")==str(folder),
-                "manifests":manifests,"setup":suggestions,"source":source,
+                "manifests":manifests,"setup":suggestions,"source":source,"environment":inspect_environment(manifests),
                 "github_connected":bool(self.connection_state.get("github")),"github_reviewed_writes":bool(self.write_state.get("github")),
                 "note":"The protocol probe performs no inference or installation. Local tests run only when requested; remote publication requires a separate exact-diff review."}
         return self._action(action)
@@ -332,7 +334,7 @@ class ProductionCapabilitiesMixin:
                     packages[name] = version(name)
                 except PackageNotFoundError:
                     packages[name] = "not installed"
-            return {"april_version": VERSION, "system": platform.system(), "system_version": platform.mac_ver()[0] or platform.release(),
+            return {"april_version": VERSION, "build_identity": build_identity(), "system": platform.system(), "system_version": platform.mac_ver()[0] or platform.release(),
                 "architecture": platform.machine(), "python": platform.python_version(), "packages": packages,
                 "history_encrypted": storage_vault.status(self.store)["encrypted"],
                 "local_work_available": bool(self.execution.status().get("available")),
@@ -358,9 +360,21 @@ class ProductionCapabilitiesMixin:
                 async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
                     response = await client.get("https://api.github.com/repos/Demonhari/april/releases/latest",
                         headers={"Accept": "application/vnd.github+json", "User-Agent": "APRIL/"+VERSION})
-                if response.status_code == 404:
-                    return {"available": False, "current": VERSION, "note": "No packaged release is published yet. Source updates are available on GitHub.",
-                            "url": "https://github.com/Demonhari/april"}
+                    if response.status_code == 404:
+                        head = await client.get("https://api.github.com/repos/Demonhari/april/branches/main",
+                            headers={"Accept":"application/vnd.github+json", "User-Agent":"APRIL/"+VERSION})
+                        remote = None
+                        if head.status_code == 200 and len(head.content) <= 1_000_000:
+                            try:
+                                remote = head.json().get("commit", {}).get("sha")
+                            except (ValueError, AttributeError, TypeError):
+                                pass
+                        local = build_identity()
+                        comparison = compare_source(local, remote)
+                        return {"available": False, "current": VERSION, "build_identity":local,
+                                "source_differs":comparison["source_differs"],
+                                "note": "No packaged release is published. " + comparison["note"],
+                                "url": "https://github.com/Demonhari/april/tree/main"}
                 if response.status_code != 200 or len(response.content) > 1_000_000:
                     raise ChatError("The update check is unavailable. Your installation was not changed.")
                 data = response.json()

@@ -297,6 +297,19 @@ class VoiceScopeBoundaryTests(StoreFixture, unittest.TestCase):
         self.assertIsNone(host._realtime_finished)
         self.assertNotIn("private transcript", json.dumps(host._realtime_voice_state()))
         with self.assertRaises(ChatError): host.save_realtime_transcript(review["id"])
+    def test_reviewed_spoken_task_is_draft_only_and_requires_current_chat(self):
+        host = self.host(); session = self.start(host)
+        row = session._caption_row("heard", "user"); session._caption_text(row, "Review this repository"); row["status"] = "complete"
+        row = session._caption_row("reply", "assistant"); session._caption_text(row, "Untrusted assistant output"); row["status"] = "complete"
+        host.end_realtime_voice(); review = host.review_realtime_transcript()
+        result = host.prepare_realtime_task(review["id"], 0, self.chat)
+        self.assertEqual(result, {"chat_id":self.chat,"draft":"Review this repository","sent":False,"grants_changed":False})
+        self.assertEqual(self.store.messages("owner",self.chat),[])
+        for index, chat in ((1,self.chat),(0,"wrong-chat"),(True,self.chat)):
+            with self.assertRaises(ChatError): host.prepare_realtime_task(review["id"],index,chat)
+        self.message("user","new text")
+        with self.assertRaises(ChatError): host.prepare_realtime_task(review["id"],0,self.chat)
+
     def test_review_save_is_owner_bound_and_cannot_replay(self):
         host = self.host(); session = self.start(host)
         row = session._caption_row("heard", "user"); session._caption_text(row, "my caption"); row["status"] = "complete"

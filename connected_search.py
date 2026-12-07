@@ -20,7 +20,7 @@ SEARCH_ROUTES = {
     "drive": ("search_file_contents", "literal text phrase", "File metadata matching Drive's full-text index; contents not read"),
     "slack": ("search_messages", "message query", "Matching message excerpts"),
     "notion": ("search_pages", "page title", "Page titles only; page bodies not searched"),
-    "dropbox": ("search_files", "file name", "File names only; file bodies not searched"),
+    "dropbox": ("search_file_contents", "available filename/content index", "Provider-indexed matches; account and index coverage vary; file bodies not read"),
     "microsoft": ("search_mail", "mail query", "Mail headers and body previews from the connected mailbox"),
     "render": ("list_services", "service name", "Service metadata only"),
 }

@@ -34,6 +34,11 @@
       const detail = el("details"), title = entry.name + (entry.present === true ? " · environment directory present" : " · setup may be required");
       detail.append(el("summary", "", title), el("pre", "evidence-json", entry.command), el("p", "caption", entry.note)); root.append(detail);
     }
+    if(result.environment){
+      for(const tool of result.environment.tools||[])root.append(el("p","caption",tool.command+" · "+(tool.available?"found on PATH":"not found on PATH")+" · "+tool.reason));
+      for(const warning of result.environment.warnings||[])root.append(el("p","note",warning));
+      root.append(el("p","caption",result.environment.note||""));
+    }
     root.append(el("p", "caption", result.note || "These checks do not certify a live sandbox or installed dependency versions."));
   };
   $("coding-publish-prepare").onclick = async () => {

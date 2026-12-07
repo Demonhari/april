@@ -174,6 +174,17 @@
     button(toolbar, "Add series", () => { chart.series.push({name: "Series " + (chart.series.length + 1), values: Array(chart.labels.length).fill(0)}); changed(); renderEditor(); }, chart.series.length >= 5 || chart.type === "pie");
     button(toolbar, "Remove series", () => { chart.series.pop(); changed(); renderEditor(); }, chart.series.length <= 1); root.append(toolbar);
   }
+  function localImage(parent, index, caption="") {
+    const url=item?.content?.assets?.[index];
+    if(typeof url!=="string"||url.length>64040||!/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url)){parent.append(el("span","caption","Saved raster unavailable"));return;}
+    const img=el("img");img.src=url;img.alt=caption||"Saved raster copy";img.style.width="100%";img.style.height="100%";img.style.maxHeight="320px";img.style.objectFit="contain";img.draggable=false;parent.append(img);
+  }
+  function imagePicker(parent, target, changedImage=()=>{}) {
+    const select=el("select");select.setAttribute("aria-label","Saved image");
+    options(select,(item.content.assets||[]).map((_,index)=>[String(index),"Saved image "+(index+1)]),String(target.attachment));
+    select.onchange=()=>{target.attachment=Number(select.value);changed();changedImage();};
+    parent.append(select);
+  }
   function slideDefaults(layout, previous = {}) {
     const value = {title: previous.title || "New slide", layout, ...(previous.notes ? {notes: previous.notes} : {})};
     if (["title", "section"].includes(layout)) value.subtitle = "";
@@ -183,22 +194,40 @@
     else if (layout === "chart") value.chart = {type: "bar", title: "", labels: ["A", "B"], series: [{name: "Value", values: [0, 0]}]};
     else if (layout === "dashboard") { value.metrics = [{label: "Metric", value: "Not supplied", detail: ""}]; value.insight = ""; }
     else if (layout === "custom") value.elements = [{type: "text", x: 0.7, y: 0.7, width: 11.8, height: 2, text: "", font_size: 28}];
+    else if (layout === "image") { value.attachment=0; value.caption=""; }
     return value;
   }
   function editElements(root, elements) {
     const stage = el("div", "space-slide-stage"); stage.setAttribute("aria-label", "Approximate slide arrangement");
-    for (const element of elements) { const block = el("div"); for (const [property, dimension, size] of [["left", "x", 13.333], ["top", "y", 7.5], ["width", "width", 13.333], ["height", "height", 7.5]]) block.style[property] = Math.max(0, Math.min(100, Number(element[dimension]) / size * 100)) + "%";
+    const active=item, blocks=[];
+    function updateBlock(block, element) {
+      for (const [property, dimension, size] of [["left", "x", 13.333], ["top", "y", 7.5], ["width", "width", 13.333], ["height", "height", 7.5]]) block.style[property] = Math.max(0, Math.min(100, Number(element[dimension]) / size * 100)) + "%";
       if (element.type === "text") { block.textContent = element.text; block.style.fontSize = Math.min(24, Math.max(8, Number(element.font_size || 24) * 0.55)) + "px"; }
-      else { block.style.background = /^[0-9a-f]{6}$/i.test(element.fill || "") ? "#" + element.fill : "#287d86"; if (element.shape === "ellipse") block.style.borderRadius = "50%"; }
-      stage.append(block); }
-    root.append(stage, el("p", "caption", "Approximate arrangement. Preview and exported slides retain the specified dimensions in inches."));
-    elements.forEach((element, index) => { const card = el("div", "space-element"); card.append(el("strong", "", (element.type === "text" ? "Text box " : "Shape ") + (index + 1)));
-      if (element.type === "text") field(card, "Text box " + (index + 1) + " content", element.text, value => { element.text = value; }, {multiline: true, maxLength: 6000});
-      const controls = el("div", "space-toolbar"); for (const key of ["x", "y", "width", "height"]) field(controls, key + " " + (index + 1), element[key], value => { element[key] = value; }, {number: true});
-      if (element.type === "text") field(controls, "Font size " + (index + 1), element.font_size || 24, value => { element.font_size = value; }, {number: true});
-      else field(controls, "Fill " + (index + 1), element.fill || "287D86", value => { element.fill = value; }, {maxLength: 6});
+      else if(element.type==="image"){block.replaceChildren();localImage(block,element.attachment,element.caption);}
+      else { block.style.background = /^[0-9a-f]{6}$/i.test(element.fill || "") ? "#" + element.fill : "#287d86"; block.style.borderRadius = element.shape === "ellipse" ? "50%" : element.shape === "rounded_rectangle" ? "8px" : "0"; }
+    }
+    for (const [index,element] of elements.entries()) {
+      const block=el("div");blocks.push(block);updateBlock(block,element);block.tabIndex=0;block.setAttribute("role","button");block.setAttribute("aria-label","Move slide element "+(index+1));block.style.cursor="move";block.style.touchAction="none";
+      function move(x,y){element.x=Math.round(Math.max(0,Math.min(13.333-Number(element.width),x))*1000)/1000;element.y=Math.round(Math.max(0,Math.min(7.5-Number(element.height),y))*1000)/1000;updateBlock(block,element);}
+      let drag=null;
+      block.onpointerdown=event=>{if(event.button!==0||item!==active)return;const rect=stage.getBoundingClientRect();if(!rect.width||!rect.height)return;drag={id:event.pointerId,x:element.x,y:element.y,startX:event.clientX,startY:event.clientY,width:rect.width,height:rect.height};block.setPointerCapture(event.pointerId);event.preventDefault();};
+      block.onpointermove=event=>{if(!drag||drag.id!==event.pointerId||item!==active)return;move(drag.x+(event.clientX-drag.startX)*13.333/drag.width,drag.y+(event.clientY-drag.startY)*7.5/drag.height);changed();};
+      block.onpointerup=event=>{if(!drag||drag.id!==event.pointerId)return;drag=null;if(item===active)renderEditor();};
+      block.onpointercancel=()=>{if(drag&&item===active){move(drag.x,drag.y);drag=null;renderEditor();}};
+      block.onkeydown=event=>{const delta={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[event.key];if(!delta||item!==active)return;event.preventDefault();move(Number(element.x)+delta[0],Number(element.y)+delta[1]);changed();renderEditor();root.querySelectorAll(".space-slide-stage [role=button]")[index]?.focus();};
+      stage.append(block);
+    }
+    root.append(stage, el("p", "caption", "Drag a component or focus it and use the arrow keys to position it. Coordinates are in inches. This is an approximate arrangement, not an Office rendering."));
+    elements.forEach((element, index) => { const card = el("div", "space-element"); card.append(el("strong", "", (element.type === "text" ? "Text box " : element.type==="image" ? "Image " : "Shape ") + (index + 1)));
+      if (element.type === "text") field(card, "Text box " + (index + 1) + " content", element.text, value => { element.text = value; updateBlock(blocks[index],element); }, {multiline: true, maxLength: 6000});
+      const controls = el("div", "space-toolbar"); for (const key of ["x", "y", "width", "height"]) field(controls, key + " " + (index + 1), element[key], value => { element[key] = value; updateBlock(blocks[index],element); }, {number: true});
+      if (element.type === "text") field(controls, "Font size " + (index + 1), element.font_size || 24, value => { element.font_size = value; updateBlock(blocks[index],element); }, {number: true});
+      else if(element.type==="image"){imagePicker(card,element,()=>updateBlock(blocks[index],element));field(card,"Image caption "+(index+1),element.caption||"",value=>{element.caption=value;updateBlock(blocks[index],element);},{maxLength:1000});}
+      else field(controls, "Fill " + (index + 1), element.fill || "287D86", value => { element.fill = value; updateBlock(blocks[index],element); }, {maxLength: 6});
       button(controls, "Remove element", () => { elements.splice(index, 1); changed(); renderEditor(); }, elements.length <= 1); card.append(controls); root.append(card); });
     button(root, "Add text box", () => { elements.push({type: "text", x: 0.7, y: 3, width: 11.8, height: 2, text: "", font_size: 24}); changed(); renderEditor(); }, elements.length >= 40);
+    button(root, "Add shape", () => { elements.push({type:"shape",shape:"rectangle",x:1,y:1,width:3,height:2,fill:"287D86"}); changed(); renderEditor(); }, elements.length >= 40);
+    if(item.content.assets?.length)button(root,"Add saved image",()=>{elements.push({type:"image",attachment:0,caption:"",x:1,y:1,width:5,height:4});changed();renderEditor();},elements.length>=40);
   }
   function renderPresentation(root) {
     const slides = item.content.slides, slide = slides[slideIndex], toolbar = el("div", "space-toolbar"), selector = el("select"); selector.setAttribute("aria-label", "Slide"); options(selector, slides.map((row, index) => [String(index), (index + 1) + ". " + row.title]), String(slideIndex)); selector.onchange = () => { slideIndex = Number(selector.value); renderEditor(); }; toolbar.append(selector);
@@ -207,7 +236,7 @@
     button(toolbar, "Remove slide", () => { slides.splice(slideIndex, 1); slideIndex = Math.min(slideIndex, slides.length - 1); changed(); renderEditor(); }, slides.length <= 1);
     button(toolbar, "Move earlier", () => { [slides[slideIndex - 1], slides[slideIndex]] = [slides[slideIndex], slides[slideIndex - 1]]; slideIndex--; changed(); renderEditor(); }, slideIndex === 0);
     button(toolbar, "Move later", () => { [slides[slideIndex], slides[slideIndex + 1]] = [slides[slideIndex + 1], slides[slideIndex]]; slideIndex++; changed(); renderEditor(); }, slideIndex === slides.length - 1); root.append(toolbar);
-    const layout = el("select"), layoutLabel = el("label", "space-field", "Slide layout"); layout.setAttribute("aria-label", "Slide layout"); options(layout, [["title", "Title"], ["section", "Section"], ["bullets", "Bullets"], ["two_column", "Two columns"], ["table", "Table"], ["chart", "Chart"], ["dashboard", "Metrics"], ["custom", "Custom elements"]], slide.layout);
+    const layout = el("select"), layoutLabel = el("label", "space-field", "Slide layout"); layout.setAttribute("aria-label", "Slide layout"); options(layout, [["title", "Title"], ["section", "Section"], ["bullets", "Bullets"], ["two_column", "Two columns"], ["table", "Table"], ["chart", "Chart"], ["dashboard", "Metrics"], ["custom", "Custom elements"], ...(item.content.assets?.length?[["image","Saved image"]]:[])], slide.layout);
     layout.onchange = () => { slides[slideIndex] = slideDefaults(layout.value, slide); changed(); renderEditor(); }; layoutLabel.append(layout); root.append(layoutLabel, el("p", "caption", "Changing layout starts a fresh slide body; the saved version remains in history."));
     field(root, "Slide title", slide.title, value => { slide.title = value; }, {maxLength: 180});
     if (["title", "section"].includes(slide.layout)) field(root, "Subtitle", slide.subtitle, value => { slide.subtitle = value; }, {multiline: true, maxLength: 2000});
@@ -216,15 +245,40 @@
     else if (slide.layout === "table") editTable(root, slide);
     else if (slide.layout === "chart") editChart(root, slide.chart);
     else if (slide.layout === "custom") editElements(root, slide.elements);
+    else if (slide.layout === "image") { const frame=el("div");localImage(frame,slide.attachment,slide.caption);root.append(frame);imagePicker(root,slide,renderEditor);field(root,"Image caption",slide.caption||"",value=>{slide.caption=value;},{maxLength:1000}); }
     else if (slide.layout === "dashboard") { slide.metrics.forEach((metric, index) => { const card = el("div", "space-element"); field(card, "Metric " + (index + 1) + " label", metric.label, value => { metric.label = value; }, {maxLength: 80}); field(card, "Metric " + (index + 1) + " value", metric.value, value => { metric.value = value; }, {maxLength: 40}); field(card, "Metric " + (index + 1) + " detail", metric.detail || "", value => { metric.detail = value; }, {maxLength: 240}); button(card, "Remove metric", () => { slide.metrics.splice(index, 1); changed(); renderEditor(); }, slide.metrics.length <= 1); root.append(card); }); button(root, "Add metric", () => { slide.metrics.push({label: "Metric", value: "Not supplied", detail: ""}); changed(); renderEditor(); }, slide.metrics.length >= 6); field(root, "Key insight", slide.insight || "", value => { slide.insight = value; }, {multiline: true, maxLength: 350}); }
     field(root, "Speaker notes", slide.notes || "", value => { slide.notes = value; }, {multiline: true, maxLength: 5000});
   }
+  function renderStructuredPage(root) {
+    root.append(el("p","caption","Structured Word/PDF blocks. Saved images are bounded raster copies (up to 800 pixels per side); the original response and its attachments are unchanged."));
+    field(root,"Opening text",item.content.body||"",value=>{item.content.body=value;},{multiline:true,rows:4,maxLength:120000});
+    const blocks=item.content.blocks;
+    blocks.forEach((block,index)=>{
+      const card=el("div","space-element");card.append(el("strong","",String(index+1)+". "+block.type));
+      if(["paragraph","heading","quote"].includes(block.type))field(card,"Block "+(index+1)+" text",block.text,value=>{block.text=value;},{multiline:true,maxLength:12000});
+      else if(["bullets","numbered"].includes(block.type))field(card,"Block "+(index+1)+" items",block.items.join("\n"),value=>{block.items=value.split("\n");},{multiline:true,maxLength:12000});
+      else if(block.type==="table")editTable(card,block,500,12);
+      else if(block.type==="image"){localImage(card,block.attachment,block.caption);imagePicker(card,block,renderEditor);field(card,"Block "+(index+1)+" image caption",block.caption||"",value=>{block.caption=value;},{maxLength:1000});}
+      const toolbar=el("div","space-toolbar");
+      button(toolbar,"Move block earlier",()=>{[blocks[index-1],blocks[index]]=[blocks[index],blocks[index-1]];changed();renderEditor();},index===0);
+      button(toolbar,"Move block later",()=>{[blocks[index+1],blocks[index]]=[blocks[index],blocks[index+1]];changed();renderEditor();},index===blocks.length-1);
+      button(toolbar,"Remove block",()=>{blocks.splice(index,1);changed();renderEditor();});card.append(toolbar);root.append(card);
+    });
+    button(root,"Add paragraph",()=>{blocks.push({type:"paragraph",text:""});changed();renderEditor();},blocks.length>=100);
+    if(item.content.assets?.length)button(root,"Add saved image",()=>{blocks.push({type:"image",attachment:0,caption:""});changed();renderEditor();},blocks.length>=100);
+  }
   function renderEditor() {
     const root = $("space-content"); root.replaceChildren(); if (!item) return;
-    if (item.kind === "page") { const input = field(root, "Page text (Markdown)", item.content.body, value => { item.content.body = value; }, {multiline: true, rows: 15, maxLength: 120000}); input.classList.add("space-page"); }
+    if (item.kind === "page" && Array.isArray(item.content.blocks)) renderStructuredPage(root);
+    else if (item.kind === "page") {
+      const toolbar=el("div","space-toolbar");root.append(toolbar);
+      const input = field(root, "Page text (Markdown)", item.content.body, value => { item.content.body = value; }, {multiline: true, rows: 15, maxLength: 120000}); input.classList.add("space-page");
+      function format(before,after=""){const start=input.selectionStart,end=input.selectionEnd,selected=input.value.slice(start,end);if(input.value.length+before.length+after.length>120000)return;input.setRangeText(before+selected+after,start,end,"select");input.dispatchEvent(new Event("input"));input.focus();input.setSelectionRange(start+before.length,end+before.length);}
+      for(const [label,before,after] of [["Bold","**","**"],["Italic","_","_"],["Heading","\n## ","\n"],["Bullet","\n- ",""],["Quote","\n> ",""],["Code","`","`"]])button(toolbar,label,()=>format(before,after));
+    }
     else if (item.kind === "workbook") renderWorkbook(root);
     else renderPresentation(root);
-    options($("space-export-format"), item.kind === "page" ? [["md", "Markdown"], ["txt", "Plain text"], ["docx", "Word document"], ["pdf", "PDF"]] : item.kind === "workbook" ? [["xlsx", "Excel workbook"]] : [["pptx", "PowerPoint presentation"]]);
+    options($("space-export-format"), item.kind === "page" ? (Array.isArray(item.content.blocks)?[["docx","Word document"],["pdf","PDF"]]:[["md", "Markdown"], ["txt", "Plain text"], ["docx", "Word document"], ["pdf", "PDF"]]) : item.kind === "workbook" ? [["xlsx", "Excel workbook"]] : [["pptx", "PowerPoint presentation"]]);
   }
   async function save() {
     if (!item || !$("space-fields").reportValidity()) return;
@@ -259,11 +313,11 @@
   $("space-revise").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), chat = current, value = await call(() => api().space_revision_prompt(active.id, active.revision, $("space-instruction").value, chat)); if (!value || !valid() || item !== active) return; panel.close(); if (current !== value.chat_id) select(value.chat_id); const input = $("input"); input.value = (input.value.trim() ? input.value.trimEnd() + "\n\n" : "") + value.prompt; input.dispatchEvent(new Event("input")); input.focus(); };
   async function importResponse(spec, message) {
     if (!canReplace() || message.status !== "complete" || !current || state.temporary) return;
-    const valid = guarded(), value = await call(() => api().space_import_artifact(spec)); if (!value || !valid()) return;
+    const valid = guarded(), value = await call(() => api().space_import_artifact(spec,current,message.id)); if (!value || !valid()) return;
     await openWorkspace(); if (!valid()) return;
     imported = clone(value); setItem({...value, chat_id: current, revision: 0, references: []}, true);
     options($("space-import-target"), [["", "New item"], ...items.filter(row => row.kind === value.kind).map(row => [row.id, "Replace: " + row.title + " · revision " + row.revision])]); $("space-import-target-label").hidden = false;
-    status("Review the response in the editor, then save a new item or replace a selected saved item.");
+    status(value.content.assets?.length?"Review the bounded saved raster copies and editable blocks before saving. Original image resolution remains in the source response.":"Review the response in the editor, then save a new item or replace a selected saved item.");
   }
   $("space-import-target").onchange = async () => { if (!imported) return; const proposal = imported, target = $("space-import-target").value, valid = guarded(); if (!target) { setItem({...clone(proposal), chat_id: current, revision: 0, references: []}, true); return; } const old = await call(() => api().space_get(target)); if (!old || !valid() || imported !== proposal) return; setItem(old); item.content = clone(proposal.content); dirty = true; renderEditor(); paint(); status("Proposed replacement loaded for " + old.title + ". Save creates revision " + (old.revision + 1) + "."); };
   const previous = window.aprilDecorateResponse;

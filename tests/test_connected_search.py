@@ -37,6 +37,11 @@ class SearchPlanTests(unittest.TestCase):
         self.assertEqual(search_cost(request(["drive", "gmail"]), ("gmail", "drive")), 2)
         self.assertEqual(search_cost({"namespace": "april", "name": "calculate"}, ()), 1)
 
+    def test_dropbox_discovery_uses_available_content_index_without_extra_grants(self):
+        plan=search_plan(request(["dropbox"]),("dropbox",))
+        self.assertEqual(plan["calls"][0]["name"],"search_file_contents")
+        self.assertEqual(len(plan["calls"]),1)
+
     def test_malformed_or_unselected_scopes_never_produce_child_reads(self):
         selected = ("gmail", "drive", "slack", "notion", "dropbox")
         bad = [request([]), request(["microsoft"]), request(["gmail", "gmail"]), request(list(selected)),

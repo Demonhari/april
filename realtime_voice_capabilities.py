@@ -276,6 +276,26 @@ class RealtimeVoiceCapabilitiesMixin:
                     "note": "Review recognition errors before using these captions. Interrupted assistant captions stay incomplete. No audio is saved."}
         return self._action(action)
 
+    def prepare_realtime_task(self, review_id, index, chat_id):
+        """Stage one reviewed completed user caption; never submit or grant tools."""
+        def action():
+            owner, session = self._reviewable_realtime_session()
+            review = self._realtime_transcript_review
+            if (not review or review["id"] != review_id or review["owner"] != owner
+                    or review["session"] is not session or session.chat_id != chat_id
+                    or time.monotonic() - review["created"] > 900
+                    or chat_revision(self.store, owner, chat_id) != review["revision"]):
+                raise ChatError("Review captions again in their original saved conversation.")
+            rows = review["rows"]
+            if type(index) is not int or not 0 <= index < len(rows):
+                raise ChatError("Select one completed user caption.")
+            row = rows[index]
+            text = row.get("text")
+            if row.get("role") != "user" or row.get("status") != "complete" or not isinstance(text, str) or not 1 <= len(text.strip()) <= 8000:
+                raise ChatError("Choose a completed user caption of up to 8,000 characters.")
+            return {"chat_id": chat_id, "draft": text.strip(), "sent": False, "grants_changed": False}
+        return self._action(action)
+
     def save_realtime_transcript(self, review_id):
         def action():
             owner, session = self._reviewable_realtime_session()

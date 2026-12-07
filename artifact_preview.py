@@ -87,7 +87,15 @@ def _table(headers, rows, limit=100):
             + '</tbody></table></div>' + ('<p class="caption">Preview limited to '+str(limit)+' rows. The export includes all validated rows.</p>' if len(rows)>limit else ''))
 
 
-def _blocks(blocks):
+def _image_preview(block, assets):
+    caption = escape(block.get("caption", ""))
+    index = block["attachment"]
+    if assets is not None and 0 <= index < len(assets):
+        return '<figure><img alt="'+caption+'" src="'+escape(assets[index], quote=True)+'" style="max-width:100%;max-height:320px;object-fit:contain"><figcaption>'+caption+'</figcaption></figure>'
+    return '<p class="caption">Selected image '+str(index+1)+': '+caption+'</p>'
+
+
+def _blocks(blocks, assets=None):
     output = []
     for block in blocks:
         kind = block["type"]
@@ -104,17 +112,23 @@ def _blocks(blocks):
         elif kind == "table":
             output.append(_table(block["headers"], block["rows"]))
         elif kind == "image":
-            output.append('<p class="caption">Selected image '+str(block["attachment"]+1)+': '+escape(block.get("caption", ""))+'</p>')
+            output.append(_image_preview(block, assets))
     return ''.join(output)
 
 
-def preview(spec, *, calculate=False):
+def preview(spec, *, calculate=False, assets=None):
     """Escaped content preview; optional bounded Space-only arithmetic."""
     spec = validate(spec)
+    if assets is not None:
+        from space_assets import checked_assets
+        assets = checked_assets(assets)
     kind = spec["format"]
     output = ['<section class="artifact-preview"><h3>'+escape(spec["title"])+'</h3>']
     if kind in {"txt", "md", "docx", "pdf"}:
-        output.append(_blocks(spec["blocks"]) if "blocks" in spec else '<pre class="artifact-prose">'+escape(spec["body"])+'</pre>')
+        if spec["body"] or "blocks" not in spec:
+            output.append('<pre class="artifact-prose">'+escape(spec["body"])+'</pre>')
+        if "blocks" in spec:
+            output.append(_blocks(spec["blocks"], assets))
     elif kind == "xlsx":
         if calculate:
             from space_formula_preview import calculated_rows
@@ -138,6 +152,8 @@ def preview(spec, *, calculate=False):
                 for element in slide["elements"]:
                     label=element["text"] if element["type"]=="text" else "Selected image "+str(element["attachment"]+1) if element["type"]=="image" else element["shape"]
                     output.append('<p>'+escape(label)+' <span class="caption">('+str(element["x"])+', '+str(element["y"])+') · '+str(element["width"])+' × '+str(element["height"])+' in</span></p>')
+                    if element["type"] == "image" and assets is not None:
+                        output.append(_image_preview(element, assets))
             elif layout in {"title", "section"}:
                 output.append('<p>'+escape(slide["subtitle"])+'</p>')
             elif layout == "bullets":
@@ -153,7 +169,7 @@ def preview(spec, *, calculate=False):
                 chart = slide["chart"]
                 output.append(_table(["Category"]+[s["name"] for s in chart["series"]], [[label]+[s["values"][i] for s in chart["series"]] for i,label in enumerate(chart["labels"])]))
             elif layout == "image":
-                output.append(_blocks([{"type":"image", **slide}]))
+                output.append(_blocks([{"type":"image", **slide}], assets))
             if slide.get("notes"):
                 output.append('<details><summary>Speaker notes</summary><p>'+escape(slide["notes"])+'</p></details>')
             output.append('</article>')

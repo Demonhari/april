@@ -61,6 +61,65 @@ class ProjectSyncTests(unittest.TestCase):
         self.assertEqual(len(self.b.project_files("owner", "Swico")), 1)
         self.assertEqual(self.b.settings("owner")["memory"], "")
 
+    def test_space_history_links_and_conflicts_are_preserved(self):
+        from space_workspace import SpaceWorkspace
+        chat = self.project(self.a)
+        space = SpaceWorkspace(self.a)
+        source = space.save("owner", chat, "page", "Source", {"body":"Evidence"})
+        book = space.save("owner", chat, "workbook", "Budget", {"rows":[[2,{"formula":"=A1*2"}]]},
+                          references=[{"kind":"item","id":source["id"]}])
+        first = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        result = bundle_import(self.b, "owner", first, PASSWORD)
+        self.assertEqual(result["space_added"], 2)
+        other = SpaceWorkspace(self.b)
+        self.assertEqual(other.get("owner", book["id"])["references"][0]["id"], source["id"])
+        self.assertEqual(other.check_sources("owner", book["id"])["sources"][0]["status"], "unchanged")
+        source = space.save("owner", chat, "page", "Source", {"body":"Second"}, source["id"], 1)
+        second = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        self.assertEqual(bundle_import(self.b, "owner", second, PASSWORD)["space_updated"], 1)
+        self.assertEqual(other.get("owner", source["id"])["revision"], 2)
+        self.assertEqual(len(other.history("owner", source["id"])), 2)
+        self.assertEqual(bundle_import(self.b, "owner", second, PASSWORD)["space_added"], 0)
+        other.save("owner", chat, "page", "Source", {"body":"Local"}, source["id"], 2)
+        space.save("owner", chat, "page", "Source", {"body":"Remote"}, source["id"], 2)
+        result = bundle_import(self.b, "owner", bundle_export(self.a,"owner","Swico",PASSWORD),PASSWORD)
+        conflict = next(c for c in result["conflicts"] if c["kind"]=="space")
+        self.assertEqual(other.get("owner", source["id"])["content"]["body"], "Local")
+        self.assertEqual(other.get("owner", conflict["copy_id"])["content"]["body"], "Remote")
+
+    def test_image_backed_space_round_trip_preserves_validated_raster(self):
+        import io,base64
+        from PIL import Image
+        from space_workspace import SpaceWorkspace,import_artifact
+        chat=self.project(self.a)
+        image=io.BytesIO();Image.new("RGB",(10,10)).save(image,format="PNG");raw=image.getvalue()
+        asset={"name":"photo.png","size":len(raw),"part":{"type":"input_image","image_url":"data:image/png;base64,"+base64.b64encode(raw).decode()}}
+        spec=import_artifact({"format":"pptx","title":"Photo","slides":[{"title":"Photo","layout":"image","attachment":0}]},[asset])
+        saved=SpaceWorkspace(self.a).save("owner",chat,spec["kind"],spec["title"],spec["content"])
+        bundle_import(self.b,"owner",bundle_export(self.a,"owner","Swico",PASSWORD),PASSWORD)
+        self.assertEqual(SpaceWorkspace(self.b).get("owner",saved["id"])["content"],saved["content"])
+
+    def test_space_shared_copy_remaps_only_portable_sources_and_rejects_injected_refs(self):
+        from space_workspace import SpaceWorkspace
+        chat = self.project(self.a)
+        space = SpaceWorkspace(self.a)
+        source = space.save("owner", chat, "page", "Source", {"body":"Original"})
+        target = space.save("owner", chat, "page", "Target", {"body":"Derived"}, references=[{"kind":"item","id":source["id"]}])
+        bundle = bundle_export(self.a,"owner","Swico",PASSWORD)
+        result = bundle_import(self.b,"other",bundle,PASSWORD,as_shared=True)
+        imported = self.b.list("other")[0]["id"]
+        copied = SpaceWorkspace(self.b)
+        ids = {r["title"]:r["id"] for r in copied.list("other",imported)["items"]}
+        self.assertNotEqual(ids["Source"],source["id"])
+        self.assertEqual(copied.get("other",ids["Target"])["references"][0]["id"],ids["Source"])
+        self.assertEqual(result["space_added"],2)
+        payload = _open(bundle,PASSWORD)
+        item = next(i for i in payload["space"] if i["id"]==target["id"])
+        item["history"][0]["references"][0]["id"]="outside-scope"
+        with self.assertRaises(SyncError):
+            bundle_import(self.b,"owner",_seal(payload,PASSWORD),PASSWORD)
+        self.assertEqual(self.b.list("owner"),[])
+
     def test_wrong_password_tampering_and_remote_urls_never_import(self):
         self.project(self.a)
         bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)

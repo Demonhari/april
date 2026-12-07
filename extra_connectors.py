@@ -40,6 +40,7 @@ SCHEMAS = {
     "dropbox":[
         _function("list_folder","List up to 50 entries in an authorized Dropbox folder, non-recursively. Empty path means root; empty cursor starts.",{"path":S,"cursor":S}),
         _function("search_files","Search Dropbox filenames with explicit continuation. Empty cursor starts.",{"query":S,"cursor":S}),
+        _function("search_file_contents","Search Dropbox's available filename/content index. Results are metadata, not verified content; coverage depends on the account and indexing. Empty cursor starts.",{"query":S,"cursor":S}),
         _function("read_file_text","Read a selected ordinary UTF-8 text file, at most 256 KiB, after checking metadata and pinning its revision.",{"path":S}),
         _function("read_file_content","Read one revision-pinned Dropbox PDF, Office, raster image or text file up to 8 MiB; returns SHA-256 and extraction coverage.",{"path":S}),
         _function("read_file_range","Read a bounded original document range from Dropbox using the SHA-256 from its earlier content read. Use an empty sheet except for XLSX.",{"path":S,**RANGE_PROPERTIES}),
@@ -276,7 +277,7 @@ async def read_extra(provider,name,args,token,transport=None):
         if name in {"read_file_content","read_file_range"}:
             from connector_reads import dropbox_file_content
             return await dropbox_file_content(args["path"],token,transport,selected_range=args if name.endswith("_range") else None)
-        if name in {"list_folder","search_files"}:
+        if name in {"list_folder","search_files","search_file_contents"}:
             cursor=_cursor(args["cursor"])
             if name=="list_folder":
                 path=_path(args["path"])
@@ -284,7 +285,7 @@ async def read_extra(provider,name,args,token,transport=None):
                 items=_rows(data,"entries",50)
             else:
                 query=_text(args["query"],200,False)
-                data=await request("files/search/continue_v2" if cursor else "files/search_v2",method="POST",body={"cursor":cursor} if cursor else {"query":query,"options":{"max_results":50,"filename_only":True}})
+                data=await request("files/search/continue_v2" if cursor else "files/search_v2",method="POST",body={"cursor":cursor} if cursor else {"query":query,"options":{"max_results":50,"filename_only":name=="search_files"}})
                 items=[row.get("metadata",{}).get("metadata",{}) for row in _rows(data,"matches",50) if isinstance(row.get("metadata"),dict)]
             result={"files":[_fields(row,(".tag","id","name","path_display","rev","size","server_modified","is_downloadable")) for row in items],"next_cursor":_cursor(data.get("cursor") or "") if data.get("has_more") else "","has_more":bool(data.get("has_more"))}
         else:

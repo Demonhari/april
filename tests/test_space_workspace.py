@@ -161,6 +161,31 @@ class SpaceStoreTests(unittest.TestCase):
         with self.assertRaises(ChatError): self.space.artifact("alice", book["id"], 0, "xlsx")
         with self.assertRaises(ChatError): self.space.artifact("alice", deck["id"], 1, "pdf")
 
+    def test_image_backed_space_revision_retains_raster_copies_without_prompt_leaks(self):
+        from PIL import Image
+        import base64
+        from docx import Document
+        from pptx import Presentation
+        source=io.BytesIO()
+        Image.new("RGB",(32,16),(20,90,140)).save(source,format="PNG")
+        raw=source.getvalue()
+        images=[{"name":"photo.png","size":len(raw),"part":{"type":"input_image","image_url":"data:image/png;base64,"+base64.b64encode(raw).decode()}}]
+        doc=import_artifact({"format":"docx","title":"Illustrated","blocks":[{"type":"paragraph","text":"Text"},{"type":"image","attachment":0,"caption":"Photo"}]},images)
+        saved=self.space.save("alice",self.chat,doc["kind"],doc["title"],doc["content"])
+        spec=self.space.artifact("alice",saved["id"],1,"docx")
+        self.assertEqual(len(Document(io.BytesIO(file_bytes(spec,self.space.artifact_assets("alice",saved["id"],1)))).inline_shapes),1)
+        with self.assertRaises(ChatError): self.space.artifact("alice",saved["id"],1,"md")
+        with self.assertRaises(ChatError): self.space.revision_prompt("alice",saved["id"],1,"Revise")
+        deck=import_artifact({"format":"pptx","title":"Deck","slides":[{"title":"Photo","layout":"image","attachment":0}]},images)
+        result=self.space.save("alice",self.chat,deck["kind"],deck["title"],deck["content"])
+        exported=Presentation(io.BytesIO(file_bytes(self.space.artifact("alice",result["id"],1,"pptx"),self.space.artifact_assets("alice",result["id"],1))))
+        self.assertTrue(any(shape.shape_type==13 for shape in exported.slides[0].shapes))
+        dependent=self.space.save("alice",self.chat,"page","Related",{"body":"Local notes"},references=[{"kind":"item","id":saved["id"]}])
+        prompt=self.space.revision_prompt("alice",dependent["id"],1,"Review")
+        self.assertNotIn("base64,",prompt["prompt"])
+        with self.assertRaises(ChatError):
+            validate_content("presentation",deck["title"],{**deck["content"],"assets":["https://example.com/image.png"]})
+
     def test_response_import_preserves_structured_text_and_rejects_image_loss(self):
         page = import_artifact({"format": "docx", "title": "Decision", "blocks": [
             {"type": "heading", "level": 2, "text": "Evidence"}, {"type": "paragraph", "text": "Exact paragraph."},
@@ -216,6 +241,21 @@ class SpaceBridgeTests(unittest.TestCase):
         self.bridge.owner = "other"
         for result in (self.bridge.space_get(saved["id"]), self.bridge.space_history(saved["id"]), self.bridge.space_list(self.chat)):
             self.assertIn("error", result)
+
+    def test_image_import_is_bound_to_exact_completed_response_and_selected_user_image(self):
+        from PIL import Image
+        import base64
+        buf=io.BytesIO();Image.new("RGB",(20,20)).save(buf,format="PNG")
+        raw=buf.getvalue();asset={"name":"photo.png","size":len(raw),"part":{"type":"input_image","image_url":"data:image/png;base64,"+base64.b64encode(raw).decode()}}
+        spec={"format":"docx","title":"Photo","blocks":[{"type":"image","attachment":0,"caption":"Selected"}]}
+        mid,_,_=self.bridge.store.begin_turn("owner",self.chat,"Illustrate",files=[asset])
+        self.bridge.store.save("owner",self.chat,mid,"\x60\x60\x60april-artifact\n"+json.dumps(spec)+"\n\x60\x60\x60","complete")
+        imported=self.bridge.space_import_artifact(spec,self.chat,mid)
+        self.assertIn("assets",imported["value"]["content"])
+        self.assertIn("error",self.bridge.space_import_artifact({**spec,"title":"Different"},self.chat,mid))
+        self.assertIn("error",self.bridge.space_import_artifact(spec,self.chat,mid+1))
+        self.bridge.owner="other"
+        self.assertIn("error",self.bridge.space_import_artifact(spec,self.chat,mid))
 
     def test_native_export_is_cancelable_and_checks_revision_after_destination_choice(self):
         saved = self.saved()
