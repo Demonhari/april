@@ -83,6 +83,7 @@ class ProductionCapabilitiesMixin:
         def action():
             owner = self._require()
             folder = self.code_workspace._require(owner)
+            self.code_projects.check_overlap(owner, folder)
             return self.execution.enable(owner, folder, lambda message:
                 self._confirm_native("Enable local work for this project?", message))
         return self._action(action)

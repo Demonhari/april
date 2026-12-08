@@ -111,8 +111,10 @@ const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$
  ...(window.aprilAutoOptions?window.aprilAutoOptions():{}),
  ...(window.aprilIntelligenceOptions?window.aprilIntelligenceOptions():{}),
  ...(window.aprilPlanningOptions?window.aprilPlanningOptions():{}),
- datasets:window.aprilSelectedDatasets?window.aprilSelectedDatasets():[]});
-function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();if(window.aprilResetIntelligence)window.aprilResetIntelligence();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
+ datasets:window.aprilSelectedDatasets?window.aprilSelectedDatasets():[],
+ code_projects:window.aprilCodeProjects?window.aprilCodeProjects():[],
+ analytics:window.aprilAnalyticsSession?window.aprilAnalyticsSession():""});
+function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();if(window.aprilResetCodeProjects)window.aprilResetCodeProjects();if(window.aprilResetAnalytics)window.aprilResetAnalytics();if(window.aprilResetIntelligence)window.aprilResetIntelligence();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
 const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365"};
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;}
@@ -519,6 +521,8 @@ function selectedToolLabels(){
  if(document.getElementById("tool-desktop")?.checked)labels.push("Desktop");
  if(window.aprilSelectedSkills){const selected=new Set(window.aprilSelectedSkills());for(const skill of capabilities().skills||[])if(selected.has(skill.id))labels.push(skill.title);}
  for(const extension of capabilities().extensions||[])if(selectedExtensions.has(extension.id))labels.push(extension.name);
+ if(window.aprilCodeProjects){const selected=new Set(window.aprilCodeProjects());for(const project of capabilities().code_projects?.projects||[])if(selected.has(project.id))labels.push("Repository: "+project.label);}
+ if(window.aprilAnalyticsSession&&window.aprilAnalyticsSession())labels.push("Python analysis");
  return labels;
 }
 function paintTurnOptions(){

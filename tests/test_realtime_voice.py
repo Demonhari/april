@@ -236,7 +236,7 @@ class RealtimeOwnerTests(unittest.TestCase):
                 def review(*_): entered.set(); release.wait(3); return True
                 host._confirm_native = review
                 original_end = host._end_realtime_voice
-                def ending(): original_end(); stopped.set()
+                def ending(**kwargs): original_end(**kwargs); stopped.set()
                 host._end_realtime_voice = ending
                 with patch("realtime_voice_capabilities.sys.platform", "darwin"), \
                      patch("native_realtime_audio.NativeRealtimeAudio", return_value=Audio()) as native, \

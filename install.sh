@@ -27,6 +27,9 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \
   --add-data "$PWD/scripts/preview_container_entry.py:scripts" \
+  --add-data "$PWD/scripts/analytics_container_entry.py:scripts" \
+  --add-data "$PWD/scripts/analytics_seccomp.json:scripts" \
+  --add-data "$PWD/scripts/analytics_seccomp.LICENSE:scripts" \
   --hidden-import keyring.backends.macOS --hidden-import Speech \
   --hidden-import AVFoundation --hidden-import Foundation \
   --hidden-import NaturalLanguage --hidden-import Vision --hidden-import Quartz \

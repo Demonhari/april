@@ -73,6 +73,8 @@ def run_job(bridge, job):
     account, store, ledger, schedules = bridge.account, bridge.store, bridge.ledger, bridge.schedules
     providers = tuple(job["providers"])
     running=job.get("_task_state")
+    monitors = None
+    monitor_scope = None
 
     def current_owner():
         with bridge.guard:
@@ -80,6 +82,8 @@ def run_job(bridge, job):
                 raise ScheduleError("The scheduled account changed. Review the task before enabling it again.")
             if running.cancelled if running is not None else bridge.cancel:
                 raise asyncio.CancelledError()
+            if monitors is not None and monitor_scope is not None:
+                monitors.current(owner, ident, monitor_scope)
 
     class ScopedAccount:
         async def access_token(self):
@@ -90,12 +94,21 @@ def run_job(bridge, job):
 
     try:
         current_owner()
+        from responsibility_monitors import ResponsibilityMonitors
+        monitors = ResponsibilityMonitors(store)
+        monitor_context = monitors.context(owner, ident)
+        monitor_scope = monitor_context["scope_digest"] if monitor_context else None
+        if monitor_context and monitor_context.get("observation"):
+            # Locally linked saved evidence is a real read source even when no
+            # provider tool is needed. Its digest excludes clock/event churn.
+            observations.append(monitor_context["observation"])
+        task_prompt = job["prompt"] + (monitor_context["prompt"] if monitor_context else "")
         chat_id = store.create(owner)
         if running is not None:
             with bridge.guard:running.chat_id=chat_id
         store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
         schedules.attach_result(owner, ident, chat_id)
-        mid, prompt, _ = store.begin_turn(owner, chat_id, job["prompt"])
+        mid, prompt, _ = store.begin_turn(owner, chat_id, task_prompt)
         run_id = ledger.begin(owner, chat_id)
         options = {"mode": "research" if job["web"] else "work", "web": bool(job["web"]),
                    "providers": providers, "write_providers": (),

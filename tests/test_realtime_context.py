@@ -13,7 +13,8 @@ from unittest.mock import patch
 from chat import ChatError
 from workspace import WorkspaceStore
 from realtime_context import (checked_scope, context_snapshot, connected_read_tools,
-    clean_read_result, chat_revision, save_transcript, TRANSCRIPTION_MODEL)
+    clean_read_result, chat_revision, save_transcript, completed_user_caption, TRANSCRIPTION_MODEL)
+from task_runtime import TaskRegistry
 from realtime_conversation import ContextRealtimeSession
 from realtime_voice import RealtimeVoiceError, validate_configuration
 from tests.test_realtime_voice import Audio, Socket, Harness, until
@@ -309,6 +310,129 @@ class VoiceScopeBoundaryTests(StoreFixture, unittest.TestCase):
             with self.assertRaises(ChatError): host.prepare_realtime_task(review["id"],index,chat)
         self.message("user","new text")
         with self.assertRaises(ChatError): host.prepare_realtime_task(review["id"],0,self.chat)
+
+    def task_host(self, *, active=False):
+        host = self.host(); session = self.start(host)
+        row = session._caption_row("heard", "user"); session._caption_text(row, "Review this repository"); row["status"] = "complete"
+        row = session._caption_row("reply", "assistant"); session._caption_text(row, "Assistant-suggested action"); row["status"] = "complete"
+        host.models = [{"slug": "model1"}]
+        host.tasks = TaskRegistry(); host.pending_workspace = None; host.started = []
+        host._chat_busy = lambda chat: bool(host.tasks.active(host.owner, chat))
+        def start(chat, text, model, options):
+            host.started.append({"chat": chat, "text": text, "model": model, "options": copy.deepcopy(options)})
+            host.tasks.start(host.owner, chat, options)
+            self.store.begin_turn(host.owner, chat, text)
+            return {"value": True}
+        host._start = start
+        if active:
+            session._used = session._ready = True; session._phase = "listening"
+        else:
+            host.end_realtime_voice()
+        return host, session
+
+    def test_live_handoff_ends_audio_and_reviews_only_completed_user_speech(self):
+        host, session = self.task_host(active=True)
+        review = host.review_realtime_task(self.chat)
+        self.assertFalse(host._realtime_active())
+        self.assertTrue(session.audio.closed)
+        self.assertEqual(completed_user_caption(review["rows"], 0), "Review this repository")
+        self.assertEqual(host.started, [])
+        self.assertEqual(self.store.messages("owner", self.chat), [])
+        with self.assertRaises(ChatError): completed_user_caption(review["rows"], 1)
+        for index in (True, -1, 100, "0"):
+            with self.subTest(index=index), self.assertRaises(ChatError): completed_user_caption(review["rows"], index)
+
+    def test_live_handoff_without_completed_captions_or_wrong_chat_does_not_end_audio(self):
+        host, session = self.task_host(active=True)
+        with self.assertRaises(ChatError): host.review_realtime_task("wrong-chat")
+        self.assertTrue(host._realtime_active())
+        for row in session._transcript: row["status"] = "pending"
+        with self.assertRaisesRegex(ChatError, "completed user caption"): host.review_realtime_task(self.chat)
+        self.assertTrue(host._realtime_active())
+
+    def test_reviewed_handoff_uses_ordinary_selected_tools_without_audio_grants_or_replay(self):
+        host, _ = self.task_host()
+        review = host.review_realtime_task(self.chat); approvals = []
+        host._confirm_native = lambda title, detail: approvals.append((title, detail)) or True
+        result = host.run_realtime_task(review["id"], 0, self.chat, "Review the tests only", "model1", {"mode": "work", "connector": "", "web": False})
+        self.assertTrue(result["started"]); self.assertFalse(result["audio_active"]); self.assertFalse(result["grants_changed"])
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(host.started[0]["text"], "Review the tests only")
+        self.assertEqual(host.started[0]["options"]["connector"], "")
+        self.assertFalse(host.started[0]["options"].get("execute", False))
+        self.assertFalse(host.started[0]["options"].get("speak", False))
+        self.assertNotIn("github", approvals[0][1])
+        self.assertIn("Review this repository", approvals[0][1])
+        self.assertIn("Review the tests only", approvals[0][1])
+        self.assertEqual(len(self.store.messages("owner", self.chat)), 2)
+        with self.assertRaises(ChatError): host.run_realtime_task(review["id"], 0, self.chat, "Replay", "model1", {})
+        self.assertEqual(len(host.started), 1)
+
+    def test_declined_and_changed_native_task_reviews_never_dispatch(self):
+        for change in ("decline", "account", "chat", "attachments", "cancel"):
+            with self.subTest(change=change):
+                host, _ = self.task_host(); review = host.review_realtime_task(self.chat)
+                def approve(*_):
+                    if change == "account": host.owner = "other"
+                    if change == "chat": self.message("user", "A newer task")
+                    if change == "attachments": host.pending_files = [{"name": "unreviewed.pdf"}]
+                    if change == "cancel": host._end_realtime_voice()
+                    return change != "decline"
+                host._confirm_native = approve
+                if change == "decline":
+                    self.assertFalse(host.run_realtime_task(review["id"], 0, self.chat, "Reviewed text", "model1", {}))
+                else:
+                    with self.assertRaises(ChatError): host.run_realtime_task(review["id"], 0, self.chat, "Reviewed text", "model1", {})
+                self.assertEqual(host.started, [])
+
+    def test_task_result_is_pinned_to_its_worker_and_never_a_newer_chat_reply(self):
+        host, _ = self.task_host(); review = host.review_realtime_task(self.chat)
+        result = host.run_realtime_task(review["id"], 0, self.chat, "Reviewed task", "model1", {})
+        task = host.tasks.active("owner", self.chat)[0]
+        mid = result["message_id"]
+        self.store.save("owner", self.chat, mid, "Actual saved task result", "complete")
+        host.tasks.finish(task, "complete")
+        host._finish_realtime_task("owner", self.chat, task.id, mid, "awaiting_review", "", "run1")
+        self.message("assistant", "Unrelated newer reply")
+        saved = host.realtime_task_result(result["id"], self.chat)
+        self.assertEqual(saved["text"], "Actual saved task result")
+        self.assertEqual(saved["status"], "awaiting_review"); self.assertTrue(saved["complete"])
+        with self.assertRaises(ChatError): host.realtime_task_result(result["id"], "wrong-chat")
+        host.owner = "other"
+        self.assertIsNone(host._realtime_task_view())
+        with self.assertRaises(ChatError): host.realtime_task_result(result["id"], self.chat)
+
+    def test_stopped_failed_and_paused_tasks_do_not_claim_complete_results(self):
+        for status in ("stopped", "failed", "paused"):
+            with self.subTest(status=status):
+                host, _ = self.task_host(); review = host.review_realtime_task(self.chat)
+                result = host.run_realtime_task(review["id"], 0, self.chat, "Reviewed task", "model1", {})
+                task = host.tasks.active("owner", self.chat)[0]; mid = result["message_id"]
+                self.store.save("owner", self.chat, mid, "Partial work", status)
+                host.tasks.finish(task, status)
+                host._finish_realtime_task("owner", self.chat, task.id, mid, status, "", "run1")
+                saved = host.realtime_task_result(result["id"], self.chat)
+                self.assertEqual(saved["status"], status); self.assertFalse(saved["complete"])
+
+    def test_authorized_continuation_tracks_final_message_and_missing_callback_is_not_success(self):
+        host, _ = self.task_host(); review = host.review_realtime_task(self.chat)
+        result = host.run_realtime_task(review["id"], 0, self.chat, "Reviewed task", "model1", {})
+        first = host.tasks.active("owner", self.chat)[0]; first_mid = result["message_id"]
+        self.store.save("owner", self.chat, first_mid, "First segment", "paused")
+        host.tasks.finish(first, "paused")
+        self.assertEqual(host._realtime_task_view()["status"], "unavailable")
+        second = host.tasks.start("owner", self.chat, {})
+        second_mid, _, _ = self.store.begin_turn("owner", self.chat, "Continue authorized work")
+        host._finish_realtime_task("owner", self.chat, first.id, first_mid, "running", "", "run1", True)
+        self.assertEqual(host._realtime_task_view()["status"], "running")
+        self.assertFalse(host._realtime_task_view()["result_available"])
+        self.store.save("owner", self.chat, second_mid, "Final segment result", "complete")
+        host.tasks.finish(second, "complete")
+        host._finish_realtime_task("owner", self.chat, second.id, second_mid, "complete", "", "run1")
+        saved = host.realtime_task_result(result["id"], self.chat)
+        self.assertEqual(saved["message_id"], second_mid)
+        self.assertEqual(saved["text"], "Final segment result")
+        self.assertTrue(saved["complete"])
 
     def test_review_save_is_owner_bound_and_cannot_replay(self):
         host = self.host(); session = self.start(host)

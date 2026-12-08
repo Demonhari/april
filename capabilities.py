@@ -28,6 +28,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self.schedules = Schedules(self.store)
         self.schedules.recover()
         self.execution = CodexAgent(directory)
+        self._init_code_projects()
+        self._init_analytics()
         self.images = Images(self.store, self.connections.backend)
         self._init_realtime_voice()
         self._init_information_capabilities()
@@ -66,6 +68,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self.end_voice()
         self._end_realtime_voice()
         self.execution.revoke()
+        self.code_projects.close()
+        self._close_analytics()
         if self.browser:
             self.browser.close()
         self.browser = None
@@ -99,6 +103,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                  "images": False, "image_model": IMAGE_MODEL, "extensions": [],
                  "background": background_installed(), "documents": [], "generated_images": [],
                  "recall": None, "schedules": [], "sync": None}
+        state["code_projects"] = self._code_projects_state()
+        state["analytics"] = self._analytics_state()
         state.update(self._memory_work_state())
         state.update(self._extension_artifact_state())
         state.update(self._production_state())
@@ -159,6 +165,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             folder = self._pick("FOLDER")
             if not folder:
                 return False
+            self.code_projects.check_overlap(owner, folder)
             return self.execution.enable(owner, folder,
                 lambda message: self._confirm_native("Enable local work?", message))
         return self._action(action)
@@ -762,6 +769,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self._reset_desktop_capabilities()
         self.end_voice()
         self.execution.revoke()
+        self.code_projects.close()
+        self._close_analytics()
         if self.browser:
             self.browser.close()
         self.stop()

@@ -254,8 +254,11 @@ class PersonalAgent:
     def remove(self, owner, ident, revision):
         with self.store.lock, self.store.db:
             self._revision(self._row(owner, ident), revision)
+            if self._table("responsibility_monitors"):
+                self.store.db.execute("""UPDATE schedules SET enabled=0,state=CASE WHEN state='running' THEN state ELSE 'paused' END
+                    WHERE owner=? AND id IN (SELECT schedule_id FROM responsibility_monitors WHERE owner=? AND responsibility_id=?)""", (owner, owner, ident))
             self.store.db.execute("DELETE FROM responsibilities WHERE owner=? AND id=?", (owner, ident))
-            return {"removed": True, "note": "Linked work, schedules and their results are kept."}
+            return {"removed": True, "note": "Linked work, schedules and their results are kept. Responsibility checks are paused."}
 
     def prepare(self, owner, ident, revision, review_digest):
         with self.store.lock:

@@ -5,12 +5,17 @@ investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The incremental 2.9 work includes multi-folder read-only source snapshots, a
-visual plugin package editor, reproducible data transformation recipes, reviewed
-on-device file transcription and local composer dictation. It also adds an optional persistent local recall-prefix index,
-regular-cadence trend projections and IQR outlier detection, more Space formula
-previews, multi-selection forms and a ranked command palette. See
-[APRIL_2_9_PROGRESS.md](APRIL_2_9_PROGRESS.md) for bounds and remaining work.
+The integrated 2.9 source update adds isolated stateful Python analysis,
+separately granted multi-repository agents with dependency-aware tasks,
+passage-level local memory indexing, reviewed voice-to-task handoff, recurring
+responsibility checks, fresh browser recovery and dependency-aware workbook
+formulas. It also retains multi-folder source snapshots, data transformation
+recipes, visual plugin-package editing, on-device audio review and composer
+dictation. See [the integration guide](docs/DESKTOP_CAPABILITY_INTEGRATION.md)
+for setup, controls and remaining service requirements, and
+[APRIL_2_9_PROGRESS.md](APRIL_2_9_PROGRESS.md) for the implementation history.
+The displayed release remains 2.8.0 while the broader release acceptance work
+continues.
 
 The December 2026 release adds stronger conversation continuity, opt-in inline
 composer completions, reviewed memory history, persistent responsibilities,

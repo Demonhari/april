@@ -100,8 +100,9 @@ def document_blocks(value):
 def safe_formula(value, sheet, row, column, dimensions, order):
     """Validate a fixed Excel expression grammar without evaluating it.
 
-References must be to earlier rows/columns or earlier worksheets, preventing
-cycles. No external/named ranges, DDE, dynamic references or external functions.
+References stay within the workbook. A bounded whole-workbook dependency check
+rejects cycles after normalization, allowing forward references and later
+worksheets. No external/named ranges, DDE or dynamic/external functions.
 """
     from openpyxl.formula import Tokenizer
     from openpyxl.utils.cell import range_boundaries
@@ -146,13 +147,11 @@ cycles. No external/named ranges, DDE, dynamic references or external functions.
                     if "!" in ref:
                         target, ref = ref.split("!", 1)
                         target = target.strip("'")
-                    if target not in dimensions or order[target] > order[sheet] or not re.fullmatch(r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5})?", ref):
+                    if target not in dimensions or not re.fullmatch(r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5})?", ref):
                         raise ValueError()
                     c1, r1, c2, r2 = range_boundaries(ref)
                     height, width = dimensions[target]
                     if not 1 <= r1 <= r2 <= height or not 1 <= c1 <= c2 <= width:
-                        raise ValueError()
-                    if target == sheet and (r2 > row or r2 == row and c2 >= column):
                         raise ValueError()
                 elif token.subtype == "NUMBER":
                     if not math.isfinite(float(token.value)) or abs(float(token.value)) > 1e100:
@@ -168,7 +167,7 @@ cycles. No external/named ranges, DDE, dynamic references or external functions.
         if want or stack:
             raise ValueError()
     except Exception:
-        raise ArtifactError("Use supported formulas referencing earlier cells or worksheets; external and dynamic formulas are not allowed.") from None
+        raise ArtifactError("Use supported formulas referencing bounded cells in this workbook; external and dynamic formulas are not allowed.") from None
     return value
 
 
@@ -250,6 +249,11 @@ def workbook(spec, base):
         elif checked:
             output["charts"] = checked
         normalized.append(output)
+    from formula_dependencies import validate_acyclic, FormulaDependencyError
+    try:
+        validate_acyclic(normalized)
+    except FormulaDependencyError as exc:
+        raise ArtifactError(str(exc)) from None
     if multiple:
         return {**base, "sheets":normalized}
     return {**base, **{k:v for k,v in normalized[0].items() if k != "name"}}

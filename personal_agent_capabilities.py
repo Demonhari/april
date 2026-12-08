@@ -1,6 +1,7 @@
 """Native bridge for persistent, local responsibility reviews and queued work."""
 from chat import ChatError
 from personal_agent import PersonalAgent
+import json
 import time
 
 
@@ -54,3 +55,24 @@ class PersonalAgentCapabilitiesMixin:
 
     def queue_responsibility_action(self, ident, revision, review_digest):
         return self._action(lambda: self._personal_agent_store().queue(self._require(), ident, revision, review_digest), allow_during_work=True)
+
+    def monitor_responsibility(self, ident, revision, review_digest, model, connector, web, when):
+        def action():
+            owner = self._require()
+            if model not in {row["slug"] for row in self.models}:
+                raise ChatError("Choose an available model.")
+            from connections import selected_providers
+            from responsibility_monitors import ResponsibilityMonitors
+            monitors = ResponsibilityMonitors(self.store)
+            prepared = monitors.prepare(owner, ident, revision, review_digest, model,
+                selected_providers(connector, self.connection_state), web, when)
+            if not self._confirm_native("Schedule this responsibility check?", json.dumps(prepared["schedule"], ensure_ascii=False, indent=2) +
+                    "\n\nEach run can use the selected read-only apps, web setting and fresh saved evidence from " +
+                    str(prepared["source_counts"]["work"]) + " work item(s) and " + str(prepared["source_counts"]["schedules"]) +
+                    " schedule(s). This consumes ChatGPT plan allowance. Changes to the objective, cadence or linked sources pause it. "
+                    "Your Mac must be awake, connected and signed in; running while APRIL is closed needs the separately enabled background agent."):
+                return False
+            if self._require() != owner:
+                raise ChatError("The account changed. Review the responsibility again.")
+            return monitors.create(owner, prepared)
+        return self._action(action)

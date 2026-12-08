@@ -7,13 +7,15 @@ from task_intelligence import PATTERNS as _INTENT_PATTERNS, classify_task
 
 CAPABILITY_LABELS = {"web": "Web search", "github": "GitHub", "datasets": "Selected datasets", "execution": "Local coding runtime",
                      "browser": "Browser", "desktop": "Desktop apps", "images": "Images", "connected_apps": "Connected apps",
-                     "project_knowledge": "Project knowledge"}
+                     "project_knowledge": "Project knowledge", "analytics": "Sandboxed Python analysis",
+                     "code_projects": "Selected coding projects"}
 
 
 def selected_capabilities(options):
     value = set()
     for field, label in (("web", "web"), ("execute", "execution"), ("browser", "browser"),
-                         ("desktop", "desktop"), ("images", "images"), ("datasets", "datasets")):
+                         ("desktop", "desktop"), ("images", "images"), ("datasets", "datasets"),
+                         ("analytics", "analytics"), ("code_projects", "code_projects")):
         if options.get(field):
             value.add(label)
     providers = options.get("providers", ())
@@ -125,25 +127,32 @@ def execution_plan(query, options, schemas):
     select = lambda *prefixes: [name for name in actual if any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)]
     # Connector tools are registered under connected or connected_<provider>,
     # not just the provider's display name. Use the real selected schema only.
+    def read_route(name):
+        leaf = name.rsplit(".", 1)[-1]
+        return bool(re.match(r"^(?:search|list|get|read|fetch|inspect|describe|status|snapshot|open|navigate)(?:_|$)", leaf))
     connected_reads = [name for name in actual if
-                       name.startswith("connected.") or name.startswith("connected_")]
+                       (name.startswith("connected.") or name.startswith("connected_")) and read_route(name)]
     steps = []
     if any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
-        steps.append({"phase": "gather", "tools": list(dict.fromkeys([*select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render"), *connected_reads])),
+        discovery = select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render", "code_projects.list", "analytics.status", "datasets.describe", "datasets.list")
+        steps.append({"phase": "gather", "tools": list(dict.fromkeys([*[name for name in discovery if name == "web_search" or name.startswith("live_info.") or read_route(name)], *connected_reads])),
                       "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
     if "data" in kinds:
-        steps.append({"phase": "compute", "tools": select("datasets", "april", "execution.run"),
+        steps.append({"phase": "compute", "tools": select("datasets", "april", "analytics.run", "execution.run"),
                       "done_when": "Calculations use the intended rows and units, with concrete computation results and stated coverage."})
-    change_requested = bool(re.search(
-        r"\b(?:implement|fix|repair|patch|refactor|modify|change|update|build|create|write|run|test|push|commit|deploy|publish)\b",
-        query[:16000], re.I))
+    # A prohibition or request to review a publication is not an edit request.
+    # This only shapes guidance; authorization remains in the actual tools.
+    edit_actions = re.finditer(r"\b(?:implement|fix|repair|patch|refactor|modify|change|update|build|create|write|run|test)\b", query[:16000], re.I)
+    change_requested = any(not re.search(r"\b(?:do not|don't|never|without|no)\s+(?:\w+\s+){0,2}$",
+                                         query[max(0, action.start() - 45):action.start()], re.I)
+                           for action in edit_actions)
     inspection_only = bool(re.search(
         r"\b(?:read.only|review only|inspection only|do not (?:edit|change|modify)|no (?:edits|changes))\b",
         query[:16000], re.I))
     # An implementation can be requested without committing or publishing it.
     # Keep that distinct from a genuine read-only investigation.
     if "code" in kinds and change_requested and not inspection_only:
-        steps.append({"phase": "change", "tools": select("execution.run", "artifacts"),
+        steps.append({"phase": "change", "tools": select("execution.run", "code_projects.run"),
                       "done_when": "The requested change or exact reviewable proposal is complete, with available verification receipts."})
     if "write" in kinds or "learn" in kinds:
         steps.append({"phase": "compose", "tools": select("artifacts"),
@@ -151,6 +160,10 @@ def execution_plan(query, options, schemas):
     for index, step in enumerate(steps):
         step.update(id=step["phase"], depends_on=[steps[index - 1]["phase"]] if index else [],
                     status="ready" if not index else "pending")
+        step["tool_support"] = "registered" if step["tools"] else "supplied evidence or response only"
+        if step["phase"] == "change" and not step["tools"]:
+            step.update(status="blocked", tool_support="unavailable", blocker=
+                        "Applying source changes requires a selected coding runtime or coding project. A document preview tool cannot edit source files.")
     return {"intents": kinds, "classification": classification, "steps": steps[:4], "tool_names": actual,
             "parallel_read_limit": 4, "grants_changed": False,
             "verification": "Check the requested outcome against actual evidence and receipts; partial results and proposals are not completed actions."}
@@ -166,6 +179,12 @@ def execution_guidance(query, options, schemas):
     for step in plan["steps"]:
         tools = ", ".join(step["tools"][:24]) or "no matching tools registered; use supplied evidence and state only concrete blockers"
         lines.append(step["phase"].title() + ": " + step["done_when"] + " Available routes: " + tools + ".")
+        if step.get("blocker"):
+            lines.append(step["blocker"])
+    if "analytics.run" in plan["tool_names"] and "data" in plan["intents"]:
+        lines.append("The selected analytics session supports bounded Python computation. Inspect its actual status and supplied inputs, run code there when useful, and cite the returned outputs and row coverage. A session or proposed script alone is not an executed calculation.")
+    if "code_projects.run" in plan["tool_names"] and "code" in plan["intents"]:
+        lines.append("Use code_projects.list to identify the selected project IDs when registered. code_projects.run can coordinate tasks across those projects with explicit dependencies. Independent changes may run together; integration or consumers must depend on their prerequisites. Report each project's actual diff, tests and failures.")
     if "connected_search.search" in plan["tool_names"]:
         lines.append("For a topic spanning selected connected apps, connected_search.search can discover relevant sources concurrently. Choose only relevant selected apps. Read promising originals before making content claims; retain each provider's search scope and failures.")
     if "work.plan" in plan["tool_names"]:

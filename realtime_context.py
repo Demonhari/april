@@ -33,6 +33,19 @@ class FinishedRealtimeTranscript:
     def discard_transcript(self):
         self._value["transcript"] = []
         self._value["read_receipts"] = []
+        self.transcript_saved = True
+
+
+def completed_user_caption(rows, index):
+    """Select recognized user speech, never an assistant's suggested action."""
+    if type(index) is not int or not isinstance(rows, list) or not 0 <= index < len(rows):
+        raise ChatError("Select one completed user caption.")
+    row = rows[index]
+    text = row.get("text") if isinstance(row, dict) else None
+    if (not isinstance(row, dict) or row.get("role") != "user" or row.get("status") != "complete"
+            or not isinstance(text, str) or not 1 <= len(text.strip()) <= 8000):
+        raise ChatError("Choose a completed user caption of up to 8,000 characters.")
+    return text.strip()
 
 
 def checked_scope(value=None):

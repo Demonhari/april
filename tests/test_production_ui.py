@@ -16,7 +16,7 @@ window.codeSaved=0;
 window.codeFileMock={path:"notes.py",body:"print('before')\n",sha256:"sha-before",bytes:16};
 window.previewText="<p>Trusted document preview</p>";
 const upgradeMethods=new Set(["list_desktop_apps","enable_desktop_apps","disable_desktop","clear_browser_profile",
- "voice_settings","save_voice_settings","transcribe_audio","finish_voice_utterance","enable_code_workspace","disable_code_workspace",
+ "voice_settings","save_voice_settings","transcribe_audio","finish_voice_utterance","start_dictation","finish_dictation","take_dictation","cancel_dictation","enable_code_workspace","disable_code_workspace",
  "code_files","code_read","code_save","code_git","code_checkpoints","preview_document","enable_history_encryption","diagnostics","check_for_updates"]);
 const baseApi=window.pywebview.api;
 window.pywebview.api=new Proxy(baseApi,{get:(target,name)=>{
@@ -32,7 +32,11 @@ window.pywebview.api=new Proxy(baseApi,{get:(target,name)=>{
   if(name==="clear_browser_profile"){uiState.capabilities.browser=false;uiState.capabilities.browser_session={enabled:false};return {value:true};}
   if(name==="voice_settings")return {value:{settings:structuredClone(uiState.capabilities.voice_preferences),voices:[{id:"voice-test",name:"Installed test voice",locale:"en-IN"}],locales:[{locale:"en-US",available:true},{locale:"en-IN",available:true}],audio_route:"Uses macOS Sound settings."}};
   if(name==="save_voice_settings"){uiState.capabilities.voice_preferences=structuredClone(args[0]);return {value:args[0]};}
-  if(name==="transcribe_audio")return {value:{name:"selected-clip.m4a",text:"Local audio transcript",on_device:true,locale:args[0]}};
+  if(name==="transcribe_audio")return {value:{name:"selected-clip.m4a",text:"Local audio transcript",on_device:true,locale:args[0],seconds:12.5,bytes:4096,sha256:"a".repeat(64)}};
+  if(name==="start_dictation"){uiState.capabilities.dictation={active:true,id:"dictation1",chat_id:args[0],locale:args[1],state:"holding",text:"Local dictated words",ready:false};return {value:structuredClone(uiState.capabilities.dictation)};}
+  if(name==="finish_dictation"){Object.assign(uiState.capabilities.dictation,{state:"idle",ready:true});return {value:structuredClone(uiState.capabilities.dictation)};}
+  if(name==="take_dictation"){const value={text:uiState.capabilities.dictation.text,locale:uiState.capabilities.dictation.locale};uiState.capabilities.dictation={active:false};return {value};}
+  if(name==="cancel_dictation"){uiState.capabilities.dictation={active:false};return {value:true};}
   if(name==="finish_voice_utterance"){uiState.capabilities.voice.state="finalizing";return {value:true};}
   if(name==="enable_code_workspace"){uiState.capabilities.coding={available:true,enabled:true,folder:"/selected/project"};return {value:uiState.capabilities.coding};}
   if(name==="disable_code_workspace"){uiState.capabilities.coding={available:true,enabled:false,folder:null};return {value:true};}
@@ -107,8 +111,112 @@ class ProductionBrowserTests(BrowserHarness):
         page.wait_for_function("state.capabilities.voice_preferences.rate===210 && !localBusy")
         self.assertEqual(page.locator("#voice-locale").input_value(), "en-IN")
         page.locator("#voice-transcribe").click()
-        page.wait_for_function("document.getElementById('input').value.includes('Local audio transcript') && !localBusy")
+        page.wait_for_function("document.getElementById('audio-transcript-review').open && !localBusy")
+        self.assertEqual(page.locator("#input").input_value(), "")
+        self.assertEqual(page.locator("#audio-transcript-text").input_value(), "Local audio transcript")
+        self.assertIn("12.5 seconds · en-IN", page.locator("#audio-transcript-info").inner_text())
+        self.assertIn("SHA-256 " + "a" * 64, page.locator("#audio-transcript-info").inner_text())
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send')"))
+        page.locator("#audio-transcript-text").fill("Reviewed local audio transcript")
+        page.locator("#audio-transcript-use").click()
+        page.wait_for_function("document.getElementById('input').value.includes('Reviewed local audio transcript') && !localBusy")
         self.assertIn("selected-clip.m4a", page.locator("#input").input_value())
+        self.assertFalse(page.locator("#audio-transcript-review").is_visible())
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send')"))
+        page.locator("#send").click()
+        page.wait_for_function("uiCalls.some(call=>call.name==='send') && !localBusy")
+        self.assertIn("Reviewed local audio transcript", page.evaluate("uiCalls.find(call=>call.name==='send').args[1]"))
+
+    def test_discarded_audio_review_preserves_the_existing_composer(self):
+        page = self.page
+        page.locator("#input").fill("Existing draft")
+        page.locator("#voice-open").click()
+        page.locator("#voice-transcribe").click()
+        page.wait_for_function("document.getElementById('audio-transcript-review').open && !localBusy")
+        page.locator("#audio-transcript-close").click()
+        self.assertEqual(page.locator("#input").input_value(), "Existing draft")
+        self.assertEqual(page.locator("#audio-transcript-text").input_value(), "")
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send')"))
+
+    def test_closed_and_reopened_voice_dialog_discards_late_audio_transcript(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        page.evaluate("uiHoldActions=['transcribe_audio']")
+        page.locator("#voice-transcribe").click()
+        page.wait_for_function("!!uiPendingActions.transcribe_audio")
+        page.locator('[data-close="voice-dialog"]').click()
+        page.evaluate("document.getElementById('voice-dialog').showModal()")
+        page.evaluate("uiPendingActions.transcribe_audio({value:{name:'old.m4a',text:'Discard this late transcript',on_device:true,locale:'en-US',seconds:1,sha256:'old'}})")
+        page.wait_for_function("!localBusy")
+        self.assertFalse(page.locator("#audio-transcript-review").is_visible())
+        self.assertEqual(page.locator("#input").input_value(), "")
+        self.assertEqual(page.locator("#audio-transcript-text").input_value(), "")
+
+    def test_audio_review_is_discarded_when_the_conversation_changes(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        page.locator("#voice-transcribe").click()
+        page.wait_for_function("document.getElementById('audio-transcript-review').open && !localBusy")
+        page.evaluate("() => {uiState.chats.push({id:'chat2',title:'Second chat',project:'',archived:0});current='chat2';return refreshState();}")
+        self.assertFalse(page.locator("#audio-transcript-review").is_visible())
+        self.assertEqual(page.locator("#audio-transcript-text").input_value(), "")
+        self.assertEqual(page.locator("#input").input_value(), "")
+
+    def test_late_audio_transcript_is_discarded_after_account_change(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        page.evaluate("uiHoldActions=['transcribe_audio']")
+        page.locator("#voice-transcribe").click()
+        page.wait_for_function("!!uiPendingActions.transcribe_audio")
+        page.evaluate("uiState.capabilities.account_scope='account-b';uiState.chats=[];refreshState()")
+        page.wait_for_function("state.capabilities.account_scope==='account-b' && current===null")
+        page.evaluate("uiPendingActions.transcribe_audio({value:{name:'private.m4a',text:'Private previous account',on_device:true,locale:'en-US',seconds:1,sha256:'old'}})")
+        page.wait_for_function("!localBusy")
+        self.assertFalse(page.locator("#audio-transcript-review").is_visible())
+        self.assertEqual(page.locator("#audio-transcript-text").input_value(), "")
+        self.assertEqual(page.locator("#input").input_value(), "")
+
+    def test_dictation_requires_finish_then_explicit_use_and_separate_send(self):
+        page = self.page
+        page.locator("#voice-open").click(); page.locator("#voice-dictate").click()
+        page.wait_for_function("state.capabilities.dictation?.state==='holding' && !localBusy")
+        self.assertIn("Local dictated words", page.locator("#dictation-text").inner_text())
+        self.assertTrue(page.locator("#dictation-use").is_disabled())
+        self.assertEqual(page.locator("#input").input_value(), "")
+        page.locator("#dictation-finish").click()
+        page.wait_for_function("!document.getElementById('dictation-use').disabled && !localBusy")
+        self.assertEqual(page.locator("#input").input_value(), "")
+        page.locator("#dictation-use").click()
+        page.wait_for_function("document.getElementById('input').value==='Local dictated words' && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.find(call=>call.name==='take_dictation').args"), ["dictation1", "chat1"])
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send')"))
+        self.assertFalse(page.locator("#dictation-dialog").is_visible())
+
+    def test_discarded_dictation_cancels_even_when_native_start_returns_late(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        page.evaluate("uiHoldActions=['start_dictation']")
+        page.locator("#voice-dictate").click(); page.wait_for_function("!!uiPendingActions.start_dictation")
+        page.locator("#dictation-close").click()
+        page.evaluate("uiPendingActions.start_dictation({value:{id:'late-dictation',active:true,chat_id:'chat1'}})")
+        page.wait_for_function("!localBusy && uiCalls.some(call=>call.name==='cancel_dictation')")
+        self.assertEqual(page.evaluate("uiCalls.find(call=>call.name==='cancel_dictation').args"), ["late-dictation"])
+        self.assertFalse(page.locator("#dictation-dialog").is_visible())
+        self.assertEqual(page.locator("#input").input_value(), "")
+
+    def test_late_dictation_take_cannot_restore_a_discarded_transcript(self):
+        page = self.page
+        page.locator("#voice-open").click(); page.locator("#voice-dictate").click()
+        page.wait_for_function("state.capabilities.dictation?.state==='holding' && !localBusy")
+        page.locator("#dictation-finish").click()
+        page.wait_for_function("!document.getElementById('dictation-use').disabled && !localBusy")
+        page.evaluate("uiHoldActions=['take_dictation']")
+        page.locator("#dictation-use").click(); page.wait_for_function("!!uiPendingActions.take_dictation")
+        page.locator("#dictation-close").click()
+        page.evaluate("uiPendingActions.take_dictation({value:{text:'Discarded words',locale:'en-US'}})")
+        page.wait_for_function("!localBusy")
+        self.assertEqual(page.locator("#input").input_value(), "")
+        self.assertEqual(page.locator("#dictation-text").inner_text(), "")
         self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send')"))
 
     def test_coding_editor_saves_against_the_observed_file_revision(self):

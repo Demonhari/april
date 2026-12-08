@@ -10,7 +10,7 @@ def generation_options(value, model=None):
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
                "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
                "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study",
-               "semantic_planning", "adaptive_effort"}
+               "semantic_planning", "adaptive_effort", "code_projects", "analytics"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
     for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study", "semantic_planning", "adaptive_effort"):
@@ -37,6 +37,12 @@ def generation_options(value, model=None):
     from assistant_profiles import validate_assistant_selection
     assistant = validate_assistant_selection(value.get("assistant"))
     datasets = value.get("datasets", [])
+    projects = value.get("code_projects", [])
+    analytics = value.get("analytics", "")
+    if not isinstance(analytics, str) or analytics and not re.fullmatch(r"[a-f0-9]{48}", analytics):
+        raise ChatError("Select a live Python session for this conversation.")
+    if (not isinstance(projects, list) or len(projects) > 3 or any(not isinstance(item, str) or not re.fullmatch(r"[a-f0-9]{32}", item) for item in projects)):
+        raise ChatError("Select at most three repository grants.")
     if (not isinstance(datasets,list) or len(datasets)>3 or any(not isinstance(item,str) or not re.fullmatch(r"[a-f0-9]{32}",item) for item in datasets)):
         raise ChatError("Select at most three open dataset snapshots.")
     if (not isinstance(skills, list) or len(skills) > 6 or
@@ -56,5 +62,5 @@ def generation_options(value, model=None):
         selected = value.get(name, default)
         if type(selected) is not int or not minimum <= selected <= maximum:
             raise ChatError("Choose " + name.replace("_", " ") + " between " + str(minimum) + " and " + str(maximum) + ".")
-    return {**value, "assistant": assistant, "study": value.get("study", False), "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)), "datasets":list(dict.fromkeys(datasets)),
+    return {**value, "assistant": assistant, "study": value.get("study", False), "extensions": list(dict.fromkeys(extensions)), "skills": list(dict.fromkeys(skills)), "datasets":list(dict.fromkeys(datasets)), "code_projects":list(dict.fromkeys(projects)), "analytics":analytics,
             "research_domains": list(dict.fromkeys(d.lower() for d in domains)), "research_plan": plan}

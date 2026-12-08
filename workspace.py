@@ -658,7 +658,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             prefs=self.settings(owner)
             from conversation_context import retrieval_query
             recent=[dict(row) for row in self.db.execute(
-                "SELECT id,role,status,substr(body,1,6000) AS body FROM messages "
+                "SELECT id,role,status,substr(body,1,6000) AS body,length(body)>6000 AS source_truncated FROM messages "
                 "WHERE chat_id=? AND role='user' AND status='complete' ORDER BY id DESC LIMIT 80",(chat_id,))]
             # Resolve short referential follow-ups using this conversation only.
             # The original user message and every opt-in source switch are kept.
@@ -691,7 +691,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                         indexed=indexed_matches(self.db,owner,chat["project"],chat_id,context_query)
                         if indexed["matches"]:
                             matches=merge_matches(matches,indexed["matches"])
-                            method += "; indexed prefixes: %d/%d eligible in bounded window" % (indexed["indexed"],indexed["eligible"])
+                            method += "; indexed passages: %d/%d sampled candidates across %d messages; bounded coverage" % (indexed["indexed"],indexed["eligible"],indexed["eligible_messages"])
                         # Populate only after selecting this request's context,
                         # outside begin_turn's preflight/transaction. The new
                         # vectors become eligible on the next request.
@@ -718,8 +718,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
         if settings["indexed_recall"]:
             with self.lock:
                 count=self.db.execute("SELECT count(*) FROM recall_vectors WHERE owner=? AND vector IS NOT NULL",(owner,)).fetchone()[0]
-            status["indexed_prefixes"]=count
-            status["reason"] += " Persistent local index enabled: %d stored prefixes (across model revisions/scopes, not exhaustive coverage)." % count
+            status["indexed_passages"]=count
+            status["reason"] += " Persistent local index enabled: %d stored passages (across model revisions/scopes, with sampled coverage and exact source offsets)." % count
         return status
 
 

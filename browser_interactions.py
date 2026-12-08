@@ -1,4 +1,5 @@
 """Reviewed semantic browser interactions, confined to current controls and frames."""
+import asyncio
 from urllib.parse import urlsplit
 
 
@@ -69,14 +70,20 @@ async def enhanced_action(session, name, args):
     if name not in {"press_key", "drag", "fill_fields", "fill_and_click"}:
         return None
 
+    from browser_recovery import begin_action, uncertain_action, action_snapshot, prior_action_warning
+    reviewed_controls = session._elements
+    consumed = False
+
     async def target(ident):
         if session._closed:raise BrowserError("Browser session has ended.")
         check_scope(session)
-        if type(ident) is not int or ident not in session._elements:
+        if (not consumed and session._elements is not reviewed_controls) or type(ident) is not int or ident not in reviewed_controls:
             raise BrowserError("Take a fresh snapshot and use a current control ID.")
-        handle, info = session._elements[ident]
+        handle, info = reviewed_controls[ident]
         if session._snapshot_url != session._page.url or await session._control_info(handle) != info or _sensitive(info):
             raise BrowserError("A selected control changed or is sensitive. Take a fresh snapshot.")
+        if info.get("disabled") or info.get("readonly"):
+            raise BrowserError("This current control is disabled or read-only. Inspect the page before another action.")
         return handle, info
 
     if name in {"fill_fields","fill_and_click"}:
@@ -109,7 +116,7 @@ async def enhanced_action(session, name, args):
                     "\n\nThese field edits do not click a submit button. A website may save edits automatically.")
         await session._confirm("Fill and activate reviewed form?" if activation else "Fill reviewed fields?", interaction_location(session) + "\n\n" + "\n\n".join(
             str(ident) + " · " + (info.get("label") or info["tag"]) + "\n" + value
-            for ident, _, info, _, value in reviewed) + final_note)
+            for ident, _, info, _, value in reviewed) + final_note + prior_action_warning(session))
         # Validate the entire review before the first edit, and again before each
         # edit. Partial outcomes are reported and are never silently retried.
         for ident, *_ in reviewed:
@@ -117,6 +124,8 @@ async def enhanced_action(session, name, args):
         if activation:await target(args["element"])
         applied = []
         activated=False
+        activation_attempted=False
+        attempted=begin_action(session,name);consumed=True
         try:
             for ident, handle, _, kind, value in reviewed:
                 await target(ident)
@@ -127,14 +136,18 @@ async def enhanced_action(session, name, args):
                 applied.append(ident)
             if activation:
                 button,_=await target(args["element"])
+                activation_attempted=True
                 await button.click()
                 activated=True
+        except asyncio.CancelledError:
+            uncertain_action(session,attempted)
+            raise
         except Exception:
-            session._elements = {}
-            return {"error": "Field sequence stopped. Inspect the page before another action; no automatic retry.",
-                    "applied_controls": applied, "activated":activated,"outcome": "partial_or_uncertain"}
-        session._elements = {}
-        return {"applied_controls": applied, **({"activated":True} if activation else {}),"snapshot": await session._snapshot()}
+            return uncertain_action(session,attempted,partial=True,details={"applied_controls":applied,
+                "activated":None if activation_attempted and not activated else activated,
+                "activation_attempted":activation_attempted})
+        return await action_snapshot(session,attempted,nested=True,details={"applied_controls":applied,
+            **({"activated":True,"activation_attempted":True} if activation else {})})
 
     ident = args.get("element")
     handle, info = await target(ident)
@@ -145,18 +158,26 @@ async def enhanced_action(session, name, args):
         if not isinstance(key,str) or key not in allowed:
             raise BrowserError("Use an allowed control-local navigation or editing key.")
         await session._confirm("Press key in selected control?", interaction_location(session) + "\n" + info.get("label", "") +
-            "\nKey: " + key + "\nEnter or Space may activate or submit this control.")
+            "\nKey: " + key + "\nEnter or Space may activate or submit this control." + prior_action_warning(session))
         await target(ident)
-        await handle.press(key)
+        attempted=begin_action(session,name);consumed=True
+        operation=lambda:handle.press(key)
     else:
         destination = args.get("target")
         other, other_info = await target(destination)
         if destination == ident:
             raise BrowserError("Choose two different controls.")
         await session._confirm("Drag between selected controls?", interaction_location(session) + "\nFrom: " + info.get("label", "") +
-                              "\nTo: " + other_info.get("label", ""))
+                              "\nTo: " + other_info.get("label", "") + prior_action_warning(session))
         await target(ident)
         await target(destination)
-        await handle.drag_to(other, timeout=10000)
-    session._elements = {}
-    return await session._snapshot()
+        attempted=begin_action(session,name);consumed=True
+        operation=lambda:handle.drag_to(other,timeout=10000)
+    try:
+        await operation()
+    except asyncio.CancelledError:
+        uncertain_action(session,attempted)
+        raise
+    except Exception:
+        return uncertain_action(session,attempted)
+    return await action_snapshot(session,attempted)

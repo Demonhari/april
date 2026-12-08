@@ -17,6 +17,11 @@ class MemoryWorkCapabilitiesMixin:
                "writes":sorted(options.get("write_providers",()))}
         if options.get("_intelligence_fingerprint"):
             value["intelligence"] = options["_intelligence_fingerprint"]
+        if options.get("_code_projects"):
+            self.code_projects.revalidate(owner, options["_code_projects"])
+            value["code_projects"] = options["_code_projects"]
+        if options.get("_analytics"):
+            value["analytics"] = options["_analytics"]
         value["connections"]={provider:(self.connections.get(owner,provider) or {}).get("connection_id","legacy-connection")
                               for provider in options.get("providers",())}
         if options.get("execute"):

@@ -8,7 +8,7 @@ import math
 from decimal import Decimal, ROUND_HALF_UP
 import statistics
 from openpyxl.formula import Tokenizer
-from openpyxl.utils.cell import range_boundaries
+from formula_dependencies import formula_graph, reference_bounds, FormulaDependencyError
 
 
 class Unavailable(ValueError):
@@ -175,47 +175,90 @@ class Expression:
         return value
 
 
-def calculated_rows(spec):
-    """Return preview-only copies; caller must pass a validated Space workbook."""
+def calculation_report(spec, *, reference_budget=100000):
+    """Compute a bounded numeric subset in dependency order, without saving.
+
+    Values are memoized once per formula, independent of worksheet/cell order.
+    Cycles, unsupported formulas, failed dependencies and exhausted budgets are
+    explicit outcomes. They never become numeric zero or a saved cached value.
+    The exported formula expression remains the original validated expression.
+    """
+    if type(reference_budget) is not int or not 1 <= reference_budget <= 100000:
+        raise ValueError("Use a reference budget between one and 100,000 cells.")
     sheets = spec.get("sheets", [{"name": "Data", "rows": spec.get("rows", [])}])
-    values, rendered = {}, []
-    budget = 100000
+    values, formulas, outcomes, rendered = {}, {}, {}, []
     unavailable = object()
     for sheet in sheets:
-        name = sheet["name"]
-        rows = []
+        for r, row in enumerate(sheet["rows"], 1):
+            for c, cell in enumerate(row, 1):
+                key = (sheet["name"], r, c)
+                if isinstance(cell, dict) and "formula" in cell:
+                    formulas[key] = cell["formula"]
+                else:
+                    values[key] = cell.get("value") if isinstance(cell, dict) else cell
+    budget = reference_budget
+    graph_error = None
+    try:
+        graph = formula_graph(sheets)
+    except FormulaDependencyError as exc:
+        graph_error = exc.code
+        graph = {"order": [], "blocked": list(formulas), "edges_examined": 0, "range_scans": 0}
+    for key in graph["blocked"]:
+        values[key] = unavailable
+        outcomes[key] = {"status": "unavailable", "reason": graph_error or "circular_dependency"}
+    for key in graph["order"]:
+        reason = "unsupported_expression"
+
+        def resolve(ref):
+            nonlocal budget, reason
+            target, r1, c1, r2, c2 = reference_bounds(ref, key[0])
+            count = (r2 - r1 + 1) * (c2 - c1 + 1)
+            if count < 1 or count > budget:
+                reason = "reference_limit"
+                raise Unavailable()
+            budget -= count
+            result = [values[(target, ri, ci)] for ri in range(r1, r2 + 1) for ci in range(c1, c2 + 1)]
+            if any(v is unavailable for v in result):
+                reason = "dependency_unavailable"
+                raise Unavailable()
+            return RangeValues(result, (r2 - r1 + 1, c2 - c1 + 1))
+
+        try:
+            value = Expression(formulas[key], resolve).calculate()
+            outcomes[key] = {"status": "calculated", "value": value}
+        except (ArithmeticError, RecursionError):
+            value = unavailable
+            outcomes[key] = {"status": "unavailable", "reason": "invalid_result"}
+        except (ValueError, TypeError, KeyError):
+            value = unavailable
+            outcomes[key] = {"status": "unavailable", "reason": reason}
+        values[key] = value
+    notes = {"circular_dependency": " (circular dependency)",
+             "reference_limit": " (reference limit)", "dependency_limit": " (dependency limit)"}
+    cells = []
+    for sheet in sheets:
+        output_rows = []
         for r, row in enumerate(sheet["rows"], 1):
             output = []
             for c, cell in enumerate(row, 1):
-                if isinstance(cell, dict) and "formula" in cell:
-                    formula = cell["formula"]
-
-                    def resolve(ref):
-                        nonlocal budget
-                        target, address = (ref.split("!", 1) if "!" in ref else (name, ref))
-                        target = target.strip("'")
-                        c1, r1, c2, r2 = range_boundaries(address)
-                        count = (r2-r1+1)*(c2-c1+1)
-                        if count < 1 or count > budget:
-                            raise Unavailable()
-                        budget -= count
-                        result = [values[(target, ri, ci)]
-                                  for ri in range(r1, r2+1) for ci in range(c1, c2+1)]
-                        if any(v is unavailable for v in result):
-                            raise Unavailable()
-                        # Keep references as ranges for aggregate semantics,
-                        # while scalar arithmetic can use one numeric cell.
-                        return RangeValues(result,(r2-r1+1,c2-c1+1))
-
-                    try:
-                        result = Expression(formula, resolve).calculate()
-                    except (ValueError, TypeError, ArithmeticError, KeyError, RecursionError):
-                        result = unavailable
-                    values[(name, r, c)] = result
-                    output.append(formula + " → " + ("Not calculated locally" if result is unavailable else format(result, ".12g")))
+                key = (sheet["name"], r, c)
+                if key in formulas:
+                    outcome = outcomes[key]
+                    label = format(values[key], ".12g") if outcome["status"] == "calculated" else "Not calculated locally" + notes.get(outcome["reason"], "")
+                    output.append(formulas[key] + " → " + label)
+                    cells.append({"sheet": key[0], "row": r, "column": c, "formula": formulas[key], **outcome})
                 else:
-                    values[(name, r, c)] = cell.get("value") if isinstance(cell, dict) else cell
-                    output.append(cell)
-            rows.append(output)
-        rendered.append({"name": name, "rows": rows})
-    return rendered
+                    output.append(dict(cell) if isinstance(cell, dict) else cell)
+            output_rows.append(output)
+        rendered.append({"name": sheet["name"], "rows": output_rows})
+    calculated = sum(cell["status"] == "calculated" for cell in cells)
+    return {"sheets": rendered, "cells": cells, "formula_count": len(formulas), "calculated": calculated,
+            "unavailable": len(formulas) - calculated, "references_used": reference_budget - budget,
+            "reference_limit": reference_budget, "dependency_edges_examined": graph["edges_examined"],
+            "local_only": True, "saved_values_changed": False,
+            "note": "Bounded numeric preview in dependency order; exported formulas are unchanged."}
+
+
+def calculated_rows(spec):
+    """Return preview-only copies; caller must pass a validated Space workbook."""
+    return calculation_report(spec)["sheets"]

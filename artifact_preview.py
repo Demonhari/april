@@ -141,7 +141,7 @@ def preview(spec, *, calculate=False, assets=None):
             if rows:
                 output.append(_table(rows[0], rows[1:]))
         if calculate:
-            output.append('<p class="caption">Local numeric estimates: +, −, ×, ÷, SUM, COUNT, AVERAGE, MIN, MAX and ABS. Unsupported or invalid results are marked not calculated. Exported formulas remain unchanged; verify in your spreadsheet application.</p>')
+            output.append('<p class="caption">Local calculation of a bounded numeric formula subset in dependency order, including forward and cross-sheet references. Unsupported or invalid results are marked not calculated. Exported formulas remain unchanged; verify in your spreadsheet application.</p>')
         else:
             output.append('<p class="caption">Formula expressions are shown here. Your spreadsheet application calculates the exported workbook.</p>')
     elif kind == "pptx":

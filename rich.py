@@ -39,7 +39,7 @@ BLOCK_GUIDANCE=(
     '{type:"heading",text,level}, {type:"paragraph",text}, {type:"bullets",items}, '
     '{type:"table",headers,rows}, or {type:"image",attachment:0,caption}; image indexes refer only to explicitly selected image attachments. '
     'XLSX uses title and rectangular rows of plain values, typed {value,number_format} cells, or '
-    'typed formula objects such as {formula:"=SUM(B2:B5)"}; formulas reference earlier cells or earlier sheets. '
+    'typed formula objects such as {formula:"=SUM(B2:B5)"}; formulas may reference cells on any sheet in this workbook; circular, external and dynamic references are rejected. '
     'For multiple worksheets use sheets:[{name,rows,charts?}] instead of rows. Each chart has type bar/line/pie/scatter, title, '
     'category_column and value_column or value_columns (1-based columns). '
     'PPTX uses title, theme light/dark and slides with title and layout: bullets (bullets), title/section (subtitle), '

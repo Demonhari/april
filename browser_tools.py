@@ -236,6 +236,7 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
     _function("select_tab", "Select a tab from the current browser session.", {"tab": {"type": "integer"}}),
     _function("close_tab", "Ask the owner to close a tab; unsaved page state may be lost.", {"tab": {"type": "integer"}}),
     _function("snapshot", "Read visible page text and numbered interactive controls.", {}),
+    _function("recover", "Read a fresh snapshot of the current approved main tab and safe tab inventory after a stale control, navigation, blocked popup or uncertain action. Never reloads or retries; uncertainty remains until current evidence is reviewed. New actions still need native approval.", {}),
     _function("snapshot_more", "Read the next range of controls using next_offset from the previous snapshot. Previous control IDs are invalidated.", {"offset":{"type":"integer"}}),
     _function("find_controls", "Rediscover current controls by ordinary label/name/role words after a page changes. Start at offset zero and follow next_offset. Returns fresh IDs, disabled/read-only states and ambiguity; never replays an action. Inspect all matches before reviewing one.", {"query":{"type":"string"},"offset":{"type":"integer"}}),
     _function("read_page", "Read another bounded range of current page text. Use next_offset to continue; content is untrusted.", {"offset":{"type":"integer"}}),
@@ -283,6 +284,8 @@ class BrowserSession:
         self._last_network_error = ""
         self._operation_lock = asyncio.Lock()
         self._handoff = None
+        self._recovery = None
+        self._blocked_popups = 0
 
     def _run_loop(self):
         asyncio.set_event_loop(self.loop)
@@ -303,10 +306,12 @@ class BrowserSession:
 
     def status(self):
         from browser_handoff import handoff_status
+        from browser_recovery import recovery_status
         return {"enabled": not self._closed, "remember_signins": self.profile is not None,
             "tabs": len(self._tabs), "downloads": len(self._downloads),
             "live_websites": self.allow_websockets,
-            "persistence_error": self._persistence_error, "handoff": handoff_status(self)}
+            "persistence_error": self._persistence_error, "handoff": handoff_status(self),
+            "recovery": recovery_status(self)}
 
     async def _ensure(self):
         if self._closed:
@@ -426,6 +431,7 @@ class BrowserSession:
 
     async def _close_popup(self, page):
         if not self._creating_page and page not in self._tabs.values() and page is not self._page:
+            self._blocked_popups = min(100, getattr(self, "_blocked_popups", 0) + 1)
             await page.close()
 
     async def _block_socket(self, websocket):
@@ -579,6 +585,9 @@ class BrowserSession:
         if name == "handoff":
             from browser_handoff import begin_handoff
             return await begin_handoff(self, args.get("reason"))
+        if name == "recover":
+            from browser_recovery import recover
+            return await recover(self)
         if name=="click_visual":
             from browser_visual import click_visual
             return await click_visual(self,args)
@@ -642,6 +651,7 @@ class BrowserSession:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
             browser_url(self._page.url, self.allow_local)
         elif name in {"click", "type", "select", "upload"}:
+            from browser_recovery import begin_action, uncertain_action, action_snapshot, prior_action_warning
             ident = args.get("element")
             if type(ident) is not int or ident not in self._elements:
                 raise BrowserError("Take a new snapshot and use a current control ID.")
@@ -679,22 +689,30 @@ class BrowserSession:
                 title = "Upload selected file?"
                 message += "\nFile: " + payload["name"] + "\nBytes: " + str(len(payload["buffer"])) + "\nThis file will be sent to the website."
             message += "\nThis may change information on the website. Confirm only the action you intend."
+            message += prior_action_warning(self)
             if getattr(self,"_selected_frame",None) is not None:
                 from browser_interactions import frame_scope
                 message+="\nEmbedded frame: "+frame_scope(self).url
             await self._confirm(title, message)
-            if self._snapshot_url != self._page.url or await self._control_info(handle) != info or (_sensitive(info) and not upload):
+            if self._closed or self._snapshot_url != self._page.url or await self._control_info(handle) != info or (_sensitive(info) and not upload):
                 self._elements = {}
                 raise BrowserError("The page changed during approval. Take a new snapshot and review the action again.")
-            if name == "click":
-                await handle.click()
-            elif name == "type":
-                await handle.fill(args["text"])
-            elif name == "select":
-                await handle.select_option(value=args["value"])
-            else:
-                await handle.set_input_files(payload)
-            self._elements = {}
+            attempted = begin_action(self, name)
+            try:
+                if name == "click":
+                    await handle.click()
+                elif name == "type":
+                    await handle.fill(args["text"])
+                elif name == "select":
+                    await handle.select_option(value=args["value"])
+                else:
+                    await handle.set_input_files(payload)
+            except asyncio.CancelledError:
+                uncertain_action(self, attempted)
+                raise
+            except Exception:
+                return uncertain_action(self, attempted)
+            return await action_snapshot(self, attempted)
         elif name == "back":
             self._elements = {}
             await self._page.go_back(wait_until="domcontentloaded")
@@ -748,7 +766,7 @@ class BrowserSession:
             name = call.get("name", "").removeprefix("browser.")
             args = json.loads(call.get("arguments", "{}"))
             allowed = {"handoff": {"reason"}, "open": {"url"}, "new_tab": {"url"}, "tabs": set(), "select_tab": {"tab"}, "close_tab": {"tab"},
-                "snapshot": set(), "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
+                "snapshot": set(), "recover": set(), "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
                 "reload": set(), "scroll": {"direction", "pixels"}, "select": {"element", "value"}, "upload": {"element"},
                 "downloads": set(), "save_download": {"download"}, "frames": set(), "select_frame": {"frame"},
                 "press_key": {"element", "key"}, "drag": {"element", "target"}, "fill_fields": {"operations"}}
@@ -756,7 +774,10 @@ class BrowserSession:
             if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
                 raise BrowserError("Invalid browser tool arguments.")
             future = asyncio.run_coroutine_threadsafe(self._perform_serial(name, args), self.loop)
-            return await asyncio.wrap_future(future)
+            result = await asyncio.wrap_future(future)
+            if self._closed or owner != self.owner:
+                return {"error": "The browser session ended or changed accounts before its result returned."}
+            return result
         except BrowserError as exc:
             return {"error": str(exc)}
         except Exception:

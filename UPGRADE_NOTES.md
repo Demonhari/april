@@ -1,5 +1,11 @@
 # APRIL upgrade notes
 
+The latest integrated source update adds optional isolated Python, coordinated
+repository tasks, passage memory, voice-task handoff, responsibility checks,
+browser recovery and workbook dependencies. Read
+[the integration guide](docs/DESKTOP_CAPABILITY_INTEGRATION.md) before enabling
+new runtimes. Ordinary chat does not require Docker or another service.
+
 ## Version 2.8
 
 The current version is **2.8.0** (build **20800**). See

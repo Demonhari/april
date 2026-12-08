@@ -133,21 +133,26 @@
   const transcriptDialog=node("dialog","workspace-dialog");transcriptDialog.id="audio-transcript-review";
   transcriptDialog.innerHTML='<div class="dialog-head"><h2>Review audio transcript</h2><button id="audio-transcript-close">Close</button></div><div class="dialog-body"><p id="audio-transcript-info" class="note"></p><textarea id="audio-transcript-text" rows="12" maxlength="100000" aria-label="Review and edit transcript"></textarea><p class="caption">Recognized locally. Check the wording before adding it to a message. Nothing is sent automatically.</p><button id="audio-transcript-use" class="primary">Add reviewed transcript to composer</button></div>';
   document.body.append(transcriptDialog);
-  let audioReview=null;
+  let audioReview=null,audioRequest=null;
   function addDraft(text){const input=$("input");input.value+=(input.value?"\n\n":"")+text;input.dispatchEvent(new Event("input",{bubbles:true}));input.focus();paintControls();}
   $("audio-transcript-close").onclick=()=>transcriptDialog.close();
   transcriptDialog.addEventListener("close",()=>{audioReview=null;$("audio-transcript-text").value="";$("audio-transcript-info").textContent="";});
+  // Closing and reopening Voice must not revive a selection still being
+  // transcribed. The native operation remains bounded and local; its result is
+  // discarded unless this exact review request is still open.
+  $("voice-dialog").addEventListener("close",()=>{audioRequest=null;});
+  $("audio-transcript-text").oninput=()=>paint();
   $("audio-transcript-use").onclick=()=>{
-    if(!audioReview||audioReview.generation!==interfaceGeneration||audioReview.chat!==current||localBusy||state.busy)return;
+    if(!audioReview||!state.connected||audioReview.generation!==interfaceGeneration||audioReview.chat!==current||localBusy||state.busy)return;
     const text=$("audio-transcript-text").value.trim();if(!text)return;
     const label="Audio transcript · "+audioReview.result.name+" (reviewed text)";
     transcriptDialog.close();addDraft(label+"\n"+text);
   };
   transcribe.onclick = async () => {
-    const generation = interfaceGeneration,chat=current;
+    const request={generation:interfaceGeneration,chat:current};audioRequest=request;
     const result = await action(() => api().transcribe_audio($("voice-locale").value));
-    if (!result || generation !== interfaceGeneration || !state.connected || chat!==current || !$("voice-dialog").open) return;
-    audioReview={generation,chat,result};
+    if (!result || audioRequest!==request || request.generation !== interfaceGeneration || !state.connected || request.chat!==current || !$("voice-dialog").open) return;
+    audioRequest=null;audioReview={...request,result};
     $("audio-transcript-info").textContent=result.name+" · "+result.seconds+" seconds · "+result.locale+" · SHA-256 "+result.sha256;
     $("audio-transcript-text").value=result.text;
     $("voice-dialog").close();transcriptDialog.showModal();
@@ -185,6 +190,7 @@
     if (who !== interfaceIdentity) {
       interfaceIdentity = who;
       ++interfaceGeneration;
+      audioRequest=null;
       lastPreferredLocale = "";
       const option = node("option", "", "Refresh to list running apps");
       option.value = "";
@@ -218,7 +224,7 @@
     const dictation=cap.dictation||{};
     tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
     if(audioReview&&audioReview.chat!==current&&transcriptDialog.open)transcriptDialog.close();
-    $("audio-transcript-use").disabled=busy||!audioReview;
+    $("audio-transcript-use").disabled=busy||!audioReview||!$("audio-transcript-text").value.trim();
     if(dictationReview&&dictationReview.chat!==current&&dictationDialog.open)dictationDialog.close();
     if(dictationReview?.id&&dictation.id===dictationReview.id){
       $("dictation-text").textContent=dictation.text||"";

@@ -10,12 +10,19 @@
   let identity=null;
   const account=()=>state.connected?(capabilities().account_scope||state.email):null;
   $("voice-start").onclick=async()=>{
-    const owner=account(),tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
+    const owner=account(),origin=current,tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
+    const chosenModel=model(),options=genOptions(),locale=$("voice-locale").value,endpointing=$("voice-endpointing").value;
+    let startedChat=origin;
     const result=await action(async()=>{
-      if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
-      return api().start_voice(current,model(),genOptions(),$("voice-locale").value,mode,wake,$("voice-endpointing").value);
+      if(!origin){
+        const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;
+        if(owner!==account()||current!==origin||!$("voice-dialog").open)return {value:false};
+        startedChat=created.value;current=startedChat;version++;snapshot="";
+      }
+      if(owner!==account()||current!==startedChat||!$("voice-dialog").open)return {value:false};
+      return api().start_voice(startedChat,chosenModel,options,locale,mode,wake,endpointing);
     });
-    if(result&&owner===account()){
+    if(result&&owner===account()&&current===startedChat){
       voiceToolDescription="This voice session · "+(tools.length?tools.join(" · "):"No connected tools");resetTurnTools();paintVoice();paint();
     }
   };

@@ -6,15 +6,17 @@ MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan",
                         "auto_continue","max_segments","max_minutes","datasets","assistant","study",
-                        "semantic_planning","adaptive_effort"})
+                        "semantic_planning","adaptive_effort","code_projects","analytics"})
 _STATEFUL_READS = {
     # Context selection and handing control to the owner are repeatable; each
     # tool keeps its grant/native-review checks and writes no external data.
-    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff"},
+    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff","find_controls","recover"},
     "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},
     "memory":{"source_statements"},
+    "code_projects":{"list"},
+    "analytics":{"status"},
 }
 
 
@@ -32,7 +34,7 @@ def safe_options(options):
 def call_identity(call):
     namespace = call.get("namespace") or str(call.get("name","")).split(".")[0]
     name = str(call.get("name","")).split(".")[-1]
-    if namespace not in {"browser","desktop","images","extensions","execution","memory"} or name in _STATEFUL_READS.get(namespace,set()):
+    if namespace not in {"browser","desktop","images","extensions","execution","memory","code_projects","analytics"} or name in _STATEFUL_READS.get(namespace,set()):
         return None
     raw = call.get("arguments")
     try:

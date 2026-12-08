@@ -5,13 +5,23 @@ MOCK = r'''
 uiState.capabilities.realtime_voice={available:true,connected:false,active:false,state:"idle",model:"gpt-realtime-2.1"};
 const originalRealtimeApi=window.pywebview.api;
 window.pywebview.api=new Proxy(originalRealtimeApi,{get:(target,name)=>{
- if(!["connect_realtime_voice","disconnect_realtime_voice","start_realtime_voice","mute_realtime_voice","end_realtime_voice","review_realtime_transcript","save_realtime_transcript","submit_realtime_visual"].includes(name))return target[name];
+ if(!["connect_realtime_voice","disconnect_realtime_voice","start_realtime_voice","mute_realtime_voice","end_realtime_voice","review_realtime_transcript","review_realtime_task","prepare_realtime_task","run_realtime_task","realtime_task_result","save_realtime_transcript","submit_realtime_visual"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args});const value=uiState.capabilities.realtime_voice;
+  if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
   if(name==="connect_realtime_voice")value.connected=true;
   if(name==="start_realtime_voice")Object.assign(value,{active:true,state:"listening",voice:args[0],limit_minutes:args[1],seconds:2,caption:"<img src=x onerror=alert(1)> spoken reply"});
   if(name==="start_realtime_voice"&&args[2])Object.assign(value,{chat_id:args[2],transcript_enabled:args[3].transcript,transcript:[]});
-  if(name==="review_realtime_transcript")return {value:{id:"review1",chat_id:value.chat_id,rows:structuredClone(value.transcript),note:"Review these recognition captions."}};
+  if(name==="review_realtime_task")Object.assign(value,{active:false,state:"ended",caption:""});
+  if(["review_realtime_transcript","review_realtime_task"].includes(name))return {value:{id:"review1",chat_id:value.chat_id,rows:structuredClone(value.transcript),note:"Review these recognition captions."}};
+  if(name==="prepare_realtime_task")return {value:{chat_id:args[2],draft:args[3]||value.transcript[args[1]].text,sent:false,grants_changed:false}};
+  if(name==="run_realtime_task"){
+   value.task={id:"voice-task1",chat_id:args[2],status:"running",message_id:23,run_id:null,activity:"Reviewing selected tools",result_available:false};
+   uiState.busy=true;uiState.running_tasks=[{id:"native-task1",chat_id:args[2],activity:"Reviewing selected tools",resources:[]}];
+   uiState.messages.push({id:22,role:"user",body:args[3],status:"complete",attachments:[]},{id:23,role:"assistant",body:"",status:"streaming",attachments:[]});
+   return {value:{...value.task,started:true,audio_active:false,grants_changed:false}};
+  }
+  if(name==="realtime_task_result")return {value:{...value.task,text:window.uiVoiceTaskText||"Saved task result",complete:value.task.status==="complete"||value.task.status==="awaiting_review",truncated:false}};
   if(name==="save_realtime_transcript"){value.transcript_saved=true;return {value:{chat_id:value.chat_id,messages:value.transcript.length}};}
   if(name==="submit_realtime_visual")return {value:{images:args[2].length,submitted:true}};
   if(name==="mute_realtime_voice")value.muted=args[0];
@@ -115,3 +125,97 @@ class RealtimeVoiceUITests(BrowserHarness):
         self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='submit_realtime_visual').args"),
             ["chat1", "What changed at this timestamp?", [2]])
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='capture_screen'||c.name==='choose_video')"))
+
+    def test_live_spoken_request_hands_off_edited_text_with_current_turn_tools_and_returns_saved_result(self):
+        page = self.page
+        page.locator("#input").fill("Keep this separate composer draft")
+        page.evaluate("() => {uiState.capabilities.browser=true;Object.assign(uiState.capabilities.realtime_voice,{connected:true,active:true,state:'listening',chat_id:'chat1',transcript_enabled:true,transcript:[{role:'user',text:'Older spoken request',status:'complete'},{role:'user',text:'Check the selected website',status:'complete'}]});return refreshState();}")
+        page.locator("#voice-open").click()
+        page.locator("#realtime-handoff").click()
+        page.wait_for_function("document.getElementById('realtime-review-panel').hidden===false && !localBusy")
+        self.assertFalse(page.evaluate("uiState.capabilities.realtime_voice.active"))
+        self.assertEqual(page.locator("#realtime-task-text").input_value(), "Check the selected website")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='run_realtime_task')"))
+        page.locator("#realtime-task-text").fill("Check only the homepage heading")
+        page.locator("#realtime-task-tools").click()
+        page.locator("#tool-browser").check()
+        page.locator('[data-close="turn-options-dialog"]').click()
+        page.locator("#realtime-task-run").click()
+        page.wait_for_function("uiState.capabilities.realtime_voice.task?.status==='running' && !localBusy")
+        args = page.evaluate("uiCalls.find(c=>c.name==='run_realtime_task').args")
+        self.assertEqual(args[:5], ["review1", 1, "chat1", "Check only the homepage heading", "model1"])
+        self.assertTrue(args[5]["browser"])
+        self.assertEqual(args[5]["connector"], "")
+        self.assertFalse(args[5]["execute"])
+        self.assertEqual(page.locator("#input").input_value(), "Keep this separate composer draft")
+        self.assertFalse(page.locator("#tool-browser").is_checked())
+        self.assertIn("Working", page.locator("#realtime-task-status").inner_text())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='speak_text')"))
+        page.evaluate("() => {uiState.busy=false;uiState.running_tasks=[];Object.assign(uiState.capabilities.realtime_voice.task,{status:'awaiting_review',activity:'',result_available:true});uiState.messages[1].status='complete';window.uiVoiceTaskText='<img src=x onerror=alert(1)> Exact saved result';return refreshState();}")
+        page.locator("#realtime-task-result").click()
+        page.wait_for_function("!document.getElementById('realtime-task-result-panel').hidden && !localBusy")
+        self.assertIn("Needs review", page.locator("#realtime-task-status").inner_text())
+        self.assertEqual(page.locator("#realtime-task-result-text img").count(), 0)
+        self.assertEqual(page.locator("#realtime-task-result-text").inner_text(), "<img src=x onerror=alert(1)> Exact saved result")
+        page.locator("#realtime-task-speak").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='speak_text')")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='speak_text').args"), ["<img src=x onerror=alert(1)> Exact saved result"])
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='start_realtime_voice'||c.name==='send')"))
+
+    def test_preparing_a_spoken_draft_keeps_reviewed_edits_and_requires_separate_send(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{connected:true,state:'ended',chat_id:'chat1',transcript_enabled:true,transcript:[{role:'user',text:'Speech recognition wording',status:'complete'}]});return refreshState();}")
+        page.locator("#voice-open").click(); page.locator("#realtime-review").click()
+        page.wait_for_function("!document.getElementById('realtime-task-prepare').disabled")
+        page.locator("#realtime-task-text").fill("Corrected reviewed wording")
+        page.locator("#realtime-task-prepare").click()
+        page.wait_for_function("document.getElementById('input').value==='Corrected reviewed wording' && !localBusy")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='run_realtime_task')"))
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='prepare_realtime_task').args"), ["review1", 0, "chat1", "Corrected reviewed wording"])
+
+    def test_closing_and_reopening_voice_discards_a_late_caption_review(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{connected:true,state:'ended',chat_id:'chat1',transcript_enabled:true,transcript:[{role:'user',text:'Private caption',status:'complete'}]});return refreshState();}")
+        page.locator("#voice-open").click()
+        page.evaluate("uiHoldActions=['review_realtime_transcript']")
+        page.locator("#realtime-review").click(); page.wait_for_function("!!uiPendingActions.review_realtime_transcript")
+        page.locator('[data-close="voice-dialog"]').click()
+        page.evaluate("document.getElementById('voice-dialog').showModal()")
+        page.evaluate("uiPendingActions.review_realtime_transcript({value:{id:'old',chat_id:'chat1',rows:[{role:'user',text:'Private late caption',status:'complete'}]}})")
+        page.wait_for_function("!localBusy")
+        self.assertTrue(page.locator("#realtime-review-panel").is_hidden())
+        self.assertEqual(page.locator("#realtime-task-text").input_value(), "")
+
+    def test_stopped_result_remains_partial_and_cannot_be_read_as_completed_work(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{task:{id:'stopped-task',chat_id:'chat1',status:'stopped',message_id:23,result_available:true}});window.uiVoiceTaskText='Interrupted output';return refreshState();}")
+        page.locator("#voice-open").click(); page.locator("#realtime-task-result").click()
+        page.wait_for_function("!document.getElementById('realtime-task-result-panel').hidden && !localBusy")
+        self.assertIn("Stopped", page.locator("#realtime-task-status").inner_text())
+        self.assertIn("Partial or unfinished", page.locator("#realtime-task-result-note").inner_text())
+        self.assertTrue(page.locator("#realtime-task-speak").is_disabled())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='speak_text')"))
+
+    def test_task_review_closes_on_conversation_change(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{connected:true,state:'ended',chat_id:'chat1',transcript_enabled:true,transcript:[{role:'user',text:'Original chat request',status:'complete'}]});return refreshState();}")
+        page.locator("#voice-open").click(); page.locator("#realtime-review").click()
+        page.wait_for_function("!document.getElementById('realtime-task-run').disabled")
+        page.locator("#realtime-task-text").fill("Private edited spoken task")
+        page.evaluate("() => {uiState.chats.push({id:'chat2',title:'Another chat',project:'',archived:0});current='chat2';return refreshState();}")
+        self.assertTrue(page.locator("#realtime-review-panel").is_hidden())
+        self.assertEqual(page.locator("#realtime-task-text").input_value(), "")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='run_realtime_task')"))
+
+    def test_late_saved_result_is_discarded_after_account_change(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{task:{id:'task1',chat_id:'chat1',status:'complete',message_id:23,result_available:true}});return refreshState();}")
+        page.locator("#voice-open").click()
+        page.evaluate("uiHoldActions=['realtime_task_result']")
+        page.locator("#realtime-task-result").click(); page.wait_for_function("!!uiPendingActions.realtime_task_result")
+        page.evaluate("() => {uiState.capabilities.account_scope='account-b';uiState.capabilities.realtime_voice={available:true,active:false,task:null};uiState.chats=[];return refreshState();}")
+        page.evaluate("uiPendingActions.realtime_task_result({value:{id:'task1',chat_id:'chat1',status:'complete',message_id:23,text:'Private previous result',complete:true}})")
+        page.wait_for_function("!localBusy")
+        self.assertTrue(page.locator("#realtime-task-result-panel").is_hidden())
+        self.assertEqual(page.locator("#realtime-task-result-text").inner_text(), "")
+        self.assertEqual(page.locator("#realtime-task-status").inner_text(), "")

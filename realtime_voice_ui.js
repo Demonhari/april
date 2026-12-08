@@ -10,6 +10,17 @@
     '<section id="realtime-transcript-panel" hidden><h4>Conversation captions</h4><div id="realtime-transcript" class="voice-transcript" aria-label="Real-time conversation captions"></div><p id="realtime-transcript-note" class="caption"></p><button id="realtime-review">Review captions to save</button><div id="realtime-review-panel" hidden><h4>Reviewed caption snapshot</h4><div id="realtime-reviewed-transcript" class="voice-transcript"></div><p class="caption">Recognition can be wrong. Interrupted replies remain incomplete in chat history. Saving requires a final native review.</p><button id="realtime-save" class="primary">Save reviewed captions</button><label class="stack-field">Use a completed spoken request as a draft<select id="realtime-task-caption" aria-label="Completed spoken request"></select></label><button id="realtime-task-prepare">Prepare text task</button><p class="caption">Review the text in its original conversation, select Work or other tools yourself, and send only when ready. This does not start work or save audio.</p><button id="realtime-review-close">Cancel review</button></div></section>'+
     '<details id="realtime-visual-panel" hidden><summary>Ask about selected images or video frames</summary><p class="caption">Choose local images, capture a screen region, or review sampled video frames. Only checked images are sent after a separate native review. There is no continuous camera/screen stream or video audio.</p><div class="dialog-actions"><button id="realtime-visual-file">Choose images</button><button id="realtime-visual-screen">Capture screen region</button><button id="realtime-visual-video">Review video frames</button></div><div id="realtime-visual-files"></div><label class="stack-field">Question about these images<textarea id="realtime-visual-question" maxlength="4000" placeholder="Compare the visible changes at the sampled timestamps."></textarea></label><button id="realtime-visual-send" class="primary">Review and send selected images</button></details><p id="realtime-action-note" class="caption" role="status"></p>';
   body.append(section);
+  $("realtime-review").textContent="Review captions and tasks";
+  $("realtime-task-caption").parentElement.firstChild.textContent="Completed spoken request";
+  $("realtime-task-prepare").nextElementSibling.textContent="Prepare text task adds the reviewed wording to an empty composer for a separate Send. Run reviewed task starts the work after native review. Neither option saves raw audio.";
+  const handoff=el("button","","End audio and review a task");handoff.id="realtime-handoff";
+  $("realtime-review").insertAdjacentElement("afterend",handoff);
+  const taskEditor=el("div");
+  taskEditor.innerHTML='<label class="stack-field">Review the request<textarea id="realtime-task-text" maxlength="8000" rows="4" aria-label="Reviewed spoken task"></textarea></label><p id="realtime-task-settings" class="caption"></p><div class="dialog-actions"><button id="realtime-task-tools">Choose task tools</button><button id="realtime-task-run" class="primary">Run reviewed task</button></div><p class="caption">Run starts ordinary work in this conversation after a native review of your text, model, selected tools and queued attachments. Audio-session app access does not carry over. External changes keep their existing approvals. Your composer draft stays unsent.</p>';
+  $("realtime-task-prepare").insertAdjacentElement("beforebegin",taskEditor);
+  const taskPanel=el("section","section-card");taskPanel.id="realtime-task-status-panel";taskPanel.hidden=true;
+  taskPanel.innerHTML='<h4>Spoken task</h4><p id="realtime-task-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="realtime-task-open">Open task conversation</button><button id="realtime-task-stop">Stop task</button><button id="realtime-task-result">Review saved result</button></div><div id="realtime-task-result-panel" hidden><pre id="realtime-task-result-text" class="voice-transcript" aria-label="Saved spoken task result"></pre><p id="realtime-task-result-note" class="caption"></p><button id="realtime-task-speak">Read result aloud on this Mac</button><button id="realtime-task-speech-stop">Stop reading</button></div><p class="caption">Status follows this exact task, including interruption and required review. Reading uses the Mac system voice. Starting real-time audio again is a separate choice.</p>';
+  section.append(taskPanel);
   const style=el("style");style.textContent="#realtime-transcript,#realtime-reviewed-transcript{max-height:260px;overflow:auto;overflow-wrap:anywhere}#realtime-transcript p,#realtime-reviewed-transcript p{margin:6px 0 14px}#realtime-scope{padding:10px 0}#realtime-visual-panel{margin-top:16px}#realtime-visual-files label{display:flex;gap:8px;margin:8px 0}";document.head.append(style);
   const banner=el("div","note");banner.id="realtime-banner";banner.hidden=true;
   const label=el("span"),end=el("button");end.textContent="End real-time audio";
@@ -18,9 +29,22 @@
   const control=(name,...args)=>directAction(()=>api()[name](...args));
   const who=()=>state.connected?(capabilities().account_scope||state.email):null;
   const note=text=>{$("realtime-action-note").textContent=text;};
-  let identity=null,review=null;
+  let identity=null,review=null,reviewRequest=null,taskResult=null;
   const title=id=>(state.chats||[]).find(chat=>chat.id===id)?.title||"the selected saved conversation";
-  function closeReview(){review=null;$("realtime-task-caption").replaceChildren();$("realtime-review-panel").hidden=true;$("realtime-reviewed-transcript").replaceChildren();$("realtime-reviewed-transcript").dataset.key="";}
+  function closeReview(){review=null;reviewRequest=null;$("realtime-task-caption").replaceChildren();$("realtime-task-text").value="";$("realtime-review-panel").hidden=true;$("realtime-reviewed-transcript").replaceChildren();$("realtime-reviewed-transcript").dataset.key="";}
+  function clearTaskResult(){taskResult=null;$("realtime-task-result-text").textContent="";$("realtime-task-result-note").textContent="";$("realtime-task-result-panel").hidden=true;}
+  function chooseCaption(){const value=review?.rows?.[Number($("realtime-task-caption").value)];$("realtime-task-text").value=value?.text||"";paint();}
+  async function requestReview(handoffCurrent=false){
+    const request={owner:who(),chat:current};reviewRequest=request;
+    const value=await action(()=>handoffCurrent?api().review_realtime_task(request.chat):api().review_realtime_transcript(),handoffCurrent);
+    if(!value||reviewRequest!==request||request.owner!==who()||request.chat!==current||!$("voice-dialog").open)return;
+    if(value.chat_id!==request.chat){note("Return to the conversation that owns these captions before reviewing them.");return;}
+    reviewRequest=null;review={id:value.id,owner:request.owner,chat:value.chat_id,rows:value.rows||[]};
+    const picker=$("realtime-task-caption");picker.replaceChildren();review.rows.forEach((row,index)=>{if(row.role==="user"&&row.status==="complete"&&typeof row.text==="string"&&row.text.trim()&&row.text.trim().length<=8000)picker.append(new Option(row.text.slice(0,100),String(index)));});
+    if(picker.options.length)picker.selectedIndex=picker.options.length-1;
+    captions($("realtime-reviewed-transcript"),review.rows);$("realtime-review-panel").hidden=false;note(value.note||"");chooseCaption();
+  }
+  $("voice-dialog").addEventListener("close",()=>{closeReview();clearTaskResult();});
   function captions(root,rows){const key=JSON.stringify(rows);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();for(const row of rows){if(!row.text)continue;root.append(el("strong","",(row.role==="user"?"You":"APRIL")+(row.status!=="complete"?" · "+row.status:"")),el("p","",row.text));}if(!root.childElementCount)root.append(el("p","caption","Captions will appear after speech is recognized."));}
   $("realtime-connect").onclick=()=>call("connect_realtime_voice");
   $("realtime-disconnect").onclick=()=>{closeReview();return control("disconnect_realtime_voice");};
@@ -33,19 +57,41 @@
   $("realtime-mute").onclick=()=>control("mute_realtime_voice",!capabilities().realtime_voice?.muted);
   $("realtime-end").onclick=end.onclick=()=>control("end_realtime_voice");
   $("realtime-linked").onchange=paint;
-  $("realtime-review").onclick=async()=>{
-    const owner=who(),value=await call("review_realtime_transcript");if(!value||owner!==who())return;
-    review={id:value.id,owner,chat:value.chat_id};const rows=value.rows||[],picker=$("realtime-task-caption");picker.replaceChildren();rows.forEach((row,index)=>{if(row.role==="user"&&row.status==="complete"&&typeof row.text==="string"&&row.text.trim()&&row.text.trim().length<=8000)picker.append(new Option(row.text.slice(0,100),String(index)));});captions($("realtime-reviewed-transcript"),rows);$("realtime-review-panel").hidden=false;note(value.note||"");paint();
-  };
-  $("realtime-task-caption").onchange=paint;
+  $("realtime-review").onclick=()=>requestReview();
+  $("realtime-handoff").onclick=()=>requestReview(true);
+  $("realtime-task-caption").onchange=chooseCaption;
+  $("realtime-task-text").oninput=paint;
+  $("realtime-task-tools").onclick=()=>$("turn-options-dialog").showModal();
+  $("turn-options-dialog").addEventListener("close",paint);
   $("realtime-task-prepare").onclick=async()=>{
     const selected=review,chat=current,input=$("input"),index=$("realtime-task-caption").value;
     if(!selected||selected.owner!==who()||selected.chat!==chat||state.temporary||!index)return;
     if(input.value.trim()){note("Keep or clear your existing composer draft before preparing a spoken request.");return;}
-    const result=await call("prepare_realtime_task",selected.id,Number(index),chat);
+    const result=await call("prepare_realtime_task",selected.id,Number(index),chat,$("realtime-task-text").value);
     if(!result||selected!==review||selected.owner!==who()||chat!==current||state.temporary||input.value.trim()||result.chat_id!==chat||result.sent!==false||result.grants_changed!==false)return;
     input.value=result.draft;input.dispatchEvent(new Event("input"));closeReview();$("voice-dialog").close();input.focus();
   };
+  $("realtime-task-run").onclick=async()=>{
+    const selected=review,chat=current,index=$("realtime-task-caption").value;
+    if(!selected||selected.owner!==who()||selected.chat!==chat||state.temporary||!index)return;
+    const result=await action(()=>api().run_realtime_task(selected.id,Number(index),chat,$("realtime-task-text").value,model(),genOptions()),true);
+    if(selected.owner!==who()||chat!==current)return;
+    if(result?.started&&result.chat_id===chat&&result.grants_changed===false){closeReview();clearTaskResult();resetTurnTools();note("Spoken request started in this conversation. Review its progress and saved result below.");paint();}
+    else note(uiError||"The spoken task was not started.");
+  };
+  $("realtime-task-open").onclick=()=>{const value=capabilities().realtime_voice?.task;if(value?.chat_id){$("voice-dialog").close();select(value.chat_id);}};
+  $("realtime-task-stop").onclick=()=>{const value=capabilities().realtime_voice?.task;if(value?.chat_id)return control("stop",value.chat_id);};
+  $("realtime-task-result").onclick=async()=>{
+    const owner=who(),chat=current,selected=capabilities().realtime_voice?.task;
+    if(!selected||selected.chat_id!==chat)return;
+    const result=await action(()=>api().realtime_task_result(selected.id,chat),true);
+    if(!result||owner!==who()||chat!==current||!$("voice-dialog").open||capabilities().realtime_voice?.task?.id!==selected.id)return;
+    taskResult={...result,owner};$("realtime-task-result-text").textContent=result.text||"";
+    $("realtime-task-result-note").textContent=(result.complete?"Saved reply. ":"Partial or unfinished result; review the task status. ")+(result.truncated?"This view shows the first 24,000 characters; open the conversation for the full reply.":"");
+    $("realtime-task-result-panel").hidden=false;paint();
+  };
+  $("realtime-task-speak").onclick=()=>{if(taskResult?.owner===who()&&taskResult.chat_id===current&&taskResult.complete)return control("speak_text",taskResult.text.slice(0,12000));};
+  $("realtime-task-speech-stop").onclick=()=>control("stop_speech");
   $("realtime-review-close").onclick=closeReview;
   $("realtime-save").onclick=async()=>{
     const selected=review;if(!selected||selected.owner!==who())return;
@@ -64,7 +110,7 @@
   };
   function paint(){
     const owner=who();
-    if(owner!==identity){identity=owner;$("realtime-voice").value="marin";$("realtime-minutes").value="15";for(const id of ["realtime-linked","realtime-history","realtime-memory","realtime-transcript-enabled"])$(id).checked=false;$("realtime-connector").value="";$("realtime-visual-question").value="";$("realtime-visual-files").replaceChildren();$("realtime-visual-files").dataset.key="";$("realtime-transcript").replaceChildren();$("realtime-transcript").dataset.key="";closeReview();note("");}
+    if(owner!==identity){identity=owner;$("realtime-voice").value="marin";$("realtime-minutes").value="15";for(const id of ["realtime-linked","realtime-history","realtime-memory","realtime-transcript-enabled"])$(id).checked=false;$("realtime-connector").value="";$("realtime-visual-question").value="";$("realtime-visual-files").replaceChildren();$("realtime-visual-files").dataset.key="";$("realtime-transcript").replaceChildren();$("realtime-transcript").dataset.key="";closeReview();clearTaskResult();note("");}
     const value=capabilities().realtime_voice||{},active=!!value.active;
     if(!active&&(!current||state.temporary))$("realtime-linked").checked=false;
     const linked=$("realtime-linked").checked;
@@ -88,10 +134,23 @@
     const rows=Array.isArray(value.transcript)?value.transcript:[];
     $("realtime-transcript-panel").hidden=!value.transcript_enabled;captions($("realtime-transcript"),rows);
     $("realtime-transcript-note").textContent=value.transcript_saved?"Saved in "+title(value.chat_id)+". No audio was saved.":active?"Live captions are unsaved. End this session to review and save them.":"Unsaved captions for "+title(value.chat_id)+". Review within 15 minutes; starting a new session replaces them.";
-    $("realtime-review").disabled=active||value.transcript_saved||!rows.some(row=>row.text)||localBusy||state.busy;
+    $("realtime-review").disabled=active||value.chat_id!==current||value.transcript_saved||!rows.some(row=>row.text)||localBusy||state.busy;
+    $("realtime-handoff").hidden=!active;
+    $("realtime-handoff").disabled=!active||value.chat_id!==current||!rows.some(row=>row.role==="user"&&row.status==="complete"&&row.text?.trim())||localBusy;
     $("realtime-save").disabled=localBusy||state.busy||!review;
-    $("realtime-task-prepare").disabled=localBusy||state.busy||active||!review||review.chat!==current||state.temporary||!$("realtime-task-caption").options.length;
-    if(review&&(review.owner!==owner||review.chat!==value.chat_id||active||value.transcript_saved))closeReview();
+    const taskReady=!localBusy&&!state.busy&&!active&&review&&review.chat===current&&!state.temporary&&$("realtime-task-caption").options.length&&$("realtime-task-text").value.trim();
+    $("realtime-task-prepare").disabled=!taskReady;
+    $("realtime-task-run").disabled=!taskReady||!state.models.length||value.task?.status==="running";
+    $("realtime-task-tools").disabled=localBusy||state.busy||!review;
+    $("realtime-task-settings").textContent="Current turn · "+($("experience").value||"chat")+" · "+(model()||"Choose a model")+" · "+(selectedToolLabels().join(" · ")||"No connected tools")+(genOptions().speak?" · Local spoken reply":"");
+    if(review&&(review.owner!==owner||review.chat!==current||review.chat!==value.chat_id||active||value.transcript_saved))closeReview();
+    const task=value.task;$("realtime-task-status-panel").hidden=!task;
+    if(task){const label={running:task.stopping?"Stopping":"Working",complete:"Complete",awaiting_review:"Needs review",awaiting_approval:"Awaiting approval",blocked:"Blocked",paused:"Paused",stopped:"Stopped",failed:"Failed",unavailable:"Status unavailable"}[task.status]||"Review task status";$("realtime-task-status").textContent=label+" · "+title(task.chat_id)+(task.activity?" · "+task.activity:"")+(task.error?" · "+task.error:"");}else $("realtime-task-status").textContent="";
+    $("realtime-task-stop").disabled=!task||task.status!=="running"||!!task.stopping;
+    $("realtime-task-result").disabled=!task?.result_available||task.chat_id!==current||localBusy;
+    if(taskResult&&(taskResult.owner!==owner||taskResult.chat_id!==current||taskResult.id!==task?.id||taskResult.message_id!==task.message_id||taskResult.status!==task.status))clearTaskResult();
+    $("realtime-task-speak").disabled=!taskResult?.complete||!taskResult.text||active||capabilities().voice?.active;
+    $("realtime-task-speak").textContent=taskResult?.text?.length>12000?"Read first 12,000 characters aloud":"Read result aloud on this Mac";
     $("realtime-visual-panel").hidden=!active||!value.chat_id;
     const visualReady=active&&value.chat_id===current&&!localBusy,files=$("realtime-visual-files"),candidates=Array.isArray(value.visual_candidates)?value.visual_candidates:[],fileKey=JSON.stringify([current,value.chat_id,candidates]);
     if(files.dataset.key!==fileKey){files.dataset.key=fileKey;files.replaceChildren();for(const row of candidates){const label=el("label","check-label"),check=el("input");check.type="checkbox";check.value=String(row.index);check.onchange=paint;label.append(check,document.createTextNode(row.name+" · "+row.kind));files.append(label);}if(!candidates.length)files.append(el("p","caption","No queued images. Choose or capture an image, then check it here."));}

@@ -190,3 +190,40 @@ batch does not claim completion of those tracks or live Mac/provider acceptance.
 - Regression coverage: tests/test_integrated_workflows_next.py. The release remains 2.8.0 with incremental 2.9 work. The previous main commit's offline tests, isolated-preview job and Intel package job passed; its Apple Silicon job was cancelled. This batch requires its own exact-commit CI and live Mac acceptance.
 
 The local multi-folder read workflow is not multi-repository agent execution; the data recipe engine is not general Python analytics. Cloud/hosted execution, always-on agents, public links and concurrent collaboration, full Office fidelity, continuous camera/audio tool execution and matched ChatGPT response quality remain separate implementation or infrastructure/acceptance work. No hosted service, external billing or native permission is enabled by this commit.
+
+
+## Integrated runtime and workflow update
+
+The current source replaces several limitations described in the historical
+batches above. See [the integration guide](docs/DESKTOP_CAPABILITY_INTEGRATION.md)
+for exact user workflows, bounds and setup.
+
+- A separate optional local container runs real stateful Python with pandas,
+  NumPy, matplotlib, SciPy and openpyxl. Dataset import, each code cell and file
+  export follow their explicit scoped controls. The normal model tool loop can
+  propose cells only when that conversation's session is selected.
+- Up to three separately granted repository agents execute a six-task dependency
+  graph, run independent repositories concurrently, serialize shared roots and
+  save actual command/diff receipts. Grants never widen to a shared parent.
+- Persistent recall indexes distributed message passages with exact offsets,
+  complete-body fingerprints, model-space matching and sampled coverage. It
+  migrates the earlier prefix index without claiming exhaustive memory.
+- Completed real-time voice captions can become a reviewed ordinary task with
+  exact selected tools, pinned progress/result tracking and continuation. Audio
+  transcription/dictation use/cancel/late-result behavior has regression tests.
+- Reviewed responsibilities can schedule read-only checks using fresh bounded
+  approved local evidence. Changed objectives/source scope pause the monitor;
+  interrupted work is not replayed.
+- Browser control rediscovery reaches the normal dispatcher, stale action
+  handles are consumed, uncertain outcomes are preserved, and explicit recovery
+  reads fresh evidence without repeating an action.
+- Workbooks support forward and later-sheet internal formula dependencies with
+  bounded graph evaluation and rejection of circular dependencies.
+
+Offline and composed UI tests cover integration, owner/session boundaries,
+recovery and actual user actions. CI additionally requires real Python-container
+smoke verification alongside the existing preview and macOS package jobs.
+The displayed version remains 2.8.0 until broader release acceptance. Hosted
+collaboration/public links, continuous camera/audio work, marketplace and cloud
+operations, full Office fidelity, service entitlements and matched live quality
+remain explicit boundaries rather than implemented claims.

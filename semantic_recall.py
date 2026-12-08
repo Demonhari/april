@@ -23,40 +23,58 @@ def _system_embedder(query=""):
         from NaturalLanguage import NLEmbedding, NLLanguageRecognizer
         with _MODEL_LOCK:
             language = NLLanguageRecognizer.dominantLanguageForString_(query[:1000]) if query else "en"
-            model = NLEmbedding.sentenceEmbeddingForLanguage_(language or "en")
+            language = str(language or "en")
+            model = NLEmbedding.sentenceEmbeddingForLanguage_(language)
         if model is None or not hasattr(model,"vectorForString_"):
             return None, "No installed sentence embedding is available for this language."
         def embed(text):
             with _MODEL_LOCK:
-                vector = model.vectorForString_(text[:1200])
+                sample = text[:1200]
+                detected = NLLanguageRecognizer.dominantLanguageForString_(sample)
+                # Apple's language-specific sentence models do not promise a
+                # shared translation space. A numeric vector alone must not
+                # turn a differently detected language into semantic evidence.
+                # Unknown language remains the model's decision (names/code).
+                if detected and str(detected) != language:
+                    return None
+                vector = model.vectorForString_(sample)
                 return None if vector is None else [float(n) for n in vector]
+        embed.recall_language = language
+        embed.recall_cross_language = False
         # Persistence requires a stable native model identity. Unknown
         # framework revisions can still be used for ephemeral similarity.
         try:
             import platform
             embed.recall_model_key = "apple-nl:%s:%s:%s:%s" % (
-                str(language or "en"), int(model.revision()), int(model.dimension()), platform.mac_ver()[0])
+                language, int(model.revision()), int(model.dimension()), platform.mac_ver()[0])
         except Exception:
             pass
-        return embed, "Using installed macOS sentence embeddings; no model download."
+        return embed, "Using installed macOS %s sentence embeddings; other languages retain keyword recall. No model download." % language
     except Exception:
         return None, "The macOS Natural Language sentence embedding is unavailable."
 
 
 def availability(query=""):
     embed, reason = _system_embedder(query if isinstance(query, str) else "")
-    return {"mode": "semantic" if embed else "keyword", "available": bool(embed), "reason": reason}
+    return {"mode": "semantic" if embed else "keyword", "available": bool(embed), "reason": reason,
+            "language": getattr(embed, "recall_language", None), "cross_language": False}
 
 
 def cosine(a, b):
     if not isinstance(a, (list, tuple)) or not isinstance(b, (list, tuple)) or not a or len(a) != len(b) or len(a) > 4096:
         return None
-    if any(type(v) not in (int, float) or not math.isfinite(v) for v in (*a, *b)):
+    try:
+        invalid = any(type(v) not in (int, float) or not math.isfinite(v) for v in (*a, *b))
+    except (ValueError, OverflowError):
         return None
-    denom = math.sqrt(sum(v*v for v in a)) * math.sqrt(sum(v*v for v in b))
-    if not denom or not math.isfinite(denom):
+    if invalid:
         return None
-    return sum(x*y for x, y in zip(a, b)) / denom
+    scale_a, scale_b = max(map(abs, a)), max(map(abs, b))
+    if not scale_a or not scale_b:
+        return None
+    left, right = [v / scale_a for v in a], [v / scale_b for v in b]
+    denom = math.sqrt(math.fsum(v*v for v in left)) * math.sqrt(math.fsum(v*v for v in right))
+    return max(-1., min(1., math.fsum(x*y for x, y in zip(left, right)) / denom))
 
 
 def score_candidates(query, texts, *, enabled=False, embedder=None, threshold=0.45, limit=160):
@@ -83,6 +101,8 @@ def score_candidates(query, texts, *, enabled=False, embedder=None, threshold=0.
         result["reason"] = "Using the explicitly supplied local embedding function."
     if embedder is None:
         return result
+    result["model_language"] = getattr(embedder, "recall_language", None)
+    result["cross_language"] = bool(getattr(embedder, "recall_cross_language", False))
     try:
         query_vector = embedder(query[:1200])
         if cosine(query_vector, query_vector) is None:

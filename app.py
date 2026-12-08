@@ -70,6 +70,10 @@ from personal_agent_capabilities import PersonalAgentCapabilitiesMixin
 from space_capabilities import SpaceCapabilitiesMixin
 from plugin_capabilities import PluginCapabilitiesMixin
 from coding_agent_capabilities import CodingAgentCapabilitiesMixin
+from code_projects_capabilities import CodeProjectsCapabilitiesMixin
+from code_projects import CODE_PROJECT_TOOLS
+from analytics_capabilities import AnalyticsCapabilitiesMixin
+from container_analytics import ANALYTICS_TOOLS
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -126,7 +130,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -812,6 +816,10 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
                     options.update(self._resume_materials(owner,chat_id,resume_run_id))
                 if options.get("execute") and not self.execution.status()["enabled"]:
                     raise ChatError("Choose a local work folder in Capabilities first.")
+                options["_code_projects"] = self.code_projects.scope(owner, options.get("code_projects", []))
+                options["_analytics"] = self._analytics_for_turn(owner, chat_id, options.get("analytics", ""))
+                if options.get("execute") and options["_code_projects"]:
+                    raise ChatError("Choose Local work or separately selected repositories for this turn.")
                 if options.get("browser") and (not self.browser or self.browser.owner!=owner):
                     raise ChatError("Enable Browser in Capabilities first.")
                 if options.get("desktop") and (not self.desktop or self.desktop.owner!=owner):
@@ -993,6 +1001,8 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
             if options.get("desktop"):extra_tools+=DESKTOP_TOOLS
             if options.get("images"):extra_tools+=IMAGE_TOOLS
             if options.get("extensions"):extra_tools+=EXTENSION_TOOLS
+            if options.get("_code_projects"):extra_tools+=CODE_PROJECT_TOOLS
+            if options.get("_analytics"):extra_tools+=ANALYTICS_TOOLS
             if options.get("execute"):
                 extra_tools.append({"type":"namespace","name":"execution","description":"Owner-enabled restricted local workspace for editing, building, testing and data analysis. No network or external writes.","tools":[
                     _function("run","Carry out a coding or analysis task in the approved local folder. Permitted edits and commands can proceed; runtime approval requests are reviewed natively and evidence is recorded.",{"task":{"type":"string"}})]})
@@ -1040,12 +1050,16 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
                 nonlocal task_checkpoint,delegated_count
                 namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
                 name=str(call.get("name","")).split(".")[-1]
-                if namespace in {"work","execution","browser","desktop","images","artifacts","extensions","research","knowledge","memory"}:
+                if namespace in {"work","execution","code_projects","analytics","browser","desktop","images","artifacts","extensions","research","knowledge","memory"}:
                     try:
                         raw=call.get("arguments", "{}")
                         if not isinstance(raw,str) or len(raw)>(260000 if namespace=="artifacts" else 100000):raise ChatError("Tool arguments exceed the limit.")
                         args=json.loads(raw)
                         if not isinstance(args,dict):raise ChatError("Invalid tool arguments.")
+                        if namespace=="code_projects":
+                            return await self._dispatch_code_projects(owner,chat_id,model,options,name,args,ledger,run_id,activity,require_current,selected is self.temporary)
+                        if namespace=="analytics" and options.get("_analytics"):
+                            return await asyncio.to_thread(self._dispatch_analytics_tool,owner,chat_id,options["_analytics"],call,require_current)
                         if namespace in {"knowledge","memory"} and selected is self.store:
                             import knowledge_tools,memory_tools
                             module=knowledge_tools if namespace=="knowledge" else memory_tools
@@ -1130,7 +1144,7 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
                                         receipt=component_receipt(result)
                                         if receipt and receipt not in live_receipts:live_receipts.append(receipt)
                                         return result
-                                    if ns in {"work","execution","browser","desktop","images","extensions","research"}:return {"error":"Child workers can only read selected sources."}
+                                    if ns in {"work","execution","code_projects","analytics","browser","desktop","images","extensions","research"}:return {"error":"Child workers can only read selected sources."}
                                     if workspace_call(call):return dispatch_workspace(options.get("workspace_snapshot"),call)
                                     return await dispatch_many(call,providers,token_supplier)
                                 child_options={"mode":"research" if options.get("web") else "work","web":options.get("web",False),
@@ -1275,6 +1289,14 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
                     except Exception:
                         # A notification must never alter or retry completed work.
                         pass
+                try:
+                    voice_status = "running" if continued else "failed" if error else proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status
+                    if not continued and status=="complete" and not error and options.get("mode","chat")=="chat" and voice_status=="awaiting_review":
+                        voice_status = "complete"
+                    self._finish_realtime_task(owner,chat_id,running.id,mid,voice_status,error,run_id,continued)
+                except Exception:
+                    # Voice display cannot alter or replay a saved ordinary task.
+                    pass
             if options.get("_voice_generation") and status=="complete":
                 threading.Thread(target=self._resume_voice,args=(options["_voice_generation"],),daemon=True).start()
 
@@ -1287,6 +1309,9 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
             self.cancel = chat_id is None
             if hasattr(self,"execution") and (chat_id is None or any("execute" in row.resources for row in targets)):
                 self.execution.cancel()
+            if hasattr(self,"code_projects"):
+                projects = {name.split(":",1)[1] for row in targets for name in row.resources if name.startswith("code_project:")}
+                self.code_projects.cancel(self.owner, None if chat_id is None else projects)
             for row in targets:
                 row.cancelled=True
                 if row.loop is not None and row.task is not None:
@@ -1298,6 +1323,9 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
         # Native speech may have queued complete sentences while the model is
         # still streaming. Stop playback immediately, without waiting for IO or
         # holding the bridge lock used by the speech session guard.
+        if (getattr(self,"_analytics",None) is not None and
+                (chat_id is None or any("analytics:" in name for row in targets for name in row.resources))):
+            self._close_analytics()
         if hasattr(self,"_speaker") and (chat_id is None or any("speech" in row.resources for row in targets)):
             self._speaker.stop()
         return {"value": True}

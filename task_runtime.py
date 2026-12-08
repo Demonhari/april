@@ -24,6 +24,9 @@ def resources_for(options):
     if options.get("_scheduled"):
         resources.add("scheduled")
     resources.update("extension:" + item for item in options.get("extensions", ()))
+    resources.update("code_project:" + item for item in options.get("code_projects", ()))
+    if options.get("analytics"):
+        resources.add("analytics:" + options["analytics"])
     return frozenset(resources)
 
 

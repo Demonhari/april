@@ -368,3 +368,50 @@ report product parity from the offline formatting checks or a model-name match.
 Use Diagnostics for content-free environment information when reporting an
 issue. Native signing/notarization for distribution needs the owner's Developer
 ID and remains separate from a successful local acceptance run.
+
+
+## Integrated desktop workflow acceptance
+
+Use the exact source commit recorded in Diagnostics. These checks supplement
+CI and do not require enabling every optional service.
+
+1. With a normal saved conversation, confirm chat, streaming, current model
+   selection and existing history still work without Docker or Codex enabled.
+2. If using Python, explicitly install the optional local runtime with
+   `./scripts/setup_analytics.sh`. Start a session with a small selected CSV;
+   review a pandas calculation, run a second cell using its variable, preview a
+   matplotlib result and save its file through the native dialog. Decline one
+   cell and confirm nothing executed. Stop or expire the session and confirm
+   the model cannot keep using its old ID. Check responsiveness on the target
+   Intel or Apple Silicon Mac while the 1 GiB container is active.
+3. If using Codex, separately select two nonoverlapping repositories in
+   Repository tasks. Choose them in Turn tools and request one independent
+   check in each plus a dependent summary/check. Inspect actual commands and
+   exit codes in Activity. Stop a run, verify its children stop, switch accounts
+   and confirm old grants are gone. Confirm a parent/child root pair is rejected.
+4. Enable the optional passage index only if desired. After authorized turns
+   have populated it, ask about a unique fact near the end of a long completed
+   message in the same project. Check exact source attribution and sampled
+   coverage. Editing/archiving that source or disabling recall must remove it
+   from eligible indexed results. No cross-account results should appear.
+5. Check on-device audio review and dictation: Use inserts into the original
+   composer; Send remains separate. Cancel, switch chats, close/reopen and switch
+   accounts while recognition is pending. Old text must not appear. If real-time
+   audio is configured, hand a completed caption to an ordinary reviewed task,
+   check its selected tools and its pinned result; test stop and continuation.
+6. Schedule a responsibility check with an explicit model, selected read-only
+   apps/web setting and a future first time. Change a linked task's saved
+   evidence and verify change detection. Pause the responsibility or edit its
+   objective and confirm the old monitor stops before another inference.
+7. On an explicitly allowed website, discover a current control, change the
+   page and attempt the stale control. Use fresh recovery after an interrupted
+   action; verify it never automatically repeats a click or submission. Check
+   that handoff remains separate and origin grants stay active.
+8. In Space, preview/export a workbook whose first sheet refers to a later
+   sheet and a forward cell. Compare the computed value in the target spreadsheet
+   application. A circular reference must be rejected; external/dynamic formulas
+   must remain unavailable. Check that existing literal text is unchanged.
+
+Actual microphone fidelity, supported speech languages, account entitlements,
+provider credentials, full Office fidelity and target-device resource behavior
+are established only by these live checks, not by an offline test count.

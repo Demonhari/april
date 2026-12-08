@@ -1,0 +1,13 @@
+# Explicit owner setup only. No image build or pull is performed by app launch.
+FROM python:3.12-slim-bookworm
+RUN python3 -m pip install --no-cache-dir numpy==2.2.6 pandas==2.2.3 matplotlib==3.10.3 scipy==1.15.3 openpyxl==3.1.5
+RUN mkdir -p /opt/april && chmod 0555 /opt/april
+COPY analytics_container_entry.py /opt/april/analytics_container_entry.py
+RUN chmod 0444 /opt/april/analytics_container_entry.py
+ARG APRIL_ASSETS_SHA256
+LABEL org.april.analytics.runtime="1" org.april.analytics.assets-sha256="${APRIL_ASSETS_SHA256}"
+ENV HOME=/tmp/home TMPDIR=/tmp MPLCONFIGDIR=/tmp/matplotlib MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /tmp
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/python3", "-I", "/opt/april/analytics_container_entry.py"]
+CMD []

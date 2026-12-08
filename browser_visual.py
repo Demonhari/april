@@ -1,4 +1,5 @@
 """Reviewed canvas coordinates bound to a fresh screenshot and selected origin."""
+import asyncio
 import hashlib
 import io
 import time
@@ -23,6 +24,7 @@ def remember_visual(session, data):
 
 async def click_visual(session,args):
     from browser_tools import BrowserError,_origin,_public_url
+    from browser_recovery import begin_action, uncertain_action, action_snapshot, prior_action_warning
     saved=getattr(session,"_visual_snapshot",None)
     if (not saved or args.get("visual_id")!=saved["id"] or session._closed
             or session._page is not saved["page"] or session._page.url!=saved["url"]
@@ -53,9 +55,16 @@ async def click_visual(session,args):
     px,py,info=await verify()
     await session._confirm("Click this canvas point?",_public_url(saved["url"])+"\n"+
         (info.get("label") or "Canvas control")+"\nImage position: "+str(x)+", "+str(y)+
-        "\nInspect the visible browser before approving. The canvas may perform an action when clicked.")
+        "\nInspect the visible browser before approving. The canvas may perform an action when clicked."+prior_action_warning(session))
     px,py,_=await verify()
-    session._visual_snapshot=None
-    session._elements={}
-    await session._page.mouse.click(px,py)
-    return {"clicked":{"x":x,"y":y},"snapshot":await session._snapshot()}
+    if session._closed or session._page is not saved["page"] or session._page.url!=saved["url"]:
+        raise BrowserError("The reviewed page changed before the click. Take another screenshot.")
+    attempted=begin_action(session,"click_visual")
+    try:
+        await session._page.mouse.click(px,py)
+    except asyncio.CancelledError:
+        uncertain_action(session,attempted)
+        raise
+    except Exception:
+        return uncertain_action(session,attempted)
+    return await action_snapshot(session,attempted,nested=True,details={"clicked":{"x":x,"y":y}})

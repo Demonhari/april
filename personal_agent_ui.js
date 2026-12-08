@@ -89,7 +89,9 @@
       edit.onclick = () => editRow(row);
       toggle.onclick = async () => { const token = generation; const value = await action(() => api().change_responsibility(row.id, row.revision, row.state !== "active"), true); if (value && valid(token)) await refresh(); };
       remove.onclick = async () => { const token = generation; const value = await action(() => api().remove_responsibility(row.id, row.revision), true); if (value && valid(token)) await refresh(); };
-      controls.append(next, review, timeline, edit, toggle, remove);
+      const monitor = el("button", "", "Schedule read-only check"); monitor.dataset.unavailable = String(row.state !== "active");
+      monitor.onclick = () => document.dispatchEvent(new CustomEvent("april:responsibility-monitor", {detail: row}));
+      controls.append(next, monitor, review, timeline, edit, toggle, remove);
       if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
       card.append(note, controls); root.append(card);
     }
@@ -123,4 +125,5 @@
     if (valid(token)) $("responsibility-status").textContent = value.note + " Open Work items to continue.";
   };
   document.addEventListener("april:state", paintAvailability); paintAvailability();
+  document.addEventListener("april:responsibility-scheduled", refresh);
 })();

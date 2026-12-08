@@ -23,7 +23,8 @@ _CONSTRAINT = re.compile(
 _STEERING = re.compile(r"^(?:use only|keep (?:the|all|my|our)|preserve\b|avoid\b|do not\b|don't\b|"
                        r"make sure\b|the (?:output|format|language|limit) (?:should|must)\b)", re.I)
 _STATUS = re.compile(r"^(?:(?:what(?:'s| is) (?:the )?(?:status|progress))|(?:any (?:updates?|progress))|"
-                     r"(?:how (?:is it going|far along are you)))[?.! ]*$", re.I)
+                     r"(?:how (?:is it going|far along are you|much is left))|"
+                     r"(?:are you (?:done|still working))|(?:have you finished))[?.! ]*$", re.I)
 
 
 def is_contextual_followup(query):
@@ -34,7 +35,34 @@ def is_contextual_followup(query):
         return bool(_FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text) or _EXPLICIT_CONTINUATION.search(text))
     # Long explicit continuations can contain important corrections. A stray
     # "this" in a long standalone request is deliberately insufficient.
-    return len(text) <= 4000 and len(text.split()) <= 450 and bool(_EXPLICIT_CONTINUATION.search(text))
+    return len(text) <= 4000 and len(text.split()) <= 450 and bool(_EXPLICIT_CONTINUATION.search(text) or _STEERING.search(text))
+
+
+def _excerpts(text, allowance):
+    """Keep the opening goal and later explicit constraints with exact offsets.
+
+    Requirements at the end of a long request used to disappear behind a
+    prefix cut. The existing extractive parser omits quoted/fenced examples;
+    this selection never rewrites or synthesizes an instruction.
+    """
+    if len(text) <= allowance:
+        return [{"start": 0, "end": len(text), "excerpt": text}]
+    from assistant_quality import request_contract
+    head = min(1200, max(1, allowance // 2))
+    contract = request_contract(text[:16000], max_items=24, max_chars=6000)
+    late = [item for item in contract["items"] if item["kind"] == "constraint" and item["start"] >= head][-3:]
+    if not late:
+        return [{"start": 0, "end": allowance, "excerpt": text[:allowance]}]
+    spans = [{"start": 0, "end": head, "excerpt": text[:head]}]
+    remaining = allowance - head
+    for index, item in enumerate(late):
+        size = min(len(item["quote"]), max(0, remaining // (len(late) - index) - 1))
+        if not size:
+            continue
+        start = item["start"]
+        spans.append({"start": start, "end": start + size, "excerpt": text[start:start + size]})
+        remaining -= size + 1
+    return spans
 
 
 def retrieval_query(query, messages, *, max_chars=6000):
@@ -44,7 +72,10 @@ def retrieval_query(query, messages, *, max_chars=6000):
         raise ValueError("Use a bounded retrieval query budget.")
     result = {"query": query[:max_chars], "used_history": False, "source_message_ids": [],
               "history_rows_examined": 0, "history_limit": 80, "history_truncated": False,
-              "retained_constraints": [], "sources": [], "omitted_followup_messages": 0, "context_truncated": False,
+              "retained_constraints": [], "sources": [], "omitted_followup_messages": 0,
+              "context_truncated": len(query) > max_chars, "task_anchor": None,
+              "followup_kind": "status" if _STATUS.fullmatch(query.strip()) else "steering" if _STEERING.search(query.strip()) else "continuation",
+              "grants_changed": False,
               "scope": "current conversation; completed user messages only"}
     if not is_contextual_followup(query):
         return result
@@ -58,7 +89,9 @@ def retrieval_query(query, messages, *, max_chars=6000):
         text = row.get("body", row.get("content", ""))
         if not isinstance(text, str) or not text.strip() or text.strip() == query.strip():
             continue
-        previous.append((text.strip(), row.get("id")))
+        previous.append((text, row.get("id")))
+        if row.get("source_truncated"):
+            result["context_truncated"] = True
     tail = []
     constraints = []
     anchor = None
@@ -73,6 +106,19 @@ def retrieval_query(query, messages, *, max_chars=6000):
             tail.append((index, text, ident))
         if _CONSTRAINT.search(text) and len(constraints) < 6:
             constraints.append((index, text, ident))
+    # A substantive opening request can itself contain "this" or "that".
+    # When the bounded history contains no standalone anchor, retaining its
+    # oldest available non-status continuation prevents a long chain from
+    # collapsing to only "tell me more" and "continue". This remains an exact
+    # user quote, with no claim that unavailable earlier context was recovered.
+    if anchor is None and chain:
+        candidates = [index for index in reversed(chain) if not _STATUS.fullmatch(previous[index][0].strip())]
+        if candidates:
+            index = candidates[0]
+            anchor = (index, *previous[index])
+            result["anchor_resolution"] = "earliest available continuation; preceding context may be absent"
+    elif anchor is not None:
+        result["anchor_resolution"] = "nearest standalone user request"
     # Preserve meaningful earlier steering as well as the recent conversational
     # tail. Chronological order keeps later corrections authoritative without
     # inventing a merged instruction or a claim that the user accepted one.
@@ -90,7 +136,8 @@ def retrieval_query(query, messages, *, max_chars=6000):
         # Reserve one separator per retained fragment.
         remaining = len(selected) - position
         allowance = min(2400, max(1, budget // remaining - 1), budget - 1)
-        fragment = text[:allowance]
+        spans = _excerpts(text, allowance)
+        fragment = "\n".join(span["excerpt"] for span in spans)
         fragments.append(fragment)
         budget -= len(fragment) + 1
         retained.append(index)
@@ -98,8 +145,11 @@ def retrieval_query(query, messages, *, max_chars=6000):
             result["context_truncated"] = True
         if isinstance(ident, (int, str)) and not isinstance(ident, bool):
             ids.append(ident)
-            result["sources"].append({"message_id": ident, "excerpt": fragment,
-                                      "truncated": len(fragment) < len(text)})
+            source = {"message_id": ident, "excerpt": fragment, "spans": spans,
+                      "truncated": len(fragment) < len(text)}
+            result["sources"].append(source)
+            if anchor and index == anchor[0]:
+                result["task_anchor"] = dict(source)
             if any(item[0] == index for item in constraints):
                 result["retained_constraints"].append({"message_id": ident, "excerpt": fragment})
     if fragments:

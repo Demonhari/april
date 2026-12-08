@@ -214,6 +214,7 @@ class BrowserTabsTests(unittest.IsolatedAsyncioTestCase):
             path = Path(temporary) / "selected.txt"
             path.write_bytes(b"owned file")
             session = BrowserSession.__new__(BrowserSession)
+            session._closed = False
             session._page = SimpleNamespace(url="https://example.com")
             session._snapshot_url = session._page.url
             info = {"tag": "input", "type": "file", "label": "Attachment", "name": "file", "autocomplete": "", "href": ""}
