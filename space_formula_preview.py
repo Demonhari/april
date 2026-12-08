@@ -15,6 +15,12 @@ class Unavailable(ValueError):
     pass
 
 
+class RangeValues(list):
+    def __init__(self, values, shape):
+        super().__init__(values)
+        self.shape = shape
+
+
 def number(value):
     if isinstance(value, list):
         if len(value) != 1:
@@ -76,7 +82,7 @@ class Expression:
             value = self.resolve(token.value)
         elif token.type == "FUNC" and token.subtype == "OPEN":
             name = token.value[:-1].upper()
-            if name not in {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "MEDIAN", "SQRT", "INT", "SIGN", "POWER", "ROUND"}:
+            if name not in {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "MEDIAN", "SQRT", "INT", "SIGN", "POWER", "ROUND", "PRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "SUMPRODUCT", "MOD", "TRUNC"}:
                 raise Unavailable()
             args = [self.expr()]
             while self.peek() and self.peek().type == "SEP":
@@ -91,6 +97,27 @@ class Expression:
                     values.append(number(arg))
             if name == "SUM":
                 value = sum(values)
+            elif name == "PRODUCT":
+                value = math.prod(values) if values else 0
+            elif name in {"STDEV.S","STDEV.P","VAR.S","VAR.P"} and len(values) >= (2 if name.endswith(".S") else 1):
+                fn = {"STDEV.S":statistics.stdev,"STDEV.P":statistics.pstdev,
+                      "VAR.S":statistics.variance,"VAR.P":statistics.pvariance}[name]
+                value = fn(values)
+            elif name == "SUMPRODUCT" and all(isinstance(arg,list) for arg in args):
+                if not args[0] or not all(isinstance(arg, RangeValues) for arg in args) or len({arg.shape for arg in args}) != 1:
+                    raise Unavailable()
+                # Excel treats nonnumeric range entries as zero. The preview
+                # never evaluates text or changes the saved cells.
+                value = math.fsum(math.prod(number(v) if type(v) in (int,float) else 0.0 for v in row) for row in zip(*args))
+            elif name == "MOD" and len(args) == 2:
+                value = number(args[0]) % number(args[1])
+            elif name == "TRUNC" and len(args) in (1,2):
+                digits = number(args[1]) if len(args)==2 else 0.0
+                if not digits.is_integer() or not -15 <= digits <= 15:
+                    raise Unavailable()
+                from decimal import ROUND_DOWN
+                value = float(Decimal(str(number(args[0]))).quantize(
+                    Decimal(1).scaleb(-int(digits)),rounding=ROUND_DOWN))
             elif name == "COUNT":
                 value = len(values)
             elif name == "AVERAGE" and values:
@@ -178,7 +205,7 @@ def calculated_rows(spec):
                             raise Unavailable()
                         # Keep references as ranges for aggregate semantics,
                         # while scalar arithmetic can use one numeric cell.
-                        return result
+                        return RangeValues(result,(r2-r1+1,c2-c1+1))
 
                     try:
                         result = Expression(formula, resolve).calculate()

@@ -120,7 +120,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         except Exception:
             state["integration_error"] = "An optional integration needs Keychain access. Reconnect it in Capabilities."
         preferences = self.store.settings(self.owner)
-        state["recall"] = self._cached_capability(("recall", self.owner, preferences["recall"], preferences["semantic_recall"]), lambda: self.store.recall_status(self.owner), 30)
+        state["recall"] = self._cached_capability(("recall", self.owner, preferences["recall"], preferences["semantic_recall"], preferences.get("indexed_recall",False)), lambda: self.store.recall_status(self.owner), 30)
         state["schedules"] = self.schedules.list(self.owner)
         if self._sync_session:
             try:

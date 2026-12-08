@@ -164,3 +164,19 @@ execution, general sandboxed Python analytics, advanced Office/visual editing,
 seamless voice/tool execution, broader provider/browser coverage and managed
 hosted services remain separate work. Live account/model/device acceptance,
 signed distribution and exact-commit CI must be verified separately.
+
+## Sixth integrated desktop improvement batch
+
+- Optional persistent on-device recall indexing is separate from ordinary semantic recall and off by default. Enable both recall settings and the new index setting in Personalization. It keeps derived vectors in the same local SQLite/vault store, one 900-character prefix per message, not a second copy of text. Account-wide storage is capped at 2,048 prefixes; each selected project lookup examines at most 2,000 eligible history messages and adds at most 48 new prefixes after an authorized outbound turn. New vectors are used on subsequent requests. Current message hashes, model revision/language identity and source scope are checked; edited/deleted/archived/moved sources invalidate their vectors. Opt-out removes the indexed records. Native embedding availability is not guaranteed; existing lexical/ephemeral retrieval remains available. This is incremental, bounded retrieval, not exhaustive memory or a hosted vector database.
+- Selected immutable datasets support exact paginated Tukey IQR outlier detection and a regular numeric-x conditional linear trend projection, with explicit excluded counts, cadence checks and a 1–30 step horizon. The projection is not an independent forecast of future events. No arbitrary code, SQL, or hidden file access is enabled.
+- Space's explicit preview adds PRODUCT, standard deviation, variance, same-shaped SUMPRODUCT, MOD and bounded TRUNC; invalid references, results and unsupported formulas remain unavailable.
+- Validated response forms support multiple selections; values remain local until explicitly added to the composer for review. The command palette ranks matching titles and aliases, includes Space, Responsibilities, inbox and capability directory, and fixes keyboard selection from the query input.
+- Response guidance explicitly distinguishes actual changes, tests, publication, unfinished portions and available tools. It does not change model entitlements or grant access.
+
+The new offline tests are in tests/test_integrated_desktop_next.py. The version
+remains 2.8.0 with incremental 2.9 work. Hosted execution and public
+collaboration, isolated multi-repository execution, general sandboxed Python
+analytics, audio-file transcription, continuous visual/voice tool sessions,
+full Office editing, hosted always-on agents, broader provider infrastructure,
+signed distribution and measured live ChatGPT quality remain open. The current
+batch does not claim completion of those tracks or live Mac/provider acceptance.

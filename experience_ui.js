@@ -25,7 +25,7 @@
     ["Memory and context", "memory-open"], ["Scheduled work", "schedules-open"],
     ["Project sharing", "project-sharing"], ["Privacy and updates", "maintenance-open"], ["Voice conversation", "voice-open"],
     ["Attach files", "attach"], ["Capture screen region", "capture-screen"], ["Stop current response", "stop"],
-    ["Response evaluations", "response-eval-open"]
+    ["Response evaluations", "response-eval-open"], ["Space", "space-open"], ["Responsibilities", "responsibilities-open"], ["Completion inbox", "inbox-open"], ["Capability directory", "directory-open"], ["Custom assistants", "assistants-open"]
   ];
   function openQuick() {
     if (!state.connected) return;
@@ -33,17 +33,30 @@
     for (const node of document.querySelectorAll("dialog[open]")) node.close();
     $("quick-status").textContent = ""; quick.showModal(); $("quick-text").focus();
   }
+  const aliases = {"new":"chat start conversation", "coding-open":"code repo git debug", "dataset-open":"csv excel xlsx statistics analysis forecast", "documents-open":"draft write word pdf", "library-open":"files attachments", "work-open":"tasks agent work", "connected-apps":"plugins integrations connections", "memory-open":"personalization remember context", "schedules-open":"automation reminders monitoring", "voice-open":"speak microphone audio", "response-eval-open":"quality benchmarks comparison", "space-open":"pages spreadsheets presentations", "responsibilities-open":"objectives agent ongoing"};
+  const normalized=value=>String(value||"").normalize("NFKC").toLocaleLowerCase().trim();
+  function matchScore(label,extra,query) {
+    if(!query)return 1;
+    const name=normalized(label), hay=name+" "+normalized(extra);
+    if(name===query)return 100;
+    if(name.startsWith(query))return 80;
+    if(name.includes(query))return 60;
+    const words=query.split(/\s+/);
+    if(words.every(word=>hay.includes(word)))return 20+words.filter(word=>name.includes(word)).length;
+    return 0;
+  }
   function paintCommands() {
-    const text = $("command-query").value.trim().toLocaleLowerCase(), root = $("command-results"); root.replaceChildren();
-    for (const [label, id, key] of commands) {
+    const text = normalized($("command-query").value), root = $("command-results"); root.replaceChildren();
+    const ranked=commands.map(row=>({row,score:matchScore(row[0],aliases[row[1]]||"",text)})).filter(item=>item.score).sort((a,b)=>b.score-a.score);
+    for (const {row:[label, id, key]} of ranked) {
       const target = id ? document.getElementById(id) : null;
-      if (!label.toLocaleLowerCase().includes(text) || (id && (!target || target.disabled || target.hidden))) continue;
+      if (id && (!target || target.disabled || target.hidden)) continue;
       const button = el("button", "command-row"); button.append(el("span", "", label));
       if (key) button.append(el("span", "shortcut-hint", key));
       button.onclick = () => { palette.close(); if (id) target.click(); else openQuick(); };
       root.append(button);
     }
-    for (const chat of (state.chats || []).filter(row => (row.title || "").toLocaleLowerCase().includes(text)).slice(0, 20)) {
+    for (const {chat} of (state.chats || []).map(chat=>({chat,score:matchScore(chat.title,chat.project,text)})).filter(item=>item.score).sort((a,b)=>b.score-a.score).slice(0,20)) {
       const button = el("button", "", "Chat · " + chat.title);
       button.onclick = () => { palette.close(); select(chat.id); $("input").focus(); }; root.append(button);
     }
@@ -55,7 +68,8 @@
     const buttons = [...$("command-results").querySelectorAll("button")];
     if (["ArrowDown", "ArrowUp"].includes(event.key) && buttons.length) {
       event.preventDefault(); const i = buttons.indexOf(document.activeElement);
-      buttons[(i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+      const next=i<0?(event.key==="ArrowDown"?0:buttons.length-1):(i+(event.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length;
+      buttons[next].focus();
     } else if (event.key === "Enter" && document.activeElement === $("command-query") && buttons.length) { event.preventDefault(); buttons[0].click(); }
   });
   document.addEventListener("keydown", event => {
@@ -87,8 +101,9 @@
     <p class="note">Open a CSV, TSV or XLSX snapshot up to 32 MiB, 100,000 data rows including blank rows, and one million cells. Calculations run locally over all matching rows. Select datasets for a message to share query results with your model.</p>
     <div class="section-row"><button id="dataset-choose" class="primary">Open dataset</button><label>Worksheet name (optional)<input id="dataset-sheet" maxlength="100" placeholder="First worksheet by default"></label></div>
     <div id="dataset-list" class="dataset-select"></div>
-    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="quality">Data quality and keys</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option><option value="frequency">Categorical frequencies</option><option value="regression">Linear regression (x then y)</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
-    <details><summary>Filter rows</summary><div class="field-grid"><label>Column<select id="dataset-filter-column"><option value="">No filter</option></select></label><label>Condition<select id="dataset-filter-op"><option value="eq">Equals</option><option value="neq">Does not equal</option><option value="contains">Contains</option><option value="gte">At least</option><option value="lte">At most</option><option value="missing">Missing</option><option value="present">Present</option></select></label><label>Value<input id="dataset-filter-value" maxlength="1000"></label></div></details>
+    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="quality">Data quality and keys</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option><option value="frequency">Categorical frequencies</option><option value="regression">Linear regression (x then y)</option><option value="outliers">IQR outliers (one numeric column)</option><option value="forecast">Linear trend projection (regular x then y)</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
+    <label id="dataset-horizon-label" hidden>Projection steps (1–30)<input id="dataset-horizon" type="number" min="1" max="30" step="1" value="5"><span class="caption">Select x then y in worksheet column order. Regular unique numeric x intervals only; projections are not future facts.</span></label>
+    <details><summary>Filter rows</summary><div class="field-grid"><label>Column<select id="dataset-filter-column"><option value="">No filter</option></select></label><label>Condition<select id="dataset-filter-op"><option value="eq">Equals</option><option value="neq">Does not equal</option><option value="contains">Contains</option><option value="gt">Greater than</option><option value="gte">At least</option><option value="lt">Less than</option><option value="lte">At most</option><option value="missing">Missing</option><option value="present">Present</option></select></label><label>Value<input id="dataset-filter-value" maxlength="1000"></label></div></details>
     <details><summary>Sort browsed rows</summary><p class="caption">Sorting applies to Browse rows. Missing and nonnumeric values stay last; tied rows preserve source order.</p><div class="field-grid"><label>Sort column<select id="dataset-sort-column"><option value="">Source order</option></select></label><label>Direction<select id="dataset-sort-direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><label>Compare as<select id="dataset-sort-type"><option value="number">Numbers</option><option value="text">Exact text</option></select></label></div></details>
     <div class="section-row"><button id="dataset-query" class="primary">Run analysis</button><button id="dataset-next" hidden>Next page</button><button id="dataset-export" disabled>Save result as JSON</button></div>
     <p id="dataset-coverage" class="note"></p><div id="dataset-output" class="dataset-output"></div>`);
@@ -113,7 +128,8 @@
     return {operation: $("dataset-operation").value, columns: [...$("dataset-columns").selectedOptions].map(o => o.value),
       group_by: $("dataset-group").value ? [$("dataset-group").value] : [],
       order_by: $("dataset-operation").value === "rows" && $("dataset-sort-column").value ? [{column: $("dataset-sort-column").value, direction: $("dataset-sort-direction").value, type: $("dataset-sort-type").value}] : [],
-      filters: filter ? [{column: filter, operator: $("dataset-filter-op").value, value: $("dataset-filter-value").value}] : [], offset, limit: 100};
+      filters: filter ? [{column: filter, operator: $("dataset-filter-op").value, value: $("dataset-filter-value").value}] : [],
+      ...($("dataset-operation").value === "forecast" ? {horizon:Number($("dataset-horizon").value)} : {}), offset, limit: 100};
   }
   function table(headers, rows) {
     const node = el("table"), head = el("tr"); for (const value of headers) head.append(el("th", "", value)); node.append(head);
@@ -135,6 +151,13 @@
     else if (value.operation === "aggregate") for (const group of value.groups) { root.append(el("h4", "", Object.entries(group.key).map(([key, val]) => key + ": " + val).join(" · ") || "All rows"), table(stats, group.columns.map(row => stats.map(key => row[key])))); }
     else if (value.operation === "histogram") root.append(table(["From", "To", "Count", "Upper included"], value.bins.map(row => [row.lower, row.upper, row.count, String(row.upper_inclusive)])));
     else if (value.operation === "frequency") root.append(table(["Value", "Count", "Fraction of present"], value.values.map(row => [row.value, row.count, row.fraction_of_present])));
+    else if (value.operation === "outliers") {
+      root.append(table(["Column","Numeric values","Q1","Q3","Lower fence","Upper fence","Flagged","Status"], [[value.column,value.numeric_count,value.q1,value.q3,value.lower_fence,value.upper_fence,value.outlier_count,value.status]]),
+        table(["Filtered row","Value","Direction"],value.outliers.map(row=>[row.row_number,row.value,row.direction])));
+    } else if (value.operation === "forecast") {
+      root.append(table(["X","Y","Paired rows","Excluded","Step","R-squared","Status"], [[value.x,value.y,value.paired_rows,value.excluded_rows,value.step,value.r_squared,value.fit_status]]),
+        table(["Step","Future X","Projected Y"],value.forecast.map(row=>[row.step,row.x,row.projected_y])));
+    }
     else if (value.operation === "regression") root.append(table(["X", "Y", "Paired rows", "Excluded", "Slope", "Intercept", "R-squared", "Status"], [[value.x, value.y, value.paired_rows, value.excluded_rows, value.slope, value.intercept, value.r_squared, value.fit_status]]));
     else root.append(table(["Left", "Right", "Paired rows", "Pearson correlation"], value.pairs.map(row => [row.left, row.right, row.paired_rows, row.correlation])));
     $("dataset-coverage").textContent = `${value.matched_rows.toLocaleString()} of ${value.total_rows.toLocaleString()} rows match. ${value.coverage} ${value.note || ""} Source ${value.dataset.sha256.slice(0, 12)}. ${value.dataset.note}`;
@@ -145,6 +168,8 @@
   $("dataset-current").onchange = columnsChanged;
   for (const id of ["dataset-operation", "dataset-columns", "dataset-group", "dataset-filter-column", "dataset-filter-op", "dataset-sort-column", "dataset-sort-direction", "dataset-sort-type"]) $(id).addEventListener("change", clearResult);
   $("dataset-filter-value").addEventListener("input", clearResult);
+  $("dataset-horizon").addEventListener("input",clearResult);
+  $("dataset-operation").addEventListener("change",()=>{$("dataset-horizon-label").hidden=$("dataset-operation").value!=="forecast";});
   $("dataset-query").onclick = () => runQuery(querySpec());
   $("dataset-next").onclick = () => result?.next_offset !== null && runQuery({...lastSpec, offset: result.next_offset});
   $("dataset-export").onclick = () => resultDataset && lastSpec && action(() => api().export_dataset_result(resultDataset, lastSpec));

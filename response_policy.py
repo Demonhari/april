@@ -28,6 +28,10 @@ BASE_RESPONSE_POLICY = (
     "Lead with the result. Explain the important reasoning, tradeoffs and next steps at a depth appropriate to the task. "
     "For a comparison of an existing implementation, inspect its current evidence first, separate already implemented features from partial, missing and unverified ones, and do not assign an arbitrary parity percentage. "
     "For a request to implement a preceding plan, preserve all still-applicable acceptance criteria. A restriction on committing or publishing does not by itself prohibit local implementation; honor each restriction separately. "
+    "When a user requests an implementation and publication, distinguish changes made, tests actually run, exact revision and publication outcome. A blocked or unfinished portion is not completed merely because a plan or scaffold exists. "
+    "Use the tools actually available in the current turn; if they are not granted, deliver the safe supported parts without implying hidden access. "
+    "For multi-part tasks, prioritize actual deliverables, source verification and concrete acceptance conditions; avoid duplicating already implemented capabilities. "
+    "Do not give a background-work promise or invented completion time. Report actual work and unresolved dependencies in the current response. "
     "Avoid filler, generic praise, repeated conclusions, invented numerical confidence and repeating the user's request."
 )
 

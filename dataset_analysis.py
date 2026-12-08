@@ -195,11 +195,13 @@ def _filter(dataset, filters):
 
 
 def analyze(dataset, spec):
-    if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins", "order_by"}:
+    if not isinstance(spec, dict) or set(spec) - {"operation", "columns", "group_by", "filters", "offset", "limit", "bins", "order_by", "horizon"}:
         raise DataError("Invalid dataset query.")
     operation = spec.get("operation", "profile")
-    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation", "frequency", "regression"}:
-        raise DataError("Choose profile, quality, rows, aggregate, histogram, correlation, frequency or regression.")
+    if operation not in {"profile", "quality", "rows", "aggregate", "histogram", "correlation", "frequency", "regression", "outliers", "forecast"}:
+        raise DataError("Choose profile, quality, rows, aggregate, histogram, correlation, frequency, regression, outliers or forecast.")
+    if "horizon" in spec and operation != "forecast":
+        raise DataError("Forecast horizon is only supported for the forecast operation.")
     columns = spec.get("columns", [])
     if (not isinstance(columns, list) or len(columns) > MAX_COLUMNS or len(set(map(str, columns))) != len(columns)
             or any(not isinstance(c, str) or c not in dataset.columns for c in columns)):
@@ -317,6 +319,16 @@ def analyze(dataset, spec):
                       missing_count=len(rows)-present, values=page, offset=offset,
                       next_offset=offset+len(page) if offset+len(page) < len(ordered) else None,
                       note="Frequency counts cover all filtered rows. Exact text values retain case and whitespace; blank values are counted separately. Fractions use all present values, not only the returned page.")
+    elif operation == "outliers":
+        if len(columns) != 1 or groups:
+            raise DataError("Choose exactly one numeric column without grouping for outlier detection.")
+        from dataset_advanced import iqr_outliers
+        result.update(column=columns[0], **iqr_outliers(rows,indices[0],number,offset,limit))
+    elif operation == "forecast":
+        if len(columns) != 2 or groups:
+            raise DataError("Choose exactly two numeric columns (regular x, then y) without grouping for trend projection.")
+        from dataset_advanced import trend_forecast
+        result.update(x=columns[0],y=columns[1], **trend_forecast(rows,indices,number,spec.get("horizon",5)))
     elif operation == "regression":
         if len(columns) != 2 or groups:
             raise DataError("Choose exactly two columns (x, then y) without grouping for linear regression.")
@@ -431,7 +443,7 @@ class DatasetSession:
 
 DATASET_TOOLS = [{"type": "namespace", "name": "datasets", "description": "Query the immutable datasets explicitly selected for this turn. Full local calculations; only returned results go to the model. No filesystem paths, SQL, Python or writes.", "tools": [
     _function("list", "List the exact authorized dataset snapshots and their columns, worksheet and coverage.", {}),
-    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation|frequency|regression; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Frequency reports exact categorical counts and paginated fractions for one column. Regression uses exactly two ordered numeric columns (x then y), no groups, and reports slope, intercept, R-squared and paired-row coverage. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
+    _function("analyze", "Analyze a selected snapshot. query_json object: operation profile|quality|rows|aggregate|histogram|correlation|frequency|regression|outliers|forecast; columns array; group_by array; filters [{column,operator eq|neq|contains|gt|gte|lt|lte|missing|present,value string}]; offset integer; limit 1..200; bins 1..50; forecast-only horizon 1..30; rows-only order_by [{column,direction asc|desc,type text|number}]. Quality reports missing, duplicate and mixed-type counts. Frequency reports exact categorical counts and paginated fractions for one column. Regression uses exactly two ordered numeric columns (x then y), no groups, and reports slope, intercept, R-squared and paired-row coverage. Outliers use one numeric column and paginated 1.5×IQR fences. Forecast uses ordered numeric columns x then y, at least three complete pairs and regular unique x spacing; projections are conditional, not verified future values. Calculations include all filtered rows, with explicit page cursors for result rows/groups.", {"dataset_id": {"type": "string"}, "query_json": {"type": "string"}}),
     _function("join", "Join two snapshots selected for this turn, then analyze all joined rows locally. join_json: {left_on:[column],right_on:[column],how:inner|left|full,relationship:one_to_one|many_to_one|one_to_many|many_to_many,query:{...analyze query}}. Up to three exact text keys; blanks never match. Default many_to_one rejects duplicate right keys; many_to_many must be explicit and is bounded. Result columns are prefixed left. and right.; provenance and unmatched counts are included. No dataset is written or shared beyond the returned query result.", {"left_id": {"type": "string"}, "right_id": {"type": "string"}, "join_json": {"type": "string"}})
 ]}]
 

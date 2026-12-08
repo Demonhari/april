@@ -30,6 +30,14 @@ def _system_embedder(query=""):
             with _MODEL_LOCK:
                 vector = model.vectorForString_(text[:1200])
                 return None if vector is None else [float(n) for n in vector]
+        # Persistence requires a stable native model identity. Unknown
+        # framework revisions can still be used for ephemeral similarity.
+        try:
+            import platform
+            embed.recall_model_key = "apple-nl:%s:%s:%s:%s" % (
+                str(language or "en"), int(model.revision()), int(model.dimension()), platform.mac_ver()[0])
+        except Exception:
+            pass
         return embed, "Using installed macOS sentence embeddings; no model download."
     except Exception:
         return None, "The macOS Natural Language sentence embedding is unavailable."

@@ -24,7 +24,7 @@ BLOCK_GUIDANCE=(
     "A source list can use april-sources with title and sources:[{title,url,note}]. Never fabricate sources or source quotations. "
     "\nFor sortable/filterable data use an april-table or april-comparison JSON fence with title, headers (strings), rows (plain values), and optional description. "
     'For a local practice quiz use april-quiz with {title,questions:[{question,options:["A","B"],answer:0,explanation}]}; answer is a zero-based option index. '
-    'For structured user input use april-form with {title,fields:[{id:"topic",label:"Topic",type:"text",required:true}]}; field types are text, textarea, number, date, select (with options). '
+    'For structured user input use april-form with {title,fields:[{id:"topic",label:"Topic",type:"text",required:true}]}; field types are text, textarea, number, date, select and multi_select (select types need options). '
     "Forms only prepare a message for the owner's review and never submit automatically. Forms must not contain external submission URLs, scripts or credentials. "
     "Static Mermaid also supports an indented mindmap (one root, no icons/classes) and quadrantChart with points normalized to [0,1], title, x-axis/y-axis labels and quadrant-1 through quadrant-4 labels. "
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "

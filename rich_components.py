@@ -72,11 +72,17 @@ def render(kind, data):
                 if "options" in field:
                     raise ArtifactError("Only select fields have options.")
                 output.append('<textarea rows="3" maxlength="8000"'+attrs+'></textarea>')
-            elif kind == "select":
+            elif kind in {"select", "multi_select"}:
                 options = field.get("options")
                 if not isinstance(options, list) or not 1 <= len(options) <= 30:
                     raise ArtifactError("Select fields need one to thirty options.")
-                output.append('<select'+attrs+'><option value="">Choose…</option>'+''.join('<option>'+escape(_text(option, 300))+'</option>' for option in options)+'</select>')
+                labels = [_text(option,300) for option in options]
+                if kind == "multi_select" and (any(not option.strip() for option in labels) or len(set(labels)) != len(labels)):
+                    raise ArtifactError("Multiple-choice options need distinct nonempty labels.")
+                start = '<select'+attrs+(' multiple size="'+str(min(6,len(labels)))+'">' if kind == "multi_select" else '><option value="">Choose…</option>')
+                output.append(start+''.join('<option>'+escape(option)+'</option>' for option in labels)+'</select>')
+                if kind == "multi_select":
+                    output.append('<span class="caption">Select one or more options (Command-click).</span>')
             else:
                 raise ArtifactError("Unsupported form input type.")
             output.append('</label>')

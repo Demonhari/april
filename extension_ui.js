@@ -262,11 +262,21 @@
         };
       } else {
         const fields = [...section.querySelectorAll("[data-field]")];
-        for (const field of fields) { field.value = saved[field.dataset.field] || ""; field.oninput = () => componentEdits.set(key, Object.fromEntries(fields.map(item => [item.dataset.field, item.value]))); }
+        const fieldValue = item => item.multiple ? [...item.selectedOptions].map(option=>option.value) : item.value;
+        const saveFields = () => componentEdits.set(key,Object.fromEntries(fields.map(item=>[item.dataset.field,fieldValue(item)])));
+        for (const field of fields) {
+          const previous=saved[field.dataset.field];
+          if(field.multiple){
+            const choices=Array.isArray(previous)?previous:[];
+            for(const option of field.options)option.selected=choices.includes(option.value);
+          }else field.value=typeof previous==="string"?previous:"";
+          field.oninput=saveFields;
+          field.onchange=saveFields;
+        }
         section.querySelector(".form-use").onclick = () => {
           if (localBusy || state.busy || !state.connected) { section.querySelector(".form-result").textContent = "Wait for APRIL to finish before preparing a message."; return; }
           if (fields.some(field => !field.reportValidity())) return;
-          const text = section.dataset.title + "\n" + fields.map(field => field.dataset.label + ": " + field.value).join("\n");
+          const text = section.dataset.title + "\n" + fields.map(field => field.dataset.label + ": " + (field.multiple ? JSON.stringify(fieldValue(field)) : field.value)).join("\n");
           const input = $("input"); input.value = (input.value ? input.value + "\n\n" : "") + text; input.dispatchEvent(new Event("input")); input.focus(); section.querySelector(".form-result").textContent = "Added to your message. Review it before sending.";
         };
       }

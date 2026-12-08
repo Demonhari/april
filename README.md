@@ -5,6 +5,11 @@ investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
+The incremental 2.9 work adds an optional persistent local recall-prefix index,
+regular-cadence trend projections and IQR outlier detection, more Space formula
+previews, multi-selection forms and a ranked command palette. See
+[APRIL_2_9_PROGRESS.md](APRIL_2_9_PROGRESS.md) for bounds and remaining work.
+
 The December 2026 release adds stronger conversation continuity, opt-in inline
 composer completions, reviewed memory history, persistent responsibilities,
 browser control rediscovery, adjustable voice endings with session measurements,
