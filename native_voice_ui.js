@@ -7,19 +7,23 @@
   const ending=el("label","stack-field");
   ending.innerHTML='Voice turn endings<select id="voice-endpointing"><option value="fixed">Saved pause</option><option value="fast">Fast · pause up to 0.8 seconds</option><option value="adaptive">Adaptive · allow slower phrases</option><option value="manual">Manual · choose Send speech</option></select><span class="caption">Fast endings may cut off slower speech. Adaptive uses local transcript cadence and can wait up to four seconds. Manual pauses recognition and holds text after a final result or 50 seconds. In spoken-interruption mode the shared microphone stays active until End voice; turn-based mode stops its microphone while text is held.</span>';
   section.prepend(ending);
-  let identity=null;
+  let identity=null,dialogGeneration=0;
   const account=()=>state.connected?(capabilities().account_scope||state.email):null;
+  const voiceDialog=$("voice-dialog"),invalidateStart=()=>{++dialogGeneration;};
+  voiceDialog.querySelector('[data-close="voice-dialog"]').addEventListener("click",invalidateStart,true);
+  voiceDialog.addEventListener("cancel",invalidateStart);
+  voiceDialog.addEventListener("close",()=>{if(!voiceDialog.open)invalidateStart();});
   $("voice-start").onclick=async()=>{
-    const owner=account(),origin=current,tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
+    const owner=account(),origin=current,lifetime=dialogGeneration,tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
     const chosenModel=model(),options=genOptions(),locale=$("voice-locale").value,endpointing=$("voice-endpointing").value;
     let startedChat=origin;
     const result=await action(async()=>{
       if(!origin){
         const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;
-        if(owner!==account()||current!==origin||!$("voice-dialog").open)return {value:false};
+        if(owner!==account()||lifetime!==dialogGeneration||current!==origin||!voiceDialog.open)return {value:false};
         startedChat=created.value;current=startedChat;version++;snapshot="";
       }
-      if(owner!==account()||current!==startedChat||!$("voice-dialog").open)return {value:false};
+      if(owner!==account()||lifetime!==dialogGeneration||current!==startedChat||!voiceDialog.open)return {value:false};
       return api().start_voice(startedChat,chosenModel,options,locale,mode,wake,endpointing);
     });
     if(result&&owner===account()&&current===startedChat){

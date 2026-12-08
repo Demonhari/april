@@ -135,18 +135,25 @@
   document.body.append(transcriptDialog);
   let audioReview=null,audioRequest=null;
   function addDraft(text){const input=$("input");input.value+=(input.value?"\n\n":"")+text;input.dispatchEvent(new Event("input",{bubbles:true}));input.focus();paintControls();}
-  $("audio-transcript-close").onclick=()=>transcriptDialog.close();
-  transcriptDialog.addEventListener("close",()=>{audioReview=null;$("audio-transcript-text").value="";$("audio-transcript-info").textContent="";});
+  function discardAudioReview(){audioReview=null;$("audio-transcript-text").value="";$("audio-transcript-info").textContent="";}
+  $("audio-transcript-close").onclick=()=>{discardAudioReview();transcriptDialog.close();};
+  transcriptDialog.addEventListener("cancel",discardAudioReview);
+  transcriptDialog.addEventListener("close",()=>{if(!transcriptDialog.open)discardAudioReview();});
   // Closing and reopening Voice must not revive a selection still being
   // transcribed. The native operation remains bounded and local; its result is
   // discarded unless this exact review request is still open.
-  $("voice-dialog").addEventListener("close",()=>{audioRequest=null;});
+  // The native close event is queued. Invalidate in the initiating click or
+  // Escape event, before any promise can settle or this dialog can reopen.
+  const voiceDialog=$("voice-dialog"),discardAudioRequest=()=>{audioRequest=null;};
+  voiceDialog.querySelector('[data-close="voice-dialog"]').addEventListener("click",discardAudioRequest,true);
+  voiceDialog.addEventListener("cancel",discardAudioRequest);
+  voiceDialog.addEventListener("close",()=>{if(!voiceDialog.open)discardAudioRequest();});
   $("audio-transcript-text").oninput=()=>paint();
   $("audio-transcript-use").onclick=()=>{
     if(!audioReview||!state.connected||audioReview.generation!==interfaceGeneration||audioReview.chat!==current||localBusy||state.busy)return;
     const text=$("audio-transcript-text").value.trim();if(!text)return;
     const label="Audio transcript · "+audioReview.result.name+" (reviewed text)";
-    transcriptDialog.close();addDraft(label+"\n"+text);
+    discardAudioReview();transcriptDialog.close();addDraft(label+"\n"+text);
   };
   transcribe.onclick = async () => {
     const request={generation:interfaceGeneration,chat:current};audioRequest=request;
@@ -163,8 +170,10 @@
   document.body.append(dictationDialog);
   let dictationReview=null;
   function cancelDictation(review){if(review?.id&&state.connected)api().cancel_dictation(review.id).catch(()=>{});}
-  $("dictation-close").onclick=()=>dictationDialog.close();
-  dictationDialog.addEventListener("close",()=>{const prior=dictationReview;dictationReview=null;cancelDictation(prior);$("dictation-text").textContent="";$("dictation-status").textContent="";});
+  function discardDictation(){const prior=dictationReview;dictationReview=null;cancelDictation(prior);$("dictation-text").textContent="";$("dictation-status").textContent="";}
+  $("dictation-close").onclick=()=>{discardDictation();dictationDialog.close();};
+  dictationDialog.addEventListener("cancel",discardDictation);
+  dictationDialog.addEventListener("close",()=>{if(!dictationDialog.open)discardDictation();});
   dictate.onclick=async()=>{
     const review={generation:interfaceGeneration,chat:current,id:null};
     dictationReview=review;$("voice-dialog").close();dictationDialog.showModal();$("dictation-status").textContent="Review native microphone permission.";
@@ -179,8 +188,8 @@
   $("dictation-use").onclick=async()=>{
     const review=dictationReview;if(!review?.id||review.chat!==current)return;
     const value=await action(()=>api().take_dictation(review.id,review.chat));
-    if(!value?.text||dictationReview!==review||review.generation!==interfaceGeneration||review.chat!==current)return;
-    dictationReview=null;dictationDialog.close();addDraft(value.text);
+    if(!value?.text||!dictationDialog.open||dictationReview!==review||review.generation!==interfaceGeneration||review.chat!==current)return;
+    dictationReview=null;discardDictation();dictationDialog.close();addDraft(value.text);
   };
 
   function paint() {
@@ -198,8 +207,8 @@
       $("tool-desktop").checked = false;
       remember.checked = live.checked = false;
       if (settings.open) settings.close();
-      if(transcriptDialog.open)transcriptDialog.close();
-      if(dictationDialog.open)dictationDialog.close();
+      discardAudioReview();if(transcriptDialog.open)transcriptDialog.close();
+      discardDictation();if(dictationDialog.open)dictationDialog.close();
     }
     const info = cap.desktop || {};
     $("desktop-status").textContent = info.enabled ? "Connected · " + info.application + (info.applications?.length > 1 ? " · " + info.applications.length + " granted apps" : "") + (info.window ? " · " + info.window : "") :
@@ -223,9 +232,9 @@
     sendSpeech.disabled = !voice.active || !["listening","holding"].includes(voice.state) || !voice.text;
     const dictation=cap.dictation||{};
     tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
-    if(audioReview&&audioReview.chat!==current&&transcriptDialog.open)transcriptDialog.close();
+    if(audioReview&&audioReview.chat!==current){discardAudioReview();if(transcriptDialog.open)transcriptDialog.close();}
     $("audio-transcript-use").disabled=busy||!audioReview||!$("audio-transcript-text").value.trim();
-    if(dictationReview&&dictationReview.chat!==current&&dictationDialog.open)dictationDialog.close();
+    if(dictationReview&&dictationReview.chat!==current){discardDictation();if(dictationDialog.open)dictationDialog.close();}
     if(dictationReview?.id&&dictation.id===dictationReview.id){
       $("dictation-text").textContent=dictation.text||"";
       $("dictation-status").textContent=dictation.error||(dictation.ready?"Transcript ready for review.":dictation.state==="holding"?"Speech captured; finish recording to review.":dictation.state==="listening"?"Listening on this Mac…":dictation.state==="finalizing"?"Finishing transcript…":"Preparing on-device recognition…");

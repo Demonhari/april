@@ -5,7 +5,7 @@ from tests.test_ui_workspace import BrowserHarness
 
 
 MOCK = r'''
-Object.assign(uiState.capabilities,{account_scope:"analytics-owner",datasets:[{id:"dataset1",name:"values.csv",row_count:2,columns:["x","y"],sha256:"d".repeat(64)}],analytics:{available:true,reason:"Local Python ready",session:null}});
+Object.assign(uiState.capabilities,{account_scope:"analytics-owner",datasets:[{id:"dataset1",name:"values.csv",row_count:2,columns:["x","y"],sha256:"d".repeat(64),bytes:12,sheet:"",sheets:[],note:""}],analytics:{available:true,reason:"Local Python ready",session:null}});
 uiState.messages=[{id:41,role:"assistant",status:"complete",body:"```python\nprint(4)\n```",attachments:[],html:"<pre><code class='language-python'>print(4)</code></pre>"}];
 const previousAnalyticsApi=window.pywebview.api;
 window.pywebview.api=new Proxy(previousAnalyticsApi,{get:(target,name)=>{
@@ -104,9 +104,17 @@ class AnalyticsBrowserTests(BrowserHarness):
         page.wait_for_function("!!uiPendingActions.choose_dataset")
         page.evaluate("select('chat2')")
         page.wait_for_function("current==='chat2' && state.current_valid")
-        page.evaluate("uiState.capabilities.datasets.push({id:'dataset2',name:'late.csv',row_count:2});uiPendingActions.choose_dataset({value:{id:'dataset2',name:'late.csv'}})")
+        # Dataset.metadata() always supplies columns and the remaining source
+        # metadata. The ordinary Data analysis pane also repaints this shared
+        # state, so a partial fixture would fail before exercising the race.
+        page.evaluate("""() => {
+          const row = {...structuredClone(uiState.capabilities.datasets[0]), id:'dataset2', name:'late.csv'};
+          uiState.capabilities.datasets.push(row);
+          uiPendingActions.choose_dataset({value:structuredClone(row)});
+        }""")
         page.wait_for_function("!localBusy && document.querySelectorAll('#analytics-datasets input').length===2")
         self.assertFalse(page.locator("#analytics-datasets label").filter(has_text="late.csv").locator("input").is_checked())
+        self.assertIn("late.csv · 2 rows · 2 columns", page.locator("#dataset-list").inner_text())
 
     def test_closed_panel_discards_late_raster_and_reopens_without_stale_image(self):
         page = self.page; self.start()

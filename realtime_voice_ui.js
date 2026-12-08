@@ -29,10 +29,10 @@
   const control=(name,...args)=>directAction(()=>api()[name](...args));
   const who=()=>state.connected?(capabilities().account_scope||state.email):null;
   const note=text=>{$("realtime-action-note").textContent=text;};
-  let identity=null,review=null,reviewRequest=null,taskResult=null;
+  let identity=null,review=null,reviewRequest=null,taskResult=null,resultRequest=0;
   const title=id=>(state.chats||[]).find(chat=>chat.id===id)?.title||"the selected saved conversation";
   function closeReview(){review=null;reviewRequest=null;$("realtime-task-caption").replaceChildren();$("realtime-task-text").value="";$("realtime-review-panel").hidden=true;$("realtime-reviewed-transcript").replaceChildren();$("realtime-reviewed-transcript").dataset.key="";}
-  function clearTaskResult(){taskResult=null;$("realtime-task-result-text").textContent="";$("realtime-task-result-note").textContent="";$("realtime-task-result-panel").hidden=true;}
+  function clearTaskResult(){++resultRequest;taskResult=null;$("realtime-task-result-text").textContent="";$("realtime-task-result-note").textContent="";$("realtime-task-result-panel").hidden=true;}
   function chooseCaption(){const value=review?.rows?.[Number($("realtime-task-caption").value)];$("realtime-task-text").value=value?.text||"";paint();}
   async function requestReview(handoffCurrent=false){
     const request={owner:who(),chat:current};reviewRequest=request;
@@ -44,7 +44,12 @@
     if(picker.options.length)picker.selectedIndex=picker.options.length-1;
     captions($("realtime-reviewed-transcript"),review.rows);$("realtime-review-panel").hidden=false;note(value.note||"");chooseCaption();
   }
-  $("voice-dialog").addEventListener("close",()=>{closeReview();clearTaskResult();});
+  const voiceDialog=$("voice-dialog"),discardVoiceReview=()=>{closeReview();clearTaskResult();};
+  voiceDialog.querySelector('[data-close="voice-dialog"]').addEventListener("click",discardVoiceReview,true);
+  voiceDialog.addEventListener("cancel",discardVoiceReview);
+  // A close event can arrive after another showModal(). It belongs to the old
+  // dialog lifetime and must not erase a new review in the reopened dialog.
+  voiceDialog.addEventListener("close",()=>{if(!voiceDialog.open)discardVoiceReview();});
   function captions(root,rows){const key=JSON.stringify(rows);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();for(const row of rows){if(!row.text)continue;root.append(el("strong","",(row.role==="user"?"You":"APRIL")+(row.status!=="complete"?" · "+row.status:"")),el("p","",row.text));}if(!root.childElementCount)root.append(el("p","caption","Captions will appear after speech is recognized."));}
   $("realtime-connect").onclick=()=>call("connect_realtime_voice");
   $("realtime-disconnect").onclick=()=>{closeReview();return control("disconnect_realtime_voice");};
@@ -82,10 +87,10 @@
   $("realtime-task-open").onclick=()=>{const value=capabilities().realtime_voice?.task;if(value?.chat_id){$("voice-dialog").close();select(value.chat_id);}};
   $("realtime-task-stop").onclick=()=>{const value=capabilities().realtime_voice?.task;if(value?.chat_id)return control("stop",value.chat_id);};
   $("realtime-task-result").onclick=async()=>{
-    const owner=who(),chat=current,selected=capabilities().realtime_voice?.task;
+    const owner=who(),chat=current,selected=capabilities().realtime_voice?.task,request=++resultRequest;
     if(!selected||selected.chat_id!==chat)return;
     const result=await action(()=>api().realtime_task_result(selected.id,chat),true);
-    if(!result||owner!==who()||chat!==current||!$("voice-dialog").open||capabilities().realtime_voice?.task?.id!==selected.id)return;
+    if(!result||request!==resultRequest||owner!==who()||chat!==current||!$("voice-dialog").open||capabilities().realtime_voice?.task?.id!==selected.id)return;
     taskResult={...result,owner};$("realtime-task-result-text").textContent=result.text||"";
     $("realtime-task-result-note").textContent=(result.complete?"Saved reply. ":"Partial or unfinished result; review the task status. ")+(result.truncated?"This view shows the first 24,000 characters; open the conversation for the full reply.":"");
     $("realtime-task-result-panel").hidden=false;paint();

@@ -186,6 +186,22 @@ class RealtimeVoiceUITests(BrowserHarness):
         self.assertTrue(page.locator("#realtime-review-panel").is_hidden())
         self.assertEqual(page.locator("#realtime-task-text").input_value(), "")
 
+    def test_queued_old_close_event_does_not_clear_a_reopened_caption_review(self):
+        page = self.page
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{connected:true,state:'ended',chat_id:'chat1',transcript_enabled:true,transcript:[{role:'user',text:'Current reviewed caption',status:'complete'}]});return refreshState();}")
+        page.locator("#voice-open").click(); page.locator("#realtime-review").click()
+        page.wait_for_function("!document.getElementById('realtime-task-run').disabled")
+        page.locator('[data-close="voice-dialog"]').click()
+        page.locator("#voice-open").click(); page.locator("#realtime-review").click()
+        page.wait_for_function("!document.getElementById('realtime-task-run').disabled")
+        page.locator("#realtime-task-text").fill("Keep this newly reviewed wording")
+        # HTML dialog close notifications can be delivered after showModal().
+        # Reproduce that ordering explicitly without delaying the native result.
+        page.evaluate("document.getElementById('voice-dialog').dispatchEvent(new Event('close'))")
+        self.assertFalse(page.locator("#realtime-review-panel").is_hidden())
+        self.assertEqual(page.locator("#realtime-task-text").input_value(), "Keep this newly reviewed wording")
+        self.assertFalse(page.locator("#realtime-task-run").is_disabled())
+
     def test_stopped_result_remains_partial_and_cannot_be_read_as_completed_work(self):
         page = self.page
         page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{task:{id:'stopped-task',chat_id:'chat1',status:'stopped',message_id:23,result_available:true}});window.uiVoiceTaskText='Interrupted output';return refreshState();}")
