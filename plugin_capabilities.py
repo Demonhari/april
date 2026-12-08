@@ -51,6 +51,15 @@ class PluginCapabilitiesMixin:
             return self._stage_plugin_review(owner, prepared)
         return self._action(action)
 
+    def review_plugin_draft(self, manifest):
+        """Visual editor uses the same validation and one-use native review."""
+        def action():
+            owner = self._require()
+            self._plugin_review = None
+            prepared = self._packages().prepare(owner, manifest)
+            return self._stage_plugin_review(owner, prepared)
+        return self._action(action)
+
     def install_plugin_package(self, review_id):
         def action():
             owner = self._require()

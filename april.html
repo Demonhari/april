@@ -169,7 +169,7 @@ function paintControls(){
   for(const p of state.projects||[]){const opt=el("option","",p.name);opt.value=p.name;sel.append(opt);}
   sel.value=value;sel.dataset.key=key;}
  const chips=$("attachments");chips.replaceChildren();
- if(state.pending_workspace){const w=state.pending_workspace,chip=el("div","file-chip",w.name+" · "+w.count+" text files"+(w.limited?" · bounded":""));const remove=el("button","","×");remove.disabled=busy;remove.onclick=()=>action(()=>api().clear_workspace());chip.append(remove);chips.append(chip);}
+  if(state.pending_workspace){const w=state.pending_workspace,chip=el("div","file-chip",w.name+" · "+w.count+" text files"+(w.limited?" · bounded":""));if(w.roots)chip.title=w.roots.map(root=>root.alias+": "+root.name+" ("+root.count+" files)").join("\n");const remove=el("button","","×");remove.title="Clear selected folders";remove.setAttribute("aria-label","Clear selected folders");remove.disabled=busy;remove.onclick=()=>action(()=>api().clear_workspace());chip.append(remove);chips.append(chip);if((w.folder_count||1)<3){const add=el("button","file-chip","＋ Add folder");add.disabled=busy;add.onclick=()=>action(()=>api().choose_workspace(true));chips.append(add);}}
  for(const [i,file] of (state.pending_files||[]).entries()){const chip=el("div","file-chip",file.name);const remove=el("button","","×");remove.disabled=busy;remove.onclick=()=>action(()=>api().remove_file(i));chip.append(remove);chips.append(chip);}
  $("send").hidden=!!(state.busy&&!followup&&state.messages.some(m=>m.status==="streaming"));
  $("stop").hidden=!state.busy||!state.messages.some(m=>m.status==="streaming");

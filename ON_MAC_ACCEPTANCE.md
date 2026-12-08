@@ -1,5 +1,12 @@
 # APRIL 2.8 live acceptance
 
+## Incremental 2.9: seventh desktop batch
+
+- Select three separate project folders through the composer. Search for a symbol present in each, verify root aliases and captured hash/partial coverage, clear the chips, and confirm no folder tool appears on a later unrelated turn. This does not enable the local execution runtime.
+- Run a data recipe that trims, deduplicates and derives a numeric column with a zero divisor; inspect invalid counts, source/derived hashes, paginated results and the exact JSON export. Confirm the original file is unchanged.
+- Create an instruction plugin in the visual editor, decline one native install, then approve the same manifest from a fresh review. Update its version and test a locally edited managed skill and stale review. No provider should connect or become selected.
+- Dictate a message using the actual microphone, finish, review and add to the composer without sending. Close during recognition, change accounts/chats, and reject permission; confirm capture stops and late results are discarded. Try a selected audio file and verify the editable review and source hash. Repeat with an unsupported recognition locale and both voice modes; no cloud fallback or concurrent microphone capture.
+
 ## New 2.8 checks
 
 These are checks to perform on the owner's actual Mac/account. They are not

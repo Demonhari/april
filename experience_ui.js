@@ -101,8 +101,8 @@
     <p class="note">Open a CSV, TSV or XLSX snapshot up to 32 MiB, 100,000 data rows including blank rows, and one million cells. Calculations run locally over all matching rows. Select datasets for a message to share query results with your model.</p>
     <div class="section-row"><button id="dataset-choose" class="primary">Open dataset</button><label>Worksheet name (optional)<input id="dataset-sheet" maxlength="100" placeholder="First worksheet by default"></label></div>
     <div id="dataset-list" class="dataset-select"></div>
-    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="quality">Data quality and keys</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option><option value="frequency">Categorical frequencies</option><option value="regression">Linear regression (x then y)</option><option value="outliers">IQR outliers (one numeric column)</option><option value="forecast">Linear trend projection (regular x then y)</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
-    <label id="dataset-horizon-label" hidden>Projection steps (1–30)<input id="dataset-horizon" type="number" min="1" max="30" step="1" value="5"><span class="caption">Select x then y in worksheet column order. Regular unique numeric x intervals only; projections are not future facts.</span></label>
+    <div class="field-grid"><label>Dataset<select id="dataset-current"></select></label><label>Operation<select id="dataset-operation"><option value="profile">Column statistics</option><option value="quality">Data quality and keys</option><option value="rows">Browse rows</option><option value="aggregate">Grouped statistics</option><option value="histogram">Histogram</option><option value="correlation">Correlations</option><option value="frequency">Categorical frequencies</option><option value="regression">Linear regression (x then y)</option><option value="outliers">IQR outliers (one numeric column)</option><option value="forecast">Linear trend projection (regular x then y)</option><option value="pipeline">Data transformation pipeline</option></select></label><label>Columns (Command-click to select)<select id="dataset-columns" multiple size="4"></select></label><label>Group column<select id="dataset-group"><option value="">All rows</option></select></label></div>
+    <label id="dataset-recipe-label" class="stack-field" hidden>Transformation recipe (JSON)<textarea id="dataset-recipe" rows="7" maxlength="16000" placeholder="Paste a reviewed data pipeline recipe"></textarea><span class="caption">Up to six ordered steps: filter, select, drop_duplicates, trim, fill_missing, derive. Use derived column names in the final query. No Python or SQL code is run.</span></label><label id="dataset-horizon-label" hidden>Projection steps (1–30)<input id="dataset-horizon" type="number" min="1" max="30" step="1" value="5"><span class="caption">Select x then y in worksheet column order. Regular unique numeric x intervals only; projections are not future facts.</span></label>
     <details><summary>Filter rows</summary><div class="field-grid"><label>Column<select id="dataset-filter-column"><option value="">No filter</option></select></label><label>Condition<select id="dataset-filter-op"><option value="eq">Equals</option><option value="neq">Does not equal</option><option value="contains">Contains</option><option value="gt">Greater than</option><option value="gte">At least</option><option value="lt">Less than</option><option value="lte">At most</option><option value="missing">Missing</option><option value="present">Present</option></select></label><label>Value<input id="dataset-filter-value" maxlength="1000"></label></div></details>
     <details><summary>Sort browsed rows</summary><p class="caption">Sorting applies to Browse rows. Missing and nonnumeric values stay last; tied rows preserve source order.</p><div class="field-grid"><label>Sort column<select id="dataset-sort-column"><option value="">Source order</option></select></label><label>Direction<select id="dataset-sort-direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><label>Compare as<select id="dataset-sort-type"><option value="number">Numbers</option><option value="text">Exact text</option></select></label></div></details>
     <div class="section-row"><button id="dataset-query" class="primary">Run analysis</button><button id="dataset-next" hidden>Next page</button><button id="dataset-export" disabled>Save result as JSON</button></div>
@@ -124,6 +124,13 @@
     }
   }
   function querySpec(offset = 0) {
+    if($("dataset-operation").value==="pipeline"){
+      try{
+        const recipe=JSON.parse($("dataset-recipe").value);
+        if(!recipe||!Array.isArray(recipe.steps)||!recipe.query||typeof recipe.query!=="object"||Array.isArray(recipe.query))throw Error();
+        return {operation:"pipeline",steps:recipe.steps,query:{...recipe.query,offset}};
+      }catch(error){$("dataset-coverage").textContent="Enter a valid JSON recipe with steps and a final query.";return null;}
+    }
     const filter = $("dataset-filter-column").value;
     return {operation: $("dataset-operation").value, columns: [...$("dataset-columns").selectedOptions].map(o => o.value),
       group_by: $("dataset-group").value ? [$("dataset-group").value] : [],
@@ -137,12 +144,16 @@
     return node;
   }
   async function runQuery(spec) {
-    const id = currentDataset, before = generation, request = ++queryRequest; if (!id) return;
+    const id = currentDataset, before = generation, request = ++queryRequest; if (!id || !spec) return;
     const value = await action(() => api().query_dataset(id, spec)); if (!value || before !== generation || request !== queryRequest || currentDataset !== id) return;
     result = value; lastSpec = structuredClone(spec); resultDataset = id;
     const root = $("dataset-output"); root.replaceChildren();
     const stats = ["name", "numeric_count", "missing_count", "nonnumeric_count", "sum", "mean", "median", "min", "max", "q1", "q3", "population_stddev"];
-    if (value.operation === "rows") root.append(table(value.columns, value.rows));
+    if(value.operation==="pipeline"){
+      root.append(table(["Step","Input rows","Output rows","Columns","Invalid arithmetic"],value.steps.map(step=>[step.op,step.input_rows,step.output_rows,step.output_columns,step.invalid_derived_values])));
+      root.append(el("p","caption","Source SHA-256 "+value.source_sha256+" · Derived SHA-256 "+value.derived_sha256));
+      root.append(el("pre","evidence-json",JSON.stringify(value.analysis,null,2)));
+    } else if (value.operation === "rows") root.append(table(value.columns, value.rows));
     else if (value.operation === "profile") root.append(table(stats, value.columns.map(row => stats.map(key => row[key]))));
     else if (value.operation === "quality") {
       const keys = ["name", "missing_count", "distinct_present_count", "duplicate_present_count", "numeric_count", "nonnumeric_count", "mixed_numeric_text", "whitespace_count", "unique_complete_key"];
@@ -169,9 +180,10 @@
   for (const id of ["dataset-operation", "dataset-columns", "dataset-group", "dataset-filter-column", "dataset-filter-op", "dataset-sort-column", "dataset-sort-direction", "dataset-sort-type"]) $(id).addEventListener("change", clearResult);
   $("dataset-filter-value").addEventListener("input", clearResult);
   $("dataset-horizon").addEventListener("input",clearResult);
-  $("dataset-operation").addEventListener("change",()=>{$("dataset-horizon-label").hidden=$("dataset-operation").value!=="forecast";});
+  $("dataset-recipe").addEventListener("input",clearResult);
+  $("dataset-operation").addEventListener("change",()=>{$("dataset-horizon-label").hidden=$("dataset-operation").value!=="forecast";$("dataset-recipe-label").hidden=$("dataset-operation").value!=="pipeline";});
   $("dataset-query").onclick = () => runQuery(querySpec());
-  $("dataset-next").onclick = () => result?.next_offset !== null && runQuery({...lastSpec, offset: result.next_offset});
+  $("dataset-next").onclick = () => {if(result?.next_offset==null||!lastSpec)return;runQuery(lastSpec.operation==="pipeline"?{...lastSpec,query:{...lastSpec.query,offset:result.next_offset}}:{...lastSpec,offset:result.next_offset});};
   $("dataset-export").onclick = () => resultDataset && lastSpec && action(() => api().export_dataset_result(resultDataset, lastSpec));
 
   const videoDialog = makeDialog("video-review-dialog", "Review selected video frames", `
@@ -213,7 +225,7 @@
     if (who !== identity) {
       identity = who; generation++; selected.clear(); currentDataset = ""; datasetKey = ""; clearResult();
       videoRequest++; clearVideo();
-      $("quick-text").value = ""; $("quick-status").textContent = ""; $("dataset-filter-value").value = ""; $("dataset-sheet").value = "";
+      $("quick-text").value = ""; $("quick-status").textContent = ""; $("dataset-filter-value").value = ""; $("dataset-sheet").value = ""; $("dataset-recipe").value="";
       for (const node of [palette, quick, dataDialog, videoDialog]) if (node.open) node.close();
     }
     const rows = capabilities().datasets || [], key = JSON.stringify([rows, [...selected]]), busy = localBusy || state.busy || !state.connected;

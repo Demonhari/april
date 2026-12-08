@@ -71,7 +71,8 @@
   const transcribe = node("button", "", "Transcribe an audio file");
   tune.id = "voice-tune";
   transcribe.id = "voice-transcribe";
-  voiceExtras.append(tune, transcribe);
+  const dictate=node("button","","Dictate a message");dictate.id="voice-dictate";
+  voiceExtras.append(tune, transcribe,dictate);
   $("voice-dialog").querySelector(".dialog-body").append(voiceExtras);
 
   const settings = node("dialog", "workspace-dialog");
@@ -129,16 +130,52 @@
       settings.close();
     } else $("voice-settings-error").textContent = uiError || "The voice settings could not be saved.";
   };
+  const transcriptDialog=node("dialog","workspace-dialog");transcriptDialog.id="audio-transcript-review";
+  transcriptDialog.innerHTML='<div class="dialog-head"><h2>Review audio transcript</h2><button id="audio-transcript-close">Close</button></div><div class="dialog-body"><p id="audio-transcript-info" class="note"></p><textarea id="audio-transcript-text" rows="12" maxlength="100000" aria-label="Review and edit transcript"></textarea><p class="caption">Recognized locally. Check the wording before adding it to a message. Nothing is sent automatically.</p><button id="audio-transcript-use" class="primary">Add reviewed transcript to composer</button></div>';
+  document.body.append(transcriptDialog);
+  let audioReview=null;
+  function addDraft(text){const input=$("input");input.value+=(input.value?"\n\n":"")+text;input.dispatchEvent(new Event("input",{bubbles:true}));input.focus();paintControls();}
+  $("audio-transcript-close").onclick=()=>transcriptDialog.close();
+  transcriptDialog.addEventListener("close",()=>{audioReview=null;$("audio-transcript-text").value="";$("audio-transcript-info").textContent="";});
+  $("audio-transcript-use").onclick=()=>{
+    if(!audioReview||audioReview.generation!==interfaceGeneration||audioReview.chat!==current||localBusy||state.busy)return;
+    const text=$("audio-transcript-text").value.trim();if(!text)return;
+    const label="Audio transcript · "+audioReview.result.name+" (reviewed text)";
+    transcriptDialog.close();addDraft(label+"\n"+text);
+  };
   transcribe.onclick = async () => {
-    const generation = interfaceGeneration;
+    const generation = interfaceGeneration,chat=current;
     const result = await action(() => api().transcribe_audio($("voice-locale").value));
-    if (!result || generation !== interfaceGeneration || !state.connected) return;
-    const input = $("input");
-    input.value += (input.value ? "\n\n" : "") + "Audio transcript · " + result.name + "\n" + result.text;
-    input.dispatchEvent(new Event("input", {bubbles: true}));
-    $("voice-dialog").close();
-    input.focus();
-    paintControls();
+    if (!result || generation !== interfaceGeneration || !state.connected || chat!==current || !$("voice-dialog").open) return;
+    audioReview={generation,chat,result};
+    $("audio-transcript-info").textContent=result.name+" · "+result.seconds+" seconds · "+result.locale+" · SHA-256 "+result.sha256;
+    $("audio-transcript-text").value=result.text;
+    $("voice-dialog").close();transcriptDialog.showModal();
+  };
+
+  const dictationDialog=node("dialog","workspace-dialog");dictationDialog.id="dictation-dialog";
+  dictationDialog.innerHTML='<div class="dialog-head"><h2>Dictate a message</h2><button id="dictation-close">Discard</button></div><div class="dialog-body"><p id="dictation-status" role="status" class="note"></p><div id="dictation-text" class="voice-transcript" aria-live="polite"></div><p class="caption">Speech stays on your Mac. Finish recording and review before adding the text to the composer.</p><div class="dialog-actions"><button id="dictation-finish">Finish recording</button><button id="dictation-use" class="primary">Use transcript</button></div></div>';
+  document.body.append(dictationDialog);
+  let dictationReview=null;
+  function cancelDictation(review){if(review?.id&&state.connected)api().cancel_dictation(review.id).catch(()=>{});}
+  $("dictation-close").onclick=()=>dictationDialog.close();
+  dictationDialog.addEventListener("close",()=>{const prior=dictationReview;dictationReview=null;cancelDictation(prior);$("dictation-text").textContent="";$("dictation-status").textContent="";});
+  dictate.onclick=async()=>{
+    const review={generation:interfaceGeneration,chat:current,id:null};
+    dictationReview=review;$("voice-dialog").close();dictationDialog.showModal();$("dictation-status").textContent="Review native microphone permission.";
+    $("dictation-finish").disabled=$("dictation-use").disabled=true;
+    const value=await action(()=>api().start_dictation(review.chat,$("voice-locale").value));
+    if(value?.id)review.id=value.id;
+    if(dictationReview!==review||review.generation!==interfaceGeneration||review.chat!==current||!dictationDialog.open){cancelDictation(review);return;}
+    if(!value?.id){$("dictation-status").textContent=uiError||"Dictation was not started.";return;}
+    paint();
+  };
+  $("dictation-finish").onclick=()=>{if(dictationReview?.id)action(()=>api().finish_dictation(dictationReview.id));};
+  $("dictation-use").onclick=async()=>{
+    const review=dictationReview;if(!review?.id||review.chat!==current)return;
+    const value=await action(()=>api().take_dictation(review.id,review.chat));
+    if(!value?.text||dictationReview!==review||review.generation!==interfaceGeneration||review.chat!==current)return;
+    dictationReview=null;dictationDialog.close();addDraft(value.text);
   };
 
   function paint() {
@@ -155,6 +192,8 @@
       $("tool-desktop").checked = false;
       remember.checked = live.checked = false;
       if (settings.open) settings.close();
+      if(transcriptDialog.open)transcriptDialog.close();
+      if(dictationDialog.open)dictationDialog.close();
     }
     const info = cap.desktop || {};
     $("desktop-status").textContent = info.enabled ? "Connected · " + info.application + (info.applications?.length > 1 ? " · " + info.applications.length + " granted apps" : "") + (info.window ? " · " + info.window : "") :
@@ -176,7 +215,17 @@
     }
     const voice = cap.voice || {};
     sendSpeech.disabled = !voice.active || !["listening","holding"].includes(voice.state) || !voice.text;
-    tune.disabled = transcribe.disabled = busy || !state.connected || !!voice.active;
+    const dictation=cap.dictation||{};
+    tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
+    if(audioReview&&audioReview.chat!==current&&transcriptDialog.open)transcriptDialog.close();
+    $("audio-transcript-use").disabled=busy||!audioReview;
+    if(dictationReview&&dictationReview.chat!==current&&dictationDialog.open)dictationDialog.close();
+    if(dictationReview?.id&&dictation.id===dictationReview.id){
+      $("dictation-text").textContent=dictation.text||"";
+      $("dictation-status").textContent=dictation.error||(dictation.ready?"Transcript ready for review.":dictation.state==="holding"?"Speech captured; finish recording to review.":dictation.state==="listening"?"Listening on this Mac…":dictation.state==="finalizing"?"Finishing transcript…":"Preparing on-device recognition…");
+      $("dictation-finish").disabled=busy||!["listening","holding"].includes(dictation.state)||!dictation.text;
+      $("dictation-use").disabled=busy||!dictation.ready;
+    }
     const preferred = cap.voice_preferences?.locale;
     if (preferred && preferred !== lastPreferredLocale && !voice.active) {
       lastPreferredLocale = preferred;

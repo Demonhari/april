@@ -483,7 +483,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             selected_providers(checked.get("connector", ""), self.connection_state)
             if model not in {m["slug"] for m in self.models}:
                 raise ChatError("Choose an available model.")
-            if self._voice_context or self._realtime_active():
+            if self._voice_context or self._realtime_active() or getattr(self,"_dictation_active",lambda:False)():
                 raise ChatError("Stop the current voice session before starting another.")
             try:
                 playing=self._speaker.speaking()

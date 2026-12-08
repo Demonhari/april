@@ -8,6 +8,8 @@ from browser_tools import BrowserProfile, BrowserSession
 from chat import ChatError
 from desktop_tools import AppleAccessibility, DesktopError, DesktopSession
 from native_voice import VoiceError, VoiceSession, on_device_locales, transcribe_audio_file
+from audio_review import review_audio
+from dictation import Dictation
 
 
 VOICE_DEFAULTS = {"voice": "", "rate": 175, "volume": 1.0, "silence_seconds": 1.6,
@@ -21,10 +23,12 @@ class DesktopCapabilitiesMixin:
         self._desktop_candidates_at = 0
         self._browser_profiles = {}
         self._voice_preference_cache = None
+        self._dictation = Dictation()
         with self.store.lock, self.store.db:
             self.store.db.execute("CREATE TABLE IF NOT EXISTS voice_preferences(owner TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
     def _reset_desktop_capabilities(self):
+        if getattr(self,"_dictation",None):self._dictation.cancel()
         if getattr(self, "desktop", None):
             self.desktop.close()
         self.desktop = None
@@ -52,7 +56,8 @@ class DesktopCapabilitiesMixin:
         return {"desktop": self.desktop.status() if getattr(self, "desktop", None) else {
                     "enabled": False, "available": sys.platform == "darwin", "application": ""},
             "browser_session": self.browser.status() if self.browser else {"enabled": False},
-            "voice_preferences": preferences}
+            "voice_preferences": preferences,
+            "dictation": self._dictation.status(self.owner) if getattr(self,"_dictation",None) else {"active":False}}
 
     def list_desktop_apps(self):
         def action():
@@ -202,13 +207,49 @@ class DesktopCapabilitiesMixin:
         except (VoiceError, ChatError) as exc:
             return {"error": str(exc)}
 
+    def _dictation_active(self):
+        return bool(getattr(self,"_dictation",None) and self._dictation.active())
+
+    def start_dictation(self, chat_id=None, locale="en-US"):
+        def action():
+            owner=self._require()
+            if chat_id is not None:
+                self._chat_store(owner,chat_id)
+            if self._dictation_active() or self._voice_context or getattr(self,"_realtime_active",lambda:False)():
+                raise ChatError("End the current microphone session first.")
+            if self._speaker.speaking():
+                raise ChatError("Stop read-aloud before dictating.")
+            if not self._confirm_native("Dictate a local message?",
+                "Speech recognition stays on this Mac. The microphone is used only for this bounded session (up to 50 seconds of speech). Nothing is sent to a model. Finish and review the transcript before adding it to your composer."):
+                return False
+            if self._require()!=owner:
+                raise ChatError("The account changed. Start dictation again.")
+            preferences=self._voice_preferences()
+            return self._dictation.start(owner,chat_id,locale,silence=preferences["silence_seconds"],
+                                         initial_timeout=preferences["initial_timeout"])
+        return self._action(action)
+
+    def finish_dictation(self, ident):
+        return self._action(lambda:self._dictation.finish(self._require(),ident))
+
+    def take_dictation(self, ident, chat_id=None):
+        return self._action(lambda:self._dictation.take(self._require(),ident,chat_id))
+
+    def cancel_dictation(self, ident):
+        with self.guard:
+            if not self.owner:return {"value":False}
+            return {"value":self._dictation.cancel(self.owner,ident)}
+
     def transcribe_audio(self, locale="en-US"):
         def action():
-            self._require()
-            if self._voice_context:
+            owner=self._require()
+            if self._voice_context or getattr(self,"_realtime_active",lambda:False)() or self._dictation_active():
                 raise ChatError("End the voice session before transcribing an audio file.")
             path = self._pick("OPEN", file_types=("Audio (*.wav;*.aiff;*.aif;*.m4a;*.mp3;*.caf)",))
             if path is None:
                 return False
-            return transcribe_audio_file(path, locale)
+            result=review_audio(path,locale,transcribe_audio_file)
+            if self._require()!=owner:
+                raise ChatError("The account changed. Select the audio again.")
+            return result
         return self._action(action)

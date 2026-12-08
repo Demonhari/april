@@ -118,7 +118,7 @@ class RealtimeVoiceCapabilitiesMixin:
                         raise ChatError("Reconnect the selected voice app.")
                     identities[provider] = self._realtime_connection_identity(record)
                 tools, mapping = connected_read_tools(providers)
-            if self._realtime_active() or self._voice_context:
+            if self._realtime_active() or self._voice_context or getattr(self,"_dictation_active",lambda:False)():
                 raise ChatError("End the current voice conversation before starting another.")
             if self._speaker.speaking() or any("speech" in task.resources for task in self.tasks.active()):
                 raise ChatError("Stop read-aloud or the current spoken task before starting real-time voice.")

@@ -27,7 +27,7 @@ from speech import Speaker
 from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, native_token_prompt, dispatch_many, selected_providers
 from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
 from reviewed_actions import validate_action, execute_action, ActionQueue, ActionError, action_label
-from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError
+from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError, combine_snapshots, MAX_FOLDERS
 from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 from capabilities import CapabilitiesMixin
 from information_capabilities import InformationCapabilitiesMixin
@@ -582,18 +582,23 @@ class Bridge(IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, Coding
             return metadata(combined)
         return self._action(action)
 
-    def choose_workspace(self):
+    def choose_workspace(self, append=False):
         def action():
-            self._require()
-            if not self._confirm_native("Select a read-only local workspace?",
-                    "APRIL captures a bounded in-memory text snapshot. Hidden paths, common credential names and symlinks are excluded, but other secrets may remain. Choose only a folder safe to share with the selected model. The snapshot is used for the next submitted turn only; no files are written."):
+            owner=self._require()
+            if type(append) is not bool:
+                raise ChatError("Choose whether to add or replace the selected folders.")
+            existing=self.pending_workspace if append else None
+            if existing and snapshot_metadata(existing)["folder_count"]>=MAX_FOLDERS:
+                raise ChatError("At most three folders can be selected for a turn.")
+            if not self._confirm_native("Add a read-only local folder?" if append else "Select a read-only local workspace?",
+                    "APRIL captures a bounded in-memory text snapshot. Hidden paths, common credential names and symlinks are excluded, but other secrets may remain. Choose only a folder safe to share with the selected model. Up to three folders can be selected; the snapshots are used for the next submitted turn only. No files are written or execution granted."):
                 return False
-            import webview
-            enum=getattr(webview,"FileDialog",None)
-            mode=enum.FOLDER if enum else webview.FOLDER_DIALOG
-            selected=self._window.create_file_dialog(mode,allow_multiple=False)
-            if not selected:return False
-            self.pending_workspace=snapshot_folder(selected if isinstance(selected,str) else selected[0])
+            path=self._pick("FOLDER",allow_multiple=False)
+            if path is None:return False
+            chosen=snapshot_folder(path)
+            if self._require()!=owner or (append and self.pending_workspace is not existing):
+                raise ChatError("The account or folder selection changed. Choose the folder again.")
+            self.pending_workspace=combine_snapshots(existing,chosen)
             return snapshot_metadata(self.pending_workspace)
         return self._action(action)
 

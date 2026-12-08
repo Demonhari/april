@@ -5,7 +5,9 @@ investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
 the local source of truth; credentials stay in macOS Keychain.
 
-The incremental 2.9 work adds an optional persistent local recall-prefix index,
+The incremental 2.9 work includes multi-folder read-only source snapshots, a
+visual plugin package editor, reproducible data transformation recipes, reviewed
+on-device file transcription and local composer dictation. It also adds an optional persistent local recall-prefix index,
 regular-cadence trend projections and IQR outlier detection, more Space formula
 previews, multi-selection forms and a ranked command palette. See
 [APRIL_2_9_PROGRESS.md](APRIL_2_9_PROGRESS.md) for bounds and remaining work.
