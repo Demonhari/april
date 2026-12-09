@@ -108,6 +108,8 @@
     for (const row of value.memory?.records || []) memory.append(el("p", "", row.memory_key + ": " + row.content));
     if (!value.memory?.records?.length) memory.append(el("p", "caption", "No reviewed memories were selected for this request and project."));
     memory.append(el("p", "caption", value.memory?.confidence_note || "Memory approval does not independently verify a statement."));
+    const queryCoverage = value.memory?.retrieval?.query_coverage;
+    if (queryCoverage) memory.append(el("p", "caption", queryCoverage.usable_facets + " / " + queryCoverage.facets.length + " request excerpts have usable local embeddings, covering " + queryCoverage.covered_chars + " / " + queryCoverage.source_chars + " characters. " + (queryCoverage.latest_usable ? "Latest user wording is included." : "Latest user wording uses lexical recall.")));
     context.body.append(requirements, history, memory);
   }); contextOpen.id = "request-context-open"; panel.append(contextOpen);
   context.node.addEventListener("close", () => { contextRequest++; });

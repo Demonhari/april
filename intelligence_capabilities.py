@@ -21,7 +21,18 @@ class IntelligenceCapabilitiesMixin:
     def _intelligence_state(self):
         if not self.owner:
             return {"assistants": [], "study_decks": []}
-        return {"assistants": self._assistant_profiles().list(self.owner), "study_decks": self._study_decks().list(self.owner)}
+        return {"assistants": self._assistant_profiles().list(self.owner), "study_decks": self._study_decks().list(self.owner),
+                "default_assistant": self._default_assistant_state(self.owner)}
+
+    def _default_assistant_state(self, owner):
+        return {**self._assistant_profiles().default(owner), "account_scope": hashlib.sha256(owner.encode()).hexdigest()}
+
+    def set_default_assistant(self, selection, expected_revision):
+        def action():
+            owner = self._require()
+            self._assistant_profiles().set_default(owner, selection, expected_revision)
+            return self._default_assistant_state(owner)
+        return self._action(action)
 
     def _intelligence_guidance(self, owner, options, query=""):
         if owner != self.owner:
@@ -40,7 +51,8 @@ class IntelligenceCapabilitiesMixin:
 
     def list_assistants(self):
         return self._action(lambda: {"assistants": self._assistant_profiles().list(self._require()),
-                                    "templates": list(ASSISTANT_TEMPLATES), "recommended_tools": list(RECOMMENDED_TOOLS)}, allow_during_work=True)
+                                    "templates": list(ASSISTANT_TEMPLATES), "recommended_tools": list(RECOMMENDED_TOOLS),
+                                    "default_assistant": self._default_assistant_state(self._require())}, allow_during_work=True)
 
     def get_assistant(self, ident):
         return self._action(lambda: self._assistant_profiles().get(self._require(), ident), allow_during_work=True)

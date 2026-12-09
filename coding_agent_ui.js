@@ -10,7 +10,7 @@
   body.append(search);
   const failures = el("section", "section-card");
   failures.innerHTML = `<h3>Investigate recorded failures</h3><p class="caption">Compare completed command receipts with the current saved source, then review a focused repair task. Later successes for the same command supersede earlier failures.</p>
-    <button id="coding-failures-refresh">Read current failure evidence</button><p id="coding-failures-note" class="caption" role="status"></p><div id="coding-failures-list"></div>`;
+    <button id="coding-failures-refresh">Read current failure evidence</button><p id="coding-failures-note" class="caption" role="status"></p><div id="coding-repair-history"></div><div id="coding-failures-list"></div>`;
   body.append(failures);
   const isolation = el("section", "section-card");
   isolation.innerHTML = `<h3>Isolated Git worktree</h3><p class="caption">Prepare a separate checkout of the reviewed commit. Setup runs after review in Terminal. Uncommitted changes stay in the original folder; APRIL runs one local coding task at a time.</p>
@@ -20,7 +20,7 @@
   const review = el("dialog", "workspace-dialog"); review.id = "coding-repair-dialog";
   review.innerHTML = `<div class="dialog-head"><h2 id="coding-repair-title">Review source-bound repair</h2><button id="coding-repair-close">Close</button></div><div class="dialog-body">
     <p id="coding-repair-note" class="note"></p><pre id="coding-repair-prompt" class="evidence-json" style="white-space:pre-wrap;max-height:50vh;overflow:auto;user-select:text"></pre>
-    <p class="caption">Starting requires native review and the separately enabled restricted Local work runtime for this folder. A source or receipt change invalidates this repair review.</p>
+    <p class="caption">Starting requires a saved conversation, native review and the separately enabled restricted Local work runtime for this folder. Each exact failure receipt can start once; up to three reviewed starts are available on unchanged source. A source or receipt change invalidates this repair review.</p>
     <button id="coding-repair-run" class="primary">Review and run repair</button></div>`;
   review.setAttribute("aria-labelledby", "coding-repair-title"); document.body.append(review);
   let identity = null, folder = null, generation = 0, pending = null;
@@ -31,13 +31,14 @@
     if (who !== identity || code.folder !== folder) {
       generation++; identity = who; folder = code.folder; pending = null; review.close();
       for (const id of ["coding-source-note", "coding-failures-note", "coding-worktree-result", "coding-repair-note", "coding-repair-prompt"]) $(id).textContent = "";
-      $("coding-source-matches").replaceChildren(); $("coding-failures-list").replaceChildren();
+      $("coding-source-matches").replaceChildren(); $("coding-failures-list").replaceChildren(); $("coding-repair-history").replaceChildren();
       $("coding-source-query").value = $("coding-worktree-name").value = ""; $("coding-source-semantic").checked = false;
     }
     const busy = localBusy || state.busy || !state.connected || !code.enabled;
     for (const id of ["coding-source-search", "coding-failures-refresh", "coding-worktree-export"]) $(id).disabled = busy;
-    for (const button of [...$("coding-source-matches").querySelectorAll("button"), ...$("coding-failures-list").querySelectorAll("button")]) button.disabled = busy;
-    $("coding-repair-run").disabled = busy || !pending || !cap.execution?.enabled || cap.execution.workspace !== folder || !state.models?.length;
+    for (const button of [...$("coding-source-matches").querySelectorAll("button"), ...$("coding-failures-list").querySelectorAll("button")]) button.disabled = busy || button.dataset.blocked === "true";
+    $("coding-repair-run").disabled = busy || !pending || state.temporary || !cap.execution?.enabled || cap.execution.workspace !== folder || !state.models?.length;
+    if(pending)$("coding-repair-note").textContent=pending.note+(state.temporary?" Choose a saved conversation to keep repair attempts reviewable.":"");
   }
   $("coding-source-search").onclick = async () => {
     const token = generation, value = await action(() => api().search_code_sources($("coding-source-query").value, $("coding-source-semantic").checked));
@@ -60,14 +61,18 @@
     const token = generation, value = await action(() => api().code_failure_analysis());
     if (!value || !valid(token)) return; pending = null;
     $("coding-failures-note").textContent = "Source " + value.source_digest + ". " + value.note + " " + (value.scope_note || "") + (value.coverage_limited ? " Command coverage is limited." : "");
+    const history=$("coding-repair-history");history.replaceChildren();
+    if(value.repair_history){const summary=value.repair_history;history.append(el("p","note",summary.used+" of "+summary.limit+" reviewed repair starts used on this source. "+summary.note));for(const attempt of summary.attempts||[]){const item=el("div","section-row");item.append(el("p","caption grow","Failure signature "+attempt.signature.slice(0,12)+" · "+({start_requested:"Start requested; outcome not recorded",start_accepted:"Start accepted; inspect conversation for outcome",start_unconfirmed:"Start unconfirmed; receipt remains consumed"}[attempt.status]||"Inspect recorded start")));if(attempt.chat_id){const open=el("button","","Open attempt conversation");open.onclick=()=>{$("coding-dialog").close();select(attempt.chat_id);};item.append(open);}history.append(item);}}
     const root = $("coding-failures-list"); root.replaceChildren();
     for (const row of value.failures || []) {
       const card = el("section", "section-card"); card.append(el("strong", "", "Exit " + row.exit_code + " · " + row.command), el("p", "caption", "Suggested category: " + row.category), el("pre", "evidence-json", row.observed_output), el("p", "note", row.suggested_investigation));
+      if(row.matching_failure_receipts)card.append(el("p","caption",row.matching_failure_receipts+" matching failed command receipt"+(row.matching_failure_receipts===1?"":"s")+" on this source."));
+      if(row.repair)card.append(el("p","note",row.repair.signature_attempts+" earlier reviewed start"+(row.repair.signature_attempts===1?"":"s")+" for this signature. "+row.repair.reason));
       const prepare = el("button", "", "Prepare repair task"); prepare.onclick = async () => {
         const before = generation, result = await action(() => api().prepare_code_repair(row.id, value.source_digest));
         if (!result || !valid(before)) return; pending = result;
         $("coding-repair-note").textContent = result.note; $("coding-repair-prompt").textContent = result.prompt; review.showModal(); paint();
-      }; card.append(prepare); root.append(card);
+      }; prepare.dataset.blocked=String(row.repair?.eligible===false);card.append(prepare); root.append(card);
     }
     if (!root.childElementCount) root.append(el("p", "caption", "No current failed command receipts are available. This does not certify that tests passed. Run the relevant check in the coding sandbox first.")); paint();
   };

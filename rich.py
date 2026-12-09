@@ -31,6 +31,8 @@ BLOCK_GUIDANCE=(
     "\nWhen genuinely useful, you may emit a fenced april-chart JSON block with "
     '{"title":"Revenue","labels":["Jan","Feb"],"values":[10,20],"type":"bar"} '
     "or type line. For multiple series use series:[{name,values}] instead of values; labels are shared, and bar charts may use stacked:true. "
+    "Line charts may supply x_values (one increasing finite number per label) for proportional horizontal spacing, plus x_coordinate_label to state its meaning and units. "
+    "Never reorder or infer coordinates; april-data derives elapsed days only from increasing date-only YYYY-MM-DD values, without timezone conversion. "
     "Pie charts use one values list with nonnegative values. Scatter charts omit labels and use series:[{name,points:[[x,y],...]}]. "
     "Optional description, x_label and y_label explain the data. Charts support up to eight series and 250 points per series. Values must be actual supplied or calculated data, not invented. "
     "Use a fenced april-card JSON block with title and rows (array of [label,value] strings) "

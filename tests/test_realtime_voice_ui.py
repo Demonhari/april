@@ -5,12 +5,13 @@ MOCK = r'''
 uiState.capabilities.realtime_voice={available:true,connected:false,active:false,state:"idle",model:"gpt-realtime-2.1"};
 const originalRealtimeApi=window.pywebview.api;
 window.pywebview.api=new Proxy(originalRealtimeApi,{get:(target,name)=>{
- if(!["connect_realtime_voice","disconnect_realtime_voice","start_realtime_voice","mute_realtime_voice","end_realtime_voice","review_realtime_transcript","review_realtime_task","prepare_realtime_task","run_realtime_task","realtime_task_result","save_realtime_transcript","submit_realtime_visual"].includes(name))return target[name];
+ if(!["connect_realtime_voice","disconnect_realtime_voice","start_realtime_voice","mute_realtime_voice","end_realtime_voice","submit_realtime_turn","review_realtime_transcript","review_realtime_task","prepare_realtime_task","run_realtime_task","realtime_task_result","save_realtime_transcript","submit_realtime_visual"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args});const value=uiState.capabilities.realtime_voice;
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
   if(name==="connect_realtime_voice")value.connected=true;
-  if(name==="start_realtime_voice")Object.assign(value,{active:true,state:"listening",voice:args[0],limit_minutes:args[1],seconds:2,caption:"<img src=x onerror=alert(1)> spoken reply"});
+  if(name==="start_realtime_voice")Object.assign(value,{active:true,state:"listening",voice:args[0],limit_minutes:args[1],turn_style:args[4]||"balanced",seconds:2,caption:"<img src=x onerror=alert(1)> spoken reply"});
+  if(name==="submit_realtime_turn")Object.assign(value,{state:"responding",can_submit_turn:false,manual_input_ms:0});
   if(name==="start_realtime_voice"&&args[2])Object.assign(value,{chat_id:args[2],transcript_enabled:args[3].transcript,transcript:[]});
   if(name==="review_realtime_task")Object.assign(value,{active:false,state:"ended",caption:""});
   if(["review_realtime_transcript","review_realtime_task"].includes(name))return {value:{id:"review1",chat_id:value.chat_id,rows:structuredClone(value.transcript),note:"Review these recognition captions."}};
@@ -35,6 +36,30 @@ window.pywebview.api=new Proxy(originalRealtimeApi,{get:(target,name)=>{
 
 class RealtimeVoiceUITests(BrowserHarness):
     EXTRA_MOCK = MOCK
+
+    def test_manual_turn_choice_submission_and_observation_are_explicit(self):
+        page = self.page
+        page.locator("#voice-open").click(); page.locator("#realtime-connect").click()
+        page.wait_for_function("!localBusy && !document.getElementById('realtime-start').disabled")
+        page.locator("#realtime-turn-style").select_option("manual")
+        self.assertIn("Audio is transmitted while listening", page.locator("#realtime-turn-note").inner_text())
+        page.locator("#realtime-start").click()
+        page.wait_for_function("!localBusy && !document.getElementById('realtime-banner').hidden")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args"), ["marin", 15, None, None, "manual"])
+        self.assertTrue(page.locator("#realtime-turn-style").is_disabled())
+        self.assertFalse(page.locator("#realtime-send-turn").is_hidden())
+        self.assertTrue(page.locator("#realtime-send-turn").is_disabled())
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice,{manual_input_ms:3200,can_submit_turn:true,timing:{samples:2,latest_first_audio_ms:720,median_first_audio_ms:810,measurement:'send_to_first_audio'}});return refreshState();}")
+        self.assertIn("3.2s", page.locator("#realtime-turn-note").inner_text())
+        self.assertIn("720 ms", page.locator("#realtime-timing").inner_text())
+        self.assertIn("excludes speaker playback delay", page.locator("#realtime-timing").inner_text())
+        page.locator("#realtime-send-turn").click()
+        page.wait_for_function("document.getElementById('realtime-send-turn').disabled")
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='submit_realtime_turn').length"), 1)
+        page.evaluate("() => {uiState.email='new@example.invalid';uiState.capabilities.realtime_voice={available:true,connected:false,active:false,state:'idle'};return refreshState();}")
+        self.assertEqual(page.locator("#realtime-turn-style").input_value(), "balanced")
+        self.assertTrue(page.locator("#realtime-send-turn").is_hidden())
+        self.assertEqual(page.locator("#realtime-timing").inner_text(), "")
 
     def test_setup_does_not_open_microphone_and_explicit_controls_use_native_calls(self):
         page = self.page

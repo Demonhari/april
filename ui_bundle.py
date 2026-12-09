@@ -8,7 +8,7 @@ MODULES = (
     "coding_acceptance_ui.js", "research_ui.js", "response_evaluation_ui.js", "experience_ui.js", "analytics_ui.js",
     "intelligence_ui.js", "workspace_hub_ui.js", "realtime_voice_ui.js", "information_ui.js", "task_assistance_ui.js",
     "output_workflows_ui.js", "space_ui.js", "scientific_ui.js",
-    "intelligence_experience_ui.js", "plugin_packages_ui.js", "personal_agent_ui.js", "responsibility_monitor_ui.js",
+    "intelligence_experience_ui.js", "plugin_packages_ui.js", "personal_agent_ui.js", "responsibility_monitor_ui.js", "daily_briefing_ui.js",
     "coding_agent_ui.js", "code_projects_ui.js",
 )
 

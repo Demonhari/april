@@ -121,13 +121,20 @@
       const section = el("section", "section-card"), report = audit.report || {}, coverage = report.coverage || {};
       section.append(el("h3", "", "Audit from " + new Date(audit.recorded_at * 1000).toLocaleString()), el("p", "caption", "Run status: " + audit.run_status + ". Evidence can be useful even when the run did not complete."),
         el("p", "caption", (coverage.receipts_examined || 0) + " / " + (coverage.receipts_total || 0) + " receipts examined · " + (coverage.passages || 0) + " catalog passages. " + (coverage.complete ? "The bounded receipt catalog fit." : "Some receipts or passages were outside the catalog budget.")));
+      if (coverage.additional_passages_resolved) section.append(el("p", "caption", coverage.additional_passages_resolved + " additional passages from " + coverage.additional_receipts_resolved + " receipts were read directly using their saved source identifiers."));
       for (const claim of report.claims || []) {
         const card = el("section", "section-card"); card.dataset.auditStatus = claim.status;
         card.append(el("h4", "", claim.claim), el("p", "note", String(claim.status || "unavailable").replaceAll("_", " ")), el("p", "caption", claim.interpretation || "Claim interpretation is a model judgment."));
+        const observations = claim.source_observations;
+        if (observations) {
+          card.append(el("p", "caption", observations.distinct_receipts + " saved receipts · " + observations.distinct_source_urls + " source URLs · " + observations.passages_with_reported_publication_or_update_date + " passages with reported publication/update dates. These counts do not establish authority or independence."));
+          for (const repeated of observations.repeated_source_urls || []) card.append(el("p", "caption", "Repeated source across " + repeated.receipt_ids.length + " receipts: " + repeated.url));
+        }
         for (const passage of claim.passages || []) {
           const detail = el("details"), label = el("summary", "", passage.stance + " · receipt " + passage.evidence_id + " · " + passage.tool);
           detail.append(label, el("blockquote", "source-passage", passage.quote), el("p", "caption", passage.path + " · " + String(passage.coverage || "unavailable").replaceAll("_", " ")),
             el("p", passage.source_receipt_current ? "caption" : "inline-error", passage.source_receipt_current ? "The saved source receipt still matches this audit." : "The original receipt is missing or changed. Recheck this passage before relying on it."));
+          for (const date of passage.source_dates || []) detail.append(el("p", "caption", "Source-reported " + String(date.kind).replaceAll("_", " ") + " (" + date.field + "): " + String(date.value) + ". Date not independently verified."));
           for (const url of passage.urls || []) {
             const link = el("button", "", "Open source: " + url); link.onclick = () => { if (scope === ownerScope && current === chat) readAction(() => api().open_link(url)); }; detail.append(link);
           }

@@ -202,10 +202,18 @@ def indexed_matches(db, owner, project, chat_id, query, *, embedder=None, model_
     if embedder is None:
         return result
     try:
-        q = _unit(embedder(query[:1200]))
+        from recall_queries import embed_queries
+        queries, coverage = embed_queries(query, embedder, lambda value: _unit(value) is not None)
+        result["query_coverage"] = coverage
+        units = [_unit(vector) for _, vector in queries]
     except Exception:
         return result
-    if q is None:
+    if not units:
+        return result
+    # A single model key has one dimension. Discard malformed mixed dimensions
+    # instead of treating unrelated spaces as comparable evidence.
+    dimension = len(units[0])
+    if any(len(unit) != dimension for unit in units):
         return result
     groups, coverage = _plan(db, owner, project, chat_id)
     planned = {(message_id, start): (end, size) for message_id, size, spans in groups for start, end in spans}
@@ -218,12 +226,12 @@ def indexed_matches(db, owner, project, chat_id, query, *, embedder=None, model_
         passage = row["passage"]
         if len(passage) != end - start or not passage.strip() or row["digest"] != _digest(passage):
             continue
-        vector = _unpack(row["vector"], len(q))
+        vector = _unpack(row["vector"], dimension)
         if vector is None:
             continue
         result["indexed"] += 1
         indexed_ids.add(row["message_id"])
-        score = math.fsum(a * b for a, b in zip(q, vector))
+        score = max(math.fsum(a * b for a, b in zip(unit, vector)) for unit in units)
         if score >= .35:
             scored.append({"message_id": row["message_id"], "role": row["role"],
                            "title": row["title"], "start": start, "end": end, "source_length": size,

@@ -155,6 +155,15 @@
     options(style, ["General", "0", "0.00", "0%", "0.0%", "0.00%", "#,##0", "#,##0.00", "$#,##0.00", "£#,##0.00", "₹#,##0.00", "yyyy-mm-dd"].map(value => [value, value]));
     button(format, "Apply number format to draft", () => transformDraft({type: "format", sheet: sheetIndex, range: range.value, number_format: style.value}));
     form.append(pivot, format); details.append(form); root.append(details);
+    const paste = el("details"); paste.append(el("summary", "", "Paste a rectangular cell range"));
+    paste.append(el("p", "caption", "Paste tab-separated cells here and choose their top-left destination. The range replaces existing cells in this draft. You can explicitly expand the worksheet with blank rows and columns when needed."));
+    const start = operationField(paste, "Paste starting cell", el("input")); start.maxLength = 12; start.value = selectedCell ? columnName(selectedCell[1]) + (selectedCell[0] + 1) : "A1";
+    let destinationEdited=false;start.oninput=()=>{destinationEdited=true;};paste.ontoggle=()=>{if(paste.open&&!destinationEdited&&selectedCell)start.value=columnName(selectedCell[1])+(selectedCell[0]+1);};
+    const mode = operationField(paste, "Pasted cell types", el("select")); options(mode, [["text", "Keep every cell as text"], ["values", "Recognize numbers, booleans and blanks"]]);
+    const values = operationField(paste, "Tab-separated cells", el("textarea")); values.rows = 5; values.maxLength = 100000; values.spellcheck = false;
+    const expand=operationField(paste,"Expand worksheet to fit",el("input"));expand.type="checkbox";expand.style.width="auto";expand.parentElement.style.flexDirection="row";expand.parentElement.style.alignItems="center";
+    button(paste, "Apply pasted range to draft", () => transformDraft({type: "paste", sheet: sheetIndex, start: start.value, text: values.value, mode: mode.value, expand: expand.checked}));
+    paste.append(el("p", "caption", "Up to 5,000 cells. Leading zeroes, long identifiers and text beginning with = stay literal; pasting never creates formulas. Existing number formats are preserved. Preview and save the revision after reviewing your changes.")); root.append(paste);
   }
   function passageOperations(root, input) {
     const details = el("details"), selected = operationField(details, "Selected passage", el("textarea")), replacement = operationField(details, "Replacement passage", el("textarea"));
@@ -178,7 +187,7 @@
     button(toolbar, "Add worksheet", () => { let number = workbook.length + 1; while (workbook.some(row => row.name === "Sheet " + number)) number++; workbook.push({name: "Sheet " + number, rows: [["Name", "Value"], ["", 0]]}); sheetIndex = workbook.length - 1; rowStart = columnStart = 0; changed(); renderEditor(); }, workbook.length >= 30);
     button(toolbar, "Remove worksheet", () => { workbook.splice(sheetIndex, 1); sheetIndex = 0; changed(); renderEditor(); }, workbook.length <= 1);
     root.append(toolbar); field(root, "Worksheet name", sheet.name, value => { sheet.name = value; }, {maxLength: 31});
-    root.append(el("p", "caption", "Edit cells directly. Choose Formula explicitly for a calculation; ordinary text beginning with = stays literal. Choose Preview to recalculate supported numeric formulas locally; unsupported formulas are marked and the exported workbook retains all expressions."));
+    root.append(el("p", "caption", "Edit cells directly. Choose Formula explicitly for a calculation; ordinary text beginning with = stays literal. Preview calculates supported arithmetic, conditional, text and exact lookup formulas locally. Unsupported formulas are marked; the exported workbook retains all expressions."));
     const inspector = el("div", "space-toolbar"), selected = el("span", "caption", "Select a cell to change its type."), typeSelect = el("select"); typeSelect.setAttribute("aria-label", "Cell type"); options(typeSelect, [["text", "Text"], ["number", "Number"], ["formula", "Formula"], ["boolean", "Boolean"], ["blank", "Blank"]]); typeSelect.disabled = true; inspector.append(selected, typeSelect); root.append(inspector);
     const wrap = el("div", "space-grid"), table = el("table"), head = el("thead"), hr = el("tr"); hr.append(el("th", "", ""));
     const endColumn = Math.min(sheet.rows[0].length, columnStart + 10), endRow = Math.min(sheet.rows.length, rowStart + 16);
@@ -249,7 +258,13 @@
   }
   function editElements(root, elements) {
     const stage = el("div", "space-slide-stage"); stage.setAttribute("aria-label", "Approximate slide arrangement");
-    const active=item, blocks=[];
+    const active=item, blocks=[], selected=new Set(), arrange=el("div", "space-toolbar");
+    const action=el("select"); action.setAttribute("aria-label", "Arrange selected components");
+    options(action, [["left","Align left"],["center","Align horizontal centers"],["right","Align right"],["top","Align top"],["middle","Align vertical centers"],["bottom","Align bottom"],["horizontal","Distribute horizontally"],["vertical","Distribute vertically"],["width","Match width"],["height","Match height"],["size","Match width and height"],["front","Bring to front"],["back","Send to back"]]);
+    const count=el("span", "caption", "No components selected"); arrange.append(action, count);
+    const apply=button(arrange,"Arrange selected components",()=>transformDraft({type:"arrange",slide:slideIndex,elements:[...selected].sort((a,b)=>a-b),action:action.value}),true);
+    function selection(){count.textContent=selected.size+" component"+(selected.size===1?"":"s")+" selected";apply.disabled=selected.size===0;blocks.forEach((block,index)=>{block.style.outline=selected.has(index)?"3px solid #1768a2":"";block.setAttribute("aria-pressed",String(selected.has(index)));});}
+    root.append(arrange,el("p","caption","Select components below to align, distribute, match dimensions or change their layer order. Alignment uses the selection bounds. Match dimensions uses the lowest numbered selected component."));
     function updateBlock(block, element) {
       for (const [property, dimension, size] of [["left", "x", 13.333], ["top", "y", 7.5], ["width", "width", 13.333], ["height", "height", 7.5]]) block.style[property] = Math.max(0, Math.min(100, Number(element[dimension]) / size * 100)) + "%";
       if (element.type === "text") { block.textContent = element.text; block.style.fontSize = Math.min(24, Math.max(8, Number(element.font_size || 24) * 0.55)) + "px"; }
@@ -264,11 +279,12 @@
       block.onpointermove=event=>{if(!drag||drag.id!==event.pointerId||item!==active)return;move(drag.x+(event.clientX-drag.startX)*13.333/drag.width,drag.y+(event.clientY-drag.startY)*7.5/drag.height);changed();};
       block.onpointerup=event=>{if(!drag||drag.id!==event.pointerId)return;drag=null;if(item===active)renderEditor();};
       block.onpointercancel=()=>{if(drag&&item===active){move(drag.x,drag.y);drag=null;renderEditor();}};
-      block.onkeydown=event=>{const delta={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[event.key];if(!delta||item!==active)return;event.preventDefault();move(Number(element.x)+delta[0],Number(element.y)+delta[1]);changed();renderEditor();root.querySelectorAll(".space-slide-stage [role=button]")[index]?.focus();};
+      block.onkeydown=event=>{if(item!==active)return;if(event.key===" "||event.key==="Enter"){event.preventDefault();selected.has(index)?selected.delete(index):selected.add(index);selection();root.querySelector('[aria-label="Select slide component '+(index+1)+'"]').checked=selected.has(index);return;}const delta={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[event.key];if(!delta)return;event.preventDefault();move(Number(element.x)+delta[0],Number(element.y)+delta[1]);changed();renderEditor();root.querySelectorAll(".space-slide-stage [role=button]")[index]?.focus();};
       stage.append(block);
     }
-    root.append(stage, el("p", "caption", "Drag a component or focus it and use the arrow keys to position it. Coordinates are in inches. This is an approximate arrangement, not an Office rendering."));
+    root.append(stage, el("p", "caption", "Drag a component or focus it and use the arrow keys to position it. Space or Enter selects it for arrangement. Coordinates are in inches. This is an approximate arrangement, not an Office rendering."));
     elements.forEach((element, index) => { const card = el("div", "space-element"); card.append(el("strong", "", (element.type === "text" ? "Text box " : element.type==="image" ? "Image " : "Shape ") + (index + 1)));
+      const selectLabel=el("label","space-field"), select=el("input");selectLabel.style.flexDirection="row";selectLabel.style.alignItems="center";select.type="checkbox";select.style.width="auto";select.setAttribute("aria-label","Select slide component "+(index+1));select.onchange=()=>{select.checked?selected.add(index):selected.delete(index);selection();};selectLabel.append(select,document.createTextNode(" Select this component"));card.append(selectLabel);
       if (element.type === "text") field(card, "Text box " + (index + 1) + " content", element.text, value => { element.text = value; updateBlock(blocks[index],element); }, {multiline: true, maxLength: 6000});
       const controls = el("div", "space-toolbar"); for (const key of ["x", "y", "width", "height"]) field(controls, key + " " + (index + 1), element[key], value => { element[key] = value; updateBlock(blocks[index],element); }, {number: true});
       if (element.type === "text") field(controls, "Font size " + (index + 1), element.font_size || 24, value => { element.font_size = value; updateBlock(blocks[index],element); }, {number: true});

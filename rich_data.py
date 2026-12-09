@@ -10,7 +10,7 @@ from rich_components import render as render_component
 
 
 GUIDANCE = """
-Use april-data for a bounded dataset when a chart and an inspectable table help. Schema: {"title":"Sales","headers":["Month","Amount"],"rows":[["2026-01-01",10],["2026-02-01",12]],"presentation":"auto"}. Optional description (2000 chars), x (zero-based column), series (one to eight zero-based columns), presentation auto/table/bar/line/scatter. Up to 300 rows and 12 columns. Auto chooses chronological ISO-date lines, numeric scatter or category bars only when all selected values are finite numbers and there are at most 250 rows; otherwise it retains a table. No numeric text coercion, omitted rows, aggregation or invented values. State sources and units outside the dataset or in its description. Use april-layout for complementary source-backed components when grouping helps.
+Use april-data for a bounded dataset when a chart and an inspectable table help. Schema: {"title":"Sales","headers":["Month","Amount"],"rows":[["2026-01-01",10],["2026-02-01",12]],"presentation":"auto"}. Optional description (2000 chars), x (zero-based column), series (one to eight zero-based columns), presentation auto/table/bar/line/scatter. Up to 300 rows and 12 columns. Auto chooses chronological ISO-date lines with elapsed-day spacing, numeric scatter or category bars only when all selected values are finite numbers and there are at most 250 rows; otherwise it retains a table. Explicit line charts with numeric horizontal values require increasing row order and use proportional spacing. Dates must be date-only YYYY-MM-DD; timestamps and timezone conversion are not inferred. No numeric text coercion, omitted rows, aggregation or invented values. State sources and units outside the dataset or in its description. Use april-layout for complementary source-backed components when grouping helps.
 """
 
 
@@ -61,9 +61,17 @@ def compose(data):
             return fallback("Table retained: chart category labels must be supplied and fit within 100 characters.")
         chart["labels"] = [str(row[x]) for row in rows]
         chart["series"] = [{"name": headers[i], "values": [row[i] for row in rows]} for i in series]
+        if chart_type == "line" and chronological:
+            chart["x_values"] = [(value - dates[0]).days for value in dates]
+            chart["x_coordinate_label"] = "Days since " + rows[0][x]
+        elif chart_type == "line" and axis_numeric:
+            chart["x_values"] = [row[x] for row in rows]
+            chart["x_coordinate_label"] = headers[x][:100] or "Horizontal coordinate"
     reason = {"scatter": "Numeric horizontal and vertical values shown as points.", "line": "Rows shown in supplied order as a line; no observations are added.", "bar": "Categories shown in supplied order as bars; repeated labels are not aggregated."}[chart_type]
-    if chronological and presentation in ("auto", "table"):
-        reason = "Increasing ISO dates detected; values are shown in supplied chronological order. The horizontal axis uses equally spaced observations, not elapsed time."
+    if chart_type == "line" and chronological:
+        reason = "Increasing ISO dates detected; horizontal distances represent elapsed days. The original date labels and every observation stay in supplied order."
+    elif chart_type == "line" and axis_numeric:
+        reason = "The line uses proportional numeric horizontal spacing in supplied increasing order; no observations are added."
     omitted = len(headers) - len(series) - 1
     if omitted:
         reason += f" {omitted} other column(s) remain available in the complete table."

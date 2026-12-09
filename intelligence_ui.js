@@ -3,9 +3,16 @@
   let identity = null, profileSelection = null, profileEdit = null, deckEdit = null, reviewDeck = null;
   let assistantSession = 0, deckSession = 0, suggestionSession = 0, profileSignature = "", deckSignature = "";
   let templates = [], toolNames = [], reviewCard = null, revealed = false, profileUnsaved = false;
+  let profileOverride = false;
   const labels = {web:"Web search",github:"GitHub",datasets:"Datasets",execution:"Local coding runtime",browser:"Browser",desktop:"Desktop apps",images:"Images",connected_apps:"Connected apps",project_knowledge:"Project knowledge"};
   const scope = () => state.connected ? (capabilities().account_scope || state.email) : null;
   const profiles = () => Array.isArray(capabilities().assistants) ? capabilities().assistants : [];
+  const defaultState = () => capabilities().default_assistant?.account_scope === scope() ? capabilities().default_assistant : {selection:null,revision:0,status:"none"};
+  const defaultProfile = () => {
+    const saved = defaultState().selection;
+    return saved ? profiles().find(row => row.id === saved.id && row.revision === saved.revision) || null : null;
+  };
+  const selectedProfile = () => profileOverride ? profileSelection : defaultProfile();
   const decks = () => Array.isArray(capabilities().study_decks) ? capabilities().study_decks : [];
   const valid = (generation, session, currentSession, node) => generation === accountGeneration && session === currentSession && node.open;
   function button(id, text, cls = "") { const node = el("button", cls, text); node.id = id; node.type = "button"; return node; }
@@ -33,16 +40,20 @@
   studyLabel.append(studyMode, el("span", "", "Study mode · guided explanations and active recall")); turn.append(studyLabel);
   const turnNote = el("p", "note"); turnNote.id = "assistant-turn-note"; turn.append(turnNote);
   document.querySelector("#turn-options-dialog .dialog-body").append(turn);
-  window.aprilIntelligenceOptions = () => ({assistant: profileSelection ? {id:profileSelection.id, revision:profileSelection.revision} : null, study:studyMode.checked});
-  window.aprilResetIntelligence = () => { profileSelection = null; studyMode.checked = false; profileSignature = ""; paint(); };
+  window.aprilIntelligenceOptions = () => { const selected = selectedProfile(); return {assistant: selected ? {id:selected.id, revision:selected.revision} : null, study:studyMode.checked}; };
+  window.aprilResetIntelligence = () => { profileSelection = null; profileOverride = false; studyMode.checked = false; profileSignature = ""; paint(); };
   choice.onchange = () => {
     const row = profiles().find(row => row.id === choice.value);
+    profileOverride = choice.value !== "__default__";
     profileSelection = row ? {id:row.id,revision:row.revision,title:row.title} : null; paintTurn();
   };
   studyMode.onchange = () => paintTurn();
 
   const assistant = makeDialog("assistants-dialog", "Your assistants");
-  assistant.body.append(el("p", "note", "Save instructions and knowledge notes for this account. Choose an assistant explicitly for each message. Tool recommendations never enable access."));
+  assistant.body.append(el("p", "note", "Save instructions and knowledge notes for this account. Choose an assistant for one message, or select a saved revision as your default for new messages. Tool recommendations never enable access."));
+  const defaultPanel = el("section", "section-card"), defaultNote = el("p", "note"), defaultClear = button("assistant-default-clear", "Clear default");
+  defaultNote.id = "assistant-default-note"; defaultNote.setAttribute("role", "status");
+  defaultPanel.append(el("h3", "", "Default assistant"), defaultNote, defaultClear); assistant.body.append(defaultPanel);
   const assistantGrid = el("div", "intelligence-grid"), assistantList = el("div", "intelligence-list"), editor = el("div", "intelligence-editor");
   assistantList.id = "assistant-list"; assistantGrid.append(assistantList, editor); assistant.body.append(assistantGrid);
   const newProfile = button("assistant-new", "New assistant"), templateChoice = el("select"); templateChoice.id = "assistant-template"; templateChoice.setAttribute("aria-label", "Assistant template");
@@ -52,7 +63,8 @@
   editor.append(el("p", "note", "Knowledge notes are supplied by you and sent to the selected model when you use this assistant. Check their accuracy and keep credentials out of notes."));
   const toolLabel = el("div", "caption", "Recommended tools · suggestions only"), toolChoices = el("div", "intelligence-tools"); toolChoices.id = "assistant-tools"; editor.append(toolLabel, toolChoices);
   const profileActions = el("div", "dialog-actions"), profileSave = button("assistant-save", "Save assistant", "primary"), profileUse = button("assistant-use", "Use for next message"), profileDelete = button("assistant-delete", "Delete assistant");
-  profileActions.append(profileDelete, profileUse, profileSave); editor.append(profileActions);
+  const profileDefault = button("assistant-default-set", "Use this revision by default");
+  profileActions.append(profileDelete, profileUse, profileDefault, profileSave); editor.append(profileActions);
   const profileStatus = el("p", "note"); profileStatus.id = "assistant-status"; profileStatus.setAttribute("role", "status"); editor.append(profileStatus);
   function fillProfile(row = null) {
     assistantSession++; profileEdit = row && row.id ? {id:row.id,revision:row.revision} : null;
@@ -62,7 +74,7 @@
     templateChoice.value = ""; status("assistant-status", row?.id ? "Saved revision " + row.revision + ". Changes must be saved before use." : "New assistant · not saved or selected."); paint();
   }
   function profileData() { return {title:$("assistant-name").value,description:$("assistant-description").value,instructions:$("assistant-instructions").value,knowledge:$("assistant-knowledge").value,recommended_tools:[...toolChoices.querySelectorAll("input:checked")].map(input=>input.value)}; }
-  const profileDirty = () => { profileUnsaved = true; profileUse.disabled = true; status("assistant-status", "Unsaved changes. Save before selecting this version."); };
+  const profileDirty = () => { profileUnsaved = true; profileUse.disabled = profileDefault.disabled = true; status("assistant-status", "Unsaved changes. Save before selecting this version."); };
   for (const input of editor.querySelectorAll("input,textarea")) input.addEventListener("input", profileDirty);
   newProfile.onclick = () => fillProfile();
   templateChoice.onchange = () => { const row = templates[Number(templateChoice.value)]; if (templateChoice.value !== "" && row) fillProfile(row); };
@@ -92,8 +104,19 @@
   };
   profileUse.onclick = () => {
     if (!profileEdit || profileUse.disabled) return;
+    profileOverride = true;
     profileSelection = {...profileEdit,title:$("assistant-name").value}; profileSignature = ""; assistant.node.close(); paint();
   };
+  async function changeDefault(selection) {
+    const generation = accountGeneration, request = assistantSession, revision = defaultState().revision;
+    const result = await action(() => api().set_default_assistant(selection, revision));
+    if (!valid(generation, request, assistantSession, assistant.node)) return;
+    if (result && result.account_scope === scope()) {
+      profileOverride = false; profileSelection = null; profileSignature = ""; paint();
+    } else status("assistant-default-note", uiError || "The default could not be changed. Reload and try again.");
+  }
+  profileDefault.onclick = () => { if (profileEdit && !profileDefault.disabled) changeDefault({...profileEdit}); };
+  defaultClear.onclick = () => { if (!defaultClear.disabled) changeDefault(null); };
   profileDelete.onclick = async () => {
     if (!profileEdit) return; const generation = accountGeneration, request = assistantSession, editing = {...profileEdit};
     const result = await action(() => api().delete_assistant(editing.id, editing.revision));
@@ -219,13 +242,16 @@
   }
 
   function paintTurn() {
-    const selected = profiles().find(row => row.id === profileSelection?.id), changed = profileSelection && (!selected || selected.revision !== profileSelection.revision);
-    turnNote.textContent = profileSelection ? (changed ? "This assistant changed or was removed. Review and select it again before sending." : "Selected revision " + profileSelection.revision + ". Recommendations: " + ((selected.recommended_tools || []).map(name=>labels[name] || name).join(", ") || "none") + ". Enable needed tools separately.") : "No assistant selected. Study mode and assistant choices apply to the next message.";
-    const summary = []; if (profileSelection) summary.push(profileSelection.title + " · r" + profileSelection.revision); if (studyMode.checked) summary.push("Study mode"); turnStatus.textContent = summary.join(" · ");
-    choice.value = profileSelection?.id || "";
+    const selection = selectedProfile(), selected = profiles().find(row => row.id === selection?.id), changed = selection && (!selected || selected.revision !== selection.revision);
+    turnNote.textContent = selection ? (changed ? "This assistant changed or was removed. Review and select it again before sending." : (profileOverride ? "Selected revision " : "Default revision ") + selection.revision + ". Recommendations: " + ((selected.recommended_tools || []).map(name=>labels[name] || name).join(", ") || "none") + ". Enable needed tools separately.") : "No assistant selected. Study mode and assistant overrides apply to the next message.";
+    const summary = []; if (selection) summary.push((profileOverride ? "" : "Default: ") + selection.title + " · r" + selection.revision); if (studyMode.checked) summary.push("Study mode"); turnStatus.textContent = summary.join(" · ");
+    choice.value = profileOverride ? profileSelection?.id || "" : defaultProfile() ? "__default__" : "";
+    const saved = defaultState(), activeDefault = defaultProfile();
+    defaultNote.textContent = activeDefault ? activeDefault.title + " · revision " + activeDefault.revision + " is used for new messages. Override it in turn options. Editing or deleting this assistant clears the default; background schedules are unchanged." : saved.status === "profile_changed" ? "The default was cleared because its assistant was edited. Review the saved revision and select it again." : saved.status === "profile_removed" ? "The default was cleared because its assistant was deleted." : "No default assistant selected. A saved default applies only to your interactive messages and enables no tools.";
   }
   function clearOwner() {
     profileSelection = profileEdit = deckEdit = reviewDeck = reviewCard = null; templates = []; toolNames = []; revealed = profileUnsaved = false; profileSignature = deckSignature = "";
+    profileOverride = false; defaultNote.textContent = "";
     assistantSession++; deckSession++; suggestionSession++; studyMode.checked = false;
     for (const node of [assistant.node,study.node,suggestions.node]) { if (node.open) node.close(); for (const input of node.querySelectorAll("input,textarea")) { input.value = ""; input.checked = false; } }
     templateChoice.replaceChildren(); toolChoices.replaceChildren(); assistantList.replaceChildren(); studyList.replaceChildren(); cardEditors.replaceChildren(); suggestionList.replaceChildren(); suggestionNote.textContent = "";
@@ -236,12 +262,15 @@
     if (identity !== scope()) { identity = scope(); clearOwner(); }
     const busy = !state.connected || localBusy || state.busy;
     for (const item of [assistantOpen,studyOpen,suggestOpen,choice,studyMode,profileSave,profileDelete,studyNew,studyEditButton,studyDelete,saveDeck]) item.disabled = busy;
-    profileDelete.disabled ||= !profileEdit; profileUse.disabled = busy || !profileEdit || profileUnsaved;
+    profileDelete.disabled ||= !profileEdit; profileUse.disabled = profileDefault.disabled = busy || !profileEdit || profileUnsaved;
+    defaultClear.disabled = busy || !defaultState().selection;
     studyEditButton.disabled ||= !reviewDeck; studyDelete.disabled ||= !reviewDeck;
     for (const item of gradeRow.querySelectorAll("button")) item.disabled = busy;
-    const nextProfiles = JSON.stringify(profiles());
+    const nextProfiles = JSON.stringify([profiles(), defaultState()]);
     if (nextProfiles !== profileSignature) {
       profileSignature = nextProfiles; choice.replaceChildren(new Option("No assistant", "")); assistantList.replaceChildren();
+      const savedDefault = defaultProfile();
+      if (savedDefault) choice.add(new Option("Use default: " + savedDefault.title + " · r" + savedDefault.revision, "__default__"));
       for (const row of profiles()) {
         choice.add(new Option(row.title + " · r" + row.revision, row.id));
         const item = button("", row.title + " · r" + row.revision); item.removeAttribute("id"); item.dataset.assistantId = row.id; item.title = row.description;

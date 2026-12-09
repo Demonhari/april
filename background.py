@@ -1,5 +1,6 @@
 """Run one explicitly scheduled, account-scoped read-only task. No automatic writes."""
 import asyncio
+from contextlib import ExitStack
 import threading
 import time
 
@@ -75,6 +76,8 @@ def run_job(bridge, job):
     running=job.get("_task_state")
     monitors = None
     monitor_scope = None
+    briefings = None
+    briefing_scope = None
 
     def current_owner():
         with bridge.guard:
@@ -84,6 +87,8 @@ def run_job(bridge, job):
                 raise asyncio.CancelledError()
             if monitors is not None and monitor_scope is not None:
                 monitors.current(owner, ident, monitor_scope)
+            if briefings is not None and briefing_scope is not None:
+                briefings.current(owner, ident, briefing_scope)
 
     class ScopedAccount:
         async def access_token(self):
@@ -103,6 +108,13 @@ def run_job(bridge, job):
             # provider tool is needed. Its digest excludes clock/event churn.
             observations.append(monitor_context["observation"])
         task_prompt = job["prompt"] + (monitor_context["prompt"] if monitor_context else "")
+        from daily_briefings import DailyBriefings
+        briefings = DailyBriefings(store)
+        briefing_context = briefings.context(owner, ident)
+        briefing_scope = briefing_context["scope_digest"] if briefing_context else None
+        if briefing_context:
+            observations.append(briefing_context["observation"])
+            task_prompt += briefing_context["prompt"]
         chat_id = store.create(owner)
         if running is not None:
             with bridge.guard:running.chat_id=chat_id
@@ -165,23 +177,37 @@ def run_job(bridge, job):
     finally:
         # Persistence errors must not strand the UI or silently requeue paid work.
         try:
-            if chat_id and mid:
+            with ExitStack() as finishing:
+                if briefing_scope is not None or monitor_scope is not None:
+                    # Keep the established guard -> store lock order. A profile
+                    # edit must either invalidate this completion or pause the
+                    # next run after it; finish() cannot undo a concurrent pause.
+                    finishing.enter_context(bridge.guard)
+                    finishing.enter_context(store.lock)
+                    if status == "complete" and not error:
+                        try:
+                            current_owner()
+                        except asyncio.CancelledError:
+                            status, error = "stopped", "Scheduled run stopped. Review its result before enabling it again."
+                        except Exception as exc:
+                            status, error = "failed", safe_error(exc)
+                if chat_id and mid:
+                    try:
+                        store.save(owner, chat_id, mid, "".join(chunks), status)
+                    except Exception:
+                        status = "failed"
+                        error = "Could not save the scheduled result. Review the conversation before retrying."
+                if run_id:
+                    try:
+                        ledger.finish(owner, run_id, proposal_status("".join(chunks)) if status == "complete" else status)
+                    except Exception:
+                        error = error or "Could not save the scheduled work record. Review its chat before enabling it again."
                 try:
-                    store.save(owner, chat_id, mid, "".join(chunks), status)
+                    if not error:
+                        should_notify = schedules.observe(owner, ident, observations, chat_id)["notify"]
+                    schedules.finish(owner, ident, chat_id, error)
                 except Exception:
-                    status = "failed"
-                    error = "Could not save the scheduled result. Review the conversation before retrying."
-            if run_id:
-                try:
-                    ledger.finish(owner, run_id, proposal_status("".join(chunks)) if status == "complete" else status)
-                except Exception:
-                    error = error or "Could not save the scheduled work record. Review its chat before enabling it again."
-            try:
-                if not error:
-                    should_notify = schedules.observe(owner, ident, observations, chat_id)["notify"]
-                schedules.finish(owner, ident, chat_id, error)
-            except Exception:
-                error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
+                    error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
         finally:
             _clear_busy(bridge, error, running, status)
         if error or should_notify:

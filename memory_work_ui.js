@@ -164,6 +164,8 @@
     if (value.coverage) previewResult.append(el("p", "caption", value.coverage.lexical_examined + " / " + value.coverage.stored + " stored records eligible for lexical lookup · " + value.coverage.semantic_examined + " checked with local embeddings · " + value.coverage.relevant + " relevant candidates."));
     if (value.budget) previewResult.append(el("p", "caption", value.budget.records_used + " / " + value.budget.records_limit + " memory slots · " + value.budget.characters_used + " / " + value.budget.characters_limit + " characters."));
     if (value.retrieval) previewResult.append(el("p", "caption", value.retrieval.reason + " " + value.retrieval.language_note + (value.retrieval.truncated ? " The local embedding candidate budget was reached." : "")));
+    const queryCoverage = value.retrieval?.query_coverage;
+    if (queryCoverage) previewResult.append(el("p", "caption", queryCoverage.usable_facets + " / " + queryCoverage.facets.length + " request excerpts have usable local embeddings · " + queryCoverage.covered_chars + " / " + queryCoverage.source_chars + " request characters sampled. " + (queryCoverage.latest_usable ? "The latest request participates in similarity matching." : "The latest request retains lexical matching; its local embedding is unavailable.")));
     for (const row of value.records || []) {
       const card = el("section", "section-card");
       card.append(el("strong", "", row.memory_key), el("p", "note", row.content), el("p", "caption", (row.reasons || []).join(" · ")),

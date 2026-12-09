@@ -6,6 +6,8 @@ and artifact contents cannot become independent supporting sources.
 """
 import hashlib
 import json
+import math
+import re
 from urllib.parse import urlsplit
 
 from chat import ChatError
@@ -15,8 +17,16 @@ from local_tools import _function
 MAX_RECEIPTS = 120
 MAX_PASSAGES = 240
 MAX_CATALOG_BYTES = 34000
+MAX_READ_CHARS = 4000
 _URL_KEYS = {"url", "html_url", "web_url", "webUrl", "source_url", "document_url", "permalink", "canonical_url", "link"}
+_DATE_KEYS = {"published_at": "publication", "published": "publication", "published_date": "publication",
+              "publication_date": "publication", "datePublished": "publication", "pubDate": "publication",
+              "updated_at": "updated", "modified_at": "updated", "modifiedTime": "updated",
+              "updated": "updated", "dateModified": "updated", "last_modified": "updated",
+              "event_date": "event", "event_at": "event", "created_at": "source_created",
+              "createdTime": "source_created", "date": "unspecified"}
 _SKIP_KEYS = {"query", "prompt", "instructions", "arguments", "request", "answer", "generated_text", "description_for_model", "error", "warning", "note", "id", "name", "title", "cursor", "next_cursor", "next_page_token", "mime_type", "method", "type", "status", "tool", "provider", "source_id", "file_id", "ref_id", "evidence_id"} | _URL_KEYS
+_SKIP_KEYS |= set(_DATE_KEYS)
 
 _PASSAGE = {"type": "object", "properties": {
     "passage_id": {"type": "string"}, "quote": {"type": "string"},
@@ -30,8 +40,12 @@ _CLAIM = {"type": "object", "properties": {
 TOOLS = [{"type": "namespace", "name": "research_evidence",
     "description": "Audit exact passages from this run's real read-tool receipts. No network, new source access or writes. Interpretations remain model judgments; metadata and generated answers never verify claims.",
     "tools": [
-        _function("catalog", "List bounded saved passages and exact passage IDs from completed tool reads. Follow original read tools for missing or truncated sources. Web-search citation URLs alone are references, not fetched passages.", {}),
-        _function("assess", "Check up to twelve claims against exact catalog passages, showing supporting and contrary attributions together. Stances are your judgments, not independently verified facts; include missing evidence explicitly.",
+        _function("catalog", "List bounded saved passages and exact passage IDs from completed tool reads. Use search for older saved receipts and read_passage for the rest of a long passage. Web-search citation URLs alone are references, not fetched passages.", {}),
+        _function("search", "Search the full saved text of up to 120 read receipts in this run, including text beyond catalog previews. A before_id of zero starts at newest; follow next_before_id for older receipts. No network access. Search tokens find candidates, not proof of claims.",
+                  {"query": {"type": "string"}, "before_id": {"type": "integer"}, "limit": {"type": "integer"}}),
+        _function("read_passage", "Read an exact saved passage in pages of up to 4,000 characters. Use its hash-bound passage_id from catalog or search, start zero initially, then next_start. Source changes or a different owner/run invalidate the identifier.",
+                  {"passage_id": {"type": "string"}, "start": {"type": "integer"}, "length": {"type": "integer"}}),
+        _function("assess", "Check up to twelve claims against exact catalog or searched passages, showing supporting and contrary attributions together, repeated source URLs and reported source dates. Stances are your judgments, not independently verified facts; include missing evidence explicitly.",
                   {"claims": {"type": "array", "items": _CLAIM}})
     ]}]
 
@@ -75,22 +89,91 @@ def _urls(node):
     return found
 
 
-def _leaves(node, path="", inherited=(), depth=0):
+def _dates(node):
+    result = []
+    if isinstance(node, dict):
+        for key, kind in _DATE_KEYS.items():
+            value = node.get(key)
+            if (isinstance(value, str) and value.strip() and len(value) <= 160
+                    or type(value) is int and abs(value) <= 10 ** 18
+                    or type(value) is float and math.isfinite(value)):
+                result.append({"field": key, "kind": kind, "value": value, "verified": False})
+        if isinstance(node.get("source"), dict):
+            result.extend(_dates(node["source"]))
+    return result[:8]
+
+
+def _leaves(node, path="", inherited=(), depth=0, dates=()):
     if depth > 8:
         return
     if isinstance(node, dict):
-        urls = _urls(node) or list(inherited)
+        own_urls = _urls(node)
+        urls = own_urls or list(inherited)
+        # A different result/document URL cannot inherit its parent's date.
+        source_dates = _dates(node) or (list(dates) if not own_urls or set(own_urls) == set(inherited) else [])
         for key, value in list(node.items())[:100]:
             if key not in _SKIP_KEYS:
                 escaped = str(key).replace("~", "~0").replace("/", "~1")
-                yield from _leaves(value, path + "/" + escaped, urls, depth + 1)
+                yield from _leaves(value, path + "/" + escaped, urls, depth + 1, source_dates)
     elif isinstance(node, list):
         for index, value in enumerate(node[:100]):
-            yield from _leaves(value, path + "/" + str(index), inherited, depth + 1)
+            yield from _leaves(value, path + "/" + str(index), inherited, depth + 1, dates)
     elif isinstance(node, str) and node.strip() and not source_url(node):
-        yield {"path": path or "/", "text": node, "urls": list(inherited), "value_type": "text"}
+        yield {"path": path or "/", "text": node, "urls": list(inherited), "source_dates": list(dates), "value_type": "text"}
     elif type(node) in {int, float, bool}:
-        yield {"path": path or "/", "text": json.dumps(node), "urls": list(inherited), "value_type": "structured_value"}
+        yield {"path": path or "/", "text": json.dumps(node), "urls": list(inherited), "source_dates": list(dates), "value_type": "structured_value"}
+
+
+def _passage(row, index, leaf, level):
+    digest = hashlib.sha256(row["evidence"].encode()).hexdigest()
+    return {"passage_id": "%s:%s:%s" % (row["id"], index, digest),
+            "evidence_id": row["id"], "tool": row["label"], "receipt_sha256": digest,
+            "recorded_at": row["created"], "coverage": level, **leaf}
+
+
+def _parsed_read(row, allowed):
+    namespace, _, operation = row["label"].partition(".")
+    if operation not in allowed.get(namespace, set()) or row["status"] != "complete":
+        return None
+    try:
+        value = json.loads(row["evidence"])
+    except (ValueError, TypeError):
+        return None
+    if isinstance(value, dict) and (value.get("error") or value.get("truncated")):
+        return None
+    reference_only = row["kind"] == "source" or namespace == "web_search"
+    if reference_only:
+        return None
+    discovery = "search" in operation or operation.startswith("list") or operation in {"sources", "tabs"}
+    return value, "discovery_excerpt" if discovery else "returned_excerpt"
+
+
+def _active(ledger, owner, run_id):
+    run = ledger._run(owner, run_id)
+    ledger.store._require(owner, run["chat_id"])
+    if run["status"] != "running":
+        raise ChatError("This research run is no longer active.")
+
+
+def _resolve_passage(ledger, owner, run_id, ident):
+    if not isinstance(ident, str) or not re.fullmatch(r"[1-9][0-9]{0,18}:[0-9]{1,6}:[a-f0-9]{64}", ident):
+        raise ChatError("Choose an exact catalog passage or searched passage from this run.")
+    receipt_id, index, digest = ident.split(":")
+    if int(receipt_id) >= 2 ** 63:
+        raise ChatError("Choose an exact catalog passage from this run.")
+    with ledger.store.lock:
+        _active(ledger, owner, run_id)
+        row = ledger.store.db.execute("SELECT id,label,kind,status,evidence,created FROM work_steps WHERE owner=? AND run_id=? AND id=? AND kind IN ('tool','source')",
+                                     (owner, run_id, int(receipt_id))).fetchone()
+    if row is None or hashlib.sha256(row["evidence"].encode()).hexdigest() != digest:
+        raise ChatError("The catalog passage is unavailable or its saved source has changed. Search the current receipts again.")
+    parsed = _parsed_read(row, _read_operations())
+    if parsed is not None:
+        value, level = parsed
+        for position, leaf in enumerate(_leaves(value)):
+            if position == int(index):
+                return _passage(row, position, leaf, level)
+    raise ChatError("Choose an exact catalog passage from a completed read in this run.")
 
 
 def _all_urls(node, depth=0):
@@ -109,10 +192,7 @@ def _all_urls(node, depth=0):
 
 def _catalog(ledger, owner, run_id):
     with ledger.store.lock:
-        run = ledger._run(owner, run_id)
-        ledger.store._require(owner, run["chat_id"])
-        if run["status"] != "running":
-            raise ChatError("This research run is no longer active.")
+        _active(ledger, owner, run_id)
         total = ledger.store.db.execute("SELECT count(*) FROM work_steps WHERE owner=? AND run_id=? AND kind IN ('tool','source')", (owner, run_id)).fetchone()[0]
         rows = ledger.store.db.execute("""SELECT id,label,kind,status,evidence,created FROM work_steps
             WHERE owner=? AND run_id=? AND kind IN ('tool','source') ORDER BY id DESC LIMIT ?""",
@@ -151,10 +231,8 @@ def _catalog(ledger, owner, run_id):
                 if len(passages) >= MAX_PASSAGES:
                     omitted += 1
                     break
-                ident = str(row["id"]) + ":" + str(index)
-                passage = {"passage_id": ident, "evidence_id": row["id"], "tool": row["label"],
-                           "receipt_sha256": hashlib.sha256(row["evidence"].encode()).hexdigest(),
-                           "coverage": level, **leaf}
+                passage = _passage(row, index, leaf, level)
+                ident = passage["passage_id"]
                 visible = {**passage, "text": leaf["text"][:800],
                            "excerpt_truncated": len(leaf["text"]) > 800}
                 if budget_used + _size(visible) + 2 > MAX_CATALOG_BYTES:
@@ -171,10 +249,116 @@ def _catalog(ledger, owner, run_id):
             "note": "Only saved tool output is checked. Returned excerpts can be partial or untrusted. URL-only references and answer text do not verify claims. Retrieval time is not the publication or event date."}, passages
 
 
-def _assess(catalog, passages, claims):
+def _search(ledger, owner, run_id, args):
+    if (set(args) != {"query", "before_id", "limit"} or not isinstance(args["query"], str)
+            or not 1 <= len(args["query"].strip()) <= 500
+            or type(args["before_id"]) is not int or not 0 <= args["before_id"] < 2 ** 63
+            or type(args["limit"]) is not int or not 1 <= args["limit"] <= 20):
+        raise ChatError("Search with a query of up to 500 characters, a nonnegative receipt cursor and a limit from one to twenty.")
+    query, before, limit = args["query"].strip(), args["before_id"], args["limit"]
+    terms = list(dict.fromkeys(term.strip(".,;:!?()[]{}\"'") for term in query.split()))
+    terms = [term for term in terms if term][:12]
+    if not terms:
+        raise ChatError("Enter source words or a phrase to search saved passages.")
+    with ledger.store.lock:
+        _active(ledger, owner, run_id)
+        total = ledger.store.db.execute("SELECT count(*) FROM work_steps WHERE owner=? AND run_id=? AND kind IN ('tool','source')", (owner, run_id)).fetchone()[0]
+        rows = ledger.store.db.execute("""SELECT id,label,kind,status,evidence,created FROM work_steps
+            WHERE owner=? AND run_id=? AND kind IN ('tool','source') AND (?=0 OR id<?)
+            ORDER BY id DESC LIMIT ?""", (owner, run_id, before, before, MAX_RECEIPTS + 1)).fetchall()
+    more = len(rows) > MAX_RECEIPTS
+    rows = rows[:MAX_RECEIPTS]
+    allowed, found, matches, excluded, leaves = _read_operations(), [], 0, 0, 0
+    patterns = [re.compile(re.escape(term), re.I) for term in terms]
+    phrase = re.compile(re.escape(query), re.I)
+    for row in rows:
+        parsed = _parsed_read(row, allowed)
+        if parsed is None:
+            excluded += 1
+            continue
+        value, level = parsed
+        for index, leaf in enumerate(_leaves(value)):
+            leaves += 1
+            text = leaf["text"]
+            exact = phrase.search(text)
+            hits = [hit for pattern in patterns if (hit := pattern.search(text)) is not None]
+            if not hits:
+                continue
+            matches += 1
+            first = exact.start() if exact else min(hit.start() for hit in hits)
+            start, end = max(0, first - 160), min(len(text), max(0, first - 160) + 800)
+            passage = _passage(row, index, leaf, level)
+            visible = {**passage, "text": text[start:end], "start": start, "end": end,
+                       "total_chars": len(text), "excerpt_truncated": start > 0 or end < len(text),
+                       "matched_terms": len(hits), "exact_phrase": bool(exact)}
+            found.append(((not bool(exact), -len(hits), -row["id"], index), visible))
+            found.sort(key=lambda item: item[0])
+            del found[limit:]
+    results, used = [], 1600
+    for _, hit in found:
+        size = _size(hit) + 2
+        if used + size <= MAX_CATALOG_BYTES:
+            results.append(hit)
+            used += size
+    return {"query": query, "matches": results,
+            "next_before_id": rows[-1]["id"] if more and rows else None,
+            "coverage": {"receipts_total": total, "receipts_examined": len(rows),
+                         "unusable_or_non_source_receipts": excluded, "passages_examined": leaves,
+                         "matching_passages": matches, "returned_passages": len(results),
+                         "matching_passages_omitted": matches - len(results),
+                         "more_older_receipts": more, "earlier_pages_excluded": before != 0,
+                         "complete": not more and before == 0 and matches == len(results)},
+            "note": "Matches come from saved read receipts in this run, not a new source fetch. Narrow the query for omitted matches and follow next_before_id for older receipts. Read exact passages before attributing claims; source metadata is unverified."}
+
+
+def _read_passage(ledger, owner, run_id, args):
+    if (set(args) != {"passage_id", "start", "length"} or type(args["start"]) is not int
+            or args["start"] < 0 or type(args["length"]) is not int
+            or not 1 <= args["length"] <= MAX_READ_CHARS):
+        raise ChatError("Read a saved passage with a nonnegative character start and length from one to 4,000.")
+    passage = _resolve_passage(ledger, owner, run_id, args["passage_id"])
+    text, start = passage["text"], args["start"]
+    if start >= len(text):
+        raise ChatError("The requested start is outside this saved passage.")
+    end = min(len(text), start + args["length"])
+    return {**passage, "text": text[start:end], "start": start, "end": end,
+            "total_chars": len(text), "next_start": end if end < len(text) else None,
+            "complete": start == 0 and end == len(text),
+            "note": "Offsets are zero-based Unicode character positions in the saved passage. This is saved source output, not an independently verified claim or a fresh fetch."}
+
+
+def _canonical_url(url):
+    parsed = urlsplit(url)
+    # Fragments point into one document; distinct queries may be distinct
+    # source content and must not be collapsed speculatively.
+    return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower(), fragment="").geturl()
+
+
+def _source_observations(linked):
+    urls = {}
+    for item in linked:
+        for url in set(_canonical_url(value) for value in item["urls"]):
+            group = urls.setdefault(url, {"receipts": set(), "passages": 0})
+            group["receipts"].add(item["evidence_id"])
+            group["passages"] += 1
+    return {"distinct_receipts": len({item["evidence_id"] for item in linked}),
+            "distinct_source_urls": len(urls),
+            "passages_without_source_urls": sum(not item["urls"] for item in linked),
+            "repeated_source_urls": [{"url": url, "receipt_ids": sorted(group["receipts"]),
+                                       "passages": group["passages"]}
+                                      for url, group in sorted(urls.items()) if len(group["receipts"]) > 1],
+            "passages_with_reported_publication_or_update_date": sum(
+                any(date["kind"] in {"publication", "updated"} for date in item["source_dates"]) for item in linked),
+            "passages_with_reported_event_date": sum(
+                any(date["kind"] == "event" for date in item["source_dates"]) for item in linked),
+            "source_dates_verified": False, "source_independence_established": False}
+
+
+def _assess(catalog, passages, claims, resolver=None):
     if not isinstance(claims, list) or not 1 <= len(claims) <= 12:
         raise ChatError("Audit one to twelve bounded claims.")
     results, links_used, text_bytes = [], 0, 0
+    catalog_ids = set(passages)
     for claim in claims:
         if (not isinstance(claim, dict) or set(claim) != {"claim", "passages", "missing_evidence"}
                 or not isinstance(claim["claim"], str) or not 1 <= len(claim["claim"].strip()) <= 1200
@@ -186,9 +370,13 @@ def _assess(catalog, passages, claims):
         text_bytes += _size(claim["claim"]) + _size(claim["missing_evidence"])
         for citation in claim["passages"]:
             if (not isinstance(citation, dict) or set(citation) != {"passage_id", "quote", "stance"}
-                    or not isinstance(citation["passage_id"], str) or citation["passage_id"] not in passages
+                    or not isinstance(citation["passage_id"], str)
                     or not isinstance(citation["quote"], str) or not 1 <= len(citation["quote"].strip()) <= 2000
                     or citation["stance"] not in {"supports", "contradicts", "context"}):
+                raise ChatError("Choose an exact catalog passage, quote and stance from this run.")
+            if citation["passage_id"] not in passages and resolver is not None:
+                passages[citation["passage_id"]] = resolver(citation["passage_id"])
+            if citation["passage_id"] not in passages:
                 raise ChatError("Choose an exact catalog passage, quote and stance from this run.")
             passage = passages[citation["passage_id"]]
             if citation["quote"] not in passage["text"]:
@@ -201,10 +389,11 @@ def _assess(catalog, passages, claims):
             text_bytes += _size(citation["quote"])
             if links_used > 30 or text_bytes > 12000:
                 raise ChatError("This audit exceeds thirty passages or its text budget. Split the claims into smaller audits.")
-            linked.append({key: passage[key] for key in ("passage_id", "evidence_id", "receipt_sha256", "tool", "path", "coverage", "urls", "value_type")} | citation | {"quote_matched": True})
+            linked.append({key: passage[key] for key in ("passage_id", "evidence_id", "receipt_sha256", "tool", "path", "coverage", "urls", "value_type", "source_dates", "recorded_at")} | citation | {"quote_matched": True})
         supporting = [item for item in linked if item["stance"] == "supports"]
         contrary = [item for item in linked if item["stance"] == "contradicts"]
         domains = sorted({urlsplit(url).hostname for item in linked for url in item["urls"] if urlsplit(url).hostname})
+        observations = _source_observations(linked)
         gaps = list(claim["missing_evidence"])
         if not supporting:
             gaps.append("No supporting passage was supplied.")
@@ -212,27 +401,41 @@ def _assess(catalog, passages, claims):
             gaps.append("Only discovery excerpts were inspected; fetch original source content for material claims.")
         if linked and len({item["evidence_id"] for item in linked}) < 2:
             gaps.append("All supplied passages come from one tool receipt; independent corroboration has not been established.")
+        if observations["repeated_source_urls"]:
+            gaps.append("Multiple receipts reuse the same source URL. Repeated reads do not establish independent corroboration.")
+        if linked and not observations["passages_with_reported_publication_or_update_date"]:
+            gaps.append("These passages have no reported publication or update date. Receipt time does not establish source freshness.")
         if contrary:
             gaps.append("Contrary passages remain visible. Resolve or explain the disagreement before giving a firm conclusion.")
         status = "conflicting_attributions" if supporting and contrary else "challenged" if contrary else "has_supporting_passages" if supporting else "not_supported"
         results.append({"claim": claim["claim"].strip(), "status": status, "passages": linked,
             "supporting_passages": len(supporting), "contrary_passages": len(contrary), "source_hostnames": domains,
             "distinct_source_hostnames": len(domains), "missing_evidence": list(dict.fromkeys(gaps)),
+            "source_observations": observations,
             "independently_verified": False,
             "interpretation": "Stances and claim wording are model-supplied judgments. Exact quotation matches confirm provenance, not truth or entailment. Distinct hostnames do not establish source independence."})
-    result = {"claims": results, "coverage": catalog["coverage"], "note": catalog["note"]}
+    additional = [passage for ident, passage in passages.items() if ident not in catalog_ids]
+    result = {"claims": results, "coverage": {**catalog["coverage"],
+              "additional_passages_resolved": len(additional),
+              "additional_receipts_resolved": len({item["evidence_id"] for item in additional})},
+              "note": catalog["note"]}
     if _size(result) > 44000:
         raise ChatError("This audit is too large to preserve as one receipt. Split it into smaller audits.")
     return result
 
 
 def run_tool(ledger, owner, run_id, name, args):
-    if not isinstance(args, dict) or name not in {"catalog", "assess"}:
+    if not isinstance(args, dict) or name not in {"catalog", "search", "read_passage", "assess"}:
         raise ChatError("Unsupported research evidence operation.")
+    if name == "search":
+        return _search(ledger, owner, run_id, args)
+    if name == "read_passage":
+        return _read_passage(ledger, owner, run_id, args)
     if name == "catalog" and args or name == "assess" and set(args) != {"claims"}:
         raise ChatError("Invalid research evidence arguments.")
     catalog, passages = _catalog(ledger, owner, run_id)
-    return catalog if name == "catalog" else _assess(catalog, passages, args["claims"])
+    return catalog if name == "catalog" else _assess(catalog, passages, args["claims"],
+        lambda ident: _resolve_passage(ledger, owner, run_id, ident))
 
 
 def saved_audits(store, owner, chat_id):

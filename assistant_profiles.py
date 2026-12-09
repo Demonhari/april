@@ -70,6 +70,48 @@ class AssistantProfiles:
             store.db.execute("""CREATE TABLE IF NOT EXISTS assistant_profiles(
                 id TEXT PRIMARY KEY,owner TEXT NOT NULL,data TEXT NOT NULL,
                 revision INTEGER NOT NULL,updated REAL NOT NULL)""")
+            store.db.execute("""CREATE TABLE IF NOT EXISTS assistant_defaults(
+                owner TEXT PRIMARY KEY,profile_id TEXT,profile_revision INTEGER,
+                revision INTEGER NOT NULL,status TEXT NOT NULL,updated REAL NOT NULL)""")
+
+    def default(self, owner):
+        """A selected revision is a preference, never an implicit tool grant."""
+        _owner(owner)
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM assistant_defaults WHERE owner=?", (owner,)).fetchone()
+            result = {"selection": None, "revision": row["revision"] if row else 0,
+                      "status": row["status"] if row else "none", "title": "", "grants_changed": False}
+            if row and row["profile_id"]:
+                current = self.store.db.execute("SELECT revision,data FROM assistant_profiles WHERE owner=? AND id=?",
+                                                (owner, row["profile_id"])).fetchone()
+                if current and current["revision"] == row["profile_revision"]:
+                    result.update(selection={"id": row["profile_id"], "revision": row["profile_revision"]},
+                                  title=json.loads(current["data"])["title"])
+                else:
+                    result["status"] = "profile_changed" if current else "profile_removed"
+        return result
+
+    def set_default(self, owner, selection, expected_revision):
+        _owner(owner)
+        selection = validate_assistant_selection(selection)
+        with self.store.lock, self.store.db:
+            previous = self.default(owner)
+            if type(expected_revision) is not int or previous["revision"] != expected_revision:
+                raise ChatError("Your default assistant changed. Reload before selecting a default.")
+            if selection:
+                current = self.get(owner, selection["id"])
+                if current["revision"] != selection["revision"]:
+                    raise ChatError("This assistant changed. Review its current revision before making it the default.")
+            self.store.db.execute("""INSERT INTO assistant_defaults VALUES(?,?,?,?,?,?)
+                ON CONFLICT(owner) DO UPDATE SET profile_id=excluded.profile_id,profile_revision=excluded.profile_revision,
+                revision=excluded.revision,status=excluded.status,updated=excluded.updated""",
+                (owner, selection["id"] if selection else None, selection["revision"] if selection else None,
+                 previous["revision"] + 1, "selected" if selection else "cleared", time.time()))
+        return self.default(owner)
+
+    def _invalidate_default(self, owner, ident, reason):
+        self.store.db.execute("""UPDATE assistant_defaults SET profile_id=NULL,profile_revision=NULL,
+            revision=revision+1,status=?,updated=? WHERE owner=? AND profile_id=?""", (reason, time.time(), owner, ident))
 
     def list(self, owner):
         _owner(owner)
@@ -109,6 +151,7 @@ class AssistantProfiles:
                 if type(expected_revision) is not int or current["revision"] != expected_revision:
                     raise ChatError("This assistant changed. Reload it before saving.")
                 self.store.db.execute("UPDATE assistant_profiles SET data=?,revision=revision+1,updated=? WHERE owner=? AND id=?", (encoded, time.time(), owner, ident))
+                self._invalidate_default(owner, ident, "profile_changed")
         return self.get(owner, ident)
 
     def remove(self, owner, ident, expected_revision):
@@ -117,6 +160,7 @@ class AssistantProfiles:
             if type(expected_revision) is not int or current["revision"] != expected_revision:
                 raise ChatError("This assistant changed. Reload it before deleting.")
             self.store.db.execute("DELETE FROM assistant_profiles WHERE owner=? AND id=?", (owner, ident))
+            self._invalidate_default(owner, ident, "profile_removed")
         return True
 
     def context(self, owner, selection):

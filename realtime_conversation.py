@@ -22,7 +22,7 @@ class ContextRealtimeSession(RealtimeSession):
                  scope_current=lambda: True, **kwargs):
         super().__init__(*args, **kwargs)
         self.configuration = session_configuration(self.voice, tools=list(tools),
-            transcript=transcript, context_enabled=True)
+            transcript=transcript, context_enabled=True, turn_style=self.turn_style)
         self.chat_id, self.transcript_enabled = chat_id, transcript
         self._context_events = copy.deepcopy(list(context_events))
         self.context_summary = dict(context_summary or {})
@@ -208,6 +208,12 @@ class ContextRealtimeSession(RealtimeSession):
             if calls:
                 if response.get("status") != "completed" or not self._handler or len(calls) > 4 or self._tool_task is not None and not self._tool_task.done():
                     raise RealtimeVoiceError("The audio service requested unsupported concurrent work. Start a new session.")
+                # Include reviewed app-read time in a turn's first-audio
+                # observation when the initial response only calls tools.
+                self._turn_finished_at = self._response_timings.pop(ident, None)
+                if self.turn_style == "manual":
+                    self._phase = "responding"
+                    self._manual_submission = "committed"
                 self._tool_task = asyncio.create_task(self._run_reads(calls, socket, self._tool_epoch))
 
     async def _run_reads(self, calls, socket, epoch):
@@ -267,6 +273,8 @@ class ContextRealtimeSession(RealtimeSession):
                 raise RealtimeVoiceError("Wait for the spoken response or read to finish before submitting an image.")
             if self._output_item and not getattr(self.audio, "playback_complete", lambda _item: False)(self._output_item):
                 raise RealtimeVoiceError("Wait for audio playback to finish before submitting an image.")
+            if self.turn_style == "manual" and self._manual_bytes:
+                raise RealtimeVoiceError("Send the current spoken turn, or mute to clear its input, before submitting an image.")
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= 4000:
                 raise RealtimeVoiceError("Add a visual question of 1–4,000 characters.")
             if not isinstance(parts, list) or not 1 <= len(parts) <= 5:
@@ -308,6 +316,8 @@ class ContextRealtimeSession(RealtimeSession):
                 raise RealtimeVoiceError("Wait for the spoken response or app read to finish before sharing task information.")
             if self._output_item and not getattr(self.audio, "playback_complete", lambda _item: False)(self._output_item):
                 raise RealtimeVoiceError("Wait for audio playback to finish before sharing task information.")
+            if self.turn_style == "manual" and self._manual_bytes:
+                raise RealtimeVoiceError("Send the current spoken turn, or mute to clear its input, before sharing task information.")
             if not self._scope_current():
                 raise RealtimeVoiceError("The audio context changed. Start a new session.")
             required = {"task_id", "kind", "status", "activity", "error"}

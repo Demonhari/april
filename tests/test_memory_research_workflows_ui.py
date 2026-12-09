@@ -109,3 +109,22 @@ class ResearchAuditWorkflowUITests(BrowserHarness):
         page.evaluate("uiPendingActions.research_evidence_state({value:auditValue})")
         self.assertFalse(page.locator("#research-audit-dialog").evaluate("node=>node.open"))
         self.assertEqual(page.locator("#research-audit-list").text_content(), "")
+
+    def test_repeated_source_and_date_observations_are_visible_as_unverified_text(self):
+        page = self.page
+        page.evaluate("""const claim=auditValue.audits[0].report.claims[0];
+            claim.source_observations={distinct_receipts:2,distinct_source_urls:1,
+              passages_with_reported_publication_or_update_date:1,
+              repeated_source_urls:[{url:'https://source.example/original',receipt_ids:[1,2]}]};
+            claim.passages[0].source_dates=[{kind:'publication',field:'published_at',value:'2025-01-01 <script>window.dateRan=true</script>',verified:false}];
+            auditValue.audits[0].report.coverage.additional_passages_resolved=1;
+            auditValue.audits[0].report.coverage.additional_receipts_resolved=1;""")
+        page.locator("#research-audit-open").click()
+        page.wait_for_function("document.getElementById('research-audit-list').textContent.includes('Repeated source across 2 receipts')")
+        page.locator("#research-audit-list summary").click()
+        text = page.locator("#research-audit-list").inner_text()
+        self.assertIn("1 additional passages", text)
+        self.assertIn("do not establish authority or independence", text)
+        self.assertIn("Date not independently verified", text)
+        self.assertIn("<script>", text)
+        self.assertFalse(page.evaluate("!!window.dateRan"))

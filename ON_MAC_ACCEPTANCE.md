@@ -453,3 +453,47 @@ services stay unverified.
 - Use Response checks with genuine matched captures. Missing evidence, changed
   answers after human review and mismatched settings must prevent a fully
   reviewed case label. Captured latency must not appear for mismatched setup.
+
+## 10 December follow-through acceptance
+
+- Choose a saved assistant as the account default. Send a message, start a new
+  conversation and verify the same revision remains selected. Choose No assistant
+  for one message; the default returns afterward. Editing/deleting the saved
+  assistant must clear the default. Switching accounts must never retain it.
+- Open Daily briefing, select local categories and a timezone, then inspect its
+  counts and source links. Draft in chat must preserve existing composer text
+  and must not send. Schedule a read-only briefing with explicit apps/web, add a
+  new saved work item and inspect the next result. Editing preferences during a
+  run must leave the old schedule disabled and its partial result incomplete.
+- For a long conversation, ask a new multilingual question whose key terms
+  occur at the end of context. Inspect the query facets and source coverage.
+  Native language availability may still limit recall; record that observation.
+- Search saved research receipts for text beyond the first catalog excerpt,
+  page through a cited passage and audit a claim. Repeated URLs and reported
+  dates must be visible without implying independent source verification.
+- In API real-time voice, try Balanced, Patient and Send each turn. In manual
+  mode, short/empty input cannot send; a submitted turn should produce only one
+  response. Sending/listening waits until native reply playback completes.
+  Mute/end/account changes must invalidate pending input. Record actual audio
+  timings and observed conversational quality without inferring parity.
+- On a deliberately allowed test website, open an ordinary JavaScript
+  confirmation. Review and choose its exact accept/dismiss decision. The original
+  click must not be replayed. Prompt input, sensitive wording, unapproved frames
+  and expired dialogs must require owner handoff.
+- Paste a rectangular range in Space, including `001`, a long numeric-looking
+  identifier, `=literal`, a blank and a Boolean. Check default literal behavior
+  and separately selected typed conversion. An expansion must be explicit; save
+  and reopen the revision before checking the actual exported XLSX cells.
+- Preview supported conditional and exact lookup formulas, including an unused
+  division-by-zero branch. Compare results in the target spreadsheet application.
+  Unsupported or externally linked expressions must stay unavailable rather
+  than acquire invented values.
+- Select custom-position slide components, align/distribute them and change
+  layering. Export PPTX and inspect editable geometry, notes and content in the
+  target app. Check an irregular-date chart against its underlying table: elapsed
+  intervals, rather than row index alone, must determine horizontal distance.
+- In a saved coding conversation, inspect a recorded failure and start its
+  reviewed repair. Reusing the same receipt must be blocked; the attempt links
+  to its actual conversation. Three fresh receipts on unchanged source exhaust
+  that source's repair-start budget. An unconfirmed start must stay consumed,
+  and the workflow must not report test success from the start acknowledgement.

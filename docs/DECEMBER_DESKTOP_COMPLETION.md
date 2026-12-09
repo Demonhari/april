@@ -1,10 +1,15 @@
 # December desktop integration
 
-This update completes a further implementation pass across the APRIL/ChatGPT
+This update records an earlier implementation pass across the APRIL/ChatGPT
 comparison. The changes are connected to the ordinary task runner, native UI,
 saved evidence and existing permissions. They do not establish identical model
 answers or provision a hosted service. The displayed release stays 2.8.0 until
 the wider release acceptance is completed.
+
+See [10 December follow-through](DECEMBER_10_IMPLEMENTATION.md) for the subsequent
+updates. In particular, automatic date charts now use elapsed-time spacing,
+research receipts support full-text search and exact pagination, and optional
+real-time semantic/manual turn controls extend the voice workflow described here.
 
 ## What changed
 

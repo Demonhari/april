@@ -1,11 +1,12 @@
 """Native bridge for persistent, local responsibility reviews and queued work."""
 from chat import ChatError
 from personal_agent import PersonalAgent
+from daily_briefing_capabilities import DailyBriefingCapabilitiesMixin
 import json
 import time
 
 
-class PersonalAgentCapabilitiesMixin:
+class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
     def _responsibility_summary(self):
         if not self.owner:
             return {"total": 0, "due": 0}

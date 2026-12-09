@@ -10,7 +10,7 @@ import uuid
 
 from chat import ChatError
 from native_secrets import secret_prompt
-from realtime_voice import RealtimeKeys, RealtimeSession, MODEL, VOICES
+from realtime_voice import RealtimeKeys, RealtimeSession, MODEL, VOICES, TURN_STYLES
 from realtime_context import (checked_scope, context_snapshot, connected_read_tools,
                               chat_revision, save_transcript, completed_user_caption,
                               TRANSCRIPTION_MODEL, FinishedRealtimeTranscript)
@@ -95,15 +95,15 @@ class RealtimeVoiceCapabilitiesMixin:
             except Exception:
                 return {"error": "Audio stopped, but the Keychain connection could not be removed. Try disconnecting again."}
 
-    def start_realtime_voice(self, voice="marin", minutes=15, chat_id=None, scope=None):
+    def start_realtime_voice(self, voice="marin", minutes=15, chat_id=None, scope=None, turn_style="balanced"):
         def action():
             owner = self._require()
             with self._realtime_control:
                 generation = self._realtime_generation
             if sys.platform != "darwin":
                 raise ChatError("Real-time microphone audio requires the macOS app.")
-            if voice not in VOICES or type(minutes) is not int or minutes not in (5, 15, 30):
-                raise ChatError("Choose a supported voice and session time limit.")
+            if voice not in VOICES or type(minutes) is not int or minutes not in (5, 15, 30) or turn_style not in TURN_STYLES:
+                raise ChatError("Choose a supported voice, turn style and session time limit.")
             selected_scope = checked_scope(scope)
             linked = scope is not None
             snapshot = {"events": [], "history_messages": 0, "history_omitted": 0,
@@ -130,8 +130,11 @@ class RealtimeVoiceCapabilitiesMixin:
                 raise ChatError("Connect a dedicated real-time audio API key first.")
             disclosure = ("Your microphone audio will be sent directly to OpenAI's " + MODEL + " for up to " + str(minutes) +
                 " minutes. API billing is separate from your ChatGPT plan. APRIL uses the voice “" + voice +
-                "” with native echo cancellation and spoken interruption. Mute pauses microphone transmission; "
+                "” with native echo cancellation. Mute pauses microphone transmission and clears unsent input; "
                 "End closes the session. APRIL never saves raw audio. ")
+            disclosure += {"balanced": "Turn style: Balanced. A 550 ms pause ends your turn; speech can interrupt a reply. ",
+                "patient": "Turn style: Patient. Semantic end-of-turn detection with low eagerness allows longer pauses; it may respond more slowly. Speech can interrupt a reply. ",
+                "manual": "Turn style: Send each turn. Audio is transmitted while listening, up to 60 seconds per turn. Choose Send spoken turn to request a reply; automatic interruption is off. Input is paused while a reply is requested. "}[turn_style]
             if linked:
                 chat_title = self.store._require(owner, chat_id)["title"]
                 disclosure += ("Linked conversation: " + chat_title + " (" + chat_id + "). You selected " + str(snapshot["history_messages"]) + " completed messages from this chat (" +
@@ -196,13 +199,13 @@ class RealtimeVoiceCapabilitiesMixin:
                             "name": spec["name"], "arguments": json.dumps(args, ensure_ascii=False)}, providers, token_for)
                         check()
                         return result
-                    session = ContextRealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes,
+                    session = ContextRealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style,
                         context_events=snapshot["events"], context_summary={key: value for key, value in snapshot.items() if key not in ("events", "revision")},
                         transcript=selected_scope["transcript"], tools=tools, tool_mapping=mapping,
                         tool_handler=read if tools else None, chat_id=chat_id, scope_current=current)
                     self._realtime_voice = session
                 else:
-                    self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes)
+                    self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style)
                 self._realtime_voice.start()
             return True
         return self._action(action)
@@ -216,6 +219,17 @@ class RealtimeVoiceCapabilitiesMixin:
                     raise ChatError("Start a real-time voice session first.")
                 # Never wait behind unrelated work holding the application lock.
                 return {"value": session.mute(muted)}
+        except ChatError as exc:
+            return {"error": str(exc)}
+
+    def submit_realtime_turn(self):
+        try:
+            with self._realtime_control:
+                owner = self._require()
+                session = self._realtime_voice
+                if not session or session.owner != owner or self.owner != owner:
+                    raise ChatError("Start a real-time voice session first.")
+                return {"value": session.submit_turn()}
         except ChatError as exc:
             return {"error": str(exc)}
 

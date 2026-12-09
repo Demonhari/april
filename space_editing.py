@@ -4,10 +4,13 @@ Pivot summaries preserve source sheets and operate on literal typed values;
 formula results, missing values and numeric-looking text are never invented.
 """
 import copy
+import csv
+from decimal import Decimal
+import io
 import math
 import re
 
-from artifact_schema import NUMBER_FORMATS
+from artifact_schema import MAX_CELLS, MAX_WORKBOOK_COLUMNS, MAX_WORKBOOK_ROWS, NUMBER_FORMATS
 from chat import ChatError
 from space_workspace import digest, validate_content
 
@@ -151,6 +154,123 @@ def _format(content, operation):
                     "Values and text types are preserved. Save a revision to keep these edits."}
 
 
+def _paste(content, operation):
+    """Replace one explicit rectangle with pasted data, never formula text."""
+    _fields(operation, ("type", "sheet", "start", "text", "mode"), ("expand",))
+    sheet = _sheet(content, operation["sheet"])
+    start, text, mode = operation["start"], operation["text"], operation["mode"]
+    if not isinstance(start, str) or len(start) > 12:
+        raise ChatError("Choose the top-left cell of the pasted range, such as B2.")
+    first = _coordinate(start.strip().upper())
+    if not isinstance(text, str) or not text or len(text) > 100000:
+        raise ChatError("Paste between one and 100,000 characters of tab-separated values.")
+    if not isinstance(mode, str) or mode not in {"text", "values"}:
+        raise ChatError("Choose plain text or numbers and booleans for pasted cells.")
+    expand = operation.get("expand", False)
+    if type(expand) is not bool:
+        raise ChatError("Choose whether the pasted range may expand the draft worksheet.")
+    try:
+        rows = [row or [""] for row in csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)]
+    except csv.Error:
+        raise ChatError("The pasted data has incomplete quoted cells. Use rectangular tab-separated values.") from None
+    if not rows or not 1 <= len(rows[0]) <= 100 or len(rows) * len(rows[0]) > 5000 or any(len(row) != len(rows[0]) for row in rows):
+        raise ChatError("Paste one rectangular range containing at most 5,000 cells and 100 columns.")
+    old_height, old_width = len(sheet["rows"]), len(sheet["rows"][0])
+    height, width = max(old_height, first[0] + len(rows)), max(old_width, first[1] + len(rows[0]))
+    if height != old_height or width != old_width:
+        if not expand:
+            raise ChatError("The pasted range must fit inside the existing worksheet. Choose Expand worksheet to fit or add rows and columns first.")
+        total = sum(len(s["rows"]) * len(s["rows"][0]) for s in content["sheets"])
+        if height > MAX_WORKBOOK_ROWS or width > MAX_WORKBOOK_COLUMNS or total - old_height * old_width + height * width > MAX_CELLS:
+            raise ChatError("The expanded draft would exceed workbook row, column or cell limits.")
+        for row in sheet["rows"]:
+            row.extend([None] * (width - old_width))
+        sheet["rows"].extend([[None] * width for _ in range(height - old_height)])
+    converted, changed, formulas = 0, 0, 0
+    for ri, row in enumerate(rows):
+        for ci, text_value in enumerate(row):
+            value = text_value
+            if mode == "values":
+                if text_value == "":
+                    value = None
+                elif text_value.upper() in {"TRUE", "FALSE"}:
+                    value = text_value.upper() == "TRUE"
+                elif re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", text_value):
+                    numeric = float(text_value)
+                    # Preserve long identifiers, leading zeroes and underflowing
+                    # values as text across the JavaScript/native JSON boundary.
+                    if math.isfinite(numeric) and abs(numeric) <= 1e100 and (not numeric.is_integer() or abs(numeric) <= 9007199254740991):
+                        if Decimal(str(numeric)) == Decimal(text_value):
+                            value = int(numeric) if numeric.is_integer() else numeric
+                converted += not isinstance(value, str)
+            r, c = first[0] + ri, first[1] + ci
+            previous = sheet["rows"][r][c]
+            formulas += _formula(previous)
+            if isinstance(previous, dict) and "number_format" in previous:
+                value = {"value": value, "number_format": previous["number_format"]}
+            # bool and numeric zero/one are distinct cell types.
+            if type(previous) is not type(value) or type(_scalar(previous)) is not type(_scalar(value)) or previous != value:
+                changed += 1
+            sheet["rows"][r][c] = value
+    return {"operation": "paste", "changed_cells": changed, "replaced_formulas": formulas,
+            "converted_values": converted, "rows": len(rows), "columns": len(rows[0]),
+            "added_rows": height - old_height, "added_columns": width - old_width,
+            "note": f"Updated a {len(rows)} × {len(rows[0])} rectangle starting at {start.strip().upper()}; "
+                    f"{changed} cells changed and {formulas} existing formulas were replaced. "
+                    + (f"Expanded the draft by {height - old_height} rows and {width - old_width} columns. " if height != old_height or width != old_width else "")
+                    + (f"Converted {converted} numbers, booleans or blanks; identifiers and other text stay literal. " if mode == "values" else "All pasted cells remain literal text. ")
+                    + "Existing number formats are kept. Review the draft and save a revision to keep it."}
+
+
+def _arrange(content, operation):
+    _fields(operation, ("type", "slide", "elements", "action"))
+    slide, indices, action = operation["slide"], operation["elements"], operation["action"]
+    if type(slide) is not int or not 0 <= slide < len(content["slides"]) or content["slides"][slide]["layout"] != "custom":
+        raise ChatError("Choose an existing custom slide.")
+    elements = content["slides"][slide]["elements"]
+    actions = {"left", "center", "right", "top", "middle", "bottom", "horizontal", "vertical", "width", "height", "size", "front", "back"}
+    if not isinstance(action, str) or action not in actions:
+        raise ChatError("Choose a supported alignment, size or layer operation.")
+    if (not isinstance(indices, list) or not indices or len(indices) > 40
+            or any(type(i) is not int or not 0 <= i < len(elements) for i in indices) or len(set(indices)) != len(indices)):
+        raise ChatError("Select distinct components from the current slide.")
+    indices = sorted(indices)
+    selected = [elements[i] for i in indices]
+    minimum = 1 if action in {"front", "back"} else 3 if action in {"horizontal", "vertical"} else 2
+    if len(selected) < minimum:
+        raise ChatError(f"Select at least {minimum} components for this operation.")
+    if action in {"front", "back"}:
+        remaining = [element for i, element in enumerate(elements) if i not in indices]
+        content["slides"][slide]["elements"] = remaining + selected if action == "front" else selected + remaining
+    elif action in {"width", "height", "size"}:
+        dimensions = ("width", "height") if action == "size" else (action,)
+        for element in selected[1:]:
+            for dimension in dimensions:
+                element[dimension] = selected[0][dimension]
+            if element["x"] + element["width"] > 13.334 or element["y"] + element["height"] > 7.501:
+                raise ChatError("Matching these dimensions would put a component outside the slide. Move it inward first.")
+    else:
+        axis, dimension = ("x", "width") if action in {"left", "center", "right", "horizontal"} else ("y", "height")
+        start = min(element[axis] for element in selected)
+        end = max(element[axis] + element[dimension] for element in selected)
+        if action in {"horizontal", "vertical"}:
+            gap = (end - start - math.fsum(element[dimension] for element in selected)) / (len(selected) - 1)
+            if gap < -0.000001:
+                raise ChatError("The selection needs more space to distribute components without overlap.")
+            position = start
+            for element in sorted(selected, key=lambda element: element[axis]):
+                element[axis] = round(position, 6)
+                position += element[dimension] + max(0, gap)
+        else:
+            for element in selected:
+                position = start if action in {"left", "top"} else end - element[dimension] if action in {"right", "bottom"} else (start + end - element[dimension]) / 2
+                element[axis] = round(position, 6)
+    return {"operation": "arrange", "slide": slide, "selected_elements": len(indices), "action": action,
+            "note": f"Arranged {len(indices)} selected components on slide {slide + 1}. "
+                    "Match-size operations use the lowest numbered selected component; layer operations keep relative order. "
+                    "Preview the exported slides and save a revision to keep these edits."}
+
+
 def _replace(content, operation):
     _fields(operation, ("type", "start", "end", "selected", "replacement"))
     if set(content) != {"body"}:
@@ -186,9 +306,11 @@ def transform(kind, title, content, operation):
     if not isinstance(operation, dict):
         raise ChatError("Choose a supported draft operation.")
     op = operation.get("type")
-    if kind == "workbook" and op in ("pivot", "format"):
+    if kind == "workbook" and op in ("pivot", "format", "paste"):
         proposed = _workbook(proposed)
-        receipt = (_pivot if op == "pivot" else _format)(proposed, operation)
+        receipt = {"pivot": _pivot, "format": _format, "paste": _paste}[op](proposed, operation)
+    elif kind == "presentation" and op == "arrange":
+        receipt = _arrange(proposed, operation)
     elif kind == "page" and op == "replace":
         receipt = _replace(proposed, operation)
     else:

@@ -64,11 +64,13 @@ async def resume_handoff(session, owner, ident):
     # Resuming is one explicit review of the current page, even if the owner
     # navigated within the original site. Never infer that login succeeded.
     await session._confirm("Resume browser assistance?", "Allow APRIL to inspect the current page again?\n" + urlsplit(url).netloc +
-                           "\nCheck that passwords, one-time codes and sensitive details are no longer visible. Previous controls will not be reused.")
+                           "\nFinish or close website dialogs and check that passwords, one-time codes and sensitive details are no longer visible. Previous controls will not be reused.")
     if session._closed or session.owner != owner or session._handoff is not row or page.is_closed() or page.url != url or page not in session._tabs.values():
         raise BrowserError("The browser changed during resumption. Review the current page again.")
     session._domains.add(_origin(url))
     session._page = page
+    from browser_dialogs import forget_dialog
+    forget_dialog(session, page)
     invalidate_controls(session)
     session._handoff = None
     return {"status": "resumed", "origin": urlunsplit((urlsplit(url).scheme, urlsplit(url).netloc, "", "", "")),

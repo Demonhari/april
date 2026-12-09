@@ -110,6 +110,12 @@ async def action_snapshot(session, row, *, details=None, nested=False):
         raise
     except Exception:
         return uncertain_action(session, row, details=details)
+    if snapshot.get("dialog"):
+        # An interaction can return just before the website opens a dialog.
+        # Keep the initiating effect uncertain until its result is inspected.
+        row["stage"] = "dialog"
+        return {**({"snapshot": snapshot} if nested else snapshot),
+            **uncertain_action(session, row, details=details)}
     row.update(outcome="applied", stage="observed")
     receipt = {"id": row["id"], "operation": row["operation"], "outcome": "applied",
                "note": "The reviewed browser interaction returned. Inspect this fresh snapshot to assess the website's result."}

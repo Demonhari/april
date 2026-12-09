@@ -29,7 +29,7 @@ def clean(value, maximum):
 
 
 def validate_chart(data):
-    if not isinstance(data, dict) or set(data) - {"title", "type", "labels", "values", "series", "description", "x_label", "y_label", "stacked", "y_min", "y_max"}:
+    if not isinstance(data, dict) or set(data) - {"title", "type", "labels", "values", "series", "description", "x_label", "y_label", "stacked", "y_min", "y_max", "x_values", "x_coordinate_label"}:
         raise ArtifactError("Unsupported chart fields.")
     kind = data.get("type")
     if kind not in {"bar", "line", "scatter", "pie"}:
@@ -57,6 +57,19 @@ def validate_chart(data):
         result["labels"] = [clean(label, 100) for label in labels]
     elif labels is not None or "values" in data:
         raise ArtifactError("Scatter series use points with numeric x and y coordinates.")
+    if "x_values" in data:
+        coordinates = data["x_values"]
+        if kind != "line" or not isinstance(coordinates, list) or len(coordinates) != len(result["labels"]):
+            raise ArtifactError("Numeric line coordinates must match every label; other chart types use their existing axes.")
+        coordinates = [_number(value) for value in coordinates]
+        if any(a >= b for a, b in zip(coordinates, coordinates[1:])):
+            raise ArtifactError("Line coordinates must increase in the supplied row order. Use a scatter chart for unordered points.")
+        result["x_values"] = coordinates
+        result["x_coordinate_label"] = clean(data.get("x_coordinate_label", "Horizontal coordinate"), 100).strip()
+        if not result["x_coordinate_label"]:
+            raise ArtifactError("Give the horizontal coordinates a nonempty label including their units where needed.")
+    elif "x_coordinate_label" in data:
+        raise ArtifactError("A coordinate label requires numeric line coordinates.")
     checked, names = [], set()
     for item in series:
         fields = {"name", "points"} if kind == "scatter" else {"name", "values"}
@@ -124,6 +137,10 @@ def _table(spec):
     else:
         headers = [spec["x_label"] or "Category"] + [series["name"] for series in spec["series"]]
         rows = [[label] + [series["values"][index] for series in spec["series"]] for index, label in enumerate(spec["labels"])]
+        if "x_values" in spec:
+            headers.insert(1, spec["x_coordinate_label"])
+            for index, row in enumerate(rows):
+                row.insert(1, spec["x_values"][index])
     return ('<details class="chart-data"><summary>View data</summary><div class="table-scroll"><table><caption>' + escape(spec["title"]) +
             '</caption><thead><tr>' + ''.join('<th scope="col">' + escape(value) + '</th>' for value in headers) +
             '</tr></thead><tbody>' + ''.join('<tr>' + ''.join('<td>' + escape(str(value)) + '</td>' for value in row) + '</tr>' for row in rows) +
@@ -140,6 +157,10 @@ def _csv(spec):
         rows = [[spec["x_label"] or "Category"] + [series["name"] for series in spec["series"]]]
         rows += [[label] + [series["values"][index] for series in spec["series"]]
                  for index, label in enumerate(spec["labels"])]
+        if "x_values" in spec:
+            rows[0].insert(1, spec["x_coordinate_label"])
+            for index, row in enumerate(rows[1:]):
+                row.insert(1, spec["x_values"][index])
     stream = io.StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\n")
     for row in rows:
@@ -221,15 +242,28 @@ def render_chart(data):
         else:
             step = (right - left) / len(spec["labels"])
             stride = max(1, math.ceil(len(spec["labels"]) / 10))
+            if "x_values" in spec:
+                xlo, xhi = _range(spec["x_values"])
+                positions = [left + (value - xlo) / (xhi - xlo) * (right - left) for value in spec["x_values"]]
+                # Tick labels may be sparse in clustered observations. Every
+                # data point still appears at its supplied numeric position.
+                ticks, previous = {0, len(positions) - 1}, positions[0]
+                for i, position in enumerate(positions[1:-1], 1):
+                    if position - previous >= 90 and positions[-1] - position >= 90:
+                        ticks.add(i)
+                        previous = position
+            else:
+                positions = [left + step * (i + .5) for i in range(len(spec["labels"]))]
+                ticks = {i for i in range(len(positions)) if i % stride == 0 or i == len(positions) - 1}
             for i, label in enumerate(spec["labels"]):
-                if i % stride == 0 or i == len(spec["labels"]) - 1:
-                    svg.append(_text(left + step * (i + .5), bottom + 23, label[:13]))
+                if i in ticks:
+                    svg.append(_text(positions[i], bottom + 23, label[:13]))
             positive, negative = [0] * len(spec["labels"]), [0] * len(spec["labels"])
             for si, item in enumerate(series):
                 svg.append('<g data-chart-series="' + str(si) + '">')
                 coordinates = []
                 for i, value in enumerate(item["values"]):
-                    xx, yy = left + step * (i + .5), y(value)
+                    xx, yy = positions[i], y(value)
                     tip = escape(f'{spec["labels"][i]} · {item["name"]}: {value}')
                     if kind == "bar":
                         if spec["stacked"]:
@@ -257,4 +291,5 @@ def render_chart(data):
             svg.append(f'<rect x="{x0}" y="{y0-10}" width="12" height="12" fill="{COLORS[si]}"/>')
             svg.append(_text(x0 + 18, y0, item["name"][:23], anchor="start"))
     svg.append('</svg>')
-    return '<section class="rich-card data-chart"><strong>' + escape(spec["title"]) + '</strong><p>' + escape(spec["description"]) + '</p>' + ''.join(svg) + _controls(spec) + _table(spec) + '</section>'
+    axis_note = ('<p class="caption">Horizontal spacing follows ' + escape(spec["x_coordinate_label"]) + '; all supplied observations are retained.</p>') if "x_values" in spec else ''
+    return '<section class="rich-card data-chart"><strong>' + escape(spec["title"]) + '</strong><p>' + escape(spec["description"]) + '</p>' + ''.join(svg) + axis_note + _controls(spec) + _table(spec) + '</section>'

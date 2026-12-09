@@ -217,7 +217,9 @@ class IntelligenceGuidanceTests(unittest.TestCase):
                 with self.assertRaises(ChatError): bridge._intelligence_guidance("a", options, "Continue")
                 with self.assertRaises(ChatError): bridge._intelligence_fingerprint("a", options)
                 bridge.owner = "b"
-                self.assertEqual(bridge._intelligence_state(), {"assistants":[],"study_decks":[]})
+                state = bridge._intelligence_state()
+                self.assertEqual((state["assistants"], state["study_decks"]), ([], []))
+                self.assertIsNone(state["default_assistant"]["selection"])
                 self.assertIn("error", bridge.get_assistant(row["id"]))
                 with self.assertRaises(ChatError): bridge._intelligence_guidance("a", {}, "Continue")
                 bridge.owner = None

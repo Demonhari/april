@@ -19,8 +19,11 @@ SERVICE = "local.april.chat.realtime-voice"
 MODEL = "gpt-realtime-2.1"
 ENDPOINT = "wss://api.openai.com/v1/realtime?model=" + MODEL
 VOICES = ("marin", "cedar", "coral")
+TURN_STYLES = ("balanced", "patient", "manual")
 RATE = 24000
 MAX_INPUT_BYTES = RATE * 2  # One second of unsent microphone audio.
+MIN_MANUAL_BYTES = RATE * 2 // 10  # The API requires at least 100 ms to commit.
+MAX_MANUAL_BYTES = RATE * 2 * 60
 MAX_EVENT_BYTES = 1_048_576
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
@@ -57,7 +60,20 @@ class RealtimeKeys:
             self.backend.delete_password(SERVICE, self.key(owner))
 
 
-def session_configuration(voice, *, tools=None, transcript=False, context_enabled=False):
+def turn_detection_settings(style):
+    """Explicit per-session settings, checked against the Realtime VAD contract."""
+    if style == "balanced":
+        return {"type": "server_vad", "threshold": .5, "prefix_padding_ms": 300,
+                "silence_duration_ms": 550, "create_response": True, "interrupt_response": True}
+    if style == "patient":
+        return {"type": "semantic_vad", "eagerness": "low",
+                "create_response": True, "interrupt_response": True}
+    if style == "manual":
+        return None
+    raise RealtimeVoiceError("Choose Balanced, Patient or Send each turn for real-time audio.")
+
+
+def session_configuration(voice, *, tools=None, transcript=False, context_enabled=False, turn_style="balanced"):
     if voice not in VOICES:
         raise RealtimeVoiceError("Choose a supported real-time voice.")
     if type(transcript) is not bool or type(context_enabled) is not bool or tools is not None and not isinstance(tools, list):
@@ -85,9 +101,7 @@ def session_configuration(voice, *, tools=None, transcript=False, context_enable
         "tools": tools or [], "tool_choice": "auto" if tools else "none", "max_output_tokens": 2048,
         "audio": {"input": {"format": {"type": "audio/pcm", "rate": RATE},
             "transcription": {"model": TRANSCRIPTION_MODEL} if transcript else None,
-            "turn_detection": {"type": "server_vad", "threshold": .5,
-                "prefix_padding_ms": 300, "silence_duration_ms": 550,
-                "create_response": True, "interrupt_response": True}},
+            "turn_detection": turn_detection_settings(turn_style)},
             "output": {"format": {"type": "audio/pcm", "rate": RATE}, "voice": voice}}}}
 
 
@@ -100,6 +114,11 @@ def validate_configuration(event, voice, expected=None):
         requested = (expected or session_configuration(voice))["session"]
         transcription = incoming.get("transcription")
         expected_transcription = requested["audio"]["input"]["transcription"]
+        expected_turn = requested["audio"]["input"]["turn_detection"]
+        turn_matches = (turn is None if expected_turn is None else isinstance(turn, dict) and
+            all((turn.get(key) is value if isinstance(value, bool) else
+                 type(turn.get(key)) is not bool and turn.get(key) == value)
+                for key, value in expected_turn.items()))
         transcription_matches = (transcription is None if expected_transcription is None else
             isinstance(transcription, dict) and transcription.get("model") == expected_transcription["model"])
         accepted = (event.get("type") == "session.updated" and session["type"] == "realtime"
@@ -108,8 +127,7 @@ def validate_configuration(event, voice, expected=None):
             and outgoing["format"] == {"type": "audio/pcm", "rate": RATE}
             and outgoing["voice"] == voice and session.get("tools", []) == requested["tools"]
             and session.get("tool_choice", "none") == requested["tool_choice"]
-            and transcription_matches and turn["type"] == "server_vad"
-            and turn["interrupt_response"] is True and turn["create_response"] is True)
+            and transcription_matches and turn_matches)
     except (KeyError, TypeError, AttributeError):
         accepted = False
     if not accepted:
@@ -136,13 +154,14 @@ def websocket_connection(token, owner):
 
 class RealtimeSession:
     """One owner-reviewed connection, no reconnect, bounded queues and lifetime."""
-    def __init__(self, token, owner, audio, *, voice="marin", minutes=15,
+    def __init__(self, token, owner, audio, *, voice="marin", minutes=15, turn_style="balanced",
                  connector=websocket_connection, clock=time.monotonic):
-        self.configuration = session_configuration(voice)
+        self.configuration = session_configuration(voice, turn_style=turn_style)
         if type(minutes) is not int or minutes not in (5, 15, 30):
             raise RealtimeVoiceError("Choose a 5, 15 or 30 minute real-time session.")
         self._token, self.owner, self.audio = token, owner, audio
         self.voice, self.minutes, self.connector, self.clock = voice, minutes, connector, clock
+        self.turn_style = turn_style
         self.lock = threading.RLock()
         self._thread = self._loop = self._task = self._queue = None
         self._started = self.clock()
@@ -157,16 +176,38 @@ class RealtimeSession:
         self._last_response_status = ""
         self._received_audio_bytes = {}
         self._last_interruption_incomplete = False
+        self._manual_bytes = 0
+        self._manual_submission = None
+        self._turn_finished_at = None
+        self._response_timings = {}
+        self._first_audio_times = []
+        self._interruption_count = 0
 
     def status(self):
         with self.lock:
+            playback_pending = self._manual_playback_pending()
             return {"active": self._used and not self._stopped,
-                "state": self._phase, "error": self._error, "model": MODEL,
+                "state": "playing" if playback_pending and self._phase == "listening" else self._phase,
+                "error": self._error, "model": MODEL,
                 "voice": self.voice, "muted": self._muted,
+                "turn_style": self.turn_style,
+                "manual_input_ms": self._manual_bytes * 1000 // (RATE * 2),
+                "can_submit_turn": self.turn_style == "manual" and self._ready and not self._stopped
+                    and not self._muted and not playback_pending and self._phase == "listening" and self._manual_submission is None
+                    and self._manual_bytes >= MIN_MANUAL_BYTES,
+                "timing": {"samples": len(self._first_audio_times),
+                    "latest_first_audio_ms": self._first_audio_times[-1] if self._first_audio_times else None,
+                    "median_first_audio_ms": sorted(self._first_audio_times)[len(self._first_audio_times) // 2] if self._first_audio_times else None,
+                    "interrupted_responses": self._interruption_count,
+                    "measurement": "send_to_first_audio" if self.turn_style == "manual" else "speech_stop_event_to_first_audio"},
                 "seconds": min(self.minutes * 60, max(0, int(self.clock() - self._started))) if self._used else 0,
                 "limit_minutes": self.minutes, "caption": self._caption,
                 "response_status": self._last_response_status,
                 "audio_saved": False, "history_saved": False}
+
+    def _manual_playback_pending(self):
+        return bool(self.turn_style == "manual" and self._output_item
+            and not getattr(self.audio, "playback_complete", lambda _item: False)(self._output_item))
 
     def start(self):
         with self.lock:
@@ -191,6 +232,8 @@ class RealtimeSession:
             self._stopped = True
             self._ready = False
             self._epoch += 1
+            self._manual_bytes = 0
+            self._manual_submission = None
             self._caption = ""
             if not self._error:
                 self._phase = "ended"
@@ -220,7 +263,25 @@ class RealtimeSession:
                 raise RealtimeVoiceError("Wait for the real-time session to connect.")
             self._muted = muted
             self._epoch += 1
+            self._manual_bytes = 0
+            if self._manual_submission == "queued":
+                self._manual_submission = None
+                self._turn_finished_at = None
+                self._phase = "listening"
             self._schedule((None, {"type": "input_audio_buffer.clear"}))
+        return True
+
+    def submit_turn(self):
+        with self.lock:
+            if self._manual_playback_pending():
+                raise RealtimeVoiceError("Wait for the spoken reply to finish playing before sending another manual turn.")
+            if not self.status()["can_submit_turn"] or self._loop is None:
+                raise RealtimeVoiceError("In Send each turn mode, speak for at least 100 ms while listening, then choose Send spoken turn once.")
+            self._manual_submission = "queued"
+            self._phase = "responding"
+            self._turn_finished_at = self.clock()
+            # FIFO behind microphone frames. This marker never goes over the wire.
+            self._schedule((self._epoch, {"type": "april.manual_turn"}))
         return True
 
     def _schedule(self, item):
@@ -237,6 +298,13 @@ class RealtimeSession:
         with self.lock:
             if self._stopped or not self._ready or self._muted:
                 return
+            if self.turn_style == "manual":
+                if self._phase != "listening" or self._manual_submission is not None or self._manual_playback_pending():
+                    return
+                pcm = pcm[:max(0, MAX_MANUAL_BYTES - self._manual_bytes)]
+                if not pcm:
+                    return
+                self._manual_bytes += len(pcm)
             if self._pending_bytes + len(pcm) > MAX_INPUT_BYTES:
                 self.fail("The audio connection fell behind. Voice stopped without replaying microphone audio.")
                 return
@@ -257,6 +325,20 @@ class RealtimeSession:
     async def _send_audio(self, socket):
         while True:
             epoch, value = await self._queue.get()
+            if isinstance(value, dict) and value.get("type") == "april.manual_turn":
+                with self.lock:
+                    if (epoch != self._epoch or self._manual_submission != "queued"
+                            or self._muted or not self._outbound_current()):
+                        continue
+                    self._manual_submission = "committed"
+                    self._manual_bytes = 0
+                # Once committing begins, mute clears only the next input buffer.
+                # End or a revoked account/session still prevents response creation.
+                await socket.send(json.dumps({"type": "input_audio_buffer.commit"}))
+                if not self._outbound_current():
+                    return
+                await socket.send(json.dumps({"type": "response.create"}))
+                continue
             if isinstance(value, bytes):
                 with self.lock:
                     self._pending_bytes = max(0, self._pending_bytes - len(value))
@@ -287,6 +369,7 @@ class RealtimeSession:
         if kind == "error":
             raise RealtimeVoiceError("The audio service rejected the session. Check API access, billing and model availability before starting again.")
         if kind == "input_audio_buffer.speech_started":
+            self._turn_finished_at = None
             item, index = self._output_item, self._content_index
             response_pending = self._phase == "responding"
             interrupted = [value for value in (self._response_id, self._output_response_id) if value]
@@ -296,6 +379,8 @@ class RealtimeSession:
             heard = await asyncio.to_thread(self.audio.interrupt, item)
             self._last_interruption_incomplete = response_pending or bool(item and type(heard) is int and
                 heard < self._received_audio_bytes.get(item, 0) * 1000 // (RATE * 2))
+            if self._last_interruption_incomplete:
+                self._interruption_count += 1
             if item:
                 self._interrupted = (self._interrupted + [item])[-64:]
                 self._output_item = None
@@ -305,12 +390,18 @@ class RealtimeSession:
                 await socket.send(json.dumps({"type": "conversation.item.truncate", "item_id": item,
                     "content_index": index, "audio_end_ms": heard}))
             self._phase = "listening"
+        elif kind == "input_audio_buffer.speech_stopped":
+            self._turn_finished_at = self.clock()
         elif kind == "response.created":
             response = event.get("response")
             ident = response.get("id") if isinstance(response, dict) else None
             if not isinstance(ident, str) or not IDENTIFIER.fullmatch(ident):
                 raise RealtimeVoiceError("The audio service returned invalid response metadata.")
             self._response_id = ident
+            self._response_timings[ident] = self._turn_finished_at
+            self._turn_finished_at = None
+            while len(self._response_timings) > 64:
+                self._response_timings.pop(next(iter(self._response_timings)))
             self._caption = ""
             self._phase = "responding"
         elif kind == "response.output_audio.delta":
@@ -332,6 +423,10 @@ class RealtimeSession:
                 raise RealtimeVoiceError("The audio service returned invalid audio.") from None
             if not pcm or len(pcm) % 2:
                 raise RealtimeVoiceError("The audio service returned invalid audio.")
+            started = self._response_timings.pop(response_id, None)
+            if started is not None:
+                self._first_audio_times.append(max(0, round((self.clock() - started) * 1000)))
+                self._first_audio_times = self._first_audio_times[-30:]
             self._output_item, self._content_index = item, index
             self._output_response_id = response_id
             self._received_audio_bytes[item] = self._received_audio_bytes.get(item, 0) + len(pcm)
@@ -356,6 +451,7 @@ class RealtimeSession:
                 raise RealtimeVoiceError("The spoken response did not finish. Start a new real-time session to retry.")
             if self._response_id is None or response.get("id") == self._response_id:
                 self._phase = "listening"
+                self._manual_submission = None
 
     async def _read_events(self, socket):
         while True:

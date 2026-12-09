@@ -236,6 +236,7 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
     _function("select_tab", "Select a tab from the current browser session.", {"tab": {"type": "integer"}}),
     _function("close_tab", "Ask the owner to close a tab; unsaved page state may be lost.", {"tab": {"type": "integer"}}),
     _function("snapshot", "Read visible page text and numbered interactive controls.", {}),
+    _function("respond_to_dialog", "Request a separate exact native review to accept or dismiss a current ordinary website dialog. Use its ID from a fresh snapshot. Prompt input, sensitive/expired dialogs and unreviewed origins require owner handoff. Never retry the initiating action.", {"dialog": {"type": "string"}, "accept": {"type": "boolean"}}),
     _function("recover", "Read a fresh snapshot of the current approved main tab and safe tab inventory after a stale control, navigation, blocked popup or uncertain action. Never reloads or retries; uncertainty remains until current evidence is reviewed. New actions still need native approval.", {}),
     _function("wait_for_text", "Observe the first bounded page-text region for ordinary visible words for up to 8,000 milliseconds, then return a fresh control snapshot. Uses only the current approved page/frame; never clicks, reloads, navigates or retries an action. A match is evidence, not proof of an action's success.", {"text": {"type": "string"}, "timeout_ms": {"type": "integer"}}),
     _function("snapshot_more", "Read the next range of controls using next_offset from the previous snapshot. Previous control IDs are invalidated.", {"offset":{"type":"integer"}}),
@@ -287,6 +288,7 @@ class BrowserSession:
         self._handoff = None
         self._recovery = None
         self._blocked_popups = 0
+        self._dialogs = {}
 
     def _run_loop(self):
         asyncio.set_event_loop(self.loop)
@@ -308,11 +310,12 @@ class BrowserSession:
     def status(self):
         from browser_handoff import handoff_status
         from browser_recovery import recovery_status
+        from browser_dialogs import dialog_status
         return {"enabled": not self._closed, "remember_signins": self.profile is not None,
             "tabs": len(self._tabs), "downloads": len(self._downloads),
             "live_websites": self.allow_websockets,
             "persistence_error": self._persistence_error, "handoff": handoff_status(self),
-            "recovery": recovery_status(self)}
+            "recovery": recovery_status(self), "dialog": dialog_status(self)}
 
     async def _ensure(self):
         if self._closed:
@@ -349,7 +352,8 @@ class BrowserSession:
             self._tabs[self._next_tab] = page
             self._next_tab += 1
             page.set_default_timeout(12000)
-            page.on("dialog", self._dismiss_dialog)
+            from functools import partial
+            page.on("dialog", partial(self._dismiss_dialog, page=page))
             page.on("download", lambda download: self._start_download(download, page))
             page.on("close", lambda: self._forget_page(page))
             if self.allow_websockets:
@@ -361,6 +365,8 @@ class BrowserSession:
             self._creating_page = False
 
     def _forget_page(self, page):
+        from browser_dialogs import forget_dialog
+        forget_dialog(self, page)
         self._tabs = {ident: existing for ident, existing in self._tabs.items() if existing is not page}
         if self._page is page:
             self._page = next(iter(self._tabs.values()), None)
@@ -426,9 +432,11 @@ class BrowserSession:
         if self._closed:
             raise BrowserError("Browser session ended before the action was approved.")
 
-    async def _dismiss_dialog(self, dialog):
-        if not getattr(self, "_handoff", None):
-            await dialog.dismiss()
+    async def _dismiss_dialog(self, dialog, page=None):
+        # Compatibility name retained for existing integrations; no automatic
+        # dismissal takes place. Each ordinary decision has its own review.
+        from browser_dialogs import capture_dialog
+        await capture_dialog(self, dialog, page if page is not None else self._page)
 
     async def _close_popup(self, page):
         if not self._creating_page and page not in self._tabs.values() and page is not self._page:
@@ -495,6 +503,10 @@ class BrowserSession:
     async def _snapshot(self, offset=0, query=None):
         if getattr(self, "_handoff", None):
             raise BrowserError("Browser assistance is paused for the owner. Use Resume browser in APRIL after the manual step.")
+        from browser_dialogs import dialog_snapshot
+        pending = dialog_snapshot(self)
+        if pending:
+            return pending
         if type(offset) is not int or not 0<=offset<=10000:
             raise BrowserError("Choose a control offset between zero and 10,000.")
         if query is not None and (not isinstance(query,str) or not 1<=len(query.strip())<=160
@@ -589,6 +601,12 @@ class BrowserSession:
         if name == "handoff":
             from browser_handoff import begin_handoff
             return await begin_handoff(self, args.get("reason"))
+        from browser_dialogs import dialog_snapshot, respond_to_dialog
+        if name == "respond_to_dialog":
+            return await respond_to_dialog(self, args.get("dialog"), args.get("accept"))
+        pending = dialog_snapshot(self)
+        if pending:
+            return pending
         if name == "recover":
             from browser_recovery import recover
             return await recover(self)
@@ -621,7 +639,8 @@ class BrowserSession:
             self._selected_frame = None
             self._frames = {}
         if name == "tabs":
-            return {"tabs": [{"id": ident, "url": _public_url(page.url), "title": await page.title(), "active": page is self._page}
+            return {"tabs": [{"id": ident, "url": _public_url(page.url),
+                "title": "Website dialog pending" if id(page) in getattr(self, "_dialogs", {}) else await page.title(), "active": page is self._page}
                 for ident, page in self._tabs.items()]}
         if name in {"select_tab", "close_tab"}:
             ident = args.get("tab")
@@ -749,12 +768,13 @@ class BrowserSession:
 
     async def _perform_serial(self, name, args):
         async with self._operation_lock:
-            result = await self._perform(name, args)
+            from browser_dialogs import perform_observing_dialog
+            result = await perform_observing_dialog(self, name, args)
             await self._persist()
             return result
 
     async def _persist(self):
-        if getattr(self, "_handoff", None):
+        if getattr(self, "_handoff", None) or getattr(self, "_dialogs", None):
             return
         if getattr(self, "profile", None) is not None and self._context is not None:
             try:
@@ -773,7 +793,7 @@ class BrowserSession:
             name = call.get("name", "").removeprefix("browser.")
             args = json.loads(call.get("arguments", "{}"))
             allowed = {"handoff": {"reason"}, "open": {"url"}, "new_tab": {"url"}, "tabs": set(), "select_tab": {"tab"}, "close_tab": {"tab"},
-                "snapshot": set(), "recover": set(), "wait_for_text": {"text", "timeout_ms"}, "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
+                "snapshot": set(), "respond_to_dialog": {"dialog", "accept"}, "recover": set(), "wait_for_text": {"text", "timeout_ms"}, "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
                 "reload": set(), "scroll": {"direction", "pixels"}, "select": {"element", "value"}, "upload": {"element"},
                 "downloads": set(), "save_download": {"download"}, "frames": set(), "select_frame": {"frame"},
                 "press_key": {"element", "key"}, "drag": {"element", "target"}, "fill_fields": {"operations"}}
@@ -817,6 +837,7 @@ class BrowserSession:
                 pass
         self._page = self._context = self._browser = self._driver = None
         self._tabs = {}
+        self._dialogs = {}
 
     def close(self):
         if self._closed:

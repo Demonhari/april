@@ -68,7 +68,7 @@ class AnalysisTests(unittest.TestCase):
         spec = {"rows":[[2,4,{"formula":"=MEDIAN(A1:B1)"},{"formula":"=SQRT(B1)"},{"formula":"=ROUND(-2.5,0)"},
                         {"formula":"=POWER(A1,3)"},{"formula":"=50%"},{"formula":"=IF(1,2,3)"}]]}
         output = calculated_rows(spec)[0]["rows"][0]
-        self.assertEqual([cell.split(" → ")[-1] for cell in output[2:]], ["3","2","-3","8","0.5","Not calculated locally"])
+        self.assertEqual([cell.split(" → ")[-1] for cell in output[2:]], ["3","2","-3","8","0.5","2"])
         self.assertEqual(spec["rows"][0][4], {"formula":"=ROUND(-2.5,0)"})
 
     def test_date_component_is_data_only(self):

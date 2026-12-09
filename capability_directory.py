@@ -25,6 +25,9 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
     add("responsibilities", "Ongoing responsibilities", "Automate", signed_in,
         "Persistent objectives, due reviews and evidence-bound next actions linked to work and schedules.", "responsibilities",
         "Queue a reviewed next action as saved work. Running it still uses the existing selected tools and permissions.")
+    add("briefing", "Daily briefing", "Automate", signed_in,
+        "Prioritized saved-work, reminder, responsibility and schedule metadata, with an editable focus and optional daily runs.", "briefing",
+        "Preview locally, draft in chat or review a read-only schedule. Select source categories, apps and web access explicitly.")
     add("packages", "Versioned plugin packages", "Extensions", signed_in,
         "Import, review, update and restore data-only instruction packages with connection setup guidance.", "packages",
         "Packages never connect services or grant tools. Select the installed skill and allowed tools for each message.")

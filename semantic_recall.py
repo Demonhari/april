@@ -12,6 +12,7 @@ https://developer.apple.com/documentation/naturallanguage/nlembedding/vectorfors
 import math
 import sys
 import threading
+from recall_queries import embed_queries, model_query
 
 _MODEL_LOCK = threading.RLock()
 
@@ -22,7 +23,7 @@ def _system_embedder(query=""):
     try:
         from NaturalLanguage import NLEmbedding, NLLanguageRecognizer
         with _MODEL_LOCK:
-            language = NLLanguageRecognizer.dominantLanguageForString_(query[:1000]) if query else "en"
+            language = NLLanguageRecognizer.dominantLanguageForString_(model_query(query)[:1000]) if query else "en"
             language = str(language or "en")
             model = NLEmbedding.sentenceEmbeddingForLanguage_(language)
         if model is None or not hasattr(model,"vectorForString_"):
@@ -104,14 +105,16 @@ def score_candidates(query, texts, *, enabled=False, embedder=None, threshold=0.
     result["model_language"] = getattr(embedder, "recall_language", None)
     result["cross_language"] = bool(getattr(embedder, "recall_cross_language", False))
     try:
-        query_vector = embedder(query[:1200])
-        if cosine(query_vector, query_vector) is None:
+        query_vectors, result["query_coverage"] = embed_queries(query, embedder, lambda value: cosine(value, value) is not None)
+        if not query_vectors:
             result["reason"] = "No usable query embedding; using keyword recall."
             return result
         for index, value in enumerate(values[:limit]):
             result["examined"] += 1
-            score = cosine(query_vector, embedder(value[:1200]))
-            if score is not None:
+            candidate = embedder(value[:1200])
+            scores = [score for _, vector in query_vectors if (score := cosine(vector, candidate)) is not None]
+            if scores:
+                score = max(scores)
                 result["usable_vectors"] += 1
                 if score >= threshold:
                     result["scores"][index] = round(score, 6)
@@ -178,19 +181,21 @@ passages are embedded per request, keeping work bounded on Intel Macs.
         if len(candidates) >= 160:
             break
     try:
-        query_vector = embedder(query[:1200])
-        if cosine(query_vector, query_vector) is None:
+        query_vectors, coverage = embed_queries(query, embedder, lambda value: cosine(value, value) is not None)
+        fallback["query_coverage"] = coverage
+        if not query_vectors:
             return fallback
         scored = []
         # Identical text may appear in several conversations. Reuse its vector
         # only within this explicitly scoped lookup; no cross-account cache,
         # persistent vector index or additional data retention is introduced.
-        vectors = {query[:1200]: query_vector}
+        vectors = dict(query_vectors)
         for title, passage in candidates:
             sample = passage[:1200]
             if sample not in vectors:
                 vectors[sample] = embedder(sample)
-            score = cosine(query_vector, vectors[sample])
+            scores = [score for _, vector in query_vectors if (score := cosine(vector, vectors[sample])) is not None]
+            score = max(scores) if scores else None
             if score is not None and score >= 0.35:
                 scored.append((score, title, passage))
         if not scored:
@@ -220,6 +225,7 @@ passages are embedded per request, keeping work bounded on Intel Macs.
         return {"mode": "semantic", "matches": best, "method": "keyword + on-device semantic",
                 "reason": "Combined lexical and installed sentence similarity ranks.",
                 "semantic_candidates": len(candidates), "semantic_matches": len(scored),
+                "query_coverage": coverage,
                 "candidate_limit": 160, "history_rows_examined": len(sampled),
                 "history_rows_available": len(rows), "truncated": len(rows) > 80 or len(candidates) >= 160}
     except Exception:

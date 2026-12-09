@@ -24,6 +24,15 @@ discovery, product filtering, more responsive repository dependency scheduling,
 and Activity outcome/performance reviews. Response checks now identify the exact
 evidence and human review still needed for each captured comparison.
 
+The [10 December follow-through](docs/DECEMBER_10_IMPLEMENTATION.md) adds daily
+briefings with fresh selected local metadata, an optional revision-pinned default
+assistant, latest-request semantic recall, saved-source search and passage
+pagination, real-time semantic/manual turn controls, reviewed browser dialogs,
+bulk worksheet edits, slide arrangement and a broader bounded formula subset.
+Line charts now support true numeric and elapsed-date spacing. These are
+implemented desktop workflows; live model quality and optional hosted services
+remain separate acceptance work.
+
 The December 2026 release adds stronger conversation continuity, opt-in inline
 composer completions, reviewed memory history, persistent responsibilities,
 browser control rediscovery, adjustable voice endings with session measurements,

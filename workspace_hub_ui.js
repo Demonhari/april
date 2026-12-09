@@ -23,7 +23,7 @@
   const routeIds = {chat: "new", library: "library", assistants: "assistants-open", coding: "coding-open",
     capabilities: "capabilities", voice: "capabilities", memory: "memory-open", schedules: "schedules",
     providers: "setup-open", remote: "remote-work-open", extensions: "capabilities",
-    space: "space-open", responsibilities: "responsibilities-open", packages: "plugin-packages-open"};
+    space: "space-open", responsibilities: "responsibilities-open", packages: "plugin-packages-open", briefing: "briefing-open"};
   function route(row) {
     catalog.close();
     if (row.action === "research") { $("turn-options").click(); return; }
