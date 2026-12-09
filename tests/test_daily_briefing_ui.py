@@ -77,8 +77,10 @@ class DailyBriefingUITests(BrowserHarness):
     def test_default_first_run_preserves_eight_am_across_spring_dst(self):
         page = self.page
         self.context.new_cdp_session(page).send("Emulation.setTimezoneOverride", {"timezoneId": "America/Los_Angeles"})
-        page.evaluate("""const NativeDate=Date;const fixed=NativeDate.parse('2027-03-13T20:00:00Z');
-            window.Date=class extends NativeDate {constructor(...args){super(...(args.length?args:[fixed]));}static now(){return fixed;}};""")
+        page.evaluate("""() => {
+            const NativeDate=Date;const fixed=NativeDate.parse('2027-03-13T20:00:00Z');
+            window.Date=class extends NativeDate {constructor(...args){super(...(args.length?args:[fixed]));}static now(){return fixed;}};
+        }""")
         self.open_preview()
         self.assertEqual(page.locator("#briefing-when").input_value(), "2027-03-14T08:00")
 

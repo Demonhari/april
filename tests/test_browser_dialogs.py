@@ -109,7 +109,7 @@ class BrowserDialogTests(unittest.IsolatedAsyncioTestCase):
                 elif kind == "tab": session._page = SimpleNamespace(url="https://example.com/other", frames=[])
                 elif kind == "url": session._page.url = "https://example.com/other"
                 elif kind == "frame": session._page.frames = [SimpleNamespace(url="https://example.com/frame")]
-                elif kind == "expired": session._dialogs[id(session._page)]["created"] = 0
+                elif kind == "expired": session._dialogs[id(session._page)]["created"] -= LIFETIME_SECONDS + 1
                 elif kind == "closed": session._closed = True
                 else: session._handoff = {"active": True}
             session._confirm.side_effect = review
