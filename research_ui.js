@@ -87,5 +87,59 @@
       }
     }
   };
-  document.addEventListener("april:state", accountChanged);
+  const auditDialog = el("dialog", "workspace-dialog"), auditHead = el("div", "dialog-head"), auditClose = el("button", "", "Close");
+  auditDialog.id = "research-audit-dialog"; auditDialog.setAttribute("aria-labelledby", "research-audit-title");
+  const auditTitle = el("h2", "", "Saved research evidence"); auditTitle.id = "research-audit-title";
+  auditClose.onclick = () => auditDialog.close(); auditHead.append(auditTitle, auditClose);
+  const auditBody = el("div", "dialog-body"), auditStatus = el("p", "caption"), auditList = el("div"), auditFilter = el("select");
+  auditStatus.id = "research-audit-status"; auditStatus.setAttribute("role", "status"); auditList.id = "research-audit-list"; auditFilter.id = "research-audit-filter";
+  for (const [value, label] of [["all", "All claims"], ["conflicting_attributions", "Conflicting evidence"], ["not_supported", "Missing support"], ["challenged", "Contrary evidence"], ["has_supporting_passages", "Supporting passages"]]) {
+    const option = el("option", "", label); option.value = value; auditFilter.append(option);
+  }
+  const filterLabel = el("label", "stack-field", "Show claims"); filterLabel.append(auditFilter);
+  auditBody.append(auditStatus, filterLabel, auditList); auditDialog.append(auditHead, auditBody); document.body.append(auditDialog);
+  const auditOpen = el("button", "", "Research evidence"); auditOpen.id = "research-audit-open";
+  document.querySelector(".workspace-nav").append(auditOpen);
+  let auditRequest = 0, auditChat = null, auditScope = null;
+  function clearAudit() { auditRequest++; auditDialog.close(); auditStatus.textContent = ""; auditList.replaceChildren(); auditFilter.value = "all"; }
+  function paintAuditAvailability() {
+    accountChanged();
+    if (scope !== auditScope || current !== auditChat) { clearAudit(); auditScope = scope; auditChat = current; }
+    auditOpen.disabled = !state.connected || !current || localBusy;
+  }
+  auditFilter.onchange = () => {
+    for (const card of auditList.querySelectorAll("[data-audit-status]")) card.hidden = auditFilter.value !== "all" && card.dataset.auditStatus !== auditFilter.value;
+  };
+  auditOpen.onclick = async () => {
+    paintAuditAvailability();
+    const ownerScope = scope, chat = current, request = ++auditRequest;
+    auditList.replaceChildren(); auditStatus.textContent = "Reading saved audit receipts…"; auditFilter.value = "all"; auditDialog.showModal();
+    const value = await readAction(() => api().research_evidence_state(chat));
+    if (!value || request !== auditRequest || scope !== ownerScope || current !== chat) return;
+    auditStatus.textContent = value.note || "Saved source evidence only.";
+    for (const audit of value.audits || []) {
+      const section = el("section", "section-card"), report = audit.report || {}, coverage = report.coverage || {};
+      section.append(el("h3", "", "Audit from " + new Date(audit.recorded_at * 1000).toLocaleString()), el("p", "caption", "Run status: " + audit.run_status + ". Evidence can be useful even when the run did not complete."),
+        el("p", "caption", (coverage.receipts_examined || 0) + " / " + (coverage.receipts_total || 0) + " receipts examined · " + (coverage.passages || 0) + " catalog passages. " + (coverage.complete ? "The bounded receipt catalog fit." : "Some receipts or passages were outside the catalog budget.")));
+      for (const claim of report.claims || []) {
+        const card = el("section", "section-card"); card.dataset.auditStatus = claim.status;
+        card.append(el("h4", "", claim.claim), el("p", "note", String(claim.status || "unavailable").replaceAll("_", " ")), el("p", "caption", claim.interpretation || "Claim interpretation is a model judgment."));
+        for (const passage of claim.passages || []) {
+          const detail = el("details"), label = el("summary", "", passage.stance + " · receipt " + passage.evidence_id + " · " + passage.tool);
+          detail.append(label, el("blockquote", "source-passage", passage.quote), el("p", "caption", passage.path + " · " + String(passage.coverage || "unavailable").replaceAll("_", " ")),
+            el("p", passage.source_receipt_current ? "caption" : "inline-error", passage.source_receipt_current ? "The saved source receipt still matches this audit." : "The original receipt is missing or changed. Recheck this passage before relying on it."));
+          for (const url of passage.urls || []) {
+            const link = el("button", "", "Open source: " + url); link.onclick = () => { if (scope === ownerScope && current === chat) readAction(() => api().open_link(url)); }; detail.append(link);
+          }
+          card.append(detail);
+        }
+        for (const gap of claim.missing_evidence || []) card.append(el("p", "caption", "Still needed: " + gap));
+        section.append(card);
+      }
+      auditList.append(section);
+    }
+    if (!(value.audits || []).length) auditList.append(el("p", "note", "No research claim audit has been saved in this conversation. In Work or Research mode, ask APRIL to compare source passages and audit the claims. This view does not start that work."));
+  };
+  document.addEventListener("april:state", paintAuditAvailability);
+  paintAuditAvailability();
 })();

@@ -7,7 +7,11 @@
   const docs = {finnhub:'https://finnhub.io/docs/api/quote', football:'https://docs.football-data.org/general/v4/competition.html', brave:'https://api-dashboard.search.brave.com/documentation/services/place-search'};
   let owner = null, generation = 0, pending = false;
   const selected = () => $('information-provider').value;
-  const current = (saved, provider) => saved === generation && state.connected && selected() === provider;
+  const isCurrent = (saved, provider) => saved === generation && state.connected && selected() === provider;
+  const productViews = new Map();
+  const productStyle = el('style');
+  productStyle.textContent='.product-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:14px 0}.product-controls label{display:flex;flex-direction:column;gap:4px;max-width:210px}.product-controls input,.product-controls select{max-width:100%}.product-compare-choice{display:flex;gap:7px;align-items:center;margin:8px 0}.product-cards>article[hidden]{display:none}.data-presentation>.data-view-chart>.rich-card,.data-presentation>.data-view-table>.rich-card{margin:10px 0;border:0;padding:0}';
+  document.head.append(productStyle);
   function paint() {
     for (const id of ['information-provider','information-provider-connect','information-provider-disconnect','information-provider-status','information-provider-check','information-provider-docs']) $(id).disabled = !state.connected || localBusy || pending;
   }
@@ -16,7 +20,7 @@
     const saved = generation, provider = selected(); pending = true; paint();
     try {
       const result = await readAction(() => method(provider));
-      if (result && current(saved, provider)) $('information-provider-result').textContent = format(result, provider);
+      if (result && isCurrent(saved, provider)) $('information-provider-result').textContent = format(result, provider);
     } finally { pending = false; paint(); }
   }
   $('information-provider-connect').onclick = () => run(provider => api().info_provider_connect(provider), result => result.note || 'Provider connected.');
@@ -32,9 +36,58 @@
   $('information-provider').onchange = () => { $('information-provider-result').textContent = ''; };
   document.addEventListener('april:state', () => {
     const next = state.connected ? capabilities().account_scope || state.email : null;
-    if (next !== owner) { owner = next; generation++; $('information-provider-result').textContent = ''; }
+    if (next !== owner) { owner = next; generation++; productViews.clear(); $('information-provider-result').textContent = ''; }
     paint();
   });
+
+  function decorateProducts(section, message, index) {
+    const query=section.querySelector('.product-query'),currency=section.querySelector('.product-currency'),budget=section.querySelector('.product-budget'),sort=section.querySelector('.product-sort'),reset=section.querySelector('.product-reset'),note=section.querySelector('.product-filter-note');
+    const cards=[...section.querySelectorAll('.product-cards>article')],container=section.querySelector('.product-cards'),comparison=section.querySelector('.product-comparison');
+    if(!query||!currency||!budget||!sort||!cards.length)return;
+    const key=(capabilities().account_scope||state.email)+':'+current+':'+message.id+':'+index+':'+cards.map(card=>[card.dataset.productName,card.dataset.productPrice,card.dataset.productCurrency].join('|')).join('\n');
+    const currencies=[...new Set(cards.map(card=>card.dataset.productCurrency).filter(Boolean))].sort();
+    for(const code of currencies){const option=el('option','',code);option.value=code;currency.append(option);}
+    const saved=productViews.get(key);
+    if(saved){query.value=saved.query;currency.value=saved.currency;budget.value=saved.budget;sort.value=saved.sort;for(const card of cards)card.querySelector('.product-select').checked=saved.selection.includes(card.dataset.productIndex);}
+    function update(){
+      budget.disabled=!currency.value;
+      for(const option of sort.querySelectorAll('option'))if(option.value.startsWith('price'))option.disabled=!currency.value;
+      if(!currency.value&&sort.value.startsWith('price'))sort.value='source';
+      const usingBudget=!!currency.value&&budget.value.trim()!=='';
+      if(usingBudget&&(!budget.checkValidity()||!Number.isFinite(Number(budget.value)))){note.textContent='Enter a finite maximum price from zero to 1,000,000,000,000 in the chosen currency.';return;}
+      const terms=query.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),maximum=usingBudget?Number(budget.value):null;
+      const selected=new Set();let visible=0;
+      for(const card of cards){
+        const amount=card.dataset.productPrice===''?null:Number(card.dataset.productPrice),matches=terms.every(term=>card.dataset.productSearch.toLocaleLowerCase().includes(term))&&(!currency.value||card.dataset.productCurrency===currency.value)&&(maximum===null||(amount!==null&&amount<=maximum));
+        card.hidden=!matches;if(matches){visible++;if(card.querySelector('.product-select').checked)selected.add(card.dataset.productIndex);}
+      }
+      const ordered=[...cards].sort((a,b)=>{
+        if(sort.value==='name')return a.dataset.productName.localeCompare(b.dataset.productName);
+        if(sort.value.startsWith('price')){
+          const av=a.dataset.productPrice===''?Infinity:Number(a.dataset.productPrice),bv=b.dataset.productPrice===''?Infinity:Number(b.dataset.productPrice);
+          if(!Number.isFinite(av)||!Number.isFinite(bv))return (Number.isFinite(bv)?1:0)-(Number.isFinite(av)?1:0);
+          return (av-bv)*(sort.value==='price-desc'?-1:1);
+        }
+        return Number(a.dataset.productIndex)-Number(b.dataset.productIndex);
+      });
+      for(const card of ordered)container.append(card);
+      if(comparison){
+        comparison.hidden=selected.size<2;
+        for(const row of comparison.querySelectorAll('tr')){
+          const cells=new Map([...row.querySelectorAll('[data-product-index]')].map(cell=>[cell.dataset.productIndex,cell]));
+          for(const card of ordered){const cell=cells.get(card.dataset.productIndex);if(cell){cell.hidden=!selected.has(card.dataset.productIndex);row.append(cell);}}
+        }
+      }
+      note.textContent=visible+' of '+cards.length+' supplied products match. '+selected.size+' visible products selected for comparison. '+(selected.size<2?'Select at least two to compare. ':'')+(!currency.value?'Choose one currency for price filters or price ordering. ':'Prices use '+currency.value+'; missing prices and other currencies are excluded. ')+'These controls make no provider requests.';
+      if(productViews.size>=150&&!productViews.has(key))productViews.delete(productViews.keys().next().value);
+      productViews.set(key,{query:query.value,currency:currency.value,budget:budget.value,sort:sort.value,selection:cards.filter(card=>card.querySelector('.product-select').checked).map(card=>card.dataset.productIndex)});
+    }
+    query.oninput=budget.oninput=update;currency.onchange=sort.onchange=update;
+    for(const card of cards)card.querySelector('.product-select').onchange=update;
+    reset.onclick=()=>{query.value=currency.value=budget.value='';sort.value='source';for(const card of cards)card.querySelector('.product-select').checked=true;update();};update();
+  }
+  const previousDecorate=window.aprilDecorateResponse;
+  window.aprilDecorateResponse=(root,message)=>{if(previousDecorate)previousDecorate(root,message);[...root.querySelectorAll('.information-products')].forEach((section,index)=>decorateProducts(section,message,index));};
 
   // Geometry is generated natively from bounded coordinates. These controls
   // adjust only an SVG viewBox; there are no external map loads or URLs here.

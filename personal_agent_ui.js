@@ -11,7 +11,7 @@
   const dialog = panel("responsibilities-dialog", "Responsibilities", `
     <p class="note">Keep an ongoing objective linked to saved work and scheduled evidence. Reviews and next actions persist across restarts.</p>
     <div class="section-row"><button id="responsibilities-refresh">Refresh saved evidence</button><button id="responsibility-new">New responsibility</button><button id="responsibility-work">Open work items</button><button id="responsibility-schedules">Open schedules</button></div>
-    <p id="responsibility-status" class="caption" role="status"></p><div id="responsibilities-list"></div>
+    <p id="responsibility-status" class="caption" role="status"></p><section id="responsibility-brief" class="section-card" aria-label="Attention brief"></section><div id="responsibilities-list"></div>
     <section id="responsibility-editor" class="section-card" hidden><h3 id="responsibility-editor-title">New responsibility</h3>
       <label class="stack-field">Title<input id="responsibility-title" maxlength="160"></label>
       <label class="stack-field">Ongoing objective<textarea id="responsibility-objective" maxlength="4000" rows="4"></textarea></label>
@@ -35,7 +35,7 @@
   function clear() {
     generation++; request++; data = editing = pending = null;
     dialog.close(); preview.close(); activity.close();
-    $("responsibilities-list").replaceChildren(); $("responsibility-activity-list").replaceChildren();
+    $("responsibilities-list").replaceChildren(); $("responsibility-brief").replaceChildren(); $("responsibility-activity-list").replaceChildren();
     for (const id of ["responsibility-status", "responsibility-action-note", "responsibility-action-prompt", "responsibility-activity-note"]) $(id).textContent = "";
     $("responsibility-title").value = $("responsibility-objective").value = "";
     $("responsibility-work-links").replaceChildren(); $("responsibility-schedule-links").replaceChildren();
@@ -58,10 +58,27 @@
   function render() {
     const root = $("responsibilities-list"); root.replaceChildren();
     $("responsibility-status").textContent = `${data.attention || 0} need attention · ${(data.items || []).length} responsibilities. ${data.note || ""}`;
+    const brief = $("responsibility-brief"); brief.replaceChildren(el("h3", "", "Attention brief"));
+    const labels = {blocked: "need attention in linked work or schedules", awaiting_review: "waiting for work review", changed: "with changed evidence", ready: "with work ready to start", due: "due for a review", paused: "paused"};
+    for (const [kind, count] of Object.entries(data.brief?.counts || {})) if (count) brief.append(el("p", "caption", count + " " + (labels[kind] || kind)));
+    if (!data.attention) brief.append(el("p", "caption", "No active responsibility currently needs review from saved evidence."));
+    brief.append(el("p", "caption", data.brief?.note || "Inspect saved evidence before preparing a next action."));
     for (const row of data.items || []) {
       const card = el("section", "section-card"), head = el("div", "section-row");
       head.append(el("strong", "grow", row.title), el("span", "pill", row.state)); card.append(head, el("p", "note", row.objective));
       card.append(el("p", "caption", "Next review: " + new Date(row.next_review * 1000).toLocaleString() + " · revision " + row.revision));
+      if (row.attention_reason) card.append(el("p", "note", row.attention_reason));
+      if (row.changes) {
+        const changes = el("details"), summary = el("summary", "", "Changes since your last review" + (row.changes.available ? " (" + (row.changes.total || 0) + ")" : ""));
+        changes.append(summary, el("p", "caption", row.changes.note || ""));
+        for (const change of row.changes.items || []) {
+          const item = el("section", "section-card");
+          item.append(el("strong", "", change.title + " · " + change.field.replaceAll("_", " ")), el("p", "caption", "Before: " + change.before), el("p", "note", "Now: " + change.after));
+          changes.append(item);
+        }
+        if (row.changes.truncated) changes.append(el("p", "caption", "Only the bounded comparison is shown. Open linked results for the remaining evidence."));
+        card.append(changes);
+      }
       for (const suggestion of row.suggestions || []) card.append(el("p", "caption", suggestion.label + " — " + suggestion.reason));
       if (row.latest_action) card.append(el("p", "caption", "Latest next action: " + (row.latest_action.status || "removed") + ". Its exact checkpoint is saved in activity."));
       const controls = el("div", "section-row"), next = el("button", "", "Prepare next action"), review = el("button", "", "Record review"), timeline = el("button", "", "Activity"), edit = el("button", "", "Edit"), toggle = el("button", "", row.state === "active" ? "Pause" : "Resume"), remove = el("button", "", "Remove");

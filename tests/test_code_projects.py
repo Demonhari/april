@@ -99,6 +99,38 @@ class CodeProjectsTests(unittest.IsolatedAsyncioTestCase):
         await self.run_plan([self.task("first"), self.task("second")])
         self.assertEqual(FakeAgent.peak, 1)
 
+    async def test_ready_dependency_starts_before_unrelated_slow_repository_finishes(self):
+        dependency_started=asyncio.Event()
+        original=FakeAgent.run
+        async def controlled(agent, owner, model, prompt, *args, **kwargs):
+            if prompt.startswith("SLOW"):
+                await asyncio.wait_for(dependency_started.wait(), .5)
+            elif prompt.startswith("DEPENDENT"):
+                dependency_started.set()
+            return await original(agent, owner, model, prompt, *args, **kwargs)
+        with patch.object(FakeAgent,"run",controlled):
+            result=await self.run_plan([self.task("fast"), self.task("slow",1,"SLOW unrelated"),
+                self.task("dependent",0,"DEPENDENT after fast",("fast",))])
+        self.assertTrue(dependency_started.is_set())
+        self.assertEqual(result["status"],"completed")
+        verification=result["tasks"][0]["verification"]
+        self.assertEqual(verification["commands_observed"],1)
+        self.assertEqual(verification["recent_commands"][0]["exit_code"],0)
+        self.assertFalse(verification["tests_verified"])
+
+    async def test_command_receipts_distinguish_child_threads_and_reject_duplicate_events(self):
+        original=FakeAgent.run
+        async def events(agent, owner, model, prompt, token, delta, event, approve, **kwargs):
+            for thread,code in (("one",0),("one",0),("two",1)):
+                event({"kind":"tool","phase":"completed","thread_id":thread,
+                    "item":{"id":"same-item","exitCode":code,"command":"check password=hidden-value"}})
+            return await original(agent, owner, model, prompt, token, delta, event, approve, **kwargs)
+        with patch.object(FakeAgent,"run",events):result=await self.run_plan([self.task("inspect")])
+        verification=result["tasks"][0]["verification"]
+        self.assertEqual(verification["commands_observed"],3)
+        self.assertEqual(verification["nonzero_exits"],1)
+        self.assertNotIn("hidden-value",str(verification))
+
     async def test_threads_are_scoped_to_account_chat_and_repository(self):
         await self.run_plan([self.task("first")])
         await self.run_plan([self.task("next")], chat="chat-b")

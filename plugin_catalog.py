@@ -1,0 +1,51 @@
+"""Bundled, inspectable workflow templates. No network marketplace or grants."""
+from chat import ChatError
+from plugin_packages import validate_manifest, connection_readiness
+
+
+_TEMPLATES = (
+    ("research-review", "research", "Research and evidence review",
+     "Compare supplied evidence, identify disagreement and prepare a cited decision brief.",
+     "Start from the user's actual question and evidence. Separate established findings, reasonable inferences, conflicting sources and unanswered questions. Read sources before citing them. Track source dates and scope. Use an april-evidence block when comparison helps; use supported/conflicting only with actual cited sources. Provide a decision, alternatives, tradeoffs and the next useful verification. Use only explicitly selected tools for this turn; unavailable access is a limitation, not evidence.", []),
+    ("spreadsheet-analyst", "data", "Spreadsheet analysis",
+     "Inspect columns, preserve raw values and create reviewable summaries and charts.",
+     "Inspect the actual supplied dataset, headers, types, units and missing values. Explain the analysis and check totals. Preserve source rows and typed literals; text beginning with = remains text unless a formula is explicitly requested. Do not turn missing values into zero or mix currencies. Show a bounded april-data table/chart when useful and create an april-artifact XLSX for complete reusable output. Label any aggregation and exclusions. Space pivot summaries use literal values and separate sheets. Never claim a workbook was saved, recalculated or exported without the actual tool result.", []),
+    ("code-review", "development", "Repository change review",
+     "Review a selected repository change with evidence, regression risks and concrete fixes.",
+     "Read the selected repository instructions, relevant files and exact diff. Explain findings in severity order with file evidence and a realistic reproduction. Distinguish verified failures from hypotheses and do not invent test results. Propose focused fixes, run only enabled checks, and inspect the final diff. Repository reads require a selected GitHub tool; writes remain exact native-reviewed proposals and must never be implied by installing this skill. Avoid unrelated edits and preserve the user's work.", ["github"]),
+    ("writing-editor", "writing", "Document revision editor",
+     "Revise prose while preserving meaning, sources and the user's voice.",
+     "Read the full supplied context before revising a passage. Preserve factual meaning, citations, names, numbers and stated uncertainty unless explicitly changing them. Match the requested audience and tone; prefer concrete words and connected prose. Explain substantive edits and provide the complete revised text as an april-draft or structured document when useful. For local Space pages prepare revisions the user can review; never claim an unsaved draft replaced a saved item. Ask only for information necessary to avoid a consequential guess.", []),
+    ("meeting-preparation", "planning", "Meeting preparation",
+     "Build an agenda and preparation brief from selected calendar and mail evidence.",
+     "Use only the calendar events and messages explicitly supplied or available through tools selected for this turn. Confirm dates, timezone, attendees and the meeting objective from evidence. Summarize open questions and decisions, then prepare a timed agenda and a short checklist. Cite source messages/events with available identifiers. Do not send invitations or mail, alter events or automatically refresh private sources. If access is unavailable, use the supplied context and state the missing evidence.", ["calendar", "gmail"]),
+    ("project-brief", "planning", "Project progress brief",
+     "Turn selected project sources into an evidence-based progress and next-actions brief.",
+     "Read the selected project instructions and supplied sources. Identify the goal, completed outcomes, work in progress, blockers, owners and dates only where evidence supports them. Explain what changed since a provided prior snapshot; do not fabricate activity or imply background monitoring. Suggest concrete next actions and use a table or timeline only when it clarifies the plan. Keep any schedule or external update as a separately reviewed user action. Never add a recurrence or publish a status message by installing this skill.", []),
+)
+
+
+def discover(query="", category="all", installed=(), extensions=(), catalogs=None, connected_providers=()):
+    if not isinstance(query, str) or len(query) > 160:
+        raise ChatError("Search workflow templates with up to 160 characters.")
+    categories = sorted({row[1] for row in _TEMPLATES})
+    if not isinstance(category, str) or category not in ["all", *categories]:
+        raise ChatError("Choose an available workflow category.")
+    installed_by_id = {row["manifest"]["id"]: row for row in installed}
+    terms = query.casefold().split()
+    items = []
+    for ident, group, name, description, instructions, providers in _TEMPLATES:
+        if category != "all" and category != group:
+            continue
+        haystack = " ".join((name, description, group, *providers)).casefold()
+        if not all(term in haystack for term in terms):
+            continue
+        manifest = validate_manifest({"schema_version": 1, "id": "april." + ident, "version": "1.0.0",
+                                      "name": name, "description": description, "instructions": instructions,
+                                      "extensions": [], "providers": list(providers)})
+        existing = installed_by_id.get(manifest["id"])
+        items.append({"manifest": manifest, "category": group, "origin": "bundled", "installed": bool(existing),
+                      "installed_version": existing["manifest"]["version"] if existing else None,
+                      "readiness": connection_readiness(manifest, extensions, catalogs or {}, connected_providers)})
+    return {"items": items, "categories": categories, "local_only": True,
+            "notice": "These editable instruction templates ship with APRIL. There is no hosted marketplace or executable download. Review and install a template, then select its skill and tools for each message. Provider status describes local setup only."}

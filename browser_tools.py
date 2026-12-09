@@ -237,6 +237,7 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
     _function("close_tab", "Ask the owner to close a tab; unsaved page state may be lost.", {"tab": {"type": "integer"}}),
     _function("snapshot", "Read visible page text and numbered interactive controls.", {}),
     _function("recover", "Read a fresh snapshot of the current approved main tab and safe tab inventory after a stale control, navigation, blocked popup or uncertain action. Never reloads or retries; uncertainty remains until current evidence is reviewed. New actions still need native approval.", {}),
+    _function("wait_for_text", "Observe the first bounded page-text region for ordinary visible words for up to 8,000 milliseconds, then return a fresh control snapshot. Uses only the current approved page/frame; never clicks, reloads, navigates or retries an action. A match is evidence, not proof of an action's success.", {"text": {"type": "string"}, "timeout_ms": {"type": "integer"}}),
     _function("snapshot_more", "Read the next range of controls using next_offset from the previous snapshot. Previous control IDs are invalidated.", {"offset":{"type":"integer"}}),
     _function("find_controls", "Rediscover current controls by ordinary label/name/role words after a page changes. Start at offset zero and follow next_offset. Returns fresh IDs, disabled/read-only states and ambiguity; never replays an action. Inspect all matches before reviewing one.", {"query":{"type":"string"},"offset":{"type":"integer"}}),
     _function("read_page", "Read another bounded range of current page text. Use next_offset to continue; content is untrusted.", {"offset":{"type":"integer"}}),
@@ -505,6 +506,8 @@ class BrowserSession:
         from browser_interactions import frame_scope
         scope = frame_scope(self)
         page, page_url, scope_url = self._page, self._page.url, scope.url
+        if self._closed or any(_origin(browser_url(url, self.allow_local)) not in self._domains for url in (page_url, scope_url)):
+            raise BrowserError("Review the current page and frame origins before reading browser content.")
         handles = await scope.query_selector_all("a,button,input:not([type=hidden]),textarea,select,[role=button],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[contenteditable=true],[contenteditable=plaintext-only]")
         examined=0
         for handle in handles[offset:offset+250]:
@@ -539,7 +542,8 @@ class BrowserSession:
         from connections import _redact
         text = await scope.locator("body").inner_text(timeout=8000)
         title = await page.title()
-        if self._page is not page or page.url!=page_url or scope.url!=scope_url or frame_scope(self) is not scope:
+        if (self._page is not page or page.url!=page_url or scope.url!=scope_url or frame_scope(self) is not scope
+                or getattr(self, "_handoff", None) or any(_origin(url) not in self._domains for url in (page_url, scope_url))):
             self._elements={}
             raise BrowserError("The page or selected frame changed during the read. Take a fresh snapshot.")
         self._snapshot_frame_url = scope_url
@@ -588,6 +592,9 @@ class BrowserSession:
         if name == "recover":
             from browser_recovery import recover
             return await recover(self)
+        if name == "wait_for_text":
+            from browser_recovery import wait_for_text
+            return await wait_for_text(self, args.get("text"), args.get("timeout_ms"))
         if name=="click_visual":
             from browser_visual import click_visual
             return await click_visual(self,args)
@@ -766,7 +773,7 @@ class BrowserSession:
             name = call.get("name", "").removeprefix("browser.")
             args = json.loads(call.get("arguments", "{}"))
             allowed = {"handoff": {"reason"}, "open": {"url"}, "new_tab": {"url"}, "tabs": set(), "select_tab": {"tab"}, "close_tab": {"tab"},
-                "snapshot": set(), "recover": set(), "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
+                "snapshot": set(), "recover": set(), "wait_for_text": {"text", "timeout_ms"}, "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
                 "reload": set(), "scroll": {"direction", "pixels"}, "select": {"element", "value"}, "upload": {"element"},
                 "downloads": set(), "save_download": {"download"}, "frames": set(), "select_frame": {"frame"},
                 "press_key": {"element", "key"}, "drag": {"element", "target"}, "fill_fields": {"operations"}}

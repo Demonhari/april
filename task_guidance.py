@@ -157,6 +157,9 @@ def execution_plan(query, options, schemas):
     if "write" in kinds or "learn" in kinds:
         steps.append({"phase": "compose", "tools": select("artifacts"),
                       "done_when": "The requested deliverable covers its audience, format and substantive requirements; an artifact has an actual receipt."})
+    if steps and "work.review" in actual:
+        steps.append({"phase": "review", "tools": ["work.review"],
+                      "done_when": "Unfinished acceptance conditions, failed attempts and uncertain actions are disclosed using actual recorded evidence."})
     for index, step in enumerate(steps):
         step.update(id=step["phase"], depends_on=[steps[index - 1]["phase"]] if index else [],
                     status="ready" if not index else "pending")
@@ -164,7 +167,7 @@ def execution_plan(query, options, schemas):
         if step["phase"] == "change" and not step["tools"]:
             step.update(status="blocked", tool_support="unavailable", blocker=
                         "Applying source changes requires a selected coding runtime or coding project. A document preview tool cannot edit source files.")
-    return {"intents": kinds, "classification": classification, "steps": steps[:4], "tool_names": actual,
+    return {"intents": kinds, "classification": classification, "steps": steps[:5], "tool_names": actual,
             "parallel_read_limit": 4, "grants_changed": False,
             "verification": "Check the requested outcome against actual evidence and receipts; partial results and proposals are not completed actions."}
 

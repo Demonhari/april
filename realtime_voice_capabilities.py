@@ -303,9 +303,43 @@ class RealtimeVoiceCapabilitiesMixin:
             return self._create_realtime_review()
         return self._action(action, allow_during_work=True)
 
+    def review_live_realtime_task(self, chat_id):
+        """Seal completed captions for a separate task without ending audio."""
+        def action():
+            owner = self._require()
+            with self._realtime_control:
+                session = self._realtime_voice
+                if (not session or session.owner != owner or getattr(session, "chat_id", None) != chat_id
+                        or not session.status()["active"] or not getattr(session, "transcript_enabled", False)
+                        or self._chat_store(owner, chat_id) is not self.store):
+                    raise ChatError("Use an active linked saved conversation with captions enabled.")
+                rows = [copy.deepcopy(row) for row in session.status().get("transcript", [])
+                        if row.get("status") == "complete" and row.get("role") == "user"]
+                if not any(row.get("role") == "user" and row.get("text", "").strip() for row in rows):
+                    raise ChatError("Wait for a completed user caption before reviewing a task.")
+                review = {"id": uuid.uuid4().hex, "owner": owner, "chat_id": chat_id, "session": session,
+                    "title": self.store._require(owner, chat_id)["title"], "rows": rows,
+                    "revision": chat_revision(self.store, owner, chat_id), "created": time.monotonic(),
+                    "live": True, "generation": self._realtime_generation}
+                self._realtime_transcript_review = review
+                return {"id": review["id"], "chat_id": chat_id, "rows": rows, "audio_active": True,
+                    "note": "Audio stays open. Review one completed spoken request and choose the task's tools. Its result is shared with audio only when you explicitly review that transfer."}
+        return self._action(action, allow_during_work=True)
+
     def _checked_realtime_task_review(self, review_id, chat_id):
-        owner, session = self._reviewable_realtime_session()
         review = self._realtime_transcript_review
+        if review and review.get("live"):
+            owner, session = self._require(), self._realtime_voice
+            if (not session or session.owner != owner or not session.status()["active"]
+                    or review.get("generation") != self._realtime_generation):
+                raise ChatError("The audio session changed. Review the spoken request again.")
+            # Completed captions can be corrected by the service. A review of
+            # older wording cannot silently authorize the changed transcript.
+            current = {(row.get("id"), row.get("role")): row for row in session.status().get("transcript", [])}
+            if any(current.get((row.get("id"), row.get("role"))) != row for row in review["rows"]):
+                raise ChatError("The reviewed captions changed. Review the spoken request again.")
+        else:
+            owner, session = self._reviewable_realtime_session()
         if (not review or review["id"] != review_id or review["owner"] != owner
                 or review["session"] is not session or session.chat_id != chat_id
                 or time.monotonic() - review["created"] > 900
@@ -341,6 +375,8 @@ class RealtimeVoiceCapabilitiesMixin:
                 raise ChatError("Choose an available model.")
             from generation import generation_options
             checked = generation_options(copy.deepcopy(options), model=selected_model)
+            if review.get("live") and checked.get("speak"):
+                raise ChatError("Turn off the task's local spoken reply while real-time audio stays open. You can discuss its result in this audio session after review.")
             # Snapshot the ordinary composer's selected materials and settings.
             # The audio session's app reads are deliberately absent here.
             files = copy.deepcopy(getattr(self, "pending_files", []))
@@ -351,7 +387,8 @@ class RealtimeVoiceCapabilitiesMixin:
                 "turn_settings": checked, "attachments": [row.get("name", "Selected attachment") for row in files],
                 "workspace_snapshot": bool(workspace)}, ensure_ascii=False, indent=2)
             if not self._confirm_native("Run reviewed spoken request?",
-                "Audio has ended. This starts one ordinary task using the model, settings and materials listed below. "
+                ("Audio stays open while this separate task works. " if review.get("live") else "Audio has ended. ") +
+                "This starts one ordinary task using the model, settings and materials listed below. "
                 "It uses only your current turn selections; audio-session app access is not carried over. "
                 "Existing native approvals still apply to external changes. The result returns to this conversation.\n" + detail):
                 return False
@@ -377,7 +414,7 @@ class RealtimeVoiceCapabilitiesMixin:
                 self._realtime_task = {"id": uuid.uuid4().hex, "owner": owner, "chat_id": chat_id,
                     "task_id": tasks[0].id, "message_id": message["id"] if message else None,
                     "run_id": None, "status": "running", "error": "", "created": time.monotonic(), "finished": None}
-                return {**self._realtime_task_view(), "started": True, "audio_active": False, "grants_changed": False}
+                return {**self._realtime_task_view(), "started": True, "audio_active": self._realtime_active(), "grants_changed": False}
         return self._action(action, allow_during_work=True)
 
     def _finish_realtime_task(self, owner, chat_id, task_id, message_id, status, error, run_id, continued=False):
@@ -432,6 +469,47 @@ class RealtimeVoiceCapabilitiesMixin:
             text = message["body"]
             return {**value, "text": text[:24000], "truncated": len(text) > 24000,
                     "complete": message["status"] == "complete" and value["status"] not in ("failed", "stopped", "paused")}
+        return self._action(action, allow_during_work=True)
+
+    def share_realtime_task(self, task_id, chat_id, kind="status"):
+        """Explicitly transfer the exact task status/result to linked audio."""
+        def action():
+            owner = self._require()
+            session = self._realtime_voice
+            if (not session or session.owner != owner or getattr(session, "chat_id", None) != chat_id
+                    or not session.status()["active"]):
+                raise ChatError("Use real-time audio linked to this task's saved conversation.")
+            if kind not in ("status", "result"):
+                raise ChatError("Choose task status or its saved result.")
+            def snapshot():
+                value = self._realtime_task_view()
+                if not value or value["id"] != task_id or value["chat_id"] != chat_id:
+                    raise ChatError("The spoken task changed. Review the current task.")
+                payload = {"task_id": task_id, "kind": kind, "status": value["status"],
+                    "activity": value["activity"][:1000], "error": value["error"][:1000]}
+                if kind == "result":
+                    if not value["result_available"]:
+                        raise ChatError("Wait for a saved task result before sharing it.")
+                    message = next((item for item in self.store.messages(owner, chat_id)
+                        if item["id"] == value["message_id"] and item["role"] == "assistant"), None)
+                    if not message:
+                        raise ChatError("This saved result is no longer available.")
+                    body = message["body"]
+                    payload.update(message_id=message["id"], text=body[:10000], truncated=len(body) > 10000,
+                        complete=message["status"] == "complete" and value["status"] not in ("failed", "stopped", "paused"),
+                        source_sha256=hashlib.sha256(body.encode()).hexdigest())
+                return payload
+            payload = snapshot()
+            detail = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+            if not self._confirm_native("Discuss task " + kind + " in real-time audio?",
+                "Send only the exact task information below to your active, separately billed audio conversation. "
+                "It is untrusted task evidence and grants no tools. Partial results remain partial. "
+                "No other files, conversations or task results are included.\n\n" + detail):
+                return False
+            with self._realtime_control:
+                if self.owner != owner or self._realtime_voice is not session or snapshot() != payload:
+                    raise ChatError("The task or audio session changed during review. Review again.")
+                return session.submit_task_context(payload)
         return self._action(action, allow_during_work=True)
 
     def save_realtime_transcript(self, review_id):

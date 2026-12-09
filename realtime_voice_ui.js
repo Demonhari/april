@@ -15,11 +15,13 @@
   $("realtime-task-prepare").nextElementSibling.textContent="Prepare text task adds the reviewed wording to an empty composer for a separate Send. Run reviewed task starts the work after native review. Neither option saves raw audio.";
   const handoff=el("button","","End audio and review a task");handoff.id="realtime-handoff";
   $("realtime-review").insertAdjacentElement("afterend",handoff);
+  const liveTask=el("button","","Review task and keep talking");liveTask.id="realtime-live-task";
+  handoff.insertAdjacentElement("beforebegin",liveTask);
   const taskEditor=el("div");
   taskEditor.innerHTML='<label class="stack-field">Review the request<textarea id="realtime-task-text" maxlength="8000" rows="4" aria-label="Reviewed spoken task"></textarea></label><p id="realtime-task-settings" class="caption"></p><div class="dialog-actions"><button id="realtime-task-tools">Choose task tools</button><button id="realtime-task-run" class="primary">Run reviewed task</button></div><p class="caption">Run starts ordinary work in this conversation after a native review of your text, model, selected tools and queued attachments. Audio-session app access does not carry over. External changes keep their existing approvals. Your composer draft stays unsent.</p>';
   $("realtime-task-prepare").insertAdjacentElement("beforebegin",taskEditor);
   const taskPanel=el("section","section-card");taskPanel.id="realtime-task-status-panel";taskPanel.hidden=true;
-  taskPanel.innerHTML='<h4>Spoken task</h4><p id="realtime-task-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="realtime-task-open">Open task conversation</button><button id="realtime-task-stop">Stop task</button><button id="realtime-task-result">Review saved result</button></div><div id="realtime-task-result-panel" hidden><pre id="realtime-task-result-text" class="voice-transcript" aria-label="Saved spoken task result"></pre><p id="realtime-task-result-note" class="caption"></p><button id="realtime-task-speak">Read result aloud on this Mac</button><button id="realtime-task-speech-stop">Stop reading</button></div><p class="caption">Status follows this exact task, including interruption and required review. Reading uses the Mac system voice. Starting real-time audio again is a separate choice.</p>';
+  taskPanel.innerHTML='<h4>Spoken task</h4><p id="realtime-task-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="realtime-task-open">Open task conversation</button><button id="realtime-task-stop">Stop task</button><button id="realtime-task-result">Review saved result</button><button id="realtime-task-share-status">Discuss status in voice</button></div><div id="realtime-task-result-panel" hidden><pre id="realtime-task-result-text" class="voice-transcript" aria-label="Saved spoken task result"></pre><p id="realtime-task-result-note" class="caption"></p><button id="realtime-task-share-result">Discuss saved result in voice</button><button id="realtime-task-speak">Read result aloud on this Mac</button><button id="realtime-task-speech-stop">Stop reading</button></div><p class="caption">Status follows this exact task, including interruption and required review. You can keep linked audio open while work runs. Discussing status or a bounded saved result requires a separate native review; task updates are never sent automatically. Local reading uses the Mac system voice.</p>';
   section.append(taskPanel);
   const style=el("style");style.textContent="#realtime-transcript,#realtime-reviewed-transcript{max-height:260px;overflow:auto;overflow-wrap:anywhere}#realtime-transcript p,#realtime-reviewed-transcript p{margin:6px 0 14px}#realtime-scope{padding:10px 0}#realtime-visual-panel{margin-top:16px}#realtime-visual-files label{display:flex;gap:8px;margin:8px 0}";document.head.append(style);
   const banner=el("div","note");banner.id="realtime-banner";banner.hidden=true;
@@ -34,12 +36,12 @@
   function closeReview(){review=null;reviewRequest=null;$("realtime-task-caption").replaceChildren();$("realtime-task-text").value="";$("realtime-review-panel").hidden=true;$("realtime-reviewed-transcript").replaceChildren();$("realtime-reviewed-transcript").dataset.key="";}
   function clearTaskResult(){++resultRequest;taskResult=null;$("realtime-task-result-text").textContent="";$("realtime-task-result-note").textContent="";$("realtime-task-result-panel").hidden=true;}
   function chooseCaption(){const value=review?.rows?.[Number($("realtime-task-caption").value)];$("realtime-task-text").value=value?.text||"";paint();}
-  async function requestReview(handoffCurrent=false){
+  async function requestReview(mode="ended"){
     const request={owner:who(),chat:current};reviewRequest=request;
-    const value=await action(()=>handoffCurrent?api().review_realtime_task(request.chat):api().review_realtime_transcript(),handoffCurrent);
+    const value=await action(()=>mode==="live"?api().review_live_realtime_task(request.chat):mode==="handoff"?api().review_realtime_task(request.chat):api().review_realtime_transcript(),mode!=="ended");
     if(!value||reviewRequest!==request||request.owner!==who()||request.chat!==current||!$("voice-dialog").open)return;
     if(value.chat_id!==request.chat){note("Return to the conversation that owns these captions before reviewing them.");return;}
-    reviewRequest=null;review={id:value.id,owner:request.owner,chat:value.chat_id,rows:value.rows||[]};
+    reviewRequest=null;review={id:value.id,owner:request.owner,chat:value.chat_id,rows:value.rows||[],live:value.audio_active===true};
     const picker=$("realtime-task-caption");picker.replaceChildren();review.rows.forEach((row,index)=>{if(row.role==="user"&&row.status==="complete"&&typeof row.text==="string"&&row.text.trim()&&row.text.trim().length<=8000)picker.append(new Option(row.text.slice(0,100),String(index)));});
     if(picker.options.length)picker.selectedIndex=picker.options.length-1;
     captions($("realtime-reviewed-transcript"),review.rows);$("realtime-review-panel").hidden=false;note(value.note||"");chooseCaption();
@@ -63,7 +65,8 @@
   $("realtime-end").onclick=end.onclick=()=>control("end_realtime_voice");
   $("realtime-linked").onchange=paint;
   $("realtime-review").onclick=()=>requestReview();
-  $("realtime-handoff").onclick=()=>requestReview(true);
+  $("realtime-handoff").onclick=()=>requestReview("handoff");
+  $("realtime-live-task").onclick=()=>requestReview("live");
   $("realtime-task-caption").onchange=chooseCaption;
   $("realtime-task-text").oninput=paint;
   $("realtime-task-tools").onclick=()=>$("turn-options-dialog").showModal();
@@ -96,6 +99,15 @@
     $("realtime-task-result-panel").hidden=false;paint();
   };
   $("realtime-task-speak").onclick=()=>{if(taskResult?.owner===who()&&taskResult.chat_id===current&&taskResult.complete)return control("speak_text",taskResult.text.slice(0,12000));};
+  async function shareTask(kind){
+    const owner=who(),chat=current,selected=capabilities().realtime_voice?.task;
+    if(!selected||selected.chat_id!==chat)return;
+    const result=await action(()=>api().share_realtime_task(selected.id,chat,kind),true);
+    if(owner!==who()||chat!==current||capabilities().realtime_voice?.task?.id!==selected.id)return;
+    note(result?.submitted?"Queued the reviewed task "+kind+" for this audio conversation. Other task data and tools were not shared.":uiError||"Task information was not shared.");paint();
+  }
+  $("realtime-task-share-status").onclick=()=>shareTask("status");
+  $("realtime-task-share-result").onclick=()=>shareTask("result");
   $("realtime-task-speech-stop").onclick=()=>control("stop_speech");
   $("realtime-review-close").onclick=closeReview;
   $("realtime-save").onclick=async()=>{
@@ -138,21 +150,26 @@
     if(selector.dataset.key!==appKey&&!active){const prior=selector.value;selector.dataset.key=appKey;selector.replaceChildren(new Option("No connected app",""));for(const name of apps)selector.append(new Option(connectionNames[name]||name,name));if(apps.length>1)selector.append(new Option("All connected read-only apps","all"));selector.value=apps.includes(prior)||(prior==="all"&&apps.length>1)?prior:"";}
     const rows=Array.isArray(value.transcript)?value.transcript:[];
     $("realtime-transcript-panel").hidden=!value.transcript_enabled;captions($("realtime-transcript"),rows);
-    $("realtime-transcript-note").textContent=value.transcript_saved?"Saved in "+title(value.chat_id)+". No audio was saved.":active?"Live captions are unsaved. End this session to review and save them.":"Unsaved captions for "+title(value.chat_id)+". Review within 15 minutes; starting a new session replaces them.";
+    $("realtime-transcript-note").textContent=value.transcript_saved?"Saved in "+title(value.chat_id)+". No audio was saved.":active?"Review a completed spoken request to start a task while audio stays open. End this session to review and save captions.":"Unsaved captions for "+title(value.chat_id)+". Review within 15 minutes; starting a new session replaces them.";
     $("realtime-review").disabled=active||value.chat_id!==current||value.transcript_saved||!rows.some(row=>row.text)||localBusy||state.busy;
     $("realtime-handoff").hidden=!active;
     $("realtime-handoff").disabled=!active||value.chat_id!==current||!rows.some(row=>row.role==="user"&&row.status==="complete"&&row.text?.trim())||localBusy;
-    $("realtime-save").disabled=localBusy||state.busy||!review;
-    const taskReady=!localBusy&&!state.busy&&!active&&review&&review.chat===current&&!state.temporary&&$("realtime-task-caption").options.length&&$("realtime-task-text").value.trim();
+    $("realtime-live-task").hidden=!active;
+    $("realtime-live-task").disabled=$("realtime-handoff").disabled||state.busy;
+    $("realtime-save").disabled=localBusy||state.busy||!review||active||review.live;
+    const taskReady=!localBusy&&!state.busy&&(!active||review?.live)&&review&&review.chat===current&&!state.temporary&&$("realtime-task-caption").options.length&&$("realtime-task-text").value.trim();
     $("realtime-task-prepare").disabled=!taskReady;
-    $("realtime-task-run").disabled=!taskReady||!state.models.length||value.task?.status==="running";
+    $("realtime-task-run").disabled=!taskReady||!state.models.length||value.task?.status==="running"||(review?.live&&genOptions().speak);
     $("realtime-task-tools").disabled=localBusy||state.busy||!review;
     $("realtime-task-settings").textContent="Current turn · "+($("experience").value||"chat")+" · "+(model()||"Choose a model")+" · "+(selectedToolLabels().join(" · ")||"No connected tools")+(genOptions().speak?" · Local spoken reply":"");
-    if(review&&(review.owner!==owner||review.chat!==current||review.chat!==value.chat_id||active||value.transcript_saved))closeReview();
+    if(review&&(review.owner!==owner||review.chat!==current||review.chat!==value.chat_id||active!==review.live||value.transcript_saved))closeReview();
     const task=value.task;$("realtime-task-status-panel").hidden=!task;
     if(task){const label={running:task.stopping?"Stopping":"Working",complete:"Complete",awaiting_review:"Needs review",awaiting_approval:"Awaiting approval",blocked:"Blocked",paused:"Paused",stopped:"Stopped",failed:"Failed",unavailable:"Status unavailable"}[task.status]||"Review task status";$("realtime-task-status").textContent=label+" · "+title(task.chat_id)+(task.activity?" · "+task.activity:"")+(task.error?" · "+task.error:"");}else $("realtime-task-status").textContent="";
     $("realtime-task-stop").disabled=!task||task.status!=="running"||!!task.stopping;
     $("realtime-task-result").disabled=!task?.result_available||task.chat_id!==current||localBusy;
+    const shareReady=task&&task.chat_id===current&&active&&value.chat_id===current&&value.state==="listening"&&!localBusy;
+    $("realtime-task-share-status").disabled=!shareReady;
+    $("realtime-task-share-result").disabled=!shareReady||!task?.result_available||!taskResult;
     if(taskResult&&(taskResult.owner!==owner||taskResult.chat_id!==current||taskResult.id!==task?.id||taskResult.message_id!==task.message_id||taskResult.status!==task.status))clearTaskResult();
     $("realtime-task-speak").disabled=!taskResult?.complete||!taskResult.text||active||capabilities().voice?.active;
     $("realtime-task-speak").textContent=taskResult?.text?.length>12000?"Read first 12,000 characters aloud":"Read result aloud on this Mac";

@@ -538,7 +538,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     from workspace_files import WORKSPACE_TOOLS
     from reviewed_actions import SCHEMAS
     from work_continuation import tool_budget, call_identity
-    from tool_parallel import read_only_call, read_batch, immutable_read_key
+    from tool_parallel import read_only_call, read_batch, immutable_read_key, ReadFailureGuard, tool_result_failed
     from connected_search import search_tools, is_search_call, execute_search, search_cost
     from conversation_context import retrieval_query
     execute = execute or execute_tool
@@ -546,13 +546,22 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     options["_citation_state"] = {}
     provider=options.get("connector","")
     providers=tuple(options.get("providers",(provider,) if provider else ()))
+    failure_guard=ReadFailureGuard(providers)
+    def measure(kind, elapsed=0, *, failed=False):
+        callback=options.get("_observe_performance")
+        if callable(callback):callback(kind,elapsed,failed=failed)
     routing_history=[{"role":"user","status":"complete","body":message_text(row)} for row in prompt
                      if isinstance(row,dict) and row.get("role")=="user"]
     provider_execute=execute
     async def execute(call):
-        if is_search_call(call):
-            return await execute_search(call,providers,provider_execute)
-        return await provider_execute(call)
+        started=time.monotonic()
+        failed=True
+        try:
+            result=(await execute_search(call,providers,provider_execute) if is_search_call(call) else await provider_execute(call))
+            failed=tool_result_failed(call,result)
+            return result
+        finally:
+            measure("tool",time.monotonic()-started,failed=failed)
     mode=options.get("mode","chat")
     budget=tool_budget(mode,bool(options.get("_delegation_child")))
     budget={**budget,"automatic_continuation":bool(options.get("auto_continue")),
@@ -695,6 +704,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
             # Follow-up application starts another assistant message. Do not
             # carry the earlier message's citation numbering or source list.
             web_items.clear()
+            failure_guard.reset()
             options["_citation_state"] = {}
             latest=next((message_text(row) for row in reversed(rows) if isinstance(row,dict) and row.get("role")=="user"),"")
             planning_query=retrieval_query(latest,routing_history)["query"]
@@ -732,8 +742,12 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
     for round_index in range(rounds):
         context.extend(receive_inputs())
         token = await account.access_token()
-        items, total = await _stream_round(token, model, context, on_delta, transport,
-                                          [*github_tools,*LOCAL_TOOLS,*extra_tools], options, on_activity)
+        round_started=time.monotonic()
+        try:
+            items, total = await _stream_round(token, model, context, on_delta, transport,
+                                              [*github_tools,*LOCAL_TOOLS,*extra_tools], options, on_activity)
+        finally:
+            measure("model",time.monotonic()-round_started)
         if options.get("web"):
             web_items.extend(item for item in items if item.get("type") in {"message", "web_search_call"})
         calls = [item for item in items if item.get("type") == "function_call"]
@@ -773,15 +787,19 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                 group=[]
                 batch_keys=set()
                 for candidate in calls[call_index:call_index+4]:
-                    if not read_only_call(candidate,providers):break
+                    if not read_only_call(candidate,providers) or failure_guard.blocked(candidate):break
                     candidate_key=immutable_read_key(candidate)
                     # Do not execute cached or duplicate reads speculatively.
                     # Stopping here keeps queued-input barriers in call order.
                     if candidate_key is not None:
                         if candidate_key in read_cache or candidate_key in batch_keys:break
-                        batch_keys.add(candidate_key)
+                    failure_key=failure_guard.key(candidate)
+                    if failure_key is not None and failure_key in batch_keys:break
+                    if failure_key is not None:batch_keys.add(failure_key)
+                    if candidate_key is not None:batch_keys.add(candidate_key)
                     group.append(candidate)
                 if len(group)>1:
+                    measure("parallel_reads")
                     if on_activity:on_activity("Reading "+str(len(group))+" independent sources…")
                     values=await read_batch(group,execute)
                     prefetched.update({call_index+offset:value for offset,value in enumerate(values)})
@@ -804,16 +822,23 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                 encoded=json.dumps(result)
                 image_inputs=[]
             elif key is not None and key in read_cache:
+                measure("cache")
                 encoded=read_cache[key]
                 result=json.loads(encoded)
                 image_inputs=[]
                 if on_activity:on_activity("Reusing verified tool evidence…")
+            elif failure_guard.blocked(call):
+                measure("read_suppressed")
+                result={"error":"This identical read failed twice in this segment and was not attempted again. Change the query, inspect a different permitted source, or explain the missing evidence. A new user follow-up resets this read guard.", "not_executed":True}
+                encoded=json.dumps(result)
+                image_inputs=[]
             else:
                 if identity:
                     # Mark before awaiting: cancellation or a transport failure
                     # cannot turn an ambiguous write into an automatic retry.
                     stateful[identity["key"]]={**identity,"outcome":"uncertain"}
                 result=prefetched.pop(call_index) if call_index in prefetched else await execute(call)
+                failure_guard.observe(call,result)
                 if identity and not (isinstance(result,dict) and (result.get("error") or result.get("status") in {"uncertain","pending"})):
                     stateful[identity["key"]]={**identity,"outcome":"recorded"}
                 image_inputs=[]
@@ -841,6 +866,7 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
                     image_inputs=valid_images
                 encoded=json.dumps(result,ensure_ascii=False)
                 if (key is not None and isinstance(result,dict) and "error" not in result
+                        and result.get("status") not in {"failed","unavailable"}
                         and len(encoded)<=65000 and sum(map(len,read_cache.values()))+len(encoded)<=300000):
                     read_cache[key]=encoded
             if len(encoded)>65_000 or result_chars+len(encoded)>300_000:

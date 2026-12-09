@@ -17,6 +17,13 @@ for setup, controls and remaining service requirements, and
 The displayed release remains 2.8.0 while the broader release acceptance work
 continues.
 
+The latest [desktop integration](docs/DECEMBER_DESKTOP_COMPLETION.md) adds
+concurrent reviewed voice tasks, source-bound memory consolidation and research
+audits, chart/table switching, Space pivot and passage editing, bundled workflow
+discovery, product filtering, more responsive repository dependency scheduling,
+and Activity outcome/performance reviews. Response checks now identify the exact
+evidence and human review still needed for each captured comparison.
+
 The December 2026 release adds stronger conversation continuity, opt-in inline
 composer completions, reviewed memory history, persistent responsibilities,
 browser control rediscovery, adjustable voice endings with session measurements,

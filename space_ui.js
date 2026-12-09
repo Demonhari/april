@@ -122,6 +122,55 @@
     if (type !== "formula" && previous && typeof previous === "object" && previous.number_format) value = {value, number_format: previous.number_format};
     sheet.rows[row][column] = value; input.dataset.cellType = type; input.setCustomValidity(""); changed();
   }
+  async function transformDraft(operation) {
+    if (!item || !panel.open || !$("space-fields").reportValidity()) return;
+    const active = item, valid = guarded(), snapshot = JSON.stringify([active.kind, active.title, active.content]);
+    const value = await call(() => api().space_transform(...JSON.parse(snapshot), operation));
+    if (!value || !valid() || item !== active || !panel.open) return;
+    if (snapshot !== JSON.stringify([active.kind, active.title, active.content])) { status("This draft changed while preparing the operation. Review its current content and try again."); return; }
+    if (!value.content || !value.receipt || value.saved !== false) { status("The draft operation returned no editable result."); return; }
+    item.content = value.content;
+    if (Number.isInteger(value.receipt.result_sheet)) { sheetIndex = value.receipt.result_sheet; rowStart = columnStart = 0; selectedCell = null; }
+    changed(); renderEditor(); status(value.receipt.note || "Draft updated. Preview it and save a revision when ready.");
+  }
+  function operationField(root, labelText, element) {
+    const label = el("label", "space-field", labelText); element.setAttribute("aria-label", labelText); label.append(element); root.append(label); return element;
+  }
+  function workbookOperations(root, sheet) {
+    const details = el("details"), form = el("div", "space-columns"); details.append(el("summary", "", "Summarize and format this worksheet"));
+    const pivot = el("section"), format = el("section"); pivot.append(el("h4", "", "Create a pivot summary"));
+    pivot.append(el("p", "caption", "The first row supplies headings. Summaries use literal values and add a new worksheet; formulas are not evaluated. Numeric-looking text stays text."));
+    const columns = sheet.rows[0].map((value, i) => [String(i), columnName(i) + " · " + String(scalar(value) ?? "Blank header").slice(0, 100)]);
+    const group = operationField(pivot, "Group by column", el("select")), measure = operationField(pivot, "Value column", el("select"));
+    options(group, columns, "0"); options(measure, columns, String(Math.min(1, columns.length - 1)));
+    const aggregate = operationField(pivot, "Summary calculation", el("select"));
+    options(aggregate, [["sum", "Sum"], ["count", "Count of rows"], ["mean", "Mean of numeric values"], ["min", "Minimum"], ["max", "Maximum"]]);
+    aggregate.onchange = () => { measure.disabled = aggregate.value === "count"; };
+    const name = operationField(pivot, "Summary worksheet name", el("input")); name.maxLength = 31;
+    let number = 1; while (sheets().some(tab => tab.name.toLocaleLowerCase() === ("Summary " + number).toLocaleLowerCase())) number++; name.value = "Summary " + number;
+    button(pivot, "Add pivot summary to draft", () => transformDraft({type: "pivot", sheet: sheetIndex, group_column: Number(group.value), value_column: Number(measure.value), aggregate: aggregate.value, name: name.value}), sheets().length >= 30 || sheet.rows.length < 2);
+    format.append(el("h4", "", "Format a cell range"), el("p", "caption", "Number formats are stored for spreadsheet export; editing cells shows raw values. Text types and values are preserved. Formula cells keep their existing expressions."));
+    const range = operationField(format, "Cell range", el("input")); range.maxLength = 24; range.value = "A1:" + columnName(sheet.rows[0].length - 1) + sheet.rows.length;
+    const style = operationField(format, "Number format", el("select"));
+    options(style, ["General", "0", "0.00", "0%", "0.0%", "0.00%", "#,##0", "#,##0.00", "$#,##0.00", "£#,##0.00", "₹#,##0.00", "yyyy-mm-dd"].map(value => [value, value]));
+    button(format, "Apply number format to draft", () => transformDraft({type: "format", sheet: sheetIndex, range: range.value, number_format: style.value}));
+    form.append(pivot, format); details.append(form); root.append(details);
+  }
+  function passageOperations(root, input) {
+    const details = el("details"), selected = operationField(details, "Selected passage", el("textarea")), replacement = operationField(details, "Replacement passage", el("textarea"));
+    details.prepend(el("summary", "", "Replace a selected passage")); selected.readOnly = true; selected.rows = replacement.rows = 3; replacement.maxLength = 120000;
+    let selection = null;
+    button(details, "Capture page selection", () => {
+      const start = input.selectionStart, end = input.selectionEnd;
+      if (start === end) { status("Select a passage in the page text, then capture it here."); return; }
+      selection = {start, end, body: input.value, selected: input.value.slice(start, end)}; selected.value = selection.selected; replacement.value = selection.selected; replacement.focus();
+    });
+    button(details, "Replace passage in draft", () => {
+      if (!selection || selection.body !== input.value) { status("Select and capture the passage again; the current page must match your selection."); return; }
+      return transformDraft({type: "replace", start: selection.start, end: selection.end, selected: selection.selected, replacement: replacement.value});
+    });
+    details.append(el("p", "caption", "Only this exact occurrence changes. The result stays in the editable draft until you save a revision.")); root.append(details);
+  }
   function renderWorkbook(root) {
     const workbook = sheets(), sheet = workbook[sheetIndex], toolbar = el("div", "space-toolbar"), selector = el("select"); selector.setAttribute("aria-label", "Worksheet");
     options(selector, workbook.map((row, index) => [String(index), row.name]), String(sheetIndex));
@@ -152,6 +201,7 @@
     button(structure, "Add column", () => { for (const row of sheet.rows) row.push(""); if (sheet.layout?.column_widths) sheet.layout.column_widths.push(18); columnStart = Math.floor((sheet.rows[0].length - 1) / 10) * 10; changed(); renderEditor(); }, sheet.rows[0].length >= 100 || cellCount + sheet.rows.length > 20000);
     button(structure, "Remove last column", () => { for (const row of sheet.rows) row.pop(); if (sheet.layout?.column_widths) sheet.layout.column_widths.pop(); columnStart = Math.min(columnStart, Math.floor((sheet.rows[0].length - 1) / 10) * 10); changed(); renderEditor(); }, sheet.rows[0].length <= 1); root.append(structure);
     root.append(el("p", "caption", "Removing rows, columns or sheets keeps formulas unchanged. Save reports any references or chart ranges that need repair. Up to 160 cells are mounted at a time."));
+    workbookOperations(root, sheet);
   }
   function editTable(root, data, maxRows = 12, maxColumns = 8) {
     const wrap = el("div", "space-grid"), table = el("table"), body = el("tbody"), rows = [data.headers, ...data.rows];
@@ -275,6 +325,7 @@
       const input = field(root, "Page text (Markdown)", item.content.body, value => { item.content.body = value; }, {multiline: true, rows: 15, maxLength: 120000}); input.classList.add("space-page");
       function format(before,after=""){const start=input.selectionStart,end=input.selectionEnd,selected=input.value.slice(start,end);if(input.value.length+before.length+after.length>120000)return;input.setRangeText(before+selected+after,start,end,"select");input.dispatchEvent(new Event("input"));input.focus();input.setSelectionRange(start+before.length,end+before.length);}
       for(const [label,before,after] of [["Bold","**","**"],["Italic","_","_"],["Heading","\n## ","\n"],["Bullet","\n- ",""],["Quote","\n> ",""],["Code","`","`"]])button(toolbar,label,()=>format(before,after));
+      passageOperations(root, input);
     }
     else if (item.kind === "workbook") renderWorkbook(root);
     else renderPresentation(root);

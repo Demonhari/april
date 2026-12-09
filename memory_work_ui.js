@@ -86,7 +86,12 @@
   reviewCategory.id = "memory-review-category"; reviewKind.id = "memory-review-kind"; reviewKeep.id = "memory-review-keep";
   options(reviewCategory, [["fact", "Fact"], ["preference", "Preference"], ["project", "Project"]]);
   options(reviewKind, [["consolidates", "Combine wording I reviewed"], ["corrects", "Replace older statements with my correction"]]);
+  const preparedMemoryPanel = el("section", "section-card"), preparedMemoryPreview = el("div");
+  preparedMemoryPanel.id = "memory-prepared-review"; preparedMemoryPanel.hidden = true;
+  let preparedMemoryReview = null;
+  function clearPreparedMemory() { preparedMemoryReview = null; preparedMemoryPanel.hidden = true; preparedMemoryPreview.replaceChildren(); }
   function showSelectedMemories(fill = false) {
+    clearPreparedMemory();
     const selected = [...selectedMemories.values()], oldKeep = reviewKeep.value;
     reviewKeep.replaceChildren();
     for (const row of selected) options(reviewKeep, [[row.id, row.memory_key + " · revision " + row.revision]]);
@@ -99,6 +104,28 @@
     }
   }
   reviewKeep.onchange = () => showSelectedMemories(true);
+  for (const control of [reviewKey, reviewContent, reviewCategory, reviewKind]) control.addEventListener("input", clearPreparedMemory);
+  const prepareExactMemory = button("Prepare wording from exact sources", async () => {
+    const scope = accountScope(), selected = [...selectedMemories.values()];
+    if (selected.length < 2 || selected.length > 20) return;
+    const signature = () => JSON.stringify([[...selectedMemories.values()].map(row => [row.id, row.revision]), reviewKeep.value, reviewKind.value]);
+    const before = signature(); clearPreparedMemory();
+    const result = await action(() => api().prepare_memory_consolidation(selected.map(row => ({id: row.id, revision: row.revision})), reviewKeep.value, reviewKind.value));
+    if (!result || scope !== accountScope() || before !== signature()) return;
+    preparedMemoryReview = result;
+    reviewKey.value = result.proposal.key; reviewContent.value = result.proposal.content; reviewCategory.value = result.proposal.category;
+    preparedMemoryPreview.replaceChildren(el("h4", "", "Exact proposed wording"), el("p", "note", result.proposal.key), el("pre", "evidence-json", result.proposal.content), el("p", "caption", result.method));
+    for (const source of result.sources || []) preparedMemoryPreview.append(el("p", "caption", source.key + " · revision " + source.revision + " · " + (source.output_span ? "wording retained verbatim" : "superseded by your selected correction") + ": " + source.content));
+    preparedMemoryPreview.append(el("p", "caption", result.note)); preparedMemoryPanel.hidden = false; paint();
+  }); prepareExactMemory.id = "memory-prepare-exact";
+  const approveExactMemory = button("Review exact proposal in native dialog", async () => {
+    const scope = accountScope(), prepared = preparedMemoryReview;
+    if (!prepared) return;
+    clearPreparedMemory();
+    const result = await action(() => api().apply_memory_consolidation(prepared.review_id));
+    if (result?.approved && scope === accountScope()) { selectedMemories.clear(); reviewKey.value = reviewContent.value = ""; await loadMemories(); }
+  }, "primary"); approveExactMemory.id = "memory-approve-exact";
+  preparedMemoryPanel.append(preparedMemoryPreview, approveExactMemory);
   const clearSelected = button("Clear selection", () => { selectedMemories.clear(); reviewKey.value = reviewContent.value = relationshipNote.value = ""; renderMemories(); });
   const reviewApply = button("Review and save this wording", async () => {
     const scope = accountScope(), selected = [...selectedMemories.values()], keeper = reviewKeep.value;
@@ -123,7 +150,8 @@
     if (await action(() => api().link_memories(revisions, relation, note)) && scope === accountScope()) { relationshipNote.value = ""; await loadMemories(); }
   }); relationshipSave.id = "memory-relationship-save";
   reviewPanel.append(el("h3", "", "Review corrections and related wording"), el("p", "caption", "APRIL suggests review when a key has different statements. You choose the final wording. Select records below or use a review group; similarity and recency never silently establish a fact."), reviewGroups, reviewSelection, clearSelected,
-    field("Record to keep and edit", reviewKeep), field("Final memory key", reviewKey), field("Exact wording to use", reviewContent), field("Category", reviewCategory), field("Reason for replacement", reviewKind), reviewApply,
+    field("Record to keep and edit", reviewKeep), field("Final memory key", reviewKey), field("Exact wording to use", reviewContent), field("Category", reviewCategory), field("Reason for replacement", reviewKind),
+    prepareExactMemory, el("p", "caption", "Prepare a combined statement from the saved wording, or keep exactly the correction you selected. Different statements sharing a key require a correction choice. Previewing leaves all memories unchanged."), preparedMemoryPanel, reviewApply,
     el("h3", "", "Explicit relationships"), el("p", "caption", "Choose exactly two approved records in order, then state the evidence for their relationship. Relationships cannot enable tools or add unrelated memories to a request."), field("First selected memory…", relationshipKind), field("Your explicit evidence", relationshipNote), relationshipSave, relationshipList,
     el("h3", "", "Recent review history"), reconciliationHistory);
   memory.body.append(reviewPanel);
@@ -432,6 +460,7 @@
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
       responseDetail.value = "adaptive"; responseLanguage.value = "auto"; responseTone.value = "natural";
       duplicates.replaceChildren(); previewQuery.value = ""; previewResult.replaceChildren();
+      clearPreparedMemory();
       selectedMemories.clear(); reviewGroups.replaceChildren(); reviewSelection.replaceChildren(); relationshipList.replaceChildren(); reconciliationHistory.replaceChildren(); reviewKeep.replaceChildren(); reviewKey.value = reviewContent.value = relationshipNote.value = "";
       dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
       records.replaceChildren(); memoryCount.textContent = "";
@@ -448,6 +477,8 @@
     }
     continueSaved.disabled = busy || !recoveryPlan?.can_continue || !state.models.length;
     reviewApply.disabled = busy || selectedMemories.size < 2 || selectedMemories.size > 20;
+    prepareExactMemory.disabled = busy || selectedMemories.size < 2 || selectedMemories.size > 20;
+    approveExactMemory.disabled = busy || !preparedMemoryReview;
     relationshipSave.disabled = busy || selectedMemories.size !== 2 || [...selectedMemories.values()].some(row => row.state !== "active");
     evidenceOpen.disabled = busy || !current; evidenceMore.disabled = busy || !evidenceCursor;
     readRange.disabled = busy || !evidenceFiles.value; rangeNext.disabled = busy || !evidenceRange?.next_start || !evidenceFiles.value; useEvidence.disabled = busy || !evidenceRange?.text;

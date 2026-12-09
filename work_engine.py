@@ -155,6 +155,9 @@ class WorkLedger:
             return self.checkpoint(owner, run_id, args)
         if name == "plan_status" and not args:
             return self.plans.get(owner, run_id)
+        if name == "review" and not args:
+            from work_review import review_run
+            return review_run(self, owner, run_id)
         if name == "plan" and set(args) == {"goal", "steps", "expected_revision"}:
             return self.plans.save(owner, run_id, args["goal"], args["steps"], args["expected_revision"])
         if name == "plan_progress" and set(args) == {"item_id", "expected_revision", "status", "observation", "evidence_ids"}:
@@ -357,6 +360,8 @@ class WorkLedger:
                         output[-1]["plan"] = plan
                 except ChatError:
                     output[-1]["plan_unavailable"] = "The saved plan belongs to an earlier project scope."
+                from work_review import review_run
+                output[-1]["outcome_review"] = review_run(self, owner, row["id"])
             return {"runs": output, "receipts": self.receipts(owner, chat_id)}
 
     def context(self, owner, chat_id, max_chars=18000):
@@ -423,3 +428,5 @@ WORK_TOOLS = [{"type": "namespace", "name": "work", "description": "Save local t
 
 from work_plans import plan_tools
 WORK_TOOLS[0]["tools"].extend(plan_tools())
+from local_tools import _function
+WORK_TOOLS[0]["tools"].append(_function("review", "Before the final handoff, inspect unfinished acceptance conditions, actual tool receipts and uncertain actions. This read never certifies completion or replays work.", {}))

@@ -10,8 +10,8 @@ OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","br
 _STATEFUL_READS = {
     # Context selection and handing control to the owner are repeatable; each
     # tool keeps its grant/native-review checks and writes no external data.
-    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff","find_controls","recover"},
-    "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window"},
+    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff","find_controls","recover","wait_for_text"},
+    "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window","find_controls","find_applications","recover"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},
     "memory":{"source_statements"},

@@ -6,6 +6,7 @@
   document.head.append(style);
   const who=()=>state.connected?(capabilities().account_scope||state.email):null;
   const edits=new Map();let identity=null,repair=null,repairEpoch=0;
+  const dataViews=new Map();
   function remember(key,value){if(edits.size>=150&&!edits.has(key))edits.delete(edits.keys().next().value);edits.set(key,value);}
   function presentResults(section,result){
     const output=section.querySelector(".scenario-results");output.replaceChildren();
@@ -110,6 +111,18 @@
   const previous=window.aprilDecorateResponse;
   window.aprilDecorateResponse=(root,message)=>{
     if(previous)previous(root,message);
+    [...root.querySelectorAll(".data-presentation")].forEach((section,index)=>{
+      const key=who()+":"+current+":"+message.id+":"+index;
+      const show=view=>{
+        for(const name of ["chart","table"]){const region=section.querySelector(".data-view-"+name);if(region)region.hidden=name!==view;}
+        for(const control of section.querySelectorAll("button[data-data-view]"))control.setAttribute("aria-pressed",String(control.dataset.dataView===view));
+      };
+      const chart=section.querySelector(".data-view-chart");show(chart?(dataViews.get(key)||section.dataset.defaultView):"table");
+      for(const control of section.querySelectorAll("button[data-data-view]"))control.onclick=()=>{
+        if(dataViews.size>=150&&!dataViews.has(key))dataViews.delete(dataViews.keys().next().value);
+        dataViews.set(key,control.dataset.dataView);show(control.dataset.dataView);
+      };
+    });
     [...root.querySelectorAll(".scenario-block")].forEach((section,index)=>decorateScenario(section,message,index));
     for(const original of root.querySelectorAll(".artifact-save")){
       let spec;try{spec=JSON.parse(original.dataset.spec);}catch(_){continue;}
@@ -120,7 +133,7 @@
   };
   function paint(){
     const owner=who();
-    if(identity!==owner){identity=owner;edits.clear();clearRepair();if(dialog.open)dialog.close();}
+    if(identity!==owner){identity=owner;edits.clear();dataViews.clear();clearRepair();if(dialog.open)dialog.close();}
     if(repair&&(repair.owner!==owner||repair.chat!==current)){if(dialog.open)dialog.close();else repair=null;}
     const busy=!owner||localBusy||state.busy||!repair;
     render.disabled=save.disabled=busy||!repair?.result?.changed;next.disabled=busy||!(repair?.review?.remaining_pages||[]).length;next.hidden=!repair?.review;

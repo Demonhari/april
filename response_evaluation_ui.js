@@ -65,7 +65,10 @@
       }
       root.append(el("p", "caption", report.baseline.note));
     }
-    for (const comparison of report.comparisons || []) root.append(el("p", "caption", comparison.case_id + ": " + (comparison.matched_setup ? "Both surfaces have matching recorded setup. " : (comparison.limitations || []).join(" ") + " ") + comparison.verdict));
+    for (const comparison of report.comparisons || []) {
+      root.append(el("p", "caption", comparison.case_id + ": " + (comparison.matched_setup ? "Both surfaces have matching recorded setup. " : (comparison.limitations || []).join(" ") + " ") + comparison.verdict));
+      if(comparison.review_status){const details=el("details","section-card");details.append(el("summary","",comparison.case_id+" · "+comparison.review_status.replaceAll("_"," ")));for(const gap of comparison.review_gaps||[])details.append(el("p","caption",gap));const latency=comparison.captured_latency;if(latency)details.append(el("p","caption","Captured duration: APRIL "+latency.april_seconds+" s; ChatGPT "+latency.chatgpt_seconds+" s."),el("p","caption",latency.note));root.append(details);}
+    }
     for (const capture of value.run.captures || []) {
       const finding = report.results.find(item => item.case_id === capture.case_id && item.surface === capture.surface);
       const card = el("section", "section-card"); card.append(el("h4", "", capture.case_id + " / " + capture.surface), el("p", "caption", finding.status + (capture.elapsed_seconds == null ? "" : " · " + capture.elapsed_seconds + " seconds")));

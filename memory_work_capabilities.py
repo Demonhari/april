@@ -149,6 +149,27 @@ class MemoryWorkCapabilitiesMixin:
     def reconcile_memories(self, revisions, key, content, category="fact", relation="consolidates"):
         return self._action(lambda: self.store.memory_reconcile(self._require(), revisions, key, content, category, relation))
 
+    def _memory_consolidation_reviews(self):
+        from memory_consolidation import MemoryConsolidationReviews
+        reviews = getattr(self, "_prepared_memory_reviews", None)
+        if reviews is None or reviews.store is not self.store:
+            reviews = self._prepared_memory_reviews = MemoryConsolidationReviews(self.store)
+        return reviews
+
+    def prepare_memory_consolidation(self, revisions, keep_id, relation="consolidates"):
+        return self._action(lambda: self._memory_consolidation_reviews().prepare(self._require(), revisions, keep_id, relation))
+
+    def apply_memory_consolidation(self, review_id):
+        return self._action(lambda: self._memory_consolidation_reviews().apply(
+            self._require(), review_id, self._confirm_native, lambda: self.owner))
+
+    def research_evidence_state(self, chat_id):
+        def action():
+            from research_evidence import saved_audits
+            owner = self._require()
+            return saved_audits(self._chat_store(owner, chat_id), owner, chat_id)
+        return self._action(action, allow_during_work=True)
+
     def link_memories(self, revisions, relation, note):
         return self._action(lambda: self.store.memory_link(self._require(), revisions, relation, note))
 

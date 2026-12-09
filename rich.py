@@ -12,6 +12,7 @@ from artifact_design import GUIDANCE as ARTIFACT_DESIGN_GUIDANCE
 from information_components import GUIDANCE as INFORMATION_GUIDANCE
 from scenario_components import GUIDANCE as SCENARIO_GUIDANCE
 from scientific_components import GUIDANCE as SCIENTIFIC_GUIDANCE
+from rich_data import GUIDANCE as DATA_GUIDANCE
 
 BLOCK_GUIDANCE=(
     "\nFor a source comparison use an april-evidence JSON fence with title and claims:[{claim,status,assessment,sources:[{title,url,note}]}]. "
@@ -55,7 +56,7 @@ BLOCK_GUIDANCE=(
     "Reminders require owner approval and are visible only while APRIL is open. "
     "For a user-requested actionable checklist use an april-checklist JSON block with title and items (array of strings). "
     "Do not output executable HTML."
-)+"\n"+ARTIFACT_DESIGN_GUIDANCE+"\n"+INFORMATION_GUIDANCE+"\n"+SCENARIO_GUIDANCE+"\n"+SCIENTIFIC_GUIDANCE
+)+"\n"+ARTIFACT_DESIGN_GUIDANCE+"\n"+INFORMATION_GUIDANCE+"\n"+SCENARIO_GUIDANCE+"\n"+SCIENTIFIC_GUIDANCE+"\n"+DATA_GUIDANCE
 def _payload(value):
     return escape(json.dumps(value,ensure_ascii=True,separators=(",",":")),quote=True)
 
@@ -71,6 +72,9 @@ def render_block(kind,source):
         return None
     try:
         data=json.loads(source)
+        if kind=="april-data":
+            from rich_data import render_data
+            return render_data(data)
         if kind=="april-map":
             from scientific_components import render_map
             return render_map(data)

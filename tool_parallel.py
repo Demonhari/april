@@ -56,3 +56,59 @@ async def read_batch(calls, execute):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+
+def tool_result_failed(call, result):
+    if not isinstance(result, dict):
+        return False
+    if result.get("error") or result.get("status") in {"failed", "unavailable"}:
+        return True
+    namespace = call.get("namespace") or str(call.get("name", "")).split(".")[0]
+    if namespace == "connected_search":
+        coverage = result.get("coverage")
+        return isinstance(coverage, dict) and bool(coverage.get("failed")) and coverage.get("searched") == []
+    return False
+
+
+class ReadFailureGuard:
+    """Stop loops of identical failed reads without retrying or caching success."""
+    def __init__(self, providers=()):
+        self.providers = tuple(providers)
+        self.failures = {}
+
+    def key(self, call):
+        if not read_only_call(call, self.providers):
+            # Unified searches fan out internally. Validate their explicit
+            # provider scope here, without admitting them to read_batch (four
+            # aggregate calls could otherwise start sixteen provider reads).
+            from connected_search import search_plan, is_search_call, SearchError
+            if not is_search_call(call):return None
+            try:search_plan(call, self.providers)
+            except (SearchError, ValueError, TypeError):return None
+        raw = call.get("arguments", "{}")
+        if not isinstance(raw, str) or len(raw) > 200000:
+            return None
+        try:
+            args = json.loads(raw)
+            if not isinstance(args, dict):
+                return None
+            namespace = call.get("namespace") or str(call.get("name", "")).split(".")[0]
+            name = str(call.get("name", "")).split(".")[-1]
+            return json.dumps([namespace, name, args], sort_keys=True, ensure_ascii=True)
+        except (ValueError, TypeError, RecursionError):
+            return None
+
+    def blocked(self, call):
+        return self.failures.get(self.key(call), 0) >= 2
+
+    def observe(self, call, result):
+        key = self.key(call)
+        if key is None:
+            return
+        if tool_result_failed(call, result):
+            self.failures[key] = min(2, self.failures.get(key, 0) + 1)
+        else:
+            self.failures.pop(key, None)
+
+    def reset(self):
+        self.failures.clear()

@@ -215,6 +215,7 @@ def evaluate(rows, records):
                         "human_review_status": human_status, "scored_dimensions": len(scored),
                         "evidence_coverage": evidence_coverage(case, record.get("evidence", []))})
     comparisons = []
+    result_index = {(row["case_id"], row["surface"]): row for row in results}
     for case in rows:
         a, b = captures.get((case["id"], "april")), captures.get((case["id"], "chatgpt"))
         reasons = []
@@ -232,7 +233,32 @@ def evaluate(rows, records):
                 reasons.append("Different or unrecorded execution modes.")
             if case.get("kind", "text") != "text" and (not a.get("context_sha256") or a.get("context_sha256") != b.get("context_sha256")):
                 reasons.append("Manual cases require the same recorded source/file/environment digest on both surfaces.")
+        review_gaps = list(reasons)
+        needs_changes = False
+        for surface in ("april", "chatgpt"):
+            finding = result_index.get((case["id"], surface))
+            if not finding:
+                review_gaps.append(surface + ": no captured result.")
+                continue
+            if finding["human_review_status"] != "scored":
+                review_gaps.append(surface + ": every requested rubric dimension needs a current response-bound human score.")
+            verdict = finding["human_review"].get("verdict")
+            if verdict != "meets_criteria":
+                review_gaps.append(surface + ": the reviewer has not marked this case as meeting its criteria.")
+            if finding["evidence_coverage"]["missing"]:
+                review_gaps.append(surface + ": missing observed evidence: " + ", ".join(finding["evidence_coverage"]["missing"]) + ".")
+            failed = [check["check"] for check in finding["mechanical_checks"] if not check["passed"]]
+            if failed:
+                review_gaps.append(surface + ": failed mechanical checks: " + ", ".join(failed) + ".")
+            needs_changes |= bool(failed or verdict == "needs_changes")
+        latency = None
+        if not reasons and a.get("elapsed_seconds") is not None and b.get("elapsed_seconds") is not None:
+            latency = {"april_seconds": a["elapsed_seconds"], "chatgpt_seconds": b["elapsed_seconds"],
+                       "difference_seconds": round(a["elapsed_seconds"] - b["elapsed_seconds"], 3),
+                       "note": "One captured pair with matching recorded settings. Network, device and hidden product context may differ; this is not a product speed benchmark."}
         comparisons.append({"case_id": case["id"], "matched_setup": not reasons, "limitations": reasons,
+                            "review_status": "needs_changes" if needs_changes else "incomplete_review" if review_gaps else "reviewed_case",
+                            "review_gaps": list(dict.fromkeys(review_gaps)), "captured_latency": latency,
                             "verdict": "Human judgment required; mechanical checks are not a parity score."})
     checks = [check for result in results for check in result["mechanical_checks"]]
     return {"schema_version": 3, "offline": True, "model_calls": 0, "results": results, "comparisons": comparisons,
@@ -241,6 +267,7 @@ def evaluate(rows, records):
                         "mechanical_checks": len(checks), "failed_checks": sum(not check["passed"] for check in checks),
                         "reviewed_captures": sum(bool(result["human_review"]) for result in results),
                         "scored_captures": sum(result["human_review_status"] == "scored" for result in results),
+                        "reviewed_case_pairs": sum(row["review_status"] == "reviewed_case" for row in comparisons),
                         "captures_missing_evidence": sum(bool(result["evidence_coverage"]["missing"]) for result in results)},
             "limitations": ["Captured responses and evidence are supplied by the evaluator, not independently fetched.",
                             "A matching model label does not establish identical hidden product context or tools.",
@@ -307,6 +334,12 @@ def markdown_report(report):
     for row in report["results"]:
         failed = "; ".join(check["check"] for check in row["mechanical_checks"] if not check["passed"]) or "None recorded"
         lines.append("| " + " | ".join(map(safe, (row["case_id"], row["surface"], row["status"], failed, "Recorded" if row["human_review"] else "Needed"))) + " |")
+    lines.extend(["", "## Matched case review", ""])
+    for row in report["comparisons"]:
+        lines.append("- " + safe(row["case_id"]) + ": " + safe(row["review_status"].replace("_", " ")) + ". " + safe(" ".join(row["review_gaps"])))
+        latency = row.get("captured_latency")
+        if latency:
+            lines.append("  Captured duration: APRIL " + str(latency["april_seconds"]) + " s; ChatGPT " + str(latency["chatgpt_seconds"]) + " s. " + latency["note"])
     if "baseline" in report:
         lines.extend(["", "## Baseline regressions", ""])
         for row in report["baseline"]["comparisons"]:

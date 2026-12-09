@@ -11,6 +11,7 @@ import uuid
 
 from chat import ChatError
 from personal_agent import PersonalAgent
+from responsibility_evidence import comparison_evidence as _comparison_evidence
 from schedules import ScheduleError, validate_schedule
 from work_engine import bounded
 
@@ -19,27 +20,6 @@ def binding(row, monitor_id):
     value = {"objective": row["objective"], "cadence_seconds": row["cadence_seconds"],
              "work_ids": sorted(row["work_ids"]), "schedule_ids": sorted(item for item in row["schedule_ids"] if item != monitor_id)}
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
-
-
-def _comparison_evidence(value, key=""):
-    """Compare observations, without schedule ticks or monitor event churn.
-
-    The source reader has already bounded and redacted these records. Work
-    status, checkpoints, source digests and failures matter; a fresh chat/run
-    identifier or a schedule's next clock tick does not represent new evidence.
-    """
-    if isinstance(value, dict):
-        if key == "latest_event":
-            return {"evidence_digest": value.get("evidence_digest", "")}
-        return {name: _comparison_evidence(item, name) for name, item in value.items()
-                if name not in {"created", "updated", "next_due", "last_run", "chat_id", "run_id"}}
-    if isinstance(value, list):
-        return [_comparison_evidence(item, key) for item in value]
-    if key == "monitor_state" and value in {"baseline", "changed", "unchanged"}:
-        return "evidence_present"
-    if key == "state" and value in {"queued", "running"}:
-        return "scheduled"
-    return value
 
 
 class ResponsibilityMonitors:

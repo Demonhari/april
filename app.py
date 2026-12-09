@@ -38,6 +38,7 @@ from mcp_client import ExtensionError, EXTENSION_TOOLS
 from media import MediaError, IMAGE_TOOLS
 from schedules import ScheduleError, notify_finished
 from work_engine import WORK_TOOLS, proposal_status, WorkLedger
+from research_evidence import TOOLS as RESEARCH_EVIDENCE_TOOLS
 from generation import generation_options
 from project_sync import SyncError
 from native_bridge import NativeAPI
@@ -909,6 +910,9 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 return {"error":self.error}
 
     def _worker(self, selected, owner, chat_id, mid, model, prompt, options):
+        from task_observations import TaskMeasurements
+        measurements=TaskMeasurements()
+        options["_observe_performance"]=measurements.record
         pieces = []
         live_receipts = []
         status = "failed"
@@ -966,6 +970,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                     raise asyncio.CancelledError()
             def delta(value):
                 require_current()
+                measurements.output(value)
                 pieces.append(value)
                 selected.save(owner, chat_id, mid, "".join(pieces), "streaming")
                 if speech_stream is not None:speech_stream.feed(value)
@@ -989,6 +994,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 require_current()
                 return value
             extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
+            if options.get("mode") in {"work","research","code"}:extra_tools+=RESEARCH_EVIDENCE_TOOLS
             extra_tools+=ARTIFACT_TOOLS
             if options.get("web"):extra_tools+=LIVE_TOOLS
             if options.get("_datasets"):
@@ -1011,9 +1017,11 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                     _function("delegate","Run up to three independent research questions concurrently; at most six delegated questions per turn.",{"tasks":{"type":"array","items":{"type":"string"}}})]})
             options["_extra_tools"]=extra_tools
             def record_tool(call,result):
+                from tool_parallel import tool_result_failed
                 label=(str(call.get("namespace") or "")+"."+str(call.get("name") or "")).strip(".")
-                ledger.step(owner,run_id,label,result,"failed" if isinstance(result,dict) and "error" in result else "complete")
-                if not (isinstance(result,dict) and result.get("error")):
+                failed=tool_result_failed(call,result) or isinstance(result,dict) and "error" in result
+                ledger.step(owner,run_id,label,result,"failed" if failed else "complete")
+                if not failed:
                     options["_progress_fingerprints"].append(hashlib.sha256(json.dumps([label,result],sort_keys=True,default=str).encode()).hexdigest())
             options["_on_tool_result"]=record_tool
             async def optional_request(invoke,provider,operation,payload):
@@ -1050,7 +1058,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 nonlocal task_checkpoint,delegated_count
                 namespace=call.get("namespace") or str(call.get("name","")).split(".")[0]
                 name=str(call.get("name","")).split(".")[-1]
-                if namespace in {"work","execution","code_projects","analytics","browser","desktop","images","artifacts","extensions","research","knowledge","memory"}:
+                if namespace in {"work","execution","code_projects","analytics","browser","desktop","images","artifacts","extensions","research","research_evidence","knowledge","memory"}:
                     try:
                         raw=call.get("arguments", "{}")
                         if not isinstance(raw,str) or len(raw)>(260000 if namespace=="artifacts" else 100000):raise ChatError("Tool arguments exceed the limit.")
@@ -1058,6 +1066,9 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                         if not isinstance(args,dict):raise ChatError("Invalid tool arguments.")
                         if namespace=="code_projects":
                             return await self._dispatch_code_projects(owner,chat_id,model,options,name,args,ledger,run_id,activity,require_current,selected is self.temporary)
+                        if namespace=="research_evidence" and options.get("mode") in {"work","research","code"}:
+                            import research_evidence
+                            return research_evidence.run_tool(ledger,owner,run_id,name,args)
                         if namespace=="analytics" and options.get("_analytics"):
                             return await asyncio.to_thread(self._dispatch_analytics_tool,owner,chat_id,options["_analytics"],call,require_current)
                         if namespace in {"knowledge","memory"} and selected is self.store:
@@ -1250,7 +1261,9 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 if options.get("work_id"):
                     try:self.store.work_finish(owner,options["work_id"],proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                     except Exception as exc:error=safe_error(exc)
-                try:ledger.finish(owner,run_id,proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
+                try:
+                    ledger.step(owner,run_id,"Observed task performance",measurements.snapshot(),kind="performance")
+                    ledger.finish(owner,run_id,proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                 except Exception as exc:error=safe_error(exc)
                 running.loop=running.task=None
                 self.tasks.finish(running,status,error)

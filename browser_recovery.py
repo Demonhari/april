@@ -3,6 +3,66 @@ import asyncio
 import uuid
 
 
+async def wait_for_text(session, text, timeout_ms):
+    """Bounded read-only observation of one unchanged approved page/frame."""
+    from browser_tools import BrowserError, _origin, browser_url
+    from browser_interactions import frame_scope
+    from connections import _redact
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 160:
+        raise BrowserError("Observe 1 to 160 characters of ordinary visible page text.")
+    if type(timeout_ms) is not int or not 0 <= timeout_ms <= 8000:
+        raise BrowserError("Choose an observation limit from zero to 8,000 milliseconds.")
+    page, owner = session._page, session.owner
+    scope = frame_scope(session)
+    page_url, scope_url = page.url, scope.url
+    def current():
+        if (session._closed or session.owner != owner or getattr(session, "_handoff", None)
+                or session._page is not page or frame_scope(session) is not scope
+                or page.url != page_url or scope.url != scope_url):
+            raise BrowserError("The page, frame or account changed during observation. Take a fresh snapshot.")
+        for url in (page_url, scope_url):
+            browser_url(url, session.allow_local)
+            if _origin(url) not in session._domains:
+                raise BrowserError("Review the current website origin before observing its content.")
+    def invalidate():
+        session._elements = {}
+        session._snapshot_url = None
+        session._visual_snapshot = None
+    current()
+    invalidate()
+    phrase = " ".join(text.casefold().split())
+    started = asyncio.get_running_loop().time()
+    deadline = started + timeout_ms / 1000
+    observations, matched = 0, False
+    try:
+        while True:
+            current()
+            body = await scope.locator("body").inner_text(timeout=1000)
+            current()
+            observations += 1
+            # Search only the same bounded, redacted evidence returned to the
+            # model by a normal snapshot; never inspect hidden DOM or fields.
+            matched = phrase in " ".join(_redact(body[:24000]).casefold().split())
+            remaining = deadline - asyncio.get_running_loop().time()
+            if matched or remaining <= 0:
+                break
+            await asyncio.sleep(min(.2, remaining))
+        current()
+        snapshot = await session._snapshot()
+        current()
+        # A fleeting match that disappeared before the fresh evidence is not
+        # reported as currently present.
+        present = phrase in " ".join(snapshot.get("text", "").casefold().split())
+        return {"observation": "matched" if present else "not_observed", "text": text,
+            "seen_during_wait": matched, "observations": observations,
+            "snapshot": snapshot, "prior_action": recovery_status(session),
+            "replayed": False, "retry_authorized": False,
+            "note": "Only current bounded page text was observed. A phrase may be pre-existing or unrelated to an action; it does not establish success. No website action was performed or retried."}
+    except BaseException:
+        invalidate()
+        raise
+
+
 def recovery_status(session):
     """Content-free status; safe to poll even during an owner-only handoff."""
     row = getattr(session, "_recovery", None)

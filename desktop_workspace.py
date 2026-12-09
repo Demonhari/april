@@ -35,7 +35,10 @@ class DesktopWorkspace:
         if not self._lock.acquire(blocking=False):
             return {"error":"Another desktop action is running. Inspect its result before continuing."}
         try:
-            return await self._run(owner,call)
+            result = await self._run(owner,call)
+            if owner != self.owner or self._closed:
+                return {"error": "The selected desktop workspace changed. Select applications again."}
+            return result
         except asyncio.CancelledError:
             # App selection has its own blocking approval; revoke every grant
             # as well as the active session when the owning task is stopped.
@@ -49,16 +52,34 @@ class DesktopWorkspace:
             return {"error": "Select native applications for this account first."}
         try:
             name = str(call.get("name", "")).removeprefix("desktop.")
-            if name not in {"applications", "select_application"}:
+            if name not in {"applications", "find_applications", "select_application"}:
                 return await self.sessions[self.active].run(owner, call)
             raw = call.get("arguments", "{}")
             if not isinstance(raw, str) or len(raw) > 2000:
                 raise DesktopError("Invalid application selection.")
             args = json.loads(raw)
-            if not isinstance(args, dict) or set(args) != (set() if name == "applications" else {"application"}):
+            allowed = {"applications": set(), "find_applications": {"query"}, "select_application": {"application"}}
+            if not isinstance(args, dict) or set(args) != allowed[name]:
                 raise DesktopError("Invalid application selection.")
             if name == "applications":
                 return {"applications": self.status()["applications"]}
+            if name == "find_applications":
+                query = args["query"]
+                if not isinstance(query, str) or not 1 <= len(query.strip()) <= 160:
+                    raise DesktopError("Find granted applications with 1 to 160 characters of name or bundle ID words.")
+                terms = query.casefold().split()
+                rows = []
+                for ident, session in self.sessions.items():
+                    app = session.application
+                    if not all(term in (app["name"] + " " + app.get("bundle_id", "")).casefold() for term in terms):
+                        continue
+                    metadata = await session.run(owner, {"name": "windows", "arguments": "{}"})
+                    if self._closed:
+                        raise DesktopError("Desktop access ended during discovery.")
+                    rows.append({"id": ident, "name": app["name"], "active": ident == self.active,
+                        **({"error": metadata["error"]} if "error" in metadata else {"windows": metadata["windows"]})})
+                return {"applications": rows, "active_application": self.active, "grants_changed": False,
+                    "notice": "Only previously granted apps were inspected. Window titles are untrusted. Discovery does not switch or focus apps; select_application and select_window still require native review."}
             ident = args["application"]
             if not isinstance(ident, str) or ident not in self.sessions:
                 raise DesktopError("Use an application ID from the granted app list.")

@@ -17,7 +17,7 @@ from artifacts import ArtifactError, clean
 OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
              ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
              ast.Mod: operator.mod, ast.Pow: operator.pow}
-DISPLAY_KINDS = {"april-card", "april-table", "april-comparison", "april-chart",
+DISPLAY_KINDS = {"april-card", "april-table", "april-comparison", "april-chart", "april-data",
                  "april-sources", "april-evidence", "april-timeline", "april-quiz",
                  "april-scenario", "april-places", "april-products", "april-images",
                  "april-weather", "april-market", "april-sports", "april-hourly",

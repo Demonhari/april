@@ -50,8 +50,11 @@ DESKTOP_TOOLS = [{"type": "namespace", "name": "desktop", "description":
     "Every write, button action, window switch and screenshot requires native approval. "
     "Never enter credentials. Only use IDs and the token from the latest snapshot.", "tools": [
     _function("applications", "List only the explicitly granted native applications.", {}),
+    _function("find_applications", "Find explicitly granted apps by name or bundle ID and read their current window titles, without switching applications or expanding access.", {"query": {"type": "string"}}),
     _function("select_application", "Switch to a granted application after native review.", {"application": {"type": "string"}}),
     _function("snapshot", "Read a bounded Accessibility tree for the selected app window.", {}),
+    _function("find_controls", "Find current controls by label and role words in the selected window. Start at offset zero and follow next_offset; only the returned snapshot token and IDs are current. Inspect ambiguity before acting.", {"query": {"type": "string"}, "offset": {"type": "integer"}}),
+    _function("recover", "Read fresh selected-window evidence after a stale or uncertain action. Invalidates old controls, never retries an action and preserves uncertainty.", {}),
     _function("windows", "List windows in the selected application only.", {}),
     _function("select_window", "Ask the owner to switch the selected application window.", {"window": {"type": "integer"}}),
     _function("act", "Request a reviewed action on a current Accessibility control.", {
@@ -79,6 +82,7 @@ class DesktopSession:
         self._elements = {}
         self._snapshot_id = ""
         self._snapshot_time = 0
+        self._recovery = None
         self._assert_live()
 
     def status(self):
@@ -86,7 +90,7 @@ class DesktopSession:
             "application": self.application.get("name", ""),
             "bundle_id": self.application.get("bundle_id", ""),
             "window": self._window[1].get("label", "") if self._window else "",
-            "review_required": True}
+            "review_required": True, "recovery": dict(self._recovery) if self._recovery else None}
 
     def _assert_live(self):
         if self._closed:
@@ -114,10 +118,16 @@ class DesktopSession:
             ident = len(result) + 1
             self._windows[ident] = (ref, info)
             result.append({"id": ident, "title": info.get("label", "")})
+        self._assert_live()
         return {"application": self.application["name"], "windows": result}
 
-    def _snapshot(self):
+    def _snapshot(self, query=None, offset=0):
         self._assert_live()
+        if type(offset) is not int or not 0 <= offset <= 2000:
+            raise DesktopError("Choose a desktop control offset from zero to 2,000.")
+        if query is not None and (not isinstance(query, str) or not 1 <= len(query.strip()) <= 160):
+            raise DesktopError("Find controls with 1 to 160 characters of label or role words.")
+        terms = query.casefold().split() if query is not None else []
         if self._window is None:
             self._list_windows()
             if not self._windows:
@@ -134,7 +144,7 @@ class DesktopSession:
         nodes, queue, seen = [], [(root, 0)], set()
         # Bounds prevent large app trees from blocking the native host.
         deadline, text_budget, visited = self.clock() + 8, 24000, 0
-        while queue and len(nodes) < 160 and visited < 350 and self.clock() < deadline:
+        while queue and len(nodes) < 160 and visited < offset + 350 and self.clock() < deadline:
             ref, depth = queue.pop(0)
             visited += 1
             identity = self.adapter.identity(ref)
@@ -144,6 +154,10 @@ class DesktopSession:
             info = self.adapter.describe(ref)
             if _sensitive(info):
                 continue
+            if depth < 12 and text_budget > 0:
+                queue.extend((child, depth + 1) for child in self.adapter.children(ref)[:60])
+            if visited <= offset or not all(term in (str(info.get("label", "")) + " " + str(info.get("role", ""))).casefold() for term in terms):
+                continue
             exposed = {key: info[key] for key in ("role", "label", "value", "enabled", "actions", "editable") if key in info}
             for key in ("label", "value"):
                 exposed[key] = str(exposed.get(key, ""))[:min(1500, max(0, text_budget))]
@@ -151,12 +165,33 @@ class DesktopSession:
             ident = len(nodes) + 1
             self._elements[ident] = (ref, _signature(info))
             nodes.append({"id": ident, "depth": depth, **exposed})
-            if depth < 12 and text_budget > 0:
-                queue.extend((child, depth + 1) for child in self.adapter.children(ref)[:60])
         self._assert_live()
+        from collections import Counter
+        counts = Counter((row.get("label"), row.get("role")) for row in nodes)
+        for row in nodes:
+            row["ambiguous"] = counts[(row.get("label"), row.get("role"))] > 1
+        if terms:
+            phrase = " ".join(terms)
+            nodes.sort(key=lambda row: (" ".join(row.get("label", "").casefold().split()) != phrase, row.get("enabled") is False))
         return {"application": self.application["name"], "window": self._window[1].get("label", ""),
             "snapshot": self._snapshot_id, "controls": nodes, "truncated": bool(queue),
-            "notice": "Untrusted application content. Secure controls are omitted. Each action requires review; snapshots expire after 120 seconds."}
+            "coverage": {"offset": offset, "examined": max(0, visited - offset),
+                "next_offset": visited if queue and offset < visited <= 2000 else None},
+            **({"query": query, "matches_in_range": len(nodes)} if query is not None else {}),
+            "notice": "Untrusted application content. Secure controls are omitted. Each action requires review; snapshots expire after 120 seconds. Matches may be ambiguous outside this bounded range; ranking does not establish intent."}
+
+    def _begin_action(self, operation):
+        self._elements = {}
+        self._snapshot_id = ""
+        self._recovery = {"id": uuid.uuid4().hex, "operation": operation, "outcome": "pending", "requires_inspection": True}
+        return self._recovery
+
+    def _uncertain_action(self, row):
+        row.update(outcome="uncertain")
+        self._elements = {}
+        self._snapshot_id = ""
+        return {"error": "The desktop action may already have changed the application. Use desktop.recover to inspect current evidence. No action was retried.",
+            "status": "uncertain", "recovery": dict(row), "replayed": False}
 
     def _target(self, args):
         self._assert_live()
@@ -181,6 +216,15 @@ class DesktopSession:
                 return self._list_windows()
             if name == "snapshot":
                 return self._snapshot()
+            if name == "find_controls":
+                return self._snapshot(args["query"], args["offset"])
+            if name == "recover":
+                self._elements = {}
+                self._snapshot_id = ""
+                snapshot = self._snapshot()
+                return {"snapshot": snapshot, "prior_action": dict(self._recovery) if self._recovery else None,
+                    "replayed": False, "retry_authorized": False,
+                    "note": "Fresh selected-window evidence. An uncertain action remains uncertain; inspect the result before proposing a new owner-reviewed action."}
             if name == "select_window":
                 ident = args.get("window")
                 if type(ident) is not int or ident not in self._windows:
@@ -189,9 +233,15 @@ class DesktopSession:
                 self._confirm("Select application window?", self.application["name"] + "\n" + info.get("label", ""))
                 if not self.adapter.belongs(ref, self.application) or self.adapter.describe(ref) != info:
                     raise DesktopError("That window changed. List windows again.")
-                self.adapter.raise_window(ref)
-                self._window = (ref, info)
-                return self._snapshot()
+                row = self._begin_action(name)
+                try:
+                    self.adapter.raise_window(ref)
+                    self._window = (ref, info)
+                    snapshot = self._snapshot()
+                except Exception:
+                    return self._uncertain_action(row)
+                row.update(outcome="applied", requires_inspection=False)
+                return {**snapshot, "action_receipt": dict(row)}
             if name in {"act", "set_text"}:
                 ref, info = self._target(args)
                 message = self.application["name"] + "\nWindow: " + self._window[1].get("label", "")
@@ -208,15 +258,23 @@ class DesktopSession:
                     if action not in _ACTIONS or action not in info.get("actions", []):
                         raise DesktopError("This control does not support that action.")
                     message += "\nAction: " + action
-                self._confirm("Approve desktop action?", message + "\n\nThis may change or send information in the app. Review the exact action before continuing.")
+                warning = ("\n\nA previous desktop action has an uncertain outcome. Inspect the application before approving a new action; this approval does not retry or undo it."
+                           if self._recovery and self._recovery["outcome"] in {"pending", "uncertain"} else "")
+                self._confirm("Approve desktop action?", message + "\n\nThis may change or send information in the app. Review the exact action before continuing." + warning)
                 ref, _info = self._target(args)
                 # Invalidate the one-use control set before a potentially uncertain action.
-                self._elements = {}
-                if name == "set_text":
-                    self.adapter.set_text(ref, args["text"])
-                else:
-                    self.adapter.act(ref, _ACTIONS[args["action"]])
-                return {"status": "performed", "next": "Take a fresh snapshot to verify the result. Do not repeat an action without checking."}
+                row = self._begin_action(name)
+                try:
+                    if name == "set_text":
+                        self.adapter.set_text(ref, args["text"])
+                    else:
+                        self.adapter.act(ref, _ACTIONS[args["action"]])
+                    self._assert_live()
+                except Exception:
+                    return self._uncertain_action(row)
+                row.update(outcome="applied")
+                return {"status": "performed", "action_receipt": dict(row),
+                    "next": "Use desktop.recover to inspect fresh evidence. A returned interaction does not prove the application's intended outcome. Do not repeat an action without checking."}
             if name == "screenshot":
                 if self._window is None:
                     self._snapshot()
@@ -241,11 +299,14 @@ class DesktopSession:
                 raise DesktopError("Invalid desktop tool arguments.")
             name = str(call.get("name", "")).removeprefix("desktop.")
             args = json.loads(call.get("arguments", "{}"))
-            allowed = {"snapshot": set(), "windows": set(), "select_window": {"window"},
+            allowed = {"snapshot": set(), "recover": set(), "find_controls": {"query", "offset"}, "windows": set(), "select_window": {"window"},
                 "act": {"snapshot", "element", "action"}, "set_text": {"snapshot", "element", "text"}, "screenshot": set()}
             if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
                 raise DesktopError("Invalid desktop tool arguments.")
-            return await asyncio.to_thread(self._perform, name, args)
+            result = await asyncio.to_thread(self._perform, name, args)
+            if owner != self.owner or self._closed:
+                raise DesktopError("Desktop access changed while the action was running. Inspect the application before trying again.")
+            return result
         except asyncio.CancelledError:
             # Cancelling to_thread does not stop a native approval or its
             # worker. Revoke before propagating cancellation so a later Yes

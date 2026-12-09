@@ -27,6 +27,16 @@ class PluginCapabilitiesMixin:
             return rows
         return self._action(action, allow_during_work=True)
 
+    def plugin_packages_discover(self, query="", category="all"):
+        def action():
+            from plugin_catalog import discover
+            owner = self._require()
+            extensions = self.extensions.list(owner)
+            catalogs = {row["id"]: self.extensions.catalog(owner, row["id"]) for row in extensions}
+            connected = [key for key, value in self.connection_state.items() if value]
+            return discover(query, category, self._packages().list(owner), extensions, catalogs, connected)
+        return self._action(action, allow_during_work=True)
+
     def _stage_plugin_review(self, owner, prepared):
         ident = str(uuid.uuid4())
         self._plugin_review = {"id": ident, "owner": owner, "expires": time.monotonic() + 300, "prepared": prepared}

@@ -1,5 +1,10 @@
 # APRIL desktop parity improvements — first 2.9 batch
 
+For the latest integrated implementation pass across all fifteen comparison
+areas, see [December desktop integration](docs/DECEMBER_DESKTOP_COMPLETION.md).
+Earlier entries below describe the history and may name gaps that later entries
+have since addressed. Current limits are recorded in `PARITY_STATUS.md`.
+
 This is an incremental desktop update on the 2.8.0 baseline, not a claim that
 APRIL has reached complete ChatGPT parity. The displayed release number remains
 2.8.0 until release verification and the remaining work are complete.

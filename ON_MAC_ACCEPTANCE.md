@@ -415,3 +415,41 @@ CI and do not require enabling every optional service.
 Actual microphone fidelity, supported speech languages, account entitlements,
 provider credentials, full Office fidelity and target-device resource behavior
 are established only by these live checks, not by an offline test count.
+## December integration acceptance
+
+After updating, exercise the following additions in a test conversation with
+explicitly selected sources and permissions. Record actual results; unavailable
+services stay unverified.
+
+- Preview a compound request in Turn options and verify all displayed excerpts
+  are exact owner wording. Switch chats while a preview is pending; old results
+  must not appear in the new chat.
+- Select related memories, inspect exact-source consolidation and choose a
+  correction where values conflict. Modify a source before approving; the old
+  review must be rejected and prior records preserved.
+- Keep real-time voice active, review a completed caption as a task, run it with
+  selected tools, and review/share its actual status and final result. End or
+  replace the audio session during review; the old payload must not be sent.
+- Ask for a sourced research comparison and inspect the saved evidence audit.
+  Exact quotes must match current-run read receipts; discovery excerpts,
+  conflicting attributions and missing originals must be apparent.
+- Switch an `april-data` response between chart and complete table. Check
+  numerical values, nulls, categories and units against the supplied source.
+- In Space, add a pivot summary to a workbook containing zero, blank, numeric
+  text and formula cells. Inspect exclusions and preserved source sheets, then
+  save and reopen. Format a range without converting text into formulas.
+  Replace one of two identical page passages, including text after an emoji;
+  only the exact selected occurrence should change.
+- Discover a bundled workflow template, review its exact manifest and install
+  it. Installation must not connect a provider or silently select tools.
+- Filter a product card by currency and budget, select items, and compare.
+  Missing prices remain unknown and no currency conversion is implied.
+- Run a repository graph with a fast prerequisite and unrelated slow sibling;
+  its dependent task should proceed promptly in its separately granted folder.
+  Review actual command exits, cancellation and held workspace grants.
+- Inspect Activity outcome and performance reviews after success, failure and
+  cancellation. Times are observed segment measurements; failed attempts are
+  distinguishable from uncertain external actions and overall acceptance.
+- Use Response checks with genuine matched captures. Missing evidence, changed
+  answers after human review and mismatched settings must prevent a fully
+  reviewed case label. Captured latency must not appear for mismatched setup.

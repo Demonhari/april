@@ -151,10 +151,10 @@ class OutputTests(unittest.TestCase):
             {"name":"B","values":["Unknown"],"source":_source()}]}
         output=render_block("april-products",json.dumps(data))
         self.assertIn("Compare side by side",output)
-        self.assertIn("<th scope=\"col\">&lt;A&gt;</th>",output)
-        self.assertIn("<td>Not supplied</td>",output)
-        self.assertIn("<td>INR 250.00</td>",output)
-        self.assertIn("<td>Unknown</td>",output)
+        self.assertIn('<th scope="col" data-product-index="0">&lt;A&gt;</th>',output)
+        self.assertIn('<td data-product-index="1">Not supplied</td>',output)
+        self.assertIn('<td data-product-index="0">INR 250.00</td>',output)
+        self.assertIn('<td data-product-index="1">Unknown</td>',output)
 
     def test_partial_shape_overlap_is_reported_as_heuristic(self):
         text={"type":"text","x":1,"y":1,"width":4,"height":2,"font_size":18,

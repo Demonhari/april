@@ -74,6 +74,14 @@ class SpaceCapabilitiesMixin:
                                     assets=content_checked.get("assets"))}
         return self._action(action, allow_during_work=True)
 
+    def space_transform(self, kind, title, content, operation):
+        """Prepare an editable local draft; saving is a separate user action."""
+        def action():
+            from space_editing import transform
+            self._require()
+            return transform(kind, title, content, operation)
+        return self._action(action, allow_during_work=True)
+
     def space_import_artifact(self, spec, chat_id=None, message_id=None):
         def action():
             owner = self._require()

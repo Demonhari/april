@@ -183,15 +183,15 @@ def render_products(data):
     criteria = [_text(v, 100) for v in _list(data["criteria"], 10)]
     if len(set(criteria)) != len(criteria):
         raise ArtifactError("Product criteria must be distinct.")
-    result += '<p class="caption">Source-backed comparison snapshot. Prices, availability and terms may change; verify with the seller.</p><div class="information-grid">'
+    result += '<p class="caption">Source-backed comparison snapshot. Prices, availability and terms may change; verify with the seller.</p>'
+    result += '<div class="product-controls" role="group" aria-label="Filter supplied products"><label>Find a product<input class="product-query" type="search" maxlength="160"></label><label>Price currency<select class="product-currency"><option value="">All currencies</option></select></label><label>Maximum price<input class="product-budget" type="number" min="0" max="1000000000000" step="any" disabled></label><label>Order<select class="product-sort"><option value="source">Source order</option><option value="name">Name</option><option value="price-asc" disabled>Price: low to high</option><option value="price-desc" disabled>Price: high to low</option></select></label><button type="button" class="product-reset">Reset filters and selections</button></div><p class="caption product-filter-note" role="status">Choose one currency before filtering or sorting by price. Filtering uses only these supplied snapshots.</p><div class="information-grid product-cards">'
     comparison = []
-    for row in _list(data["products"], 10):
+    for product_index, row in enumerate(_list(data["products"], 10)):
         _object(row, {"name", "values", "source"}, {"price", "seller", "availability", "summary"})
         if not isinstance(row["values"], list) or len(row["values"]) != len(criteria):
             raise ArtifactError("Every product needs one value per comparison criterion.")
         name = _text(row["name"], 220)
-        displayed_price = "Not supplied"
-        result += '<article><h4>' + escape(name) + '</h4>'
+        displayed_price, amount, currency = "Not supplied", None, ""
         if "price" in row:
             price = _object(row["price"], {"amount", "currency"})
             amount = _number(price["amount"], 0, 1e12)
@@ -199,6 +199,10 @@ def render_products(data):
             if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
                 raise ArtifactError("Use a three-letter price currency.")
             displayed_price = currency + " " + format(amount, ",.2f")
+        search_text = " ".join([name, *[_text(row[key], 1200 if key == "summary" else 220) for key in ("seller", "availability", "summary") if row.get(key)], *[_text(value, 700) for value in row["values"]]])
+        result += '<article data-product-index="' + str(product_index) + '" data-product-price="' + (str(amount) if amount is not None else '') + '" data-product-currency="' + currency + '" data-product-name="' + escape(name, quote=True) + '" data-product-search="' + escape(search_text, quote=True) + '"><h4>' + escape(name) + '</h4>'
+        result += '<label class="product-compare-choice"><input type="checkbox" class="product-select" checked> Compare ' + escape(name) + '</label>'
+        if amount is not None:
             result += '<p class="information-value">' + escape(displayed_price) + '</p>'
         for key in ("seller", "availability", "summary"):
             if row.get(key):
@@ -210,14 +214,14 @@ def render_products(data):
         comparison.append((name, displayed_price, [_text(value, 700) for value in row["values"]]))
     result += '</div>'
     if len(comparison)>1:
-        result += '<details><summary>Compare side by side</summary><p class="caption">Same supplied values and source snapshots as the cards above. Missing prices are not zero; currencies are not converted.</p><div class="table-scroll"><table><thead><tr><th scope="col">Criterion</th>'
-        result += ''.join('<th scope="col">'+escape(name)+'</th>' for name,_,_ in comparison)
+        result += '<details class="product-comparison"><summary>Compare side by side</summary><p class="caption">Selected products matching the current filters. Same supplied values and source snapshots as the cards above. Missing prices are not zero; currencies are not converted.</p><div class="table-scroll"><table><thead><tr><th scope="col">Criterion</th>'
+        result += ''.join('<th scope="col" data-product-index="'+str(index)+'">'+escape(name)+'</th>' for index,(name,_,_) in enumerate(comparison))
         result += '</tr></thead><tbody><tr><th scope="row">Price</th>'
-        result += ''.join('<td>'+escape(price)+'</td>' for _,price,_ in comparison)
+        result += ''.join('<td data-product-index="'+str(index)+'">'+escape(price)+'</td>' for index,(_,price,_) in enumerate(comparison))
         result += '</tr>'
         for index, label in enumerate(criteria):
             result += '<tr><th scope="row">'+escape(label)+'</th>'
-            result += ''.join('<td>'+escape(values[index])+'</td>' for _,_,values in comparison)
+            result += ''.join('<td data-product-index="'+str(product_index)+'">'+escape(values[index])+'</td>' for product_index,(_,_,values) in enumerate(comparison))
             result += '</tr>'
         result += '</tbody></table></div></details>'
     return result + '</section>'
