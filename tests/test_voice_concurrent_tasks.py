@@ -68,6 +68,55 @@ class ConcurrentTaskTests(unittest.TestCase):
         self.assertTrue(session.status()["active"])
         self.assertEqual(session.configuration["session"]["tools"], [])
 
+    def test_two_reviewed_voice_tasks_run_in_distinct_saved_conversations(self):
+        session, review = self.live()
+        entered = threading.Event()
+        both = threading.Event()
+        release = threading.Event()
+        observed = []
+        lock = threading.Lock()
+        async def respond(account, model, prompt, delta, **kwargs):
+            with lock:
+                observed.append((str(prompt), kwargs["options"]["providers"]))
+                entered.set()
+                if len(observed) == 2:
+                    both.set()
+            while not release.is_set():
+                await asyncio.sleep(.005)
+            delta("Second result" if "Independent second request" in str(prompt) else "First result")
+        with patch("app.chat_with_tools", respond):
+            try:
+                first = self.bridge.run_realtime_task(review["id"], 0, self.chat, "First request", "model", {})["value"]
+                self.assertTrue(entered.wait(2))
+                row = session._caption_row("second", "user")
+                session._caption_text(row, "Independent second request")
+                row["status"] = "complete"
+                second_review = self.bridge.review_live_realtime_task(self.chat)["value"]
+                second = self.bridge.run_realtime_task(second_review["id"], 1, self.chat,
+                    "Independent second request", "model", {}, True)["value"]
+                self.assertTrue(both.wait(2))
+                self.assertNotEqual(first["chat_id"], second["chat_id"])
+                self.assertEqual(second["source_chat_id"], self.chat)
+                self.assertTrue(session.status()["active"])
+                views = self.bridge._realtime_voice_state()["realtime_voice"]["tasks"]
+                self.assertEqual({view["id"] for view in views}, {first["id"], second["id"]})
+                self.assertEqual(len(self.bridge.tasks.active("owner")), 2)
+                self.assertNotIn("First request", observed[1][0])
+                self.assertEqual([row[1] for row in observed], [(), ()])
+            finally:
+                release.set()
+            self.wait_until(lambda: not self.bridge.busy)
+        a = self.bridge.realtime_task_result(first["id"], self.chat)["value"]
+        b = self.bridge.realtime_task_result(second["id"], second["chat_id"])["value"]
+        self.assertEqual((a["text"], b["text"]), ("First result", "Second result"))
+        self.assertIn("error", self.bridge.realtime_task_result(second["id"], self.chat))
+        queued = []
+        session._schedule = queued.append
+        session._phase = "listening"
+        self.assertTrue(self.bridge.share_realtime_task(second["id"], self.chat, "result")["value"]["submitted"])
+        self.assertIn("error", self.bridge.share_realtime_task(second["id"], second["chat_id"], "result"))
+        self.assertTrue(any("Second result" in str(event) for event in queued))
+
     def test_caption_correction_end_or_account_change_during_native_review_cancels_dispatch(self):
         for change in ("caption", "end", "account"):
             with self.subTest(change=change):

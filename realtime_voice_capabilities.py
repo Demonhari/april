@@ -25,6 +25,7 @@ class RealtimeVoiceCapabilitiesMixin:
         self._realtime_finished = None
         self._realtime_transcript_review = None
         self._realtime_task = None
+        self._realtime_task_history = {}
 
     def _realtime_active(self):
         session = getattr(self, "_realtime_voice", None)
@@ -56,6 +57,7 @@ class RealtimeVoiceCapabilitiesMixin:
                         "kind": "video frame" if row.get("video_frame") else "image"}
                         for index, row in enumerate(getattr(self, "pending_files", [])) if row.get("part", {}).get("type") == "input_image"]
         value["task"] = self._realtime_task_view()
+        value["tasks"] = [self._render_realtime_task(row) for row in self._realtime_task_rows()]
         return {"realtime_voice": value}
 
     def connect_realtime_voice(self):
@@ -254,6 +256,7 @@ class RealtimeVoiceCapabilitiesMixin:
             self._realtime_finished = None
             if clear_task:
                 self._realtime_task = None
+                self._realtime_task_history = {}
 
     def end_realtime_voice(self):
         with self._realtime_control:
@@ -340,7 +343,7 @@ class RealtimeVoiceCapabilitiesMixin:
                     "note": "Audio stays open. Review one completed spoken request and choose the task's tools. Its result is shared with audio only when you explicitly review that transfer."}
         return self._action(action, allow_during_work=True)
 
-    def _checked_realtime_task_review(self, review_id, chat_id):
+    def _checked_realtime_task_review(self, review_id, chat_id, separate=False):
         review = self._realtime_transcript_review
         if review and review.get("live"):
             owner, session = self._require(), self._realtime_voice
@@ -357,8 +360,15 @@ class RealtimeVoiceCapabilitiesMixin:
         if (not review or review["id"] != review_id or review["owner"] != owner
                 or review["session"] is not session or session.chat_id != chat_id
                 or time.monotonic() - review["created"] > 900
-                or chat_revision(self.store, owner, chat_id) != review["revision"]):
+                or (not separate and chat_revision(self.store, owner, chat_id) != review["revision"])):
             raise ChatError("Review captions again in their original saved conversation.")
+        # A separate live task uses only the reviewed caption, not source-chat
+        # history. Streaming work in that chat cannot invalidate the caption,
+        # but deletion or a change of account/session still must fail closed.
+        if separate:
+            if not review.get("live"):
+                raise ChatError("Separate simultaneous tasks require active linked audio.")
+            self.store._require(owner, chat_id)
         return owner, review
 
     def prepare_realtime_task(self, review_id, index, chat_id, text=None):
@@ -371,19 +381,20 @@ class RealtimeVoiceCapabilitiesMixin:
             return {"chat_id": chat_id, "draft": original if text is None else text.strip(), "sent": False, "grants_changed": False}
         return self._action(action)
 
-    def run_realtime_task(self, review_id, index, chat_id, text, model, options=None):
-        """One reviewed spoken request enters the ordinary task path unchanged."""
+    def run_realtime_task(self, review_id, index, chat_id, text, model, options=None, separate=False):
+        """Dispatch a reviewed caption to the linked chat or a separate saved chat."""
         def action():
-            owner, review = self._checked_realtime_task_review(review_id, chat_id)
+            if type(separate) is not bool:
+                raise ChatError("Choose whether to use a separate saved conversation.")
+            owner, review = self._checked_realtime_task_review(review_id, chat_id, separate)
             original = completed_user_caption(review["rows"], index)
             if not isinstance(text, str) or not 1 <= len(text.strip()) <= 8000:
                 raise ChatError("Review a task of 1 to 8,000 characters.")
             text_value = text.strip()
-            if self._chat_store(owner, chat_id) is not self.store or self._chat_busy(chat_id):
-                raise ChatError("Wait for work to finish in the original saved conversation.")
-            prior = self._realtime_task_view()
-            if prior and prior["status"] == "running":
-                raise ChatError("Finish or stop the previously handed-off task before starting another.")
+            if self._chat_store(owner, chat_id) is not self.store or (not separate and self._chat_busy(chat_id)):
+                raise ChatError("Wait for work in the original conversation or choose a separate saved conversation.")
+            if len(self.tasks.active()) >= self.tasks.maximum:
+                raise ChatError("Four tasks are already running. Wait for a result or stop one task.")
             selected_model = next((row for row in self.models if row["slug"] == model), None)
             if selected_model is None:
                 raise ChatError("Choose an available model.")
@@ -395,8 +406,13 @@ class RealtimeVoiceCapabilitiesMixin:
             # The audio session's app reads are deliberately absent here.
             files = copy.deepcopy(getattr(self, "pending_files", []))
             workspace = copy.deepcopy(getattr(self, "pending_workspace", None))
+            if separate and (checked.get("analytics") or any(row.get("artifact_review_chat_id") for row in files)):
+                raise ChatError("Chat-bound analytics and artifact review attachments need their original conversation. Clear those selections or use the original conversation.")
+            from task_runtime import resources_for
+            if any(resources_for(checked) & task.resources for task in self.tasks.active()):
+                raise ChatError("Another task owns one of the selected exclusive resources. Choose other tools or wait.")
             options_snapshot = copy.deepcopy(checked)
-            detail = json.dumps({"conversation": review["title"], "model": model,
+            detail = json.dumps({"conversation": review["title"], "destination": "new saved conversation" if separate else "original saved conversation", "model": model,
                 "recognized_request": original, "reviewed_request": text_value,
                 "turn_settings": checked, "attachments": [row.get("name", "Selected attachment") for row in files],
                 "workspace_snapshot": bool(workspace)}, ensure_ascii=False, indent=2)
@@ -404,37 +420,50 @@ class RealtimeVoiceCapabilitiesMixin:
                 ("Audio stays open while this separate task works. " if review.get("live") else "Audio has ended. ") +
                 "This starts one ordinary task using the model, settings and materials listed below. "
                 "It uses only your current turn selections; audio-session app access is not carried over. "
-                "Existing native approvals still apply to external changes. The result returns to this conversation.\n" + detail):
+                "Existing native approvals still apply to external changes. " +
+                ("Create a new saved conversation, without copying the linked chat history or project; normal account defaults still apply. The result remains in that separate chat. " if separate else "The result returns to this conversation. ") +
+                "\n" + detail):
                 return False
             # End/disconnect can cancel a native review without waiting for the
             # foreground lock. Seal the recheck and actual dispatch together.
             with self._realtime_control:
-                current_owner, current_review = self._checked_realtime_task_review(review_id, chat_id)
-                if (current_owner != owner or current_review is not review or self._chat_busy(chat_id)
+                current_owner, current_review = self._checked_realtime_task_review(review_id, chat_id, separate)
+                if (current_owner != owner or current_review is not review or (not separate and self._chat_busy(chat_id))
                         or files != getattr(self, "pending_files", []) or workspace != getattr(self, "pending_workspace", None)
                         or checked != options_snapshot):
                     raise ChatError("The conversation or selected task materials changed during review. Review again.")
                 # Consume before dispatch. A failed or uncertain start cannot replay
                 # this approval; a fresh review is required for another attempt.
                 self._realtime_transcript_review = None
-                response = self._start(chat_id, text_value, model, checked)
+                destination = self.store.create(owner) if separate else chat_id
+                response = self._start(destination, text_value, model, checked)
                 if not isinstance(response, dict) or response.get("error") or not response.get("value"):
-                    raise ChatError(response.get("error", "The spoken task was not started. Review captions again.") if isinstance(response, dict)
-                                    else "The spoken task was not started. Review captions again.")
-                tasks = self.tasks.active(owner, chat_id)
+                    error = response.get("error", "The spoken task was not started. Review captions again.") if isinstance(response, dict) else "The spoken task was not started. Review captions again."
+                    raise ChatError(("A separate saved conversation was created; inspect it before trying again. " if separate else "") + error)
+                tasks = self.tasks.active(owner, destination)
                 if not tasks:
                     raise ChatError("The task started, but its running receipt is unavailable. Check the conversation before trying again.")
-                message = next((row for row in reversed(self.store.messages(owner, chat_id)) if row["role"] == "assistant"), None)
-                self._realtime_task = {"id": uuid.uuid4().hex, "owner": owner, "chat_id": chat_id,
-                    "task_id": tasks[0].id, "message_id": message["id"] if message else None,
+                message = next((row for row in reversed(self.store.messages(owner, destination)) if row["role"] == "assistant"), None)
+                prior_rows = self._realtime_task_rows()
+                self._realtime_task = {"id": uuid.uuid4().hex, "owner": owner, "chat_id": destination,
+                    "source_chat_id": chat_id, "task_id": tasks[0].id, "message_id": message["id"] if message else None,
                     "run_id": None, "status": "running", "error": "", "created": time.monotonic(), "finished": None}
+                # Keep every active worker; bound other recent views, including
+                # missing workers whose completion was never recorded.
+                active_ids = {task.id for task in self.tasks.active(owner)}
+                retained = [row for row in prior_rows if row["task_id"] in active_ids]
+                retained.extend([row for row in prior_rows if row["task_id"] not in active_ids][:max(0, 11 - len(retained))])
+                self._realtime_task_history = {row["id"]: row for row in retained}
                 return {**self._realtime_task_view(), "started": True, "audio_active": self._realtime_active(), "grants_changed": False}
         return self._action(action, allow_during_work=True)
 
     def _finish_realtime_task(self, owner, chat_id, task_id, message_id, status, error, run_id, continued=False):
         """Called by the ordinary worker after save and continuation decisions."""
-        row = getattr(self, "_realtime_task", None)
-        if not row or row["owner"] != owner or self.owner != owner or row["chat_id"] != chat_id or row["task_id"] != task_id:
+        if self.owner != owner:
+            return
+        row = next((item for item in self._realtime_task_rows()
+                    if item["owner"] == owner and item["chat_id"] == chat_id and item["task_id"] == task_id), None)
+        if row is None:
             return
         row.update(message_id=message_id, run_id=run_id)
         if continued:
@@ -445,25 +474,41 @@ class RealtimeVoiceCapabilitiesMixin:
             status, error = "failed", "The authorized continuation could not be tracked. Review the conversation."
         row.update(status="failed" if error else status, error=error, finished=time.monotonic())
 
-    def _realtime_task_view(self):
-        row = getattr(self, "_realtime_task", None)
-        if not row:
-            return None
-        if row["owner"] != self.owner or (row["finished"] is not None and time.monotonic() - row["finished"] > 900):
-            self._realtime_task = None
-            return None
-        try:
-            self.store._require(self.owner, row["chat_id"])
-        except Exception:
-            self._realtime_task = None
-            return None
+    def _realtime_task_rows(self):
+        """Account-scoped, bounded views of exact workers, not inferred completions."""
+        latest = getattr(self, "_realtime_task", None)
+        history = getattr(self, "_realtime_task_history", {})
+        rows = []
+        seen = set()
+        for row in [latest, *history.values()]:
+            if not row or row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            if row["owner"] != self.owner or (row["finished"] is not None and time.monotonic() - row["finished"] > 900):
+                continue
+            try:
+                self.store._require(self.owner, row["chat_id"])
+                self.store._require(self.owner, row.get("source_chat_id", row["chat_id"]))
+            except Exception:
+                continue
+            rows.append(row)
+        self._realtime_task = rows[0] if rows else None
+        self._realtime_task_history = {row["id"]: row for row in rows[1:]}
+        return rows
+
+    def _realtime_task_view(self, task_id=None):
+        rows = self._realtime_task_rows()
+        row = (rows[0] if rows else None) if task_id is None else next((item for item in rows if item["id"] == task_id), None)
+        return self._render_realtime_task(row) if row else None
+
+    def _render_realtime_task(self, row):
         active = next((item for item in self.tasks.active(self.owner, row["chat_id"]) if item.id == row["task_id"]), None)
         status = row["status"]
         # Never infer completion from an absent worker or from a newer task in
         # the same chat. Only the exact worker's completion callback can seal it.
         if status == "running" and active is None:
             status = "unavailable"
-        return {"id": row["id"], "chat_id": row["chat_id"], "status": status,
+        return {"id": row["id"], "chat_id": row["chat_id"], "source_chat_id": row.get("source_chat_id", row["chat_id"]), "status": status,
                 "message_id": row["message_id"], "run_id": row["run_id"],
                 "activity": active.activity if active else "", "stopping": bool(active and active.cancelled),
                 "error": row["error"], "result_available": row["finished"] is not None and row["message_id"] is not None}
@@ -471,13 +516,12 @@ class RealtimeVoiceCapabilitiesMixin:
     def realtime_task_result(self, task_id, chat_id):
         def action():
             owner = self._require()
-            value = self._realtime_task_view()
-            row = self._realtime_task
-            if not value or not row or value["id"] != task_id or value["chat_id"] != chat_id:
+            value = self._realtime_task_view(task_id)
+            if not value or value["chat_id"] != chat_id:
                 raise ChatError("Return to the conversation that owns this spoken task.")
             if not value["result_available"]:
                 raise ChatError("This task has not returned a saved result yet.")
-            message = next((item for item in self.store.messages(owner, chat_id) if item["id"] == row["message_id"] and item["role"] == "assistant"), None)
+            message = next((item for item in self.store.messages(owner, chat_id) if item["id"] == value["message_id"] and item["role"] == "assistant"), None)
             if not message:
                 raise ChatError("The saved task result is no longer available. Review the conversation.")
             text = message["body"]
@@ -496,15 +540,15 @@ class RealtimeVoiceCapabilitiesMixin:
             if kind not in ("status", "result"):
                 raise ChatError("Choose task status or its saved result.")
             def snapshot():
-                value = self._realtime_task_view()
-                if not value or value["id"] != task_id or value["chat_id"] != chat_id:
+                value = self._realtime_task_view(task_id)
+                if not value or value["source_chat_id"] != chat_id:
                     raise ChatError("The spoken task changed. Review the current task.")
                 payload = {"task_id": task_id, "kind": kind, "status": value["status"],
                     "activity": value["activity"][:1000], "error": value["error"][:1000]}
                 if kind == "result":
                     if not value["result_available"]:
                         raise ChatError("Wait for a saved task result before sharing it.")
-                    message = next((item for item in self.store.messages(owner, chat_id)
+                    message = next((item for item in self.store.messages(owner, value["chat_id"])
                         if item["id"] == value["message_id"] and item["role"] == "assistant"), None)
                     if not message:
                         raise ChatError("This saved result is no longer available.")

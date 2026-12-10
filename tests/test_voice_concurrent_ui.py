@@ -6,7 +6,21 @@ from tests.test_realtime_voice_ui import MOCK
 CONCURRENT_MOCK = r'''
 const priorConcurrentApi=window.pywebview.api;
 window.pywebview.api=new Proxy(priorConcurrentApi,{get:(target,name)=>{
- if(!["review_live_realtime_task","share_realtime_task"].includes(name))return target[name];
+ if(!["review_live_realtime_task","share_realtime_task","run_realtime_task","realtime_task_result"].includes(name))return target[name];
+ if(name==="run_realtime_task")return async(...args)=>{
+   if(args[6]!==true)return target[name](...args);
+   uiCalls.push({name,args});const value=uiState.capabilities.realtime_voice;
+   value.task={id:"voice-task2",chat_id:"voice-child",source_chat_id:args[2],status:"running",message_id:24,run_id:null,activity:"Independent task",result_available:false};
+   value.tasks=[value.task,...(value.tasks||[])];
+   uiState.chats.push({id:"voice-child",title:"Separate voice task",project:""});
+   uiState.running_tasks.push({id:"native-task2",chat_id:"voice-child",activity:"Independent task",resources:[]});
+   return {value:{...value.task,started:true,audio_active:true,grants_changed:false}};
+ };
+ if(name==="realtime_task_result")return async(...args)=>{
+   const task=(uiState.capabilities.realtime_voice.tasks||[]).find(row=>row.id===args[0]);
+   if(!task)return target[name](...args);
+   uiCalls.push({name,args});return {value:{...task,text:"Saved separate result",complete:true,truncated:false}};
+ };
  return async(...args)=>{
   uiCalls.push({name,args});const value=uiState.capabilities.realtime_voice;
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
@@ -49,6 +63,29 @@ class ConcurrentVoiceUITests(BrowserHarness):
         page.locator("#realtime-task-share-result").click()
         page.wait_for_function("uiCalls.filter(c=>c.name==='share_realtime_task').length===2 && !localBusy")
         self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='share_realtime_task')[1].args"), ["voice-task1", "chat1", "result"])
+
+    def test_second_spoken_task_uses_separate_chat_and_independent_picker(self):
+        page = self.page
+        self.start_live()
+        page.locator("#realtime-task-run").click()
+        page.wait_for_function("uiState.busy && !localBusy")
+        page.evaluate("() => {const value=uiState.capabilities.realtime_voice;value.tasks=[value.task];value.transcript.push({id:'second',role:'user',text:'Independent task',status:'complete'});return refreshState();}")
+        page.locator("#realtime-live-task").click()
+        page.wait_for_function("document.getElementById('realtime-task-separate').checked && !document.getElementById('realtime-task-run').disabled")
+        page.locator("#realtime-task-run").click()
+        page.wait_for_function("uiState.running_tasks.length===2 && !localBusy")
+        self.assertTrue(page.evaluate("uiCalls.filter(c=>c.name==='run_realtime_task').at(-1).args[6]"))
+        self.assertEqual(page.locator("#realtime-task-picker option").count(), 2)
+        page.locator("#realtime-task-picker").select_option("voice-task1")
+        self.assertIn("Reviewing selected tools", page.locator("#realtime-task-status").inner_text())
+        page.locator("#realtime-task-picker").select_option("voice-task2")
+        page.evaluate("() => {Object.assign(uiState.capabilities.realtime_voice.task,{status:'complete',result_available:true});return refreshState();}")
+        page.locator("#realtime-task-result").click()
+        page.wait_for_function("document.getElementById('realtime-task-result-text').textContent==='Saved separate result'")
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='realtime_task_result').at(-1).args"), ["voice-task2", "voice-child"])
+        page.locator("#realtime-task-share-result").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='share_realtime_task')")
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='share_realtime_task').at(-1).args"), ["voice-task2", "chat1", "result"])
 
     def test_account_change_discards_late_live_review_and_privileged_buttons(self):
         page = self.page

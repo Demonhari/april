@@ -21,12 +21,19 @@ local source routing without altering account, execution or write permissions.
   and review a replacement to adopt the wall-clock rule.
 - Named-source hints rank already registered routes first and recommend
   relevant connected apps. They do not auto-connect or expand a tool grant.
+- Linked real-time audio supports separately reviewed, simultaneous tasks in
+  independent saved conversations. Select the separate conversation option;
+  it copies no source conversation history or project. The existing four-task
+  and exclusive-resource limits apply. A task picker preserves exact worker
+  status, results and separate reviewed transfers to the originating audio chat.
+  Captions remain ephemeral until explicitly saved. Recent finished task views
+  expire after fifteen minutes; their ordinary saved chats remain.
 
 ## Scope and acceptance
 
 The larger comparison includes independent hosted browser/coding sessions,
 email ingress, shared-account collaboration, hosted storage, live maps,
-provider registrations, voice multi-agent orchestration, expanded file limits,
+provider registrations, autonomous voice-driven tool invocation, expanded file limits,
 locked conversations, and full Office editing. Those are not implemented by
 this reliability batch. The local desktop security boundaries remain intact.
 Real response quality requires matched captures and live Mac/provider checks.
