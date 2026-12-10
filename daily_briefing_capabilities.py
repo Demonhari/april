@@ -31,8 +31,9 @@ class DailyBriefingCapabilitiesMixin:
                 selected_providers(connector, self.connection_state), web, when)
             if not self._confirm_native("Schedule daily briefing?", json.dumps(prepared["profile"]["spec"], ensure_ascii=False, indent=2) +
                     "\n\n" + json.dumps(prepared["schedule"], ensure_ascii=False, indent=2) +
+                    "\n\nDaily recurrence: " + json.dumps(prepared["wall_clock"], ensure_ascii=False) +
                     "\n\nEach run reads current and future records in the selected local categories, plus only the read-only apps and web access listed above. "
-                    "Results use ChatGPT plan allowance. The interval is 24 elapsed hours and can shift local time when daylight saving changes. "
+                    "Results use ChatGPT plan allowance. The selected instant establishes the daily clock time in the saved briefing timezone. Nonexistent clock times move forward by the transition gap; repeated times run once. "
                     "Changing briefing preferences pauses this schedule. Your Mac must be awake, connected and signed in; running with the window closed requires the separately enabled background agent."):
                 return False
             if self._require() != owner:

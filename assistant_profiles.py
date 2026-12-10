@@ -150,6 +150,10 @@ class AssistantProfiles:
                 current = self.get(owner, ident)
                 if type(expected_revision) is not int or current["revision"] != expected_revision:
                     raise ChatError("This assistant changed. Reload it before saving.")
+                # Identical validated content is not a new revision or a change
+                # to the reviewed default. Still reject stale saves above.
+                if all(current[key] == value for key, value in data.items()):
+                    return current
                 self.store.db.execute("UPDATE assistant_profiles SET data=?,revision=revision+1,updated=? WHERE owner=? AND id=?", (encoded, time.time(), owner, ident))
                 self._invalidate_default(owner, ident, "profile_changed")
         return self.get(owner, ident)

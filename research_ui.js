@@ -97,11 +97,14 @@
     const option = el("option", "", label); option.value = value; auditFilter.append(option);
   }
   const filterLabel = el("label", "stack-field", "Show claims"); filterLabel.append(auditFilter);
-  auditBody.append(auditStatus, filterLabel, auditList); auditDialog.append(auditHead, auditBody); document.body.append(auditDialog);
+  const auditPages = el("div", "section-row"), auditNewest = el("button", "", "Newest audits"), auditOlder = el("button", "", "Older audits");
+  auditNewest.id = "research-audit-newest"; auditOlder.id = "research-audit-older";
+  auditNewest.disabled = auditOlder.disabled = true; auditPages.append(auditNewest, auditOlder);
+  auditBody.append(auditStatus, filterLabel, auditList, auditPages); auditDialog.append(auditHead, auditBody); document.body.append(auditDialog);
   const auditOpen = el("button", "", "Research evidence"); auditOpen.id = "research-audit-open";
   document.querySelector(".workspace-nav").append(auditOpen);
-  let auditRequest = 0, auditChat = null, auditScope = null;
-  function clearAudit() { auditRequest++; auditDialog.close(); auditStatus.textContent = ""; auditList.replaceChildren(); auditFilter.value = "all"; }
+  let auditRequest = 0, auditChat = null, auditScope = null, auditNext = null;
+  function clearAudit() { auditRequest++; auditNext = null; auditDialog.close(); auditStatus.textContent = ""; auditList.replaceChildren(); auditFilter.value = "all"; auditNewest.disabled = auditOlder.disabled = true; }
   function paintAuditAvailability() {
     accountChanged();
     if (scope !== auditScope || current !== auditChat) { clearAudit(); auditScope = scope; auditChat = current; }
@@ -110,13 +113,17 @@
   auditFilter.onchange = () => {
     for (const card of auditList.querySelectorAll("[data-audit-status]")) card.hidden = auditFilter.value !== "all" && card.dataset.auditStatus !== auditFilter.value;
   };
-  auditOpen.onclick = async () => {
-    paintAuditAvailability();
+  async function loadAudits(before = null) {
     const ownerScope = scope, chat = current, request = ++auditRequest;
-    auditList.replaceChildren(); auditStatus.textContent = "Reading saved audit receipts…"; auditFilter.value = "all"; auditDialog.showModal();
-    const value = await readAction(() => api().research_evidence_state(chat));
-    if (!value || request !== auditRequest || scope !== ownerScope || current !== chat) return;
-    auditStatus.textContent = value.note || "Saved source evidence only.";
+    auditList.replaceChildren(); auditNext = null; auditNewest.disabled = auditOlder.disabled = true;
+    auditStatus.textContent = "Reading saved audit receipts…";
+    const value = await readAction(() => before === null ? api().research_evidence_state(chat) : api().research_evidence_state(chat, before));
+    if (request !== auditRequest || scope !== ownerScope || current !== chat || !auditDialog.open) return;
+    auditNewest.disabled = before === null && !!value;
+    if (!value) { auditStatus.textContent = "Unable to read saved audits. Use Newest audits to try again."; return; }
+    auditNext = Number.isSafeInteger(value.next_before) && value.next_before > 0 ? value.next_before : null;
+    auditOlder.disabled = auditNext === null;
+    auditStatus.textContent = (before === null ? "Newest page. " : "Older page. ") + (value.note || "Saved source evidence only.");
     for (const audit of value.audits || []) {
       const section = el("section", "section-card"), report = audit.report || {}, coverage = report.coverage || {};
       section.append(el("h3", "", "Audit from " + new Date(audit.recorded_at * 1000).toLocaleString()), el("p", "caption", "Run status: " + audit.run_status + ". Evidence can be useful even when the run did not complete."),
@@ -145,8 +152,16 @@
       }
       auditList.append(section);
     }
-    if (!(value.audits || []).length) auditList.append(el("p", "note", "No research claim audit has been saved in this conversation. In Work or Research mode, ask APRIL to compare source passages and audit the claims. This view does not start that work."));
+    if (!(value.audits || []).length) auditList.append(el("p", "note", auditNext !== null || before !== null ? "No displayable audits on this page. Other saved pages may be available." : "No research claim audit has been saved in this conversation. In Work or Research mode, ask APRIL to compare source passages and audit the claims. This view does not start that work."));
+    auditFilter.onchange();
+  }
+  auditOpen.onclick = () => {
+    paintAuditAvailability(); auditFilter.value = "all";
+    auditDialog.showModal(); loadAudits();
   };
+  auditNewest.onclick = () => loadAudits();
+  auditOlder.onclick = () => { if (auditNext !== null) loadAudits(auditNext); };
+  auditDialog.addEventListener("close", () => { auditRequest++; auditNext = null; });
   document.addEventListener("april:state", paintAuditAvailability);
   paintAuditAvailability();
 })();

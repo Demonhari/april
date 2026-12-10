@@ -438,18 +438,23 @@ def run_tool(ledger, owner, run_id, name, args):
         lambda ident: _resolve_passage(ledger, owner, run_id, ident))
 
 
-def saved_audits(store, owner, chat_id):
-    """Read already-recorded audits, including stopped or finished runs."""
+def saved_audits(store, owner, chat_id, before=None):
+    """Read a bounded page of recorded audits, including stopped/finished runs."""
+    if before is not None and (type(before) is not int or not 1 <= before <= 2**63 - 1):
+        raise ChatError("Invalid research audit page cursor.")
     with store.lock:
         store._require(owner, chat_id)
         if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_steps'").fetchone():
-            return {"audits": [], "note": "No saved research audit in this conversation."}
+            return {"audits": [], "limit": 5, "next_before": None, "note": "No saved research audit in this conversation."}
         rows = store.db.execute("""SELECT s.id,s.run_id,s.created,s.evidence,r.status AS run_status
             FROM work_steps s JOIN work_runs r ON r.id=s.run_id AND r.owner=s.owner
             WHERE s.owner=? AND r.chat_id=? AND s.kind='tool' AND s.status='complete'
-            AND s.label='research_evidence.assess' ORDER BY s.id DESC LIMIT 5""", (owner, chat_id)).fetchall()
+            AND s.label='research_evidence.assess' AND (? IS NULL OR s.id < ?)
+            ORDER BY s.id DESC LIMIT 6""", (owner, chat_id, before, before)).fetchall()
         audits = []
-        for row in rows:
+        page = rows[:5]
+        next_before = page[-1]["id"] if len(rows) > 5 else None
+        for row in page:
             try:
                 report = json.loads(row["evidence"])
             except (ValueError, TypeError):
@@ -466,5 +471,5 @@ def saved_audits(store, owner, chat_id):
                         and hashlib.sha256(original["evidence"].encode()).hexdigest() == passage.get("receipt_sha256"))
             audits.append({"id": row["id"], "run_id": row["run_id"], "recorded_at": row["created"],
                            "run_status": row["run_status"], "report": report})
-        return {"audits": audits, "limit": 5,
+        return {"audits": audits, "limit": 5, "next_before": next_before, "receipts_examined": len(page),
                 "note": "Saved audits only. Opening this view does not fetch sources or start research. Exact quote matches verify source provenance; claim interpretation remains a model judgment."}

@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, time as wall_time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 
 LABEL = "local.april.chat.scheduled-work"
@@ -70,6 +71,28 @@ def validate_schedule(owner, title, prompt, model, providers, web, when, interva
     return {"owner": owner, "title": title.strip(), "prompt": prompt.strip(), "model": model,
             "providers": providers, "web": web, "when": parsed.isoformat(),
             "next_due": due, "interval_seconds": interval_seconds}
+
+
+def next_wall_clock_due(previous_due, now, timezone_name, local_time):
+    """Next distinct local calendar occurrence after the previous due and now.
+
+    A nonexistent spring-forward time shifts by the transition gap; an
+    ambiguous fall-back time uses the earlier occurrence (fold=0). Missed
+    occurrences are skipped, never replayed. All persisted due values are UTC
+    timestamps. This is deliberately only used for reviewed wall-clock rules.
+    """
+    zone = ZoneInfo(timezone_name)
+    clock = wall_time.fromisoformat(local_time)
+    if clock.tzinfo is not None:
+        raise ValueError("Wall clock must not include an offset.")
+    day = max(datetime.fromtimestamp(previous_due, zone).date() + timedelta(days=1),
+              datetime.fromtimestamp(now, zone).date())
+    for _ in range(4):
+        candidate = datetime.combine(day, clock, tzinfo=zone).replace(fold=0).timestamp()
+        if candidate > max(previous_due, now):
+            return candidate
+        day += timedelta(days=1)
+    raise ValueError("No next daily occurrence within the calendar bound.")
 
 
 class Schedules:
@@ -175,7 +198,21 @@ class Schedules:
             enabled = bool(interval and not error)
             due = row["next_due"]
             if enabled:
-                due += (max(0, int((now-due)//interval))+1)*interval
+                # Existing interval schedules remain elapsed-time schedules.
+                # Only newly reviewed briefings have a separate civil-time rule.
+                rule = None
+                if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_briefing_wall_clocks'").fetchone():
+                    rule = self.store.db.execute(
+                        "SELECT timezone,local_time FROM daily_briefing_wall_clocks WHERE owner=? AND schedule_id=?",
+                        (owner, ident)).fetchone()
+                if rule:
+                    try:
+                        due = next_wall_clock_due(due, now, rule["timezone"], rule["local_time"])
+                    except (ValueError, OverflowError, OSError, ZoneInfoNotFoundError):
+                        enabled = False
+                        error = "The reviewed daily timezone is unavailable. Review a new briefing schedule."
+                else:
+                    due += (max(0, int((now-due)//interval))+1)*interval
             self.store.db.execute("UPDATE schedules SET enabled=?,state=?,next_due=?,chat_id=?,last_error=? WHERE owner=? AND id=?",
                 (int(enabled), "queued" if enabled else "failed" if error else "complete", due, chat_id, str(error)[:500], owner, ident))
 

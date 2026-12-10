@@ -111,6 +111,26 @@ class DailyBriefingTests(unittest.TestCase):
         self.assertEqual(self.briefings.current("owner", ident)["profile"]["spec"], self.spec)
         self.assertIsNone(self.briefings.context("other", ident))
 
+    def test_finish_repeats_at_reviewed_wall_clock_and_keeps_ordinary_intervals(self):
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo("America/Los_Angeles")
+        self.profile = self.briefings.save("owner", {**self.spec, "timezone": zone.key}, 1)
+        start = datetime(2027, 3, 13, 8, tzinfo=zone)
+        self.when = start.isoformat()
+        # Pin creation time so the reviewed first run is always in the allowed window.
+        with patch("schedules.time.time", return_value=start.timestamp() - 60):
+            ident = self.create()
+            ordinary = self.schedules.add("other", "Interval", "Read", "model", [], False, self.when, 86400)
+        self.schedules.claim("owner", now=start.timestamp())
+        self.schedules.finish("owner", ident, None, now=start.timestamp() + 120)
+        self.schedules.claim("other", now=start.timestamp())
+        self.schedules.finish("other", ordinary, None, now=start.timestamp() + 120)
+        daily_due = self.schedules.list("owner")[0]["next_due"]
+        interval_due = self.schedules.list("other")[0]["next_due"]
+        self.assertEqual(datetime.fromtimestamp(daily_due, zone).hour, 8)
+        self.assertEqual(datetime.fromtimestamp(interval_due, zone).hour, 9)
+        self.assertEqual(interval_due - daily_due, 3600)
+
     def test_failed_mapping_rolls_back_schedule_and_stale_review_is_rejected(self):
         self.store.db.execute("""CREATE TRIGGER reject_briefing BEFORE INSERT ON daily_briefing_schedules
             BEGIN SELECT RAISE(ABORT,'test failure'); END""")

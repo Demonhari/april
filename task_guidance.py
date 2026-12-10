@@ -117,6 +117,27 @@ def tool_inventory_guidance(schemas, web=False):
             "supported parts and identify the concrete prerequisite. Never imitate an unavailable tool or claim it ran.")
 
 
+# Source hints affect recommendations/ranking only, never registration or grants.
+_SOURCE_NAMES = {
+    "github": r"\b(?:github|pull requests?|repository|repo|commits?)\b",
+    "render": r"\b(?:render|deployments?|deploy logs?)\b",
+    "gmail": r"\b(?:gmail|inbox|e-?mails?|mail thread)\b",
+    "calendar": r"\b(?:calendar|meetings?|appointments?|availability)\b",
+    "drive": r"\b(?:google drive|google docs|google sheets|drive files?)\b",
+    "slack": r"\b(?:slack|channels?)\b",
+    "notion": r"\bnotion\b",
+    "dropbox": r"\bdropbox\b",
+    "microsoft": r"\b(?:microsoft 365|outlook|onedrive|sharepoint)\b",
+}
+
+
+def source_hints(query):
+    text = query[:16000]
+    if not re.search(r"\b(?:check|find|search|look|read|review|summari[sz]e|show|list|what|when|compare|inspect|fetch|verify|monitor)\b", text, re.I):
+        return []
+    return [provider for provider, pattern in _SOURCE_NAMES.items() if re.search(pattern, text, re.I)]
+
+
 def execution_plan(query, options, schemas):
     """A bounded, inspectable routing hint built exclusively from actual tools."""
     classification = classify_task(query, semantic=options.get("semantic_planning", False))
@@ -133,9 +154,14 @@ def execution_plan(query, options, schemas):
     connected_reads = [name for name in actual if
                        (name.startswith("connected.") or name.startswith("connected_")) and read_route(name)]
     steps = []
-    if any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
+    hinted_sources = source_hints(query)
+    if hinted_sources or any(kind in kinds for kind in ("research", "code", "data")) or re.search(r"\b(find|search|review|summari[sz]e)\b", query[:16000], re.I):
         discovery = select("web_search", "live_info", "github", "workspace", "knowledge", "connected_search", "browser", "desktop", "gmail", "drive", "render", "code_projects.list", "analytics.status", "datasets.describe", "datasets.list")
-        steps.append({"phase": "gather", "tools": list(dict.fromkeys([*[name for name in discovery if name == "web_search" or name.startswith("live_info.") or read_route(name)], *connected_reads])),
+        candidates = list(dict.fromkeys([*[name for name in discovery if name == "web_search" or name.startswith("live_info.") or read_route(name)], *connected_reads]))
+        # Rank already registered named-provider routes ahead of generic ones.
+        # Preserve other authorized candidates for compound requests.
+        preferred = [name for name in candidates if any(name.startswith((provider + ".", "connected_" + provider + ".")) for provider in hinted_sources)]
+        steps.append({"phase": "gather", "tools": list(dict.fromkeys([*preferred, *candidates])),
                       "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
     if "data" in kinds:
         steps.append({"phase": "compute", "tools": select("datasets", "april", "analytics.run", "execution.run"),
@@ -209,6 +235,11 @@ def composer_suggestions(query, available=(), selected=(), recommended=(), *, se
              "write": (), "learn": (), "general": ()}
     needed = list(dict.fromkeys(key for intent in intents for key in needs[intent]))
     available, selected = set(available), set(selected)
+    hinted_sources = source_hints(query)
+    if hinted_sources and any(provider != "github" for provider in hinted_sources):
+        needed.insert(0, "connected_apps")
+    if "github" in hinted_sources:
+        needed.insert(0, "github")
     suggestions = []
     for key in dict.fromkeys([*needed, *recommended]):
         if key not in CAPABILITY_LABELS or key in selected:

@@ -26,7 +26,7 @@
       <label class="stack-field">Read-only apps<select id="briefing-apps"></select></label>
       <label class="check-label"><input id="briefing-web" type="checkbox">Allow web search</label>
       <label class="stack-field">First run (your local time)<input id="briefing-when" type="datetime-local"></label>
-      <p class="caption">Repeats every 24 elapsed hours. Local time may shift at daylight-saving changes. Your Mac must be awake, connected and signed in. Closing the window requires the separately enabled background agent. Review the exact scope before scheduling.</p>
+      <p class="caption">New schedules repeat at the equivalent clock time in the saved briefing timezone. Existing elapsed-time schedules keep their original rule until reviewed again. Your Mac must be awake, connected and signed in. Closing the window requires the separately enabled background agent. Review the exact scope before scheduling.</p>
       <button id="briefing-schedule" class="primary">Review and schedule</button>
     </details><div id="briefing-scheduled"></div></div>`;
   document.body.append(dialog);
@@ -83,7 +83,7 @@
     if (!data.items.length) items.append(el("p", "caption", "No matching saved items. You can still ask for a briefing using the focus and tools you choose."));
     const schedules = $("briefing-scheduled"); schedules.replaceChildren();
     for (const row of data.schedules || []) {
-      const line = el("p", "caption", row.title + " · " + row.state + " · " + (row.enabled ? "next run " + new Date(row.next_due * 1000).toLocaleString() : "paused") + " · preferences revision " + row.profile_revision);
+      const line = el("p", "caption", row.title + " · " + row.state + " · " + (row.enabled ? "next run " + new Date(row.next_due * 1000).toLocaleString() : row.state === "complete" ? "no next run" : "not scheduled to run") + " · preferences revision " + row.profile_revision);
       schedules.append(line);
     }
     paint();

@@ -55,6 +55,9 @@ class DailyBriefings:
                 schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
                 owner TEXT NOT NULL, profile_revision INTEGER NOT NULL, scope_digest TEXT NOT NULL,
                 schedule_digest TEXT NOT NULL, created REAL NOT NULL)""")
+            store.db.execute("""CREATE TABLE IF NOT EXISTS daily_briefing_wall_clocks(
+                schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL, timezone TEXT NOT NULL, local_time TEXT NOT NULL)""")
 
     def _table(self, name):
         return bool(self.store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
@@ -134,9 +137,19 @@ class DailyBriefings:
                 counts["schedules"] = len(rows)
                 for row in rows:
                     attention = row["state"] in ("failed", "interrupted", "stopped")
+                    if attention:
+                        detail = "Needs review before continuing"
+                    elif row["state"] == "running":
+                        detail = "Run in progress"
+                    elif row["state"] == "complete" and not row["enabled"]:
+                        detail = "Completed; no next run"
+                    elif not row["enabled"]:
+                        detail = "Paused; no next run while disabled"
+                    else:
+                        detail = "Next due " + datetime.fromtimestamp(row["next_due"], ZoneInfo(spec["timezone"])).isoformat()
                     items.append({"kind": "schedules", "id": row["id"], "title": row["title"], "status": row["state"],
                                   "priority": 0 if attention else 5, "enabled": bool(row["enabled"]), "chat_id": row["chat_id"],
-                                  "detail": ("Needs review before continuing" if attention else "Next due " + datetime.fromtimestamp(row["next_due"], ZoneInfo(spec["timezone"])).isoformat()),
+                                  "detail": detail,
                                   "sort_time": row["next_due"]})
             items.sort(key=lambda row: (row["priority"], row["sort_time"], row["kind"], row["id"]))
             selected = [{key: value for key, value in row.items() if key != "sort_time"} for row in items[:spec["max_items"]]]
@@ -211,11 +224,16 @@ class DailyBriefings:
                 raise ChatError("Pause the current briefing in Schedules before creating a replacement.")
             spec = profile["spec"]
             checked = validate_schedule(owner, spec["title"], self._instructions(spec), model, providers, web, when, 86400)
-            return {"profile": profile, "scope_digest": _digest(profile), "schedule": checked}
+            first = datetime.fromtimestamp(checked["next_due"], ZoneInfo(spec["timezone"]))
+            rule = {"timezone": spec["timezone"], "local_time": first.time().isoformat()}
+            return {"profile": profile, "scope_digest": _digest(profile), "schedule": checked, "wall_clock": rule}
 
     @staticmethod
-    def _schedule_digest(value):
-        return _digest({key: value[key] for key in ("title", "prompt", "model", "providers", "web", "interval_seconds")})
+    def _schedule_digest(value, wall_clock=None):
+        payload = {key: value[key] for key in ("title", "prompt", "model", "providers", "web", "interval_seconds")}
+        if wall_clock is not None:
+            payload["wall_clock"] = wall_clock
+        return _digest(payload)
 
     def create(self, owner, prepared):
         with self.store.lock, self.store.db:
@@ -229,9 +247,13 @@ class DailyBriefings:
             self.store.db.execute("""INSERT INTO schedules(id,owner,title,prompt,model,providers,web,next_due,interval_seconds,enabled,state)
                 VALUES(?,?,?,?,?,?,?,?,?,1,'queued')""", (ident, owner, value["title"], value["prompt"], value["model"],
                 json.dumps(value["providers"]), int(value["web"]), value["next_due"], 86400))
+            rule = prepared["wall_clock"]
             self.store.db.execute("INSERT INTO daily_briefing_schedules VALUES(?,?,?,?,?,?)",
-                (ident, owner, prepared["profile"]["revision"], prepared["scope_digest"], self._schedule_digest(value), time.time()))
-            return {"schedule_id": ident, "note": "Briefing scheduled every 24 hours with fresh metadata from the selected categories. This is an elapsed interval; local time can shift at daylight-saving changes. Manage it in Schedules."}
+                (ident, owner, prepared["profile"]["revision"], prepared["scope_digest"], self._schedule_digest(value, rule), time.time()))
+            self.store.db.execute("INSERT INTO daily_briefing_wall_clocks VALUES(?,?,?,?)",
+                (ident, owner, rule["timezone"], rule["local_time"]))
+            return {"schedule_id": ident, "note": "Briefing scheduled daily at " + rule["local_time"] +
+                    " in " + rule["timezone"] + ". A skipped clock time moves forward by the transition gap; a repeated time runs once. Manage it in Schedules."}
 
     def current(self, owner, schedule_id, expected=None):
         with self.store.lock:
@@ -245,9 +267,11 @@ class DailyBriefings:
             row = self.store.db.execute("SELECT * FROM schedules WHERE owner=? AND id=?", (owner, schedule_id)).fetchone()
             if row:
                 row = {**dict(row), "providers": json.loads(row["providers"]), "web": bool(row["web"])}
+            rule = self.store.db.execute("SELECT timezone,local_time FROM daily_briefing_wall_clocks WHERE owner=? AND schedule_id=?",
+                                         (owner, schedule_id)).fetchone()
             if (not row or not row["enabled"] or profile["revision"] != mapping["profile_revision"]
                     or digest != mapping["scope_digest"] or expected is not None and expected != digest
-                    or self._schedule_digest(row) != mapping["schedule_digest"]):
+                    or self._schedule_digest(row, dict(rule) if rule else None) != mapping["schedule_digest"]):
                 raise ScheduleError("The briefing preferences or scheduled scope changed. Review a new briefing schedule before continuing.")
             return {"scope_digest": digest, "profile": profile}
 

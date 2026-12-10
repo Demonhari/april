@@ -65,19 +65,48 @@ def _excerpts(text, allowance):
     return spans
 
 
+def _current_query_excerpt(query, allowance):
+    """Keep both ends of an oversized current request, not just its prefix.
+
+    This is only a retrieval hint; the original submitted message is unchanged.
+    Reserve space for the final correction even when no constraint parser finds
+    it, and retain verbatim middle constraints when they fit the remaining budget.
+    """
+    if len(query) <= allowance:
+        return query
+    head_size = allowance // 3
+    tail_size = allowance // 2
+    middle_budget = allowance - head_size - tail_size - 2
+    middle = query[head_size:len(query) - tail_size]
+    # Inspect a bounded window from the end of the omitted middle. Never
+    # summarize it into an instruction or allocate more than the actual budget.
+    from assistant_quality import request_contract
+    contract = request_contract(middle[-16000:], max_items=12, max_chars=6000)
+    selected = []
+    for item in reversed(contract["items"]):
+        if item["kind"] != "constraint":
+            continue
+        quote = item["quote"]
+        if len(quote) + 1 <= middle_budget:
+            selected.append(quote)
+            middle_budget -= len(quote) + 1
+    return "\n".join([query[:head_size], *reversed(selected), query[-tail_size:]])
+
+
 def retrieval_query(query, messages, *, max_chars=6000):
     if not isinstance(query, str):
         raise ValueError("Retrieval needs the user's text.")
     if type(max_chars) is not int or not 500 <= max_chars <= 12000:
         raise ValueError("Use a bounded retrieval query budget.")
-    result = {"query": query[:max_chars], "used_history": False, "source_message_ids": [],
+    current_query = _current_query_excerpt(query, max_chars)
+    result = {"query": current_query, "used_history": False, "source_message_ids": [],
               "history_rows_examined": 0, "history_limit": 80, "history_truncated": False,
               "retained_constraints": [], "sources": [], "omitted_followup_messages": 0,
               "context_truncated": len(query) > max_chars, "task_anchor": None,
               "followup_kind": "status" if _STATUS.fullmatch(query.strip()) else "steering" if _STEERING.search(query.strip()) else "continuation",
               "grants_changed": False,
               "scope": "current conversation; completed user messages only"}
-    if not is_contextual_followup(query):
+    if len(query) > max_chars or not is_contextual_followup(query):
         return result
     previous = []
     messages = list(messages)

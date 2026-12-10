@@ -163,11 +163,11 @@ class MemoryWorkCapabilitiesMixin:
         return self._action(lambda: self._memory_consolidation_reviews().apply(
             self._require(), review_id, self._confirm_native, lambda: self.owner))
 
-    def research_evidence_state(self, chat_id):
+    def research_evidence_state(self, chat_id, before=None):
         def action():
             from research_evidence import saved_audits
             owner = self._require()
-            return saved_audits(self._chat_store(owner, chat_id), owner, chat_id)
+            return saved_audits(self._chat_store(owner, chat_id), owner, chat_id, before=before)
         return self._action(action, allow_during_work=True)
 
     def link_memories(self, revisions, relation, note):

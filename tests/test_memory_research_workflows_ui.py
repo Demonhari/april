@@ -99,6 +99,21 @@ class ResearchAuditWorkflowUITests(BrowserHarness):
         page.locator("#research-audit-list").get_by_role("button", name="Open source: https://evidence.example/source").click()
         page.wait_for_function("uiCalls.some(row=>row.name==='open_link')")
 
+    def test_audit_pages_read_only_saved_history_and_return_to_newest(self):
+        page = self.page
+        page.evaluate("auditValue.next_before=91")
+        page.locator("#research-audit-open").click()
+        page.wait_for_function("!document.getElementById('research-audit-older').disabled")
+        page.evaluate("auditValue.next_before=null; auditValue.audits[0].id=85; auditValue.audits[0].report.claims[0].claim='Older claim'")
+        page.locator("#research-audit-older").click()
+        page.wait_for_function("document.getElementById('research-audit-list').textContent.includes('Older claim')")
+        self.assertEqual(page.evaluate("uiCalls.filter(row=>row.name==='research_evidence_state').at(-1).args[1]"), 91)
+        self.assertTrue(page.locator("#research-audit-older").is_disabled())
+        page.locator("#research-audit-newest").click()
+        page.wait_for_function("uiCalls.filter(row=>row.name==='research_evidence_state').length===3")
+        self.assertEqual(page.evaluate("uiCalls.filter(row=>row.name==='research_evidence_state').at(-1).args.length"), 1)
+        self.assertFalse(page.evaluate("uiCalls.some(row=>['send','run_work_item','open_link'].includes(row.name))"))
+
     def test_late_audit_result_cannot_cross_account_switch(self):
         page = self.page
         page.evaluate("uiHoldActions.push('research_evidence_state')")
