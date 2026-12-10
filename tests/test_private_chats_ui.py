@@ -12,7 +12,12 @@ window.uiPrivateMessages=[
  {id:31,role:"user",body:"PRIVATE-UI-USER-SECRET",status:"complete",attachments:[{name:"PRIVATE-UI-FILE-SECRET.txt",size:10}]},
  {id:32,role:"assistant",body:"PRIVATE-UI-ANSWER-SECRET",html:"<p>PRIVATE-UI-ANSWER-SECRET</p>",status:"complete",attachments:[]}
 ];
-window.uiPrivateDoc={id:"private-doc",chat_id:"private-test",title:"PRIVATE-UI-DOC-TITLE",body:"PRIVATE-UI-DOC-BODY",revision:1};
+window.uiPrivateDoc={id:"private-doc",owner:"owner",chat_id:"private-test",title:"PRIVATE-UI-DOC-TITLE",body:"PRIVATE-UI-DOC-BODY",revision:1,created:1,updated:1};
+// Match draft_list/draft_history projections; draft_get alone has no character count.
+const privateDocumentSummary=()=>{
+ const {id,chat_id,title,revision,created,updated}=uiPrivateDoc;
+ return {id,chat_id,title,revision,created,updated,characters:uiPrivateDoc.body.length};
+};
 window.pywebview.api=new Proxy({}, {get:(_,name)=>async(...args)=>{
  if(name==="state"){
   const value=await beforePrivateAPI.state(...args);
@@ -22,7 +27,7 @@ window.pywebview.api=new Proxy({}, {get:(_,name)=>async(...args)=>{
   if(String(args[0]||"").startsWith("private-")){
    value.private_chat=uiPrivacy.unlocked;value.current_valid=uiPrivacy.unlocked;
    value.messages=uiPrivacy.unlocked?structuredClone(uiPrivateMessages):[];
-   value.capabilities.documents=uiPrivacy.unlocked?[structuredClone(uiPrivateDoc)]:[];
+   value.capabilities.documents=uiPrivacy.unlocked?[privateDocumentSummary()]:[];
    value.pending_files=[];value.pending_workspace=null;
   }
   return value;
@@ -36,7 +41,10 @@ window.pywebview.api=new Proxy({}, {get:(_,name)=>async(...args)=>{
  if(name==="get_document"&&args[0]==="private-test"){
   uiCalls.push({name,args});return {value:structuredClone(uiPrivateDoc)};
  }
- if(name==="document_history"&&args[0]==="private-test")return {value:[structuredClone(uiPrivateDoc)]};
+ if(name==="document_history"&&args[0]==="private-test"){
+  const {revision,title,created,characters}=privateDocumentSummary();
+  return {value:[{revision,title,created,characters}]};
+ }
  return beforePrivateAPI[name](...args);
 }});
 '''
