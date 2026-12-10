@@ -37,6 +37,26 @@ window.pywebview.api=new Proxy(originalRealtimeApi,{get:(target,name)=>{
 class RealtimeVoiceUITests(BrowserHarness):
     EXTRA_MOCK = MOCK
 
+    def test_session_read_grant_requires_linked_selected_apps_and_resets_on_account_change(self):
+        page=self.page
+        page.locator("#voice-open").click();page.locator("#realtime-connect").click()
+        page.wait_for_function("!localBusy")
+        page.locator("#realtime-linked").check()
+        self.assertTrue(page.locator("#realtime-session-reads").is_disabled())
+        page.locator("#realtime-connector").select_option("github")
+        self.assertFalse(page.locator("#realtime-session-reads").is_checked())
+        page.locator("#realtime-session-reads").check()
+        page.locator("#realtime-start").click()
+        page.wait_for_function("!localBusy && uiState.capabilities.realtime_voice.active")
+        scope=page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args[3]")
+        self.assertEqual(scope["read_policy"],"session")
+        self.assertEqual(scope["connector"],"github")
+        self.assertFalse(scope["history"])
+        self.assertFalse(scope["memory"])
+        self.assertTrue(page.locator("#realtime-session-reads").is_disabled())
+        page.evaluate("() => {uiState.email='new@example.invalid';uiState.capabilities.realtime_voice={available:true,connected:false,active:false,state:'idle'};return refreshState();}")
+        self.assertFalse(page.locator("#realtime-session-reads").is_checked())
+
     def test_manual_turn_choice_submission_and_observation_are_explicit(self):
         page = self.page
         page.locator("#voice-open").click(); page.locator("#realtime-connect").click()
@@ -119,7 +139,7 @@ class RealtimeVoiceUITests(BrowserHarness):
         page.locator("#realtime-start").click()
         page.wait_for_function("!localBusy && uiState.capabilities.realtime_voice.active")
         self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args"),
-            ["marin", 15, "chat1", {"history": True, "memory": False, "transcript": True, "connector": "github"}])
+            ["marin", 15, "chat1", {"history": True, "memory": False, "transcript": True, "connector": "github", "read_policy": "each_read"}])
         self.assertTrue(page.locator("#realtime-history").is_disabled())
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='start_voice')"))
 

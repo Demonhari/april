@@ -14,6 +14,7 @@ MAX_CONTEXT_CHARS = 12000
 MAX_MEMORY_CHARS = 6000
 MAX_TRANSCRIPT_CHARS = 24000
 MAX_TRANSCRIPT_ITEMS = 100
+MAX_SESSION_READS = 12
 TRANSCRIPTION_MODEL = "gpt-realtime-whisper"
 
 
@@ -49,16 +50,21 @@ def completed_user_caption(rows, index):
 
 
 def checked_scope(value=None):
-    defaults = {"history": False, "memory": False, "transcript": False, "connector": ""}
+    defaults = {"history": False, "memory": False, "transcript": False, "connector": "", "read_policy": "each_read"}
     if value is None:
         return defaults
-    if not isinstance(value, dict) or set(value) != set(defaults):
+    if not isinstance(value, dict) or set(value) - set(defaults) or not (set(defaults) - {"read_policy"}) <= set(value):
         raise ChatError("Choose explicit real-time context, caption and app settings.")
     if any(type(value[key]) is not bool for key in ("history", "memory", "transcript")):
         raise ChatError("Choose explicit real-time context and caption settings.")
     if not isinstance(value["connector"], str) or len(value["connector"]) > 40:
         raise ChatError("Choose a connected app for real-time audio.")
-    return dict(value)
+    policy = value.get("read_policy", "each_read")
+    if not isinstance(policy, str) or policy not in {"each_read", "session"}:
+        raise ChatError("Choose individual review or a bounded session read grant.")
+    if policy == "session" and not value["connector"]:
+        raise ChatError("Select the read-only apps before granting session access.")
+    return {**defaults, **value}
 
 
 def chat_revision(store, owner, chat_id):

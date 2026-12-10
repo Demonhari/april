@@ -24,6 +24,7 @@ IMAGES_ENDPOINT = "https://api.openverse.org/v1/images/"
 FINNHUB_ENDPOINT = "https://finnhub.io/api/v1/"
 FOOTBALL_ENDPOINT = "https://api.football-data.org/v4/competitions/"
 BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/"
+ROUTE_ENDPOINT = "https://api.heigit.org/openrouteservice/v2/directions/"
 MAX_BYTES = 512 * 1024
 _REQUEST_GUARD = ContextVar("information_request_guard", default=None)
 
@@ -31,6 +32,7 @@ PROVIDERS = {
     "finnhub": {"label": "Finnhub US markets", "docs": "https://finnhub.io/docs/api/quote", "scope": "US-listed stock quote and company profile reads. Two requests per quote; coverage and delay depend on your plan.", "header": "X-Finnhub-Token"},
     "football": {"label": "football-data.org", "docs": "https://docs.football-data.org/general/v4/competition.html", "scope": "Football competition schedules, scores and standings. Coverage, delay and allowance depend on your plan.", "header": "X-Auth-Token"},
     "brave": {"label": "Brave Search", "docs": "https://api-dashboard.search.brave.com/documentation/services/place-search", "scope": "Place search and product web discovery. Each approved lookup uses your separately provisioned Search API allowance.", "header": "X-Subscription-Token"},
+    "openrouteservice": {"label": "HeiGIT openrouteservice", "docs": "https://playground.heigit.org/", "scope": "Calculate a driving, walking or cycling route through two to five explicit coordinate stops. Requested stops are sent to HeiGIT. No live traffic, device location, navigation or automatic refresh.", "header": "Authorization"},
 }
 
 _STRING = {"type": "string"}
@@ -45,9 +47,10 @@ TOOLS = [
     _function("football_standings", "Read a football-data.org competition's current overall standings, up to 32 teams. Requires a separately connected key and native approval; unavailable coverage is an error.", {"competition": _STRING}),
     _function("search_places", "Find up to six businesses or points of interest with Brave Place Search. Explicit location text and two-letter country required; no device location. Requires connected Brave key and native approval.", {"query": _STRING, "location": _STRING, "country": _STRING}),
     _function("search_products", "Discover up to six product-research web results using Brave Search. Returns search excerpts and sources, not verified retailer prices or stock. Requires connected Brave key and native approval. country is a two-letter code.", {"query": _STRING, "country": _STRING}),
+    _function("route", "Calculate a route through two to five explicitly requested stops, in order, using connected HeiGIT openrouteservice and native approval. Stops require names and verified longitude/latitude; resolve ambiguous locations first. Driving, walking or cycling only; travel duration excludes live traffic. No navigation or device location.", {"profile": {"type": "string", "enum": ["driving-car", "foot-walking", "cycling-regular"]}, "stops": {"type": "array", "minItems": 2, "maxItems": 5, "items": {"type": "object", "properties": {"name": _STRING, "latitude": _NUMBER, "longitude": _NUMBER}, "required": ["name", "latitude", "longitude"], "additionalProperties": False}}}),
 ]
 ARGUMENTS = {tool["name"]: set(tool["parameters"]["properties"]) for tool in TOOLS}
-TOOL_PROVIDERS = {"stock_quote": "finnhub", "football_matches": "football", "football_standings": "football", "search_places": "brave", "search_products": "brave"}
+TOOL_PROVIDERS = {"stock_quote": "finnhub", "football_matches": "football", "football_standings": "football", "search_places": "brave", "search_products": "brave", "route": "openrouteservice"}
 
 
 class ProviderError(RuntimeError):
@@ -89,14 +92,18 @@ def _endpoint_provider(endpoint):
         return "football"
     if endpoint in {BRAVE_ENDPOINT + "local/place_search", BRAVE_ENDPOINT + "web/search"}:
         return "brave"
+    if endpoint in {ROUTE_ENDPOINT + profile + "/geojson" for profile in ("driving-car", "foot-walking", "cycling-regular")}:
+        return "openrouteservice"
     raise ProviderError("Unsupported information provider endpoint.")
 
 
-async def fetch(endpoint, params, *, credential=None, transport=None, decimal_numbers=False):
+async def fetch(endpoint, params, *, credential=None, transport=None, decimal_numbers=False, json_body=None):
     guard = _REQUEST_GUARD.get()
     if guard:
         guard()
     provider = _endpoint_provider(endpoint)
+    if (provider == "openrouteservice") != (json_body is not None) or json_body is not None and params:
+        raise ProviderError("Only the fixed route service accepts an explicit JSON request body.")
     headers = {"Accept": "application/json", "User-Agent": "APRIL/2.8 (personal information lookup)"}
     if provider:
         if credential is None:
@@ -108,14 +115,15 @@ async def fetch(endpoint, params, *, credential=None, transport=None, decimal_nu
         raise ProviderError("Public information requests cannot receive account credentials.")
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=False,
                                  trust_env=False, transport=transport, headers=headers) as client:
-        async with client.stream("GET", endpoint, params=params) as response:
+        async with client.stream("POST" if json_body is not None else "GET", endpoint, params=params, **({"json": json_body} if json_body is not None else {})) as response:
             if response.status_code == 429:
                 raise ProviderError("This information provider's request allowance was reached. No retry was made; try again later.")
             if response.status_code in {401, 403}:
                 raise ProviderError("The provider rejected authorization or this endpoint is unavailable on the connected plan.")
             if response.status_code != 200:
                 raise ProviderError("The information provider did not return a successful response. The requested coverage may be unavailable.")
-            if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            accepted = {"application/json", "application/geo+json"} if provider == "openrouteservice" else {"application/json"}
+            if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() not in accepted:
                 raise ProviderError("The information provider returned an unsupported response type.")
             body = bytearray()
             async for chunk in response.aiter_bytes():
@@ -416,6 +424,52 @@ async def search_products(query, country, *, credential=None, transport=None, **
     if products:
         result.update(_component("april-products", {"title": "Product research · " + query[:150], "description": "Discovery candidates; open the sources to verify the exact product, price and availability.", "criteria": ["Search excerpt", "Verification"], "products": products}))
     return result
+
+
+async def route(profile, stops, *, credential=None, transport=None):
+    from route_information import PROFILES, coordinates, stops as validate_stops
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise ProviderError("Choose driving-car, foot-walking or cycling-regular for the route.")
+    selected = validate_stops(stops)
+    endpoint = ROUTE_ENDPOINT + profile + "/geojson"
+    body = {"coordinates": [[row["longitude"], row["latitude"]] for row in selected],
+            "instructions": True, "language": "en", "units": "m", "geometry_simplify": False}
+    data = await fetch(endpoint, {}, credential=credential, transport=transport, json_body=body)
+    features = data.get("features")
+    if data.get("type") != "FeatureCollection" or not isinstance(features, list) or len(features) != 1 or not isinstance(features[0], dict):
+        raise ProviderError("The route provider did not return exactly one GeoJSON route.")
+    feature = features[0]
+    geometry, props = feature.get("geometry"), feature.get("properties")
+    if feature.get("type") != "Feature" or not isinstance(geometry, dict) or geometry.get("type") != "LineString" or not isinstance(props, dict):
+        raise ProviderError("The route provider returned unsupported route geometry.")
+    points = coordinates(geometry.get("coordinates"))
+    summary, waypoints, segments = props.get("summary"), props.get("way_points"), props.get("segments")
+    if (not isinstance(summary, dict) or not isinstance(waypoints, list) or len(waypoints) != len(selected)
+            or any(type(i) is not int or not 0 <= i < len(points) for i in waypoints)
+            or waypoints != sorted(waypoints) or waypoints[0] != 0 or waypoints[-1] != len(points) - 1
+            or not isinstance(segments, list) or len(segments) != len(selected) - 1):
+        raise ProviderError("The route summary or stop sequence is incomplete.")
+    distance, duration = _number(summary.get("distance"), 0, 1e8), _number(summary.get("duration"), 0, 1e8)
+    steps = []
+    for segment in segments:
+        if not isinstance(segment, dict) or not isinstance(segment.get("steps"), list) or not segment["steps"] or len(segment["steps"]) > 500:
+            raise ProviderError("The route instructions are missing or exceed the bounded preview.")
+        for step in segment["steps"]:
+            if not isinstance(step, dict):
+                raise ProviderError("The route provider returned invalid instructions.")
+            steps.append({"instruction": _text(step.get("instruction"), 600),
+                          "distance_m": _number(step.get("distance"), 0, 1e8), "duration_s": _number(step.get("duration"), 0, 1e8)})
+    # Keep endpoints and every snapped stop when reducing route geometry for a
+    # bounded transcript. The route totals and instructions remain exact.
+    keep = sorted(set(waypoints) | {round(i * (len(points) - 1) / min(399, len(points) - 1)) for i in range(min(400, len(points)))})
+    mapped = {old: new for new, old in enumerate(keep)}
+    checked = receipt("HeiGIT openrouteservice directions", endpoint, {},
+        "Calculated route for the displayed stops. © openrouteservice.org by HeiGIT | Map data © OpenStreetMap contributors. No live traffic or current access verification.")
+    return _component("april-route", {"title": PROFILES[profile] + " route", "profile": profile, "stops": selected,
+        "geometry": [points[i] for i in keep], "waypoints": [mapped[i] for i in waypoints],
+        "distance_m": distance, "duration_s": duration, "steps": steps[:120], "omitted_steps": max(0, len(steps) - 120),
+        "geometry_simplified": len(keep) < len(points), "source": checked}, source=checked,
+        coverage="One provider-calculated route, bounded schematic geometry and instructions. No live traffic, transit, map tiles, location tracking or navigation.")
 
 
 HANDLERS = {name: globals()[name] for name in ARGUMENTS}

@@ -236,17 +236,34 @@ class Expression:
                 return self.evaluate(nodes[0])
             except (FormulaError, ArithmeticError):
                 return self.evaluate(nodes[1])
+        if name == "XLOOKUP":
+            # Evaluate a missing-value fallback only if the exact lookup fails.
+            # Unsupported modes/references are never hidden by that fallback.
+            args = [self.evaluate(arg) if index != 3 else None for index, arg in enumerate(nodes)]
+            index = self.modern_match(args[0], args[1], args[4] if len(args) > 4 else 0, args[5] if len(args) > 5 else 1)
+            returns = args[2]
+            if not isinstance(returns, RangeValues) or returns.shape != args[1].shape:
+                raise Unavailable()
+            if index is None:
+                if len(nodes) > 3:
+                    return self.evaluate(nodes[3])
+                raise FormulaError()
+            return returns[index]
         return self.function(name, [self.evaluate(arg) for arg in nodes])
 
     @staticmethod
     def check_function(name, count):
-        many = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "AND", "OR", "CONCATENATE", "SUMPRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P"}
+        many = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "AND", "OR", "CONCATENATE", "CONCAT", "SUMPRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P"}
         arities = {"IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
                    "POWER": {2}, "MOD": {2}, "ROUND": {2}, "ROUNDUP": {2}, "ROUNDDOWN": {2}, "TRUNC": {1, 2},
                    "LEN": {1}, "LEFT": {1, 2}, "RIGHT": {1, 2}, "MID": {3}, "LOWER": {1}, "UPPER": {1}, "TRIM": {1},
-                   "VLOOKUP": {4}, "HLOOKUP": {4}, "INDEX": {2, 3}, "MATCH": {3}, "COUNTIF": {2}, "SUMIF": {2, 3}, "AVERAGEIF": {2, 3}}
+                   "VLOOKUP": {4}, "HLOOKUP": {4}, "INDEX": {2, 3}, "MATCH": {3}, "COUNTIF": {2}, "SUMIF": {2, 3}, "AVERAGEIF": {2, 3},
+                   "XLOOKUP": {3, 4, 5, 6}, "XMATCH": {2, 3, 4}, "EXACT": {2}, "FIND": {2, 3}, "SUBSTITUTE": {3, 4}, "REPLACE": {4},
+                   "COUNTBLANK": {1}, "ISBLANK": {1}, "ISNUMBER": {1}, "ISTEXT": {1}, "ISLOGICAL": {1},
+                   "DATE": {3}, "YEAR": {1}, "MONTH": {1}, "DAY": {1}, "EOMONTH": {2}, "WEEKDAY": {1, 2}, "DAYS": {2}}
         valid = (name in many and count >= 1 or count in arities.get(name, set())
                  or name == "COUNTIFS" and count >= 2 and count % 2 == 0
+                 or name == "TEXTJOIN" and count >= 3
                  or name in {"SUMIFS", "AVERAGEIFS"} and count >= 3 and count % 2 == 1)
         if not valid:
             raise Unavailable()
@@ -288,11 +305,24 @@ class Expression:
             return all(tests) if name == "AND" else any(tests)
         if name == "COUNTA":
             return sum(v is not None for arg in args for v in (arg if isinstance(arg, list) else [arg]))
+        if name == "COUNTBLANK":
+            return sum(v is None or v == "" for v in (args[0] if isinstance(args[0], list) else [args[0]]))
+        if name in {"ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL"}:
+            value = scalar(args[0])
+            return {"ISBLANK": value is None, "ISNUMBER": type(value) in (int, float), "ISTEXT": isinstance(value, str), "ISLOGICAL": type(value) is bool}[name]
+        if name in {"DATE", "YEAR", "MONTH", "DAY", "EOMONTH", "WEEKDAY", "DAYS"}:
+            from space_formula_dates import date_function
+            return date_function(name, args)
+        if name == "XMATCH":
+            index = self.modern_match(args[0], args[1], args[2] if len(args) > 2 else 0, args[3] if len(args) > 3 else 1)
+            if index is None:
+                raise FormulaError()
+            return index + 1
         if name in {"VLOOKUP", "HLOOKUP", "INDEX", "MATCH"}:
             return self.lookup(name, args)
         if name in {"COUNTIF", "SUMIF", "AVERAGEIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"}:
             return self.conditional(name, args)
-        if name in {"LEN", "LEFT", "RIGHT", "MID", "LOWER", "UPPER", "TRIM", "CONCATENATE"}:
+        if name in {"LEN", "LEFT", "RIGHT", "MID", "LOWER", "UPPER", "TRIM", "CONCATENATE", "CONCAT", "TEXTJOIN", "EXACT", "FIND", "SUBSTITUTE", "REPLACE"}:
             return self.string_function(name, args)
         supported = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "MEDIAN", "SQRT", "INT", "SIGN", "POWER", "ROUND", "ROUNDUP", "ROUNDDOWN", "PRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "SUMPRODUCT", "MOD", "TRUNC"}
         if name not in supported:
@@ -348,6 +378,16 @@ class Expression:
         else:
             raise Unavailable()
         return finite(value)
+
+    def modern_match(self, needle, values, mode=0, direction=1):
+        if not isinstance(values, RangeValues) or min(values.shape) != 1:
+            raise Unavailable()
+        if scalar(mode) != 0 or scalar(direction) not in (1, -1):
+            raise Unavailable()
+        needle = scalar(needle)
+        indices = range(len(values)) if scalar(direction) == 1 else range(len(values) - 1, -1, -1)
+        # In XLOOKUP/XMATCH mode zero, wildcard characters are literal text.
+        return next((index for index in indices if compare(needle, values[index], "=")), None)
 
     def lookup(self, name, args):
         if name == "INDEX" and len(args) in (2, 3) and isinstance(args[0], RangeValues):
@@ -406,7 +446,40 @@ class Expression:
         return finite(math.fsum(v / len(values) for v in values))
 
     def string_function(self, name, args):
-        if name == "CONCATENATE":
+        if name in {"CONCAT", "TEXTJOIN"}:
+            pieces = [self.text(v) for arg in (args[2:] if name == "TEXTJOIN" else args) for v in (arg if isinstance(arg, list) else [arg])]
+            separator = self.text(args[0]) if name == "TEXTJOIN" else ""
+            if name == "TEXTJOIN" and truth(args[1]):
+                pieces = [v for v in pieces if v != ""]
+            if sum(map(len, pieces)) + len(separator) * max(0, len(pieces) - 1) > 2000:
+                raise FormulaError()
+            value = separator.join(pieces)
+        elif name == "EXACT":
+            return self.text(args[0]) == self.text(args[1])
+        elif name == "FIND":
+            needle, text = self.text(args[0]), self.text(args[1])
+            start = self.integer(args[2], 1, len(text) + 1) if len(args) == 3 else 1
+            index = text.find(needle, start - 1)
+            if index < 0:
+                raise FormulaError()
+            return index + 1
+        elif name == "SUBSTITUTE":
+            text, old, new = [self.text(arg) for arg in args[:3]]
+            occurrence = self.integer(args[3], 1, 100000) if len(args) == 4 else None
+            if not old:
+                value = text
+            elif occurrence is None:
+                if len(text) + text.count(old) * (len(new) - len(old)) > 2000:
+                    raise FormulaError()
+                value = text.replace(old, new)
+            else:
+                pieces = text.split(old)
+                value = old.join(pieces[:occurrence]) + new + old.join(pieces[occurrence:]) if len(pieces) > occurrence else text
+        elif name == "REPLACE":
+            text, replacement = self.text(args[0]), self.text(args[3])
+            start, count = self.integer(args[1], 1, 100000), self.integer(args[2], 0, 100000)
+            value = text[:start - 1] + replacement + text[start - 1 + count:]
+        elif name == "CONCATENATE":
             value = "".join(self.text(arg) for arg in args)
         elif name in {"LEN", "LOWER", "UPPER", "TRIM"} and len(args) == 1:
             value = self.text(args[0])

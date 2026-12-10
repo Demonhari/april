@@ -113,7 +113,10 @@ class InformationCapabilitiesMixin:
         def action():
             owner = self._require()
             samples = {"finnhub": ("stock_quote", {"symbol": "AAPL"}), "football": ("football_standings", {"competition": "PL"}),
-                       "brave": ("search_products", {"query": "laptop", "country": "US"})}
+                       "brave": ("search_products", {"query": "laptop", "country": "US"}),
+                       "openrouteservice": ("route", {"profile": "foot-walking", "stops": [
+                           {"name": "Heidelberg sample start", "longitude": 8.681495, "latitude": 49.41461},
+                           {"name": "Heidelberg sample end", "longitude": 8.686507, "latitude": 49.41943}]})}
             if provider not in samples:
                 raise ChatError("Choose a supported information provider.")
             name, args = samples[provider]

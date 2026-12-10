@@ -11,7 +11,8 @@ MAX_WORKBOOK_TEXT = 16 * 1024 * 1024
 SAFE_FUNCTIONS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "IF", "IFERROR", "COUNTIF", "SUMIF", "AND", "OR", "NOT",
                   "COUNTIFS", "SUMIFS", "AVERAGEIF", "AVERAGEIFS", "SUMPRODUCT", "PRODUCT", "MEDIAN", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P",
                   "SQRT", "POWER", "MOD", "INT", "TRUNC", "SIGN", "CEILING", "FLOOR", "MROUND", "LEN", "LEFT", "RIGHT", "MID", "LOWER", "UPPER", "TRIM", "CONCATENATE",
-                  "DATE", "YEAR", "MONTH", "DAY", "EOMONTH", "WEEKDAY", "DAYS", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH"}
+                  "DATE", "YEAR", "MONTH", "DAY", "EOMONTH", "WEEKDAY", "DAYS", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH",
+                  "XLOOKUP", "XMATCH", "CONCAT", "TEXTJOIN", "EXACT", "FIND", "SUBSTITUTE", "REPLACE", "COUNTBLANK", "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL"}
 NUMBER_FORMATS = {"General", "0", "0.00", "0%", "0.0%", "0.00%", "#,##0", "#,##0.00", "$#,##0.00", "£#,##0.00", "₹#,##0.00", "yyyy-mm-dd"}
 
 

@@ -69,6 +69,18 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.worker.detail(self.owner,job["id"])["state"],"completed")
         self.assertFalse(self.worker.run_once())
 
+    def test_event_tombstone_prevents_replay_after_result_removal_and_restart(self):
+        token="event-secret-"+"d"*40
+        self.config["triggers"]=[{"id":"mail-check","token":token,"owner_namespace":self.owner,"job":SPEC}]
+        self.worker.db.close();self.worker=Worker(self.path,self.config,inference=fake_inference,clock=lambda:self.now)
+        first=self.worker.fire("mail-check","Bearer "+token,{"event_id":"event-removal-001"})
+        self.worker.cancel(self.owner,first["id"]);self.worker.remove_job(self.owner,first["id"])
+        self.worker.db.close();self.worker=Worker(self.path,self.config,inference=fake_inference,clock=lambda:self.now)
+        again=self.worker.fire("mail-check","Bearer "+token,{"event_id":"event-removal-001"})
+        self.assertEqual(again,{"id":first["id"],"state":"removed"})
+        self.assertFalse(self.worker.run_once())
+        self.assertEqual(self.worker.list_jobs(self.owner),[])
+
     def test_submission_idempotency_and_scope_validation(self):
         first=self.worker.submit(self.owner,SPEC,"request-0001")
         self.assertEqual(self.worker.submit(self.owner,SPEC,"request-0001")["id"],first["id"])
@@ -325,6 +337,19 @@ class RemoteClientTests(unittest.IsolatedAsyncioTestCase):
         for secret in (KEY,TOKEN,PROVIDER_TOKEN):self.assertNotIn(secret,json.dumps(status))
         self.assertFalse(self.client.state("someone-else")["connected"])
         with self.assertRaises(RemoteError):await self.client.connect("someone-else","https://worker.example.test",KEY,self.transport)
+
+    async def test_health_and_email_receipts_are_explicit_scoped_reads(self):
+        connected=await self.connect()
+        self.assertTrue(connected["info"]["health_supported"])
+        self.assertTrue(connected["info"]["email_supported"])
+        self.assertNotIn(("GET","/v1/health"),self.calls)
+        health=await self.client.health(OWNER,self.transport)
+        inbox=await self.client.email_receipts(OWNER,self.transport)
+        self.assertEqual(health["credentials"]["chatgpt"]["state"],"unknown")
+        self.assertEqual(inbox["routes"],[])
+        self.assertEqual(inbox["receipts"],[])
+        self.assertFalse(any(method=="POST" for method,_ in self.calls))
+        for secret in (KEY,TOKEN,PROVIDER_TOKEN):self.assertNotIn(secret,json.dumps([health,inbox]))
 
     async def test_submit_run_and_import_are_end_to_end_and_idempotent(self):
         await self.connect()

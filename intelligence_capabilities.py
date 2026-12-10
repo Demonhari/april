@@ -124,6 +124,8 @@ class IntelligenceCapabilitiesMixin:
             selected=next((row for row in self.models if row["slug"]==model),None)
             if selected is None:raise ChatError("Choose an available model.")
             checked=generation_options(options,selected)
+            from workflow_router import route_options
+            checked=route_options(text,checked)
             checked["providers"]=tuple(name for name,connected in self.connection_state.items()
                 if connected and checked.get("connector") in (name,"all"))
             if checked.get("mode")=="research":checked["web"]=True
@@ -143,7 +145,7 @@ class IntelligenceCapabilitiesMixin:
                     schemas+=BROWSER_TOOLS if name=="browser" else DESKTOP_TOOLS
             value=classify_task(text,semantic=checked.get("semantic_planning",False))
             return {"intents":value["intents"],"matching":value["method"],"semantic":value["semantic"],
-                    "reasoning":choose_effort(selected,text,checked),"request":request_contract(text),
+                    "reasoning":choose_effort(selected,text,checked),"request":request_contract(text),"routing":checked["_workflow_route"],
                     "workflow":execution_plan(text,checked,schemas),
                     "scope_note":"Preview uses local selections and cached connection state. Dataset, Python, extension and project scopes are validated when the task starts. This preview does not connect, enable or execute tools.",
                     "local_only":True,"grants_changed":False}

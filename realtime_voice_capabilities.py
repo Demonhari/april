@@ -13,7 +13,7 @@ from native_secrets import secret_prompt
 from realtime_voice import RealtimeKeys, RealtimeSession, MODEL, VOICES, TURN_STYLES
 from realtime_context import (checked_scope, context_snapshot, connected_read_tools,
                               chat_revision, save_transcript, completed_user_caption,
-                              TRANSCRIPTION_MODEL, FinishedRealtimeTranscript)
+                              TRANSCRIPTION_MODEL, FinishedRealtimeTranscript, MAX_SESSION_READS)
 
 
 class RealtimeVoiceCapabilitiesMixin:
@@ -123,6 +123,8 @@ class RealtimeVoiceCapabilitiesMixin:
                         raise ChatError("Reconnect the selected voice app.")
                     identities[provider] = self._realtime_connection_identity(record)
                 tools, mapping = connected_read_tools(providers)
+                if selected_scope["read_policy"] == "session" and not tools:
+                    raise ChatError("Connect and select a read-only app before granting session access.")
             if self._realtime_active() or self._voice_context or getattr(self,"_dictation_active",lambda:False)():
                 raise ChatError("End the current voice conversation before starting another.")
             if self._speaker.speaking() or any("speech" in task.resources for task in self.tasks.active()):
@@ -142,7 +144,12 @@ class RealtimeVoiceCapabilitiesMixin:
                 disclosure += ("Linked conversation: " + chat_title + " (" + chat_id + "). You selected " + str(snapshot["history_messages"]) + " completed messages from this chat (" +
                     str(snapshot["history_omitted"]) + " older/over-budget messages omitted), " +
                     ("a bounded approved-memory snapshot" if snapshot["memory_included"] else "no memory") + ", and read-only apps: " +
-                    (", ".join(providers) or "none") + ". Each concrete app read requires its own native review and may send its result to the audio model. "
+                    (", ".join(providers) or "none") + ". " +
+                    ("You authorize up to " + str(MAX_SESSION_READS) + " bounded reads during this session without another review. "
+                     "Each result is sent to the audio model. This grant ends when audio ends, the account changes or a selected app is disconnected. "
+                     "Allowed reads: " + ", ".join(sorted(mapping)) + ". "
+                     if selected_scope["read_policy"] == "session" else
+                     "Each concrete app read requires its own native review and may send its result to the audio model. ") +
                     "Existing chat attachments and other conversations are not shared. Selected app reads may return bounded document excerpts. "
                     "No browser, desktop, local code or external write access is included. "
                     "Images/screens/video frames require a separate explicit submission. ")
@@ -184,8 +191,10 @@ class RealtimeVoiceCapabilitiesMixin:
                                 raise ChatError("This voice app connection changed or was revoked.")
                         check()
                         detail = json.dumps({"provider": provider, "read": spec["name"], "arguments": args}, ensure_ascii=False, indent=2)
-                        approved = await asyncio.to_thread(self._confirm_native, "Read selected app for real-time voice?",
-                            "The following exact read sends its bounded result to the separately billed audio model. No external writes are allowed.\n" + detail)
+                        approved = selected_scope["read_policy"] == "session"
+                        if not approved:
+                            approved = await asyncio.to_thread(self._confirm_native, "Read selected app for real-time voice?",
+                                "The following exact read sends its bounded result to the separately billed audio model. No external writes are allowed.\n" + detail)
                         check()
                         if not approved:
                             return {"error": "The owner declined this read. No app request was performed."}
@@ -202,7 +211,8 @@ class RealtimeVoiceCapabilitiesMixin:
                         check()
                         return result
                     session = ContextRealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style,
-                        context_events=snapshot["events"], context_summary={key: value for key, value in snapshot.items() if key not in ("events", "revision")},
+                        context_events=snapshot["events"], context_summary={**{key: value for key, value in snapshot.items() if key not in ("events", "revision")},
+                            "read_policy": selected_scope["read_policy"], "read_limit": MAX_SESSION_READS},
                         transcript=selected_scope["transcript"], tools=tools, tool_mapping=mapping,
                         tool_handler=read if tools else None, chat_id=chat_id, scope_current=current)
                     self._realtime_voice = session

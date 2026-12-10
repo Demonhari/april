@@ -6,7 +6,7 @@ MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan",
                         "auto_continue","max_segments","max_minutes","datasets","assistant","study",
-                        "semantic_planning","adaptive_effort","code_projects","analytics"})
+                        "semantic_planning","adaptive_effort","auto_route","code_projects","analytics"})
 _STATEFUL_READS = {
     # Context selection and handing control to the owner are repeatable; each
     # tool keeps its grant/native-review checks and writes no external data.

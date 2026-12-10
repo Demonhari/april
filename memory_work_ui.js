@@ -41,6 +41,9 @@
   memory.body.append(responsePanel);
   const auto = input("memory-auto"); auto.type = "checkbox";
   const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my explicit preferences"));
+  const autoSave = input("memory-autosave"); autoSave.type = "checkbox";
+  const autoSaveLabel = el("label", "check-label"); autoSaveLabel.append(autoSave, document.createTextNode(" Automatically save clear language, style, units and timezone preferences"));
+  memory.body.append(autoSaveLabel, el("p", "caption", "Enable after native review. New exact preferences can be used immediately; conflicting statements and other facts stay in Needs review. Automatic saves show their source and can be edited or deleted. Private and temporary chats are excluded."));
   const filter = el("select"); filter.id = "memory-filter"; filter.setAttribute("aria-label", "Filter memories");
   options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["expired", "Expired"], ["all", "All memories"]]);
   const reload = button("Reload", loadMemories), memoryControls = el("div", "section-row"); memoryControls.append(filter, reload);
@@ -175,7 +178,8 @@
     previewResult.append(el("p", "caption", (omitted.length ? "Not used: " + omitted.join("; ") + ". " : "") + (value.confidence_note || "")));
   }); previewButton.id = "memory-preview";
   previewPanel.append(el("h3", "", "See what APRIL would remember"), el("p", "caption", "This local preview uses the current chat's project. It does not submit a message or call the model."), field("Request to preview", previewQuery), previewButton, previewResult); memory.body.append(previewPanel);
-  auto.onchange = async () => { const scope = accountScope(), selected = auto.checked; const result = await action(() => api().set_auto_memory(selected)); if (scope !== accountScope()) return; if (result) memoryData.auto = selected; auto.checked = !!memoryData.auto; };
+  auto.onchange = async () => { const scope = accountScope(), selected = auto.checked; const result = await action(() => api().set_auto_memory(selected)); if (scope !== accountScope()) return; if (result) await loadMemories(); auto.checked = !!memoryData.auto; };
+  autoSave.onchange = async () => { const scope = accountScope(); await action(() => api().set_memory_autosave(autoSave.checked)); if (scope === accountScope()) await loadMemories(); };
   filter.onchange = renderMemories;
   function resetEditor() { editing = null; key.value = content.value = ""; category.value = "fact"; replace.checked = false; editorTitle.textContent = "Add memory"; showPolicy(); savePolicy.hidden = true; }
   async function loadMemories() {
@@ -183,7 +187,7 @@
     const result = await action(() => api().memory_state());
     if (scope !== accountScope()) return;
     if (result && Array.isArray(result.records)) {
-      memoryData = result; auto.checked = !!result.auto;
+      memoryData = result; auto.checked = !!result.auto; autoSave.checked = !!result.auto_save_preferences;
       const preferences = result.response_preferences || state.settings?.response_preferences || {};
       responseDetail.value = preferences.detail || "adaptive"; responseLanguage.value = preferences.language || "auto"; responseTone.value = preferences.tone || "natural";
       if (!editing) showPolicy(); renderMemories();
@@ -459,7 +463,7 @@
       identity = scope;
       if (memory.node.open && $("modal").open) $("modal").close("cancel");
       for (const view of [memory, summary, dependencies, monitor, evidence, fileReview]) if (view.node.open) view.node.close();
-      memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; filter.value = "current";
+      memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; autoSave.checked = false; filter.value = "current";
       responseDetail.value = "adaptive"; responseLanguage.value = "auto"; responseTone.value = "natural";
       duplicates.replaceChildren(); previewQuery.value = ""; previewResult.replaceChildren();
       clearPreparedMemory();

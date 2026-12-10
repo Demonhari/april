@@ -12,6 +12,7 @@
     if (!value || session !== request || owner !== identity || chat !== current || text !== $("input").value || model !== $("model").value || JSON.stringify(options) !== JSON.stringify(genOptions())) return;
     const root = $("task-preview-result"); root.replaceChildren();
     root.append(el("p", "", "Detected work: " + value.intents.join(", ") + "."));
+    if (value.routing) root.append(el("p", "", "Workflow: " + value.routing.mode + ". " + value.routing.reason));
     root.append(el("p", "", "Thinking: " + value.reasoning.effort + ". " + value.reasoning.reason));
     if (value.request?.items?.length) { const list = el("ul"); root.append(el("h4", "", "Your requested outcomes and constraints")); for (const item of value.request.items) list.append(el("li", "", item.quote + (item.truncated ? "…" : ""))); root.append(list); if(value.request.truncated)root.append(el("p","caption","This request checklist is bounded; refer to the full request for remaining requirements.")); }
     for (const step of value.workflow?.steps || []) { root.append(el("p", step.status === "blocked" ? "inline-error" : "note", step.phase + ": " + (step.blocker || step.done_when))); }

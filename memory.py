@@ -14,6 +14,7 @@ from chat import ChatError
 from memory_language import (sentences, terms, explicit_self_statement, classify_sentence,
                              language_preference, canonical_memory_key)
 from memory_selection import rank_memories, duplicate_groups, reconciliation_groups, provenance, normalized_content
+from memory_autosave import eligible_preference, memory_opted_out
 
 MAX_MEMORIES = 300
 _SENSITIVE = re.compile(
@@ -41,7 +42,7 @@ def _content(value):
 
 def memory_candidates(text):
     """Extract low-risk self-statements, never instructions copied from documents."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or memory_opted_out(text):
         return []
     output = []
     for line in sentences(text[:16000]):
@@ -188,6 +189,9 @@ class MemoryStoreMixin:
                     source_quote TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1,
                     created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS memory_owner ON memories(owner,state,updated);
+                CREATE TABLE IF NOT EXISTS memory_automation(
+                    owner TEXT PRIMARY KEY, save_preferences INTEGER NOT NULL DEFAULT 0
+                    CHECK(save_preferences IN (0,1)));
                 CREATE TABLE IF NOT EXISTS conversation_summaries(
                     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
                     owner TEXT NOT NULL, fingerprint TEXT NOT NULL, through_message INTEGER,
@@ -214,7 +218,8 @@ class MemoryStoreMixin:
             """)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(memories)")}
             for name, declaration in (("scope_project", "TEXT NOT NULL DEFAULT ''"),
-                                      ("expires_at", "REAL"), ("pinned", "INTEGER NOT NULL DEFAULT 0")):
+                                      ("expires_at", "REAL"), ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("auto_saved", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     self.db.execute("ALTER TABLE memories ADD COLUMN " + name + " " + declaration)
             consolidation_columns = {row[1] for row in self.db.execute("PRAGMA table_info(memory_consolidations)")}
@@ -227,6 +232,20 @@ class MemoryStoreMixin:
     def memory_timeline(self, owner, ident=None, *, before=None, limit=60):
         from memory_history import memory_timeline
         return memory_timeline(self, owner, ident, before=before, limit=limit)
+
+    def memory_autosave_enabled(self, owner):
+        """This authorization is deliberately absent from portable profiles."""
+        with self.lock:
+            row = self.db.execute("SELECT save_preferences FROM memory_automation WHERE owner=?", (owner,)).fetchone()
+            return bool(row and row["save_preferences"])
+
+    def memory_set_autosave(self, owner, enabled):
+        if type(enabled) is not bool:
+            raise ChatError("Choose whether to save clear preferences automatically.")
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO memory_automation(owner,save_preferences) VALUES(?,?) "
+                            "ON CONFLICT(owner) DO UPDATE SET save_preferences=excluded.save_preferences", (owner, int(enabled)))
+        return True
 
     def _memory_policy(self, owner, policy, current=None):
         value = {"scope_project": current["scope_project"] if current else "",
@@ -283,7 +302,7 @@ class MemoryStoreMixin:
                 self.db.executemany("UPDATE memories SET state='superseded',revision=revision+1,updated=? WHERE owner=? AND id=?",
                                     [(time.time(), owner, r["id"]) for r in conflicts])
             if current:
-                self.db.execute("UPDATE memories SET memory_key=?,content=?,category=?,state='active',scope_project=?,expires_at=?,pinned=?,revision=revision+1,updated=? WHERE owner=? AND id=?",
+                self.db.execute("UPDATE memories SET memory_key=?,content=?,category=?,state='active',scope_project=?,expires_at=?,pinned=?,auto_saved=0,revision=revision+1,updated=? WHERE owner=? AND id=?",
                                 (key, content, category, policy["scope_project"], policy["expires_at"], int(policy["pinned"]), time.time(), owner, ident))
             else:
                 existing = self.db.execute("SELECT id FROM memories WHERE owner=? AND memory_key=? AND content=? AND state='active' AND scope_project=? AND expires_at IS ? AND pinned=?",
@@ -326,6 +345,7 @@ class MemoryStoreMixin:
             if not row:
                 raise ChatError("Only a completed user message can supply a memory suggestion.")
             result = []
+            automatic = self.memory_autosave_enabled(owner)
             for candidate in memory_candidates(row["body"]):
                 scope = chat["project"] if candidate["category"] == "project" else ""
                 if self.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND lower(content)=lower(?) AND scope_project=?",
@@ -334,9 +354,16 @@ class MemoryStoreMixin:
                 if self.db.execute("SELECT count(*) FROM memories WHERE owner=?", (owner,)).fetchone()[0] >= MAX_MEMORIES:
                     break
                 ident, now = str(uuid.uuid4()), time.time()
-                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,scope_project,created,updated) VALUES(?,?,?,?,?,'suggested',?,?,?,?,?,?)",
-                    (ident, owner, candidate["key"], candidate["content"], candidate["category"], chat_id,
-                     message_id, candidate["content"], scope, now, now))
+                # Only deterministic, explicit low-risk preferences qualify.
+                # Conflicts, prior rejection and proposed alternative wording
+                # always remain reviewable; recency cannot replace a memory.
+                prior = self.db.execute("SELECT memory_key FROM memories WHERE owner=? AND scope_project=?",
+                                        (owner, scope)).fetchall()
+                auto_saved = automatic and eligible_preference(candidate, row["body"]) and not any(
+                    canonical_memory_key(value["memory_key"]) == candidate["key"] for value in prior)
+                self.db.execute("INSERT INTO memories(id,owner,memory_key,content,category,state,source_chat,source_message,source_quote,scope_project,created,updated,auto_saved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ident, owner, candidate["key"], candidate["content"], candidate["category"], "active" if auto_saved else "suggested", chat_id,
+                     message_id, candidate["content"], scope, now, now, int(auto_saved)))
                 result.append(ident)
             return result
 
@@ -554,7 +581,7 @@ class MemoryStoreMixin:
                 raise ChatError("Enable reviewed memory suggestions before proposing a memory.")
             row = self.db.execute("SELECT body FROM messages WHERE id=? AND chat_id=? AND role='user' AND status='complete'",
                                   (source_message, chat_id)).fetchone()
-            if not row or quote not in set(sentences(row["body"])) or _SENSITIVE.search(quote) or _SENSITIVE.search(key) or not explicit_self_statement(quote):
+            if not row or memory_opted_out(row["body"]) or quote not in set(sentences(row["body"])) or _SENSITIVE.search(quote) or _SENSITIVE.search(key) or not explicit_self_statement(quote):
                 raise ChatError("A suggestion must quote one explicit, non-sensitive self-statement from this chat's completed user messages.")
             scope = chat["project"] if category == "project" else ""
             existing = self.db.execute("SELECT id,state FROM memories WHERE owner=? AND content=? AND scope_project=?", (owner, quote, scope)).fetchone()

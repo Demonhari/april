@@ -70,6 +70,22 @@ class ArtifactEditorBrowserTests(BrowserHarness):
         self.assertEqual(page.get_by_label("Data!A2", exact=True).input_value(), original)
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='space_save')"))
 
+    def test_relative_formula_fill_reaches_real_transform_and_requires_explicit_save(self):
+        page = self.page
+        page.evaluate("uiSpace.book1.content={format:'xlsx',title:'Budget',sheets:[{name:'Data',rows:[[5,1,{formula:'=$A$1+B1'}],[6,2,null],[7,3,null]]}]}")
+        self.open_item("book1")
+        page.get_by_text("Copy and fill formulas", exact=True).click()
+        page.get_by_label("Source cell range", exact=True).fill("C1")
+        page.get_by_label("Destination cell range", exact=True).fill("C2:C3")
+        page.get_by_role("button", name="Copy range to draft", exact=True).click()
+        page.wait_for_function("document.querySelector('#space-status').textContent.includes('2 formulas copied')&&!localBusy")
+        self.assertEqual(page.get_by_label("Data!C3", exact=True).input_value(), "=$A$1+B3")
+        self.assertIsNone(page.evaluate("uiSpace.book1.content.sheets[0].rows[2][2]"))
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='space_save'||c.name==='send')"))
+        page.locator("#space-save").click()
+        page.wait_for_function("uiSpace.book1.revision===2&&!localBusy")
+        self.assertEqual(page.evaluate("uiSpace.book1.content.sheets[0].rows[2][2]"), {"formula": "=$A$1+B3"})
+
     def test_slide_selection_aligns_actual_components_and_keeps_save_separate(self):
         page = self.page
         page.evaluate("""uiSpace.deck={id:'deck',chat_id:'chat1',project:'Work',kind:'presentation',title:'Review',revision:1,references:[],

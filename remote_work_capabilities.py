@@ -58,6 +58,8 @@ class RemoteWorkCapabilitiesMixin:
 
     def remote_worker_jobs(self):return self._remote_action(lambda:asyncio.run(self.remote_work.jobs(self._require())),allow_during_work=True)
     def remote_worker_schedules(self):return self._remote_action(lambda:asyncio.run(self.remote_work.schedules(self._require())),allow_during_work=True)
+    def remote_worker_health(self):return self._remote_action(lambda:asyncio.run(self.remote_work.health(self._require())),allow_during_work=True)
+    def remote_email_receipts(self):return self._remote_action(lambda:asyncio.run(self.remote_work.email_receipts(self._require())),allow_during_work=True)
 
     def resume_remote_job(self,ident):
         def action():
@@ -113,7 +115,7 @@ class RemoteWorkCapabilitiesMixin:
     def remove_remote_job(self,ident):
         def action():
             owner=self._require()
-            if not self._confirm_native("Remove remote job receipt?","Delete completed job "+str(ident)+" and its result from the connected worker? Any conversation already imported into APRIL remains."):return False
+            if not self._confirm_native("Remove remote job receipt?","Delete completed job "+str(ident)+" and its result from the connected worker? Any conversation already imported into APRIL remains. Minimal delivery and continuation identifiers remain on the server to prevent duplicate runs."):return False
             return asyncio.run(self.remote_work.remove(owner,ident))
         return self._remote_action(action)
 

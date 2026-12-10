@@ -138,8 +138,8 @@ def recall_history_rows(db, owner, chat_id, project, query, *, semantic=False):
 
 
 class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
-    def __init__(self,path):
-        super().__init__(path)
+    def __init__(self,path, *, connection=None):
+        super().__init__(path, connection=connection)
         with self.lock,self.db:
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(chats)")}
             if "archived" not in columns:
@@ -174,7 +174,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
     def create(self, owner, project=""):
         if not isinstance(project,str) or len(project)>100:
             raise ChatError("Invalid project.")
-        chat_id = str(uuid.uuid4())
+        chat_id = self._new_chat_id()
         with self.lock,self.db:
             if project and not self.db.execute("SELECT 1 FROM projects WHERE owner=? AND name=?",(owner,project)).fetchone():
                 raise ChatError("Project not found.")
@@ -282,7 +282,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             if replacement is not None:
                 if rows[idx]["role"]!="user" or not isinstance(replacement,str) or not replacement.strip() or len(replacement)>MAX_INPUT:
                     raise ChatError("Enter an edited user message.")
-            new_id=str(uuid.uuid4())
+            new_id=self._new_chat_id()
             self.db.execute("INSERT INTO chats(id,owner,title,updated,project) VALUES(?,?,?,?,?)",
                 (new_id,owner,("Branch: "+original["title"])[:160],time.time(),original["project"]))
             for i,row in enumerate(rows[:idx+1]):

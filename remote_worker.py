@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,11 +27,13 @@ from chat import ChatError, ToolBudgetReached, chat_with_tools
 from connections import PROVIDERS, dispatch_many
 from background import _read_authorized
 from work_engine import bounded, _redact_text
+from remote_health import CredentialExpired, credential_health, require_credentials, validate_expiry
+from remote_email import EmailError, EmailIngress, MAX_EMAIL_REQUEST, validate_routes
 from remote_recovery import (job_limits, checkpoint_data, recovery_digest, resume_context,
                              continuation_message, evidence_window, evidence_fingerprint,
                              RECOVERABLE, MAX_MINUTES, MAX_SEGMENTS)
 
-VERSION="1.1"
+VERSION="1.2"
 MAX_REQUEST=32000
 MAX_RESULT=250000
 MAX_RUN_SECONDS=900
@@ -117,12 +120,12 @@ def validate_job(value,account=None):
 
 
 def validate_accounts(config):
-    if not isinstance(config,dict) or set(config)-{"accounts","triggers"} or not isinstance(config.get("accounts"),list) or not 1<=len(config["accounts"])<=50:
+    if not isinstance(config,dict) or set(config)-{"accounts","triggers","email_routes"} or not isinstance(config.get("accounts"),list) or not 1<=len(config["accounts"])<=50:
         raise RemoteError("Configure one to fifty explicit worker accounts.")
     accounts={}
     keys=set()
     for row in config["accounts"]:
-        if not isinstance(row,dict) or set(row)-{"owner_namespace","api_key","chatgpt_access_token","models","providers","allow_web"}:
+        if not isinstance(row,dict) or set(row)-{"owner_namespace","api_key","chatgpt_access_token","models","providers","allow_web","chatgpt_expires_at","provider_expires_at"}:
             raise RemoteError("Invalid worker account fields.")
         owner=row.get("owner_namespace","")
         if not isinstance(owner,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or owner in accounts:raise RemoteError("Use a distinct APRIL owner namespace.")
@@ -139,6 +142,8 @@ def validate_accounts(config):
         if not isinstance(providers,dict) or set(providers)-set(PROVIDERS) or any(not isinstance(v,str) or not 10<=len(v)<=32000 or any(ord(c)<=32 or ord(c)>126 for c in v) for v in providers.values()):
             raise RemoteError("Provider credentials must be explicit server-side access tokens.")
         if type(row.get("allow_web",False)) is not bool:raise RemoteError("Invalid server web permission.")
+        try:validate_expiry(row)
+        except ValueError as exc:raise RemoteError(str(exc)) from None
         accounts[owner]={**row,"providers":providers,"allow_web":row.get("allow_web",False)};keys.add(api_key)
     if not isinstance(config.get("triggers",[]),list):raise RemoteError("Event triggers must be an explicit list.")
     triggers={}
@@ -151,11 +156,13 @@ def validate_accounts(config):
             raise RemoteError("Each event trigger needs a distinct random token.")
         triggers[ident]={**row,"job":validate_job(row["job"],accounts[owner])};keys.add(token)
     if len(triggers)>100:raise RemoteError("Configure at most one hundred event triggers.")
+    try:validate_routes(config,accounts,validate_job)
+    except EmailError as exc:raise RemoteError(str(exc),exc.status) from None
     return accounts,triggers
 
 
 class Worker:
-    def __init__(self,path,config,*,inference=chat_with_tools,clock=time.time):
+    def __init__(self,path,config,*,inference=chat_with_tools,clock=time.time,email_certificate_loader=None):
         self.accounts,self.triggers=validate_accounts(config)
         self.clock,self.inference=clock,inference
         self.lock=threading.RLock();self.active=None;self._running_job=False;self.stop_event=threading.Event()
@@ -171,6 +178,9 @@ class Worker:
                     spec TEXT NOT NULL,next_due REAL NOT NULL,interval_seconds INTEGER NOT NULL,enabled INTEGER NOT NULL,
                     last_job TEXT,error TEXT NOT NULL DEFAULT '',request_hash TEXT NOT NULL DEFAULT '',UNIQUE(owner,request_key));
                 CREATE TABLE IF NOT EXISTS trigger_runs(id TEXT PRIMARY KEY,last_run REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS event_receipts(owner TEXT NOT NULL,trigger_id TEXT NOT NULL,
+                    event_id TEXT NOT NULL,job_id TEXT NOT NULL,created REAL NOT NULL,
+                    PRIMARY KEY(owner,trigger_id,event_id));
                 CREATE TABLE IF NOT EXISTS continuation_receipts(owner TEXT NOT NULL,parent_id TEXT NOT NULL,
                     child_id TEXT NOT NULL,request_key TEXT NOT NULL,created REAL NOT NULL,
                     PRIMARY KEY(owner,parent_id));
@@ -190,12 +200,17 @@ class Worker:
             # Minimal idempotency receipts survive removal of a job's content.
             # Deleting a continuation must not silently unlock a second replay.
             self.db.execute("INSERT OR IGNORE INTO continuation_receipts(owner,parent_id,child_id,request_key,created) SELECT owner,parent_id,id,request_key,created FROM jobs WHERE parent_id<>'' ORDER BY created")
+            for saved in self.db.execute("SELECT owner,request_key,id,created FROM jobs WHERE source='event'").fetchall():
+                pieces=saved["request_key"].split(":",2)
+                if len(pieces)==3 and pieces[0]=="event":
+                    self.db.execute("INSERT OR IGNORE INTO event_receipts VALUES(?,?,?,?,?)",(saved["owner"],pieces[1],pieces[2],saved["id"],saved["created"]))
             for row in self.db.execute("SELECT DISTINCT owner FROM jobs WHERE state='queued'").fetchall():
                 if row[0] not in self.accounts:
                     self.db.execute("UPDATE jobs SET state='cancelled',error='This worker account was removed from server configuration.' WHERE owner=? AND state='queued'",(row[0],))
             for row in self.db.execute("SELECT DISTINCT owner FROM schedules WHERE enabled=1").fetchall():
                 if row[0] not in self.accounts:self.db.execute("UPDATE schedules SET enabled=0,error='This worker account is no longer configured.' WHERE owner=?",(row[0],))
         if str(path)!=":memory:":os.chmod(path,0o600)
+        self.email=EmailIngress(self,validate_routes(config,self.accounts,validate_job),email_certificate_loader)
 
     def account(self,owner):
         if not isinstance(owner,str) or owner not in self.accounts:raise RemoteError("Worker account is not available.",401)
@@ -214,14 +229,17 @@ class Worker:
         if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{8,160}",value):raise RemoteError("Use a stable request identifier.")
         return value
 
-    def submit(self,owner,spec,request_key,source="manual",schedule_id=None,*,recovery=None,parent_id=""):
+    def submit(self,owner,spec,request_key,source="manual",schedule_id=None,*,recovery=None,parent_id="",commit=True,defer_credentials=False):
         spec=validate_job(spec,self.account(owner));request_key=self.request_key(request_key)
         encoded=json.dumps(spec,sort_keys=True);digest=hashlib.sha256(encoded.encode()).hexdigest()
-        with self.lock,self.db:
+        with self.lock,self.db if commit else nullcontext():
             old=self.db.execute("SELECT id,payload_hash FROM jobs WHERE owner=? AND request_key=?",(owner,request_key)).fetchone()
             if old:
                 if old["payload_hash"]!=digest:raise RemoteError("This request identifier already belongs to a different job.",409)
                 return self.detail(owner,old["id"])
+            if not defer_credentials:
+                try:require_credentials(self.account(owner),spec["providers"],self.clock())
+                except CredentialExpired as exc:raise RemoteError(str(exc),409) from None
             count=self.db.execute("SELECT count(*) FROM jobs WHERE owner=?",(owner,)).fetchone()[0]
             queued=self.db.execute("SELECT count(*) FROM jobs WHERE owner=? AND state IN ('queued','running','cancelling')",(owner,)).fetchone()[0]
             if count>=1000 or queued>=20:raise RemoteError("The worker's job limit is reached. Review and remove completed jobs first.",429)
@@ -332,7 +350,9 @@ class Worker:
     def remove_job(self,owner,ident):
         row=self.detail(owner,ident)
         if row["state"] in {"queued","running","cancelling"}:raise RemoteError("Cancel the job before removing its receipt.",409)
-        with self.lock,self.db:self.db.execute("DELETE FROM jobs WHERE owner=? AND id=?",(owner,ident))
+        with self.lock,self.db:
+            self.db.execute("DELETE FROM jobs WHERE owner=? AND id=?",(owner,ident))
+            self.db.execute("UPDATE email_receipts SET sender='',recipient='',subject='',attachment_count=0,attachment_omitted=0 WHERE owner=? AND job_id=?",(owner,ident))
         return {"removed":True}
 
     def fire(self,ident,authorization,payload):
@@ -342,14 +362,16 @@ class Worker:
         event_id=self.request_key(payload["event_id"]);key="event:"+ident+":"+event_id
         self.request_key(key)
         with self.lock,self.db:
-            old=self.db.execute("SELECT id FROM jobs WHERE owner=? AND request_key=?",(trigger["owner_namespace"],key)).fetchone()
+            old=self.db.execute("SELECT e.job_id,coalesce(j.state,'removed') AS state FROM event_receipts e LEFT JOIN jobs j ON j.id=e.job_id AND j.owner=e.owner WHERE e.owner=? AND e.trigger_id=? AND e.event_id=?",(trigger["owner_namespace"],ident,event_id)).fetchone()
             if old:
-                job=self.detail(trigger["owner_namespace"],old["id"])
-                return {"id":job["id"],"state":job["state"]}
+                return {"id":old["job_id"],"state":old["state"]}
+            if self.db.execute("SELECT count(*) FROM event_receipts WHERE owner=?",(trigger["owner_namespace"],)).fetchone()[0]>=10_000:
+                raise RemoteError("The durable event receipt limit has been reached; operator review is required.",429)
             last=self.db.execute("SELECT last_run FROM trigger_runs WHERE id=?",(ident,)).fetchone()
             if last and self.clock()-last[0]<300:raise RemoteError("This trigger accepts at most one new event every five minutes.",429)
-            job=self.submit(trigger["owner_namespace"],trigger["job"],key,"event")
+            job=self.submit(trigger["owner_namespace"],trigger["job"],key,"event",commit=False)
             self.db.execute("INSERT OR REPLACE INTO trigger_runs VALUES(?,?)",(ident,self.clock()))
+            self.db.execute("INSERT INTO event_receipts VALUES(?,?,?,?,?)",(trigger["owner_namespace"],ident,event_id,job["id"],self.clock()))
             return {"id":job["id"],"state":job["state"]}
 
     def enqueue_due(self):
@@ -374,19 +396,24 @@ class Worker:
         try:
             account=self.account(owner)
             spec=validate_job(json.loads(row["spec"]),account)
-        except (RemoteError,ValueError,TypeError):
+            require_credentials(account,spec["providers"],self.clock())
+        except (RemoteError,ValueError,TypeError,CredentialExpired) as exc:
             with self.lock,self.db:
                 current=self.db.execute("SELECT state FROM jobs WHERE owner=? AND id=?",(owner,row["id"])).fetchone()
                 state="cancelled" if current and current[0] in {"cancelled","cancelling"} else "failed"
-                self.db.execute("UPDATE jobs SET state=?,finished=?,error='The saved job no longer matches the current server account model, web or provider permissions. Review its scope before submitting again.' WHERE id=? AND owner=?",(state,self.clock(),row["id"],owner))
+                error=str(exc) if isinstance(exc,CredentialExpired) else "The saved job no longer matches the current server account model, web or provider permissions. Review its scope before submitting again."
+                self.db.execute("UPDATE jobs SET state=?,finished=?,error=? WHERE id=? AND owner=?",(state,self.clock(),error,row["id"],owner))
                 if row["schedule_id"]:self.db.execute("UPDATE schedules SET enabled=0,error='The saved job permissions were revoked. Review configuration before enabling again.' WHERE owner=? AND id=?",(owner,row["schedule_id"]))
             return
         providers=tuple(spec["providers"]);chunks=[];evidence=[];length=0;checkpoint={};segment=0;evidence_omitted=0
         seen_evidence=set()
         limits=job_limits(spec.get("limits"))
         secrets_to_hide=(account["api_key"],account["chatgpt_access_token"],*account["providers"].values())
+        worker=self
         class Account:
-            async def access_token(self):return account["chatgpt_access_token"]
+            async def access_token(self):
+                require_credentials(account,providers,worker.clock())
+                return account["chatgpt_access_token"]
         def delta(value):
             nonlocal length
             value=_redact_text(value,secrets_to_hide);length+=len(value)
@@ -394,6 +421,7 @@ class Worker:
             chunks.append(value)
         async def token(provider):
             if provider not in providers:raise RemoteError("Provider was not selected for this job.")
+            require_credentials(account,[provider],self.clock())
             return account["providers"][provider]
         async def execute(call):
             if not _read_authorized(call,providers):return {"error":"Remote jobs have only their fixed read and computation tools."}
@@ -466,6 +494,7 @@ class Worker:
                             {"role":"user","content":continuation_message(resume_context({"id":row["id"],"state":"paused","checkpoint":checkpoint,"evidence":evidence,"evidence_omitted":evidence_omitted},recovery))}]
                     chunks.clear()
             if state=="completed" and not "".join(chunks).strip():raise RemoteError("The job completed without a result.")
+        except CredentialExpired as exc:state,error="failed",str(exc)
         except asyncio.CancelledError:state,error="cancelled","The job was cancelled. Partial text is incomplete."
         except asyncio.TimeoutError:state,error="failed","The job reached its reviewed time limit. Review saved evidence and partial results before continuing."
         except Exception:
@@ -506,10 +535,20 @@ class Worker:
         if method=="GET" and parts==["healthz"]:return {"ok":True}
         if method=="POST" and len(parts)==3 and parts[:2]==["v1","events"]:
             return self.fire(parts[2],headers.get("Authorization",""),payload)
+        if method=="POST" and len(parts)==3 and parts[:2]==["v1","email"]:
+            try:return self.email.receive(parts[2],payload)
+            except EmailError as exc:raise RemoteError(str(exc),exc.status) from None
         owner=self.authenticate(headers);account=self.account(owner)
         if method=="GET" and parts==["v1","status"]:
             return {"version":VERSION,"owner_namespace":owner,"models":account["models"],"providers":list(account["providers"]),"allow_web":account["allow_web"],"read_only":True,"max_run_seconds":MAX_RUN_SECONDS,"hosted_by_openai":False,
-                    "recovery_supported":True,"max_total_seconds":MAX_MINUTES*60,"max_segments":MAX_SEGMENTS}
+                    "recovery_supported":True,"max_total_seconds":MAX_MINUTES*60,"max_segments":MAX_SEGMENTS,
+                    "health_supported":True,"email_supported":True}
+        if method=="GET" and parts==["v1","health"]:
+            with self.lock:
+                counts={row[0]:row[1] for row in self.db.execute("SELECT state,count(*) FROM jobs WHERE owner=? GROUP BY state",(owner,))}
+            return {"owner_namespace":owner,"read_only":True,"server_time":self.clock(),"jobs":counts,
+                    "credentials":credential_health(account,self.clock()),"email_routes":sum(row["owner_namespace"]==owner for row in self.email.routes.values())}
+        if method=="GET" and parts==["v1","email"]:return self.email.status(owner)
         if parts==["v1","jobs"]:
             if method=="GET":return {"jobs":self.list_jobs(owner)}
             if method=="POST" and isinstance(payload,dict) and set(payload)=={"job","request_key"}:return self.submit(owner,payload["job"],payload["request_key"])
@@ -540,7 +579,8 @@ def handler_for(worker):
             code=200
             try:
                 raw_length=self.headers.get("Content-Length","0")
-                if not raw_length.isdigit() or len(raw_length)>8 or int(raw_length)>MAX_REQUEST or self.headers.get("Transfer-Encoding"):
+                limit=MAX_EMAIL_REQUEST if self.command=="POST" and re.fullmatch(r"/v1/email/[A-Za-z0-9_-]{1,80}",self.path) else MAX_REQUEST
+                if not raw_length.isdigit() or len(raw_length)>8 or int(raw_length)>limit or self.headers.get("Transfer-Encoding"):
                     raise RemoteError("The worker request is too large or uses unsupported transfer encoding.",413)
                 raw=self.rfile.read(int(raw_length))
                 if len(raw)!=int(raw_length):raise RemoteError("Incomplete request.")

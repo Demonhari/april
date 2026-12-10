@@ -14,7 +14,7 @@ from artifacts import ArtifactError, clean
 from citations import source_url
 
 
-KINDS = {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports", "april-hourly", "april-rates", "april-standings"}
+KINDS = {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports", "april-hourly", "april-rates", "april-standings", "april-route"}
 
 
 def _object(value, required, optional=()):
@@ -348,6 +348,9 @@ def render_sports(data):
 
 
 def render(kind, data):
+    if kind == "april-route":
+        from route_information import render_route
+        return render_route(data)
     if kind in {"april-hourly", "april-rates", "april-standings"}:
         from information_snapshots import RENDERERS
         return RENDERERS[kind](data)
@@ -355,4 +358,4 @@ def render(kind, data):
             "april-weather": render_weather, "april-market": render_market, "april-sports": render_sports}[kind](data)
 
 
-GUIDANCE = """Source-backed information cards use only facts actually supplied or retrieved. Every source is {title,url,checked_at} with a genuine ISO timestamp including timezone for when that source was checked; optional published_at and note. Never invent source times, prices, scores, opening hours or image-review claims. These are snapshots; disclose unavailable data in ordinary prose instead of fabricating it. Emit april-places {title,places:[{name,address?,latitude?,longitude?,category?,detail?,source}],transport?:driving|walking|transit,ordered_route?:boolean}; an address or coordinate pair is required. Set ordered_route true only for an explicitly requested route through two to five listed stops in that order. Fixed Map and Directions buttons open only on user click; the route is computed by the external provider, not APRIL. Emit april-products {title,criteria:[string],products:[{name,values:[string],source,price?:{amount,currency},seller?,availability?,summary?}]}; values align with the criteria. Image-reference cards use april-images {title,images:[{title,alt,image_url,source,creator?,license?,review_note?}]}; they link to images without loading remote pixels. A review_note must describe what was actually inspected. Factual snapshots use april-market {title,quotes:[{symbol,name,price,currency,as_of,source,exchange?,change?,change_percent?,session?}]} and april-sports {title,events:[{competition,home,away,start,status,source,home_score?,away_score?,venue?}]}; status is scheduled/live/final/postponed/cancelled, and live/final need both scores. Sports times need a UTC offset. Quotes are not a real-time feed. Use april-weather only with the exact validated component returned by live_info.weather; never synthesize a live weather estimate. All information blocks accept optional description; unsupported fields are rejected."""
+GUIDANCE = """Source-backed information cards use only facts actually supplied or retrieved. Every source is {title,url,checked_at} with a genuine ISO timestamp including timezone for when that source was checked; optional published_at and note. Never invent source times, prices, scores, opening hours or image-review claims. These are snapshots; disclose unavailable data in ordinary prose instead of fabricating it. Emit april-places {title,places:[{name,address?,latitude?,longitude?,category?,detail?,source}],transport?:driving|walking|transit,ordered_route?:boolean}; an address or coordinate pair is required. Set ordered_route true only for an explicitly requested route through two to five listed stops in that order. Fixed Map and Directions buttons open only on user click; the route is computed by the external provider, not APRIL. Emit april-products {title,criteria:[string],products:[{name,values:[string],source,price?:{amount,currency},seller?,availability?,summary?}]}; values align with the criteria. Image-reference cards use april-images {title,images:[{title,alt,image_url,source,creator?,license?,review_note?}]}; they link to images without loading remote pixels. A review_note must describe what was actually inspected. Factual snapshots use april-market {title,quotes:[{symbol,name,price,currency,as_of,source,exchange?,change?,change_percent?,session?}]} and april-sports {title,events:[{competition,home,away,start,status,source,home_score?,away_score?,venue?}]}; status is scheduled/live/final/postponed/cancelled, and live/final need both scores. Sports times need a UTC offset. Quotes are not a real-time feed. Use april-weather only with the exact validated component returned by live_info.weather; never synthesize a live weather estimate. Use april-route only with the exact validated component returned by live_info.route; its geometry and driving, cycling or walking estimate are provider snapshots, with no live traffic or navigation. All information blocks accept optional description; unsupported fields are rejected."""

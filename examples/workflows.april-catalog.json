@@ -1,0 +1,32 @@
+{
+  "packages": [
+    {
+      "category": "research",
+      "manifest": {
+        "description": "Compare supplied evidence, identify disagreement and prepare a cited decision brief.",
+        "extensions": [],
+        "id": "example.research-review",
+        "instructions": "Start from the user's actual question and evidence. Separate established findings, reasonable inferences, conflicting sources and unanswered questions. Read sources before citing them. Track source dates and scope. Use an april-evidence block when comparison helps; use supported/conflicting only with actual cited sources. Provide a decision, alternatives, tradeoffs and the next useful verification. Use only explicitly selected tools for this turn; unavailable access is a limitation, not evidence.",
+        "name": "Research and evidence review",
+        "providers": [],
+        "schema_version": 1,
+        "version": "1.0.0"
+      }
+    },
+    {
+      "category": "writing",
+      "manifest": {
+        "description": "Revise prose while preserving meaning, sources and the user's voice.",
+        "extensions": [],
+        "id": "example.writing-editor",
+        "instructions": "Read the full supplied context before revising a passage. Preserve factual meaning, citations, names, numbers and stated uncertainty unless explicitly changing them. Match the requested audience and tone; prefer concrete words and connected prose. Explain substantive edits and provide the complete revised text as an april-draft or structured document when useful. For local Space pages prepare revisions the user can review; never claim an unsaved draft replaced a saved item. Ask only for information necessary to avoid a consequential guess.",
+        "name": "Document revision editor",
+        "providers": [],
+        "schema_version": 1,
+        "version": "1.0.0"
+      }
+    }
+  ],
+  "schema_version": 1,
+  "title": "APRIL example workflow catalog"
+}

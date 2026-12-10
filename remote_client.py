@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import socket
 import time
@@ -132,6 +133,8 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
+        for feature in ("health_supported","email_supported"):
+            if info.get(feature) is True:config["info"][feature]=True
         if info.get("recovery_supported") is True:
             config["info"]["recovery_supported"]=True
             config["info"]["max_total_seconds"]=min(7200,info["max_total_seconds"]) if type(info.get("max_total_seconds")) is int and info["max_total_seconds"]>0 else 900
@@ -177,6 +180,42 @@ class RemoteClient:
         return result
 
     async def jobs(self,owner,transport=None):return await self.request(owner,"GET","/v1/jobs",transport=transport)
+
+    async def health(self,owner,transport=None):
+        value=await self.request(owner,"GET","/v1/health",transport=transport)
+        if value.get("owner_namespace")!=namespace(owner) or value.get("read_only") is not True:
+            raise RemoteError("The worker health response does not match the current account.")
+        credentials=value.get("credentials")
+        if not isinstance(credentials,dict) or not isinstance(credentials.get("chatgpt"),dict) or not isinstance(credentials.get("providers"),dict):
+            raise RemoteError("The worker returned invalid credential health.")
+        if set(credentials["providers"])-set(PROVIDERS):raise RemoteError("The worker returned an unknown provider health entry.")
+        for item in [credentials["chatgpt"],*credentials["providers"].values()]:
+            if not isinstance(item,dict) or item.get("state") not in {"unknown","valid","expiring","expired"}:
+                raise RemoteError("The worker returned invalid credential health.")
+            for key in ("expires_at","seconds_remaining"):
+                if item.get(key) is not None and (type(item[key]) not in {int,float} or not 0<=item[key]<4_102_444_800 or not math.isfinite(item[key])):
+                    raise RemoteError("The worker returned invalid credential expiry.")
+        return value
+
+    async def email_receipts(self,owner,transport=None):
+        value=await self.request(owner,"GET","/v1/email",transport=transport)
+        if value.get("owner_namespace")!=namespace(owner) or value.get("read_only") is not True or not isinstance(value.get("routes"),list) or not isinstance(value.get("receipts"),list) or len(value["routes"])>50 or len(value["receipts"])>100:
+            raise RemoteError("The worker returned invalid inbox receipts.")
+        for route in value["routes"]:
+            if (not isinstance(route,dict) or not isinstance(route.get("providers"),list)
+                    or any(not isinstance(name,str) or name not in PROVIDERS for name in route["providers"])
+                    or not isinstance(route.get("senders"),list) or len(route["senders"])>30
+                    or any(not isinstance(sender,str) or len(sender)>254 for sender in route["senders"])
+                    or any(not isinstance(route.get(name),str) or len(route[name])>254 for name in ("id","recipient","title"))
+                    or type(route.get("enabled")) is not bool or type(route.get("web")) is not bool):
+                raise RemoteError("The worker returned an invalid inbox route.")
+        for receipt in value["receipts"]:
+            if (not isinstance(receipt,dict) or any(not isinstance(receipt.get(name),str) or len(receipt[name])>254
+                    for name in ("id","route_id","job_id","sender","recipient","subject","state"))
+                    or type(receipt.get("received")) not in {int,float} or not 0<=receipt["received"]<4_102_444_800
+                    or any(type(receipt.get(name)) is not int or not 0<=receipt[name]<=5 for name in ("attachment_count","attachment_omitted"))):
+                raise RemoteError("The worker returned an invalid inbox receipt.")
+        return value
     async def recovery(self,owner,ident,transport=None):
         config=copy.deepcopy(self.config(owner))
         if not config["info"].get("recovery_supported"):

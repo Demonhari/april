@@ -43,6 +43,7 @@ from generation import generation_options
 from project_sync import SyncError
 from native_bridge import NativeAPI
 from memory_work_capabilities import MemoryWorkCapabilitiesMixin
+from private_chat_capabilities import PrivateChatsMixin
 from extension_artifact_capabilities import ExtensionArtifactCapabilitiesMixin
 from production_capabilities import ProductionCapabilitiesMixin
 from storage_vault import VaultError
@@ -131,7 +132,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(PrivateChatsMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -161,10 +162,12 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
         self.tasks = TaskRegistry()
         self._native_review_lock = threading.RLock()
         self._message_render_cache = MessageRenderCache()
+        self._init_private_chats(directory)
         self._init_capabilities(directory)
         self._identity()
 
     def _identity(self):
+        self._lock_private_chats("account changed")
         self._message_render_cache.clear()
         if self.owner:
             from artifact_quality import clear_owner
@@ -273,15 +276,23 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
 
     def export_file(self,spec,chat_id=None,message_id=None):
         def action():
-            self._require()
+            owner=self._require()
+            source_store=None
+            private_lease=None
+            source_chat_id=chat_id
+            if self._private_chat_id(getattr(self,"_private_view_chat",None)):
+                private_lease=self._private_store(owner,self._private_view_chat)
+                if source_chat_id is None:
+                    source_chat_id=self._private_view_chat
+                    source_store=private_lease
             import webview
             spec_checked=validate(spec)
             assets=list(self.pending_files)
             if chat_id:
-                selected=self._chat_store(self.owner,chat_id)
-                rows=selected.messages(self.owner,chat_id)
+                source_store=self._chat_store(owner,chat_id)
+                rows=source_store.messages(owner,chat_id)
                 candidates=[r for r in rows if r["role"]=="user" and (message_id is None or r["id"]<message_id)]
-                if candidates:assets=selected._files(candidates[-1]["id"])
+                if candidates:assets=source_store._files(candidates[-1]["id"])
             data=file_bytes(spec_checked,assets=assets)
             enum=getattr(webview,"FileDialog",None)
             mode=enum.SAVE if enum else webview.SAVE_DIALOG
@@ -295,6 +306,10 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
             overwrite=path.exists()
             if overwrite and not self._confirm_native("Replace file?", "Replace "+path.name+"?"):
                 return False
+            if self._require()!=owner or source_store is not None and self._chat_store(owner,source_chat_id) is not source_store:
+                raise ChatError("The account or conversation changed during export. Review the file again.")
+            if private_lease is not None and not self._private_store_current(private_lease,owner):
+                raise ChatError("Private chats locked during export. Unlock them and review the file again.")
             write_selected(path,data,overwrite)
             return True
         return self._action(action)
@@ -468,6 +483,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
         return {"value": bool(webbrowser.open(url))}
 
     def _chat_store(self,owner,chat_id):
+        if self._private_chat_id(chat_id):
+            return self._private_store(owner,chat_id)
         try:
             self.temporary._require(owner,chat_id)
             return self.temporary
@@ -522,7 +539,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 except ChatError:
                     pass
             task_view=self.tasks.view(self.owner,chat_id)
-            return {"connected":bool(self.owner),"email":self.email,"models":self.models,
+            result={"connected":bool(self.owner),"email":self.email,"models":self.models,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
                     "global_busy":self.busy,"running_tasks":self.tasks.list(self.owner),
                     "queued_followups":self._followups_for(selected).list(self.owner,chat_id) if valid else [],
@@ -538,6 +555,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                     "library":self.store.library_list(self.owner) if self.owner else [],
                     "work_items":self.store.work_list(self.owner) if self.owner else [],
                     "capabilities":self._capability_state(chat_id if valid else None)}
+            return self._private_state(result,chat_id,query)
 
     def new_chat(self, temporary=False, project=""):
         def action():
@@ -808,8 +826,9 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 turn_workspace=workspace if text is not None else None
                 if turn_workspace:
                     options["workspace_snapshot"]=turn_workspace
-                if options.get("mode")=="research":options["web"]=True
+                if options.get("mode")=="research" and not options.get("auto_route"):options["web"]=True
                 selected=self._chat_store(owner,chat_id)
+                self._private_turn_options(selected,options,work_id=work_id,resume_run_id=resume_run_id)
                 if any(row.get("artifact_review_chat_id") and row["artifact_review_chat_id"]!=chat_id for row in turn_files):
                     raise ChatError("Prepared artifact feedback belongs to another conversation. Return to its review chat or remove those attachments before sending.")
                 ledger=self._ledger_for(selected)
@@ -843,6 +862,9 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 guidance_context=retrieval_query(guidance_request,selected.messages(owner,chat_id))
                 if guidance_context["used_history"]:
                     guidance_request=guidance_context["query"]
+                from workflow_router import route_options
+                options=route_options(guidance_request,options,resumed=resume_run_id is not None,
+                                      has_materials=bool(turn_files or turn_workspace))
                 from reasoning_profile import choose_effort
                 options["_reasoning_choice"]=choose_effort(selected_model,guidance_request,options)
                 options["_effective_effort"]=options["_reasoning_choice"]["effort"]
@@ -883,6 +905,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
+                if options.get("auto_route"):
+                    ledger.step(owner,run_id,"Workflow",options["_workflow_route"],kind="configuration")
                 if options.get("adaptive_effort"):
                     ledger.step(owner,run_id,"Thinking effort",options["_reasoning_choice"],kind="configuration")
                 options["_run_id"]=run_id
@@ -925,6 +949,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
         speech_stream=None
         def require_current():
             if running.cancelled or self.owner!=owner:
+                raise asyncio.CancelledError()
+            if self._is_private_store(selected) and not self._private_store_current(selected,owner):
                 raise asyncio.CancelledError()
             try:current_task=asyncio.current_task()
             except RuntimeError:current_task=None
@@ -995,8 +1021,10 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 return value
             extra_tools=list(WORK_TOOLS) if options.get("mode") in {"work","research","code"} else []
             if options.get("mode") in {"work","research","code"}:extra_tools+=RESEARCH_EVIDENCE_TOOLS
-            extra_tools+=ARTIFACT_TOOLS
-            if options.get("web"):extra_tools+=LIVE_TOOLS
+            if not options.get("_private_chat"):extra_tools+=ARTIFACT_TOOLS
+            live_tools=[{**group,"tools":[tool for tool in group["tools"]
+                if self._private_tool_allowed({"namespace":group["name"],"name":tool["name"]},options)]} for group in LIVE_TOOLS]
+            if options.get("web"):extra_tools+=live_tools
             if options.get("_datasets"):
                 extra_tools+=DATASET_TOOLS
             if selected is self.store:
@@ -1148,6 +1176,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                                 chunks=[]
                                 async def read_only(call):
                                     require_current()
+                                    if not self._private_tool_allowed(call,options):
+                                        return {"error":"This tool is unavailable in private conversations."}
                                     ns=call.get("namespace") or str(call.get("name","")).split(".")[0]
                                     if ns=="live_info":
                                         result=await self._execute_information_tool(owner,call,enabled=options.get("web") is True,require_current=require_current)
@@ -1165,7 +1195,7 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                                     "_effective_effort":options.get("_effective_effort",options.get("effort","auto")),
                                     "_model_capabilities":options.get("_model_capabilities")}
                                 if options.get("web"):
-                                    child_options["_extra_tools"]=list(LIVE_TOOLS)
+                                    child_options["_extra_tools"]=live_tools
                                     child_options["personalization"]=LIVE_GUIDANCE
                                 ledger.step(owner,run_id,"Research worker",{"question":question},status="running",kind="agent")
                                 try:
@@ -1188,6 +1218,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                 return await dispatch_many(call,providers,token_supplier)
             async def execute(call):
                 require_current()
+                if not self._private_tool_allowed(call,options):
+                    return {"error":"This tool is unavailable in private conversations."}
                 if call.get("namespace")=="live_info" or str(call.get("name","")).startswith("live_info."):
                     result=await self._execute_information_tool(owner,call,enabled=options.get("web") is True,require_current=require_current)
                     require_current()
@@ -1306,7 +1338,8 @@ class Bridge(AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, Intellig
                     voice_status = "running" if continued else "failed" if error else proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status
                     if not continued and status=="complete" and not error and options.get("mode","chat")=="chat" and voice_status=="awaiting_review":
                         voice_status = "complete"
-                    self._finish_realtime_task(owner,chat_id,running.id,mid,voice_status,error,run_id,continued)
+                    if not options.get("_private_chat"):
+                        self._finish_realtime_task(owner,chat_id,running.id,mid,voice_status,error,run_id,continued)
                 except Exception:
                     # Voice display cannot alter or replay a saved ordinary task.
                     pass

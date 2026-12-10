@@ -10,6 +10,9 @@
   const discovery=el("section","section-card");discovery.id="plugin-discovery";discovery.hidden=true;
   discovery.innerHTML='<h3>Discover workflow templates</h3><p id="plugin-discovery-notice" class="caption"></p><div class="field-grid"><label>Find a workflow<input id="plugin-discovery-search" type="search" maxlength="160" placeholder="Research, writing, GitHub…"></label><label>Category<select id="plugin-discovery-category"><option value="all">All categories</option></select></label></div><p id="plugin-discovery-count" class="caption" role="status"></p><div id="plugin-discovery-list"></div>';
   $("plugin-draft").before(discovery);
+  const catalogControls=el("details");catalogControls.id="plugin-catalog-controls";
+  catalogControls.innerHTML='<summary>Load or share a plugin catalog</summary><p class="caption">Load a JSON catalog from a file or a public raw GitHub/Gist URL. The exact URL needs native approval before one download. Catalogs are unverified snapshots for this account session; inspect each package before installing it. Loading a catalog never connects providers or selects tools.</p><label>Public raw catalog URL<input id="plugin-catalog-url" type="url" maxlength="2000" placeholder="https://raw.githubusercontent.com/owner/repo/main/catalog.json"></label><div class="section-row"><button id="plugin-catalog-fetch">Review catalog download</button><button id="plugin-catalog-import">Load catalog file</button><button id="plugin-catalog-export">Save catalog</button><button id="plugin-catalog-clear">Clear loaded catalog</button></div><p class="caption">Save catalog exports the loaded catalog, or your installed packages if none is loaded. Catalogs contain instruction packages and setup recommendations; no executable downloads or grants.</p>';
+  discovery.querySelector("h3").after(catalogControls);
   const discoverButton=el("button","","Discover workflows");discoverButton.id="plugin-package-discover";$("plugin-package-create").before(discoverButton);
   let discoveryRows=[],discoveryRequest=0;
   let identity=null,generation=0,pending=null,draftRequest=0,draftBusy=false;
@@ -24,12 +27,18 @@
       const m=row.manifest,haystack=[m.name,m.description,row.category,...m.providers].join(" ").toLocaleLowerCase();
       return (category==="all"||row.category===category)&&terms.every(term=>haystack.includes(term));
     });
-    $("plugin-discovery-count").textContent=matching.length+" of "+discoveryRows.length+" bundled workflows";
-    if(!matching.length)root.append(el("p","caption","No matching bundled workflow. You can create a package or import a trusted JSON package."));
+    $("plugin-discovery-count").textContent=matching.length+" of "+discoveryRows.length+" available workflows";
+    if(!matching.length)root.append(el("p","caption","No matching workflow. Create a package or load a JSON catalog to discover more."));
     for(const row of matching){
       const m=row.manifest,card=el("section","section-card"),preview=el("details"),use=el("button","","Edit template");
       card.append(el("h4","",m.name),el("p","caption",m.description),el("p","caption",row.category+" · "+(row.installed?"Installed "+row.installed_version:"Not installed")));
       preview.append(el("summary","","Inspect template instructions"),el("pre","artifact-prose",m.instructions));card.append(preview);
+      if(row.origin==="external"){
+        card.append(el("p","caption","External catalog: "+row.catalog_title+" · "+row.catalog_source),el("p","caption","Catalog SHA-256: "+row.catalog_digest+" · Contents and publisher identity unverified."));
+        const inspect=el("button","primary","Review catalog package");
+        inspect.onclick=async()=>{if(!account()||localBusy||state.busy||draftBusy)return;const saved=generation;clearDraft();review(null);const value=await action(()=>api().review_catalog_package(m.id,row.catalog_digest));if(valid(saved)&&dialog.open){review(value||null);if(value)$("plugin-package-review").scrollIntoView({block:"nearest"});}};
+        card.append(inspect);use.textContent="Edit package";
+      }
       for(const provider of row.readiness.providers||[])card.append(el("p","caption",provider.id+" · "+(provider.connected?"credential configured locally; live access unverified":"separate setup required")));
       if(!m.providers.length&&!m.extensions.length)card.append(el("p","caption","Can use supplied content without a connected provider. Available model and tools still depend on your setup."));
       use.onclick=()=>{if(!account()||localBusy||state.busy||draftBusy)return;openDraft(m);$("plugin-draft").scrollIntoView({block:"nearest"});};card.append(use);root.append(card);
@@ -46,6 +55,16 @@
     category.value=["all",...(result.categories||[])].includes(selected)?selected:"all";renderDiscovery();
   }
   discoverButton.onclick=discover;$("plugin-discovery-search").oninput=renderDiscovery;$("plugin-discovery-category").onchange=renderDiscovery;
+  async function loadCatalog(method){
+    if(!account()||localBusy||state.busy||draftBusy)return;
+    const saved=generation;discoveryRequest++;const result=await action(method);
+    if(!result||!valid(saved)||!dialog.open)return;
+    clearDraft();review(null);status(result.notice||"Loaded catalog cleared. Installed packages are kept.");await discover();
+  }
+  $("plugin-catalog-import").onclick=()=>loadCatalog(()=>api().plugin_catalog_import());
+  $("plugin-catalog-fetch").onclick=()=>{const input=$("plugin-catalog-url");if(!input.value.trim()||!input.reportValidity()){status("Enter a complete public raw GitHub or Gist catalog URL.");return;}const url=input.value.trim();return loadCatalog(()=>api().plugin_catalog_fetch(url));};
+  $("plugin-catalog-clear").onclick=()=>loadCatalog(()=>api().plugin_catalog_clear());
+  $("plugin-catalog-export").onclick=()=>action(()=>api().plugin_catalog_export());
   function clearDraft(){draftRequest++;draftBusy=false;$("plugin-draft").hidden=true;for(const key of draftFields)$("plugin-draft-"+key).value="";$("plugin-draft-extensions").replaceChildren();}
   function addConnection(value={}){
     const root=$("plugin-draft-extensions");if(root.children.length>=6)return;
@@ -97,6 +116,7 @@
     for(const ext of m.extensions)card.append(el("p","caption",ext.name+" · "+ext.endpoint+" · "+ext.authentication+" · Suggested tools: "+(ext.tools.join(", ")||"none")));
     if(m.providers.length)card.append(el("p","caption","Suggested providers: "+m.providers.join(", ")));
     card.append(el("p","note",value.notice));
+    if(value.catalog_source)card.append(el("p","caption","Unverified catalog: "+value.catalog_source.title+" · "+value.catalog_source.source),el("p","caption","Catalog SHA-256: "+value.catalog_source.digest));
     const apply=el("button","primary","Install reviewed package"),cancel=el("button","","Dismiss");
     apply.id="plugin-package-install";
     apply.disabled=["locally_edited","missing"].includes(value.skill_status);
@@ -132,11 +152,11 @@
   $("plugin-package-import").onclick=async()=>{clearDraft();review(null);const saved=generation,value=await action(()=>api().review_plugin_package());if(valid(saved)&&dialog.open)review(value||null);};
   $("plugin-package-template").onclick=()=>action(()=>api().export_plugin_package());
   dialog.addEventListener("close",()=>{discoveryRequest++;clearDraft();review(null);});
-  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();if(dialog.open)dialog.close();}
+  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-catalog-url").value="";if(dialog.open)dialog.close();}
     const busy=!who||localBusy||state.busy||draftBusy;
     if(!who||!dialog.open){discoveryRows=[];discovery.hidden=true;$("plugin-discovery-list").replaceChildren();$("plugin-discovery-search").value="";}
     discoverButton.disabled=busy;
-    for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review"])$(id).disabled=busy;
+    for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review","plugin-catalog-url","plugin-catalog-fetch","plugin-catalog-import","plugin-catalog-export","plugin-catalog-clear"])$(id).disabled=busy;
     $("plugin-draft-add-connection").disabled=busy||$("plugin-draft-extensions").children.length>=6;
     for(const input of $("plugin-draft").querySelectorAll("input,textarea,select"))input.disabled=busy;
   }

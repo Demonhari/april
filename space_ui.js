@@ -164,6 +164,13 @@
     const expand=operationField(paste,"Expand worksheet to fit",el("input"));expand.type="checkbox";expand.style.width="auto";expand.parentElement.style.flexDirection="row";expand.parentElement.style.alignItems="center";
     button(paste, "Apply pasted range to draft", () => transformDraft({type: "paste", sheet: sheetIndex, start: start.value, text: values.value, mode: mode.value, expand: expand.checked}));
     paste.append(el("p", "caption", "Up to 5,000 cells. Leading zeroes, long identifiers and text beginning with = stay literal; pasting never creates formulas. Existing number formats are preserved. Preview and save the revision after reviewing your changes.")); root.append(paste);
+    const fill = el("details"); fill.append(el("summary", "", "Copy and fill formulas"));
+    fill.append(el("p", "caption", "Copy an existing cell or rectangular range into a destination range in this worksheet. Relative formula references move with each copy; $ absolute references stay fixed. The destination can repeat the source in exact rectangular multiples."));
+    const source = operationField(fill, "Source cell range", el("input")), destination = operationField(fill, "Destination cell range", el("input"));
+    source.maxLength = destination.maxLength = 24; source.value = selectedCell ? columnName(selectedCell[1]) + (selectedCell[0] + 1) : "A1";
+    destination.placeholder = "B2:B10";
+    button(fill, "Copy range to draft", () => transformDraft({type: "fill", sheet: sheetIndex, source: source.value, destination: destination.value}));
+    fill.append(el("p", "caption", "Both ranges must fit the worksheet; up to 5,000 destination cells. Overlaps copy the original source. Invalid, out-of-bounds or circular formula references reject the whole operation. Preview and save a revision to keep the result.")); root.append(fill);
   }
   function passageOperations(root, input) {
     const details = el("details"), selected = operationField(details, "Selected passage", el("textarea")), replacement = operationField(details, "Replacement passage", el("textarea"));

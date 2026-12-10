@@ -53,7 +53,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="account-actions" hidden><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="capabilities">Capabilities</button><button id="project-sharing">Project sharing</button><button id="reminders">Reminders</button><button id="usage">Manage usage</button><button id="reconnect">Reconnect</button><button id="disconnect">Sign out</button></div></div>
 </aside>
 <main id="main">
- <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
+ <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
  <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
  <div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Attach files" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div>
 </main>
@@ -102,7 +102,7 @@ let accountScope, accountGeneration=0, followupSubmitting=false;
 const api=()=>window.pywebview.api;
 const selectedExtensions=new Set();
 const capabilities=()=>state.capabilities||{};
-const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$("connector").value,mode:$("experience").value,speak:$("speak-auto").checked,
+const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$("connector").value,mode:$("experience").value==="auto"?"chat":$("experience").value,auto_route:$("experience").value==="auto",speak:$("speak-auto").checked,
  execute:!!(capabilities().execution&&capabilities().execution.enabled&&$("tool-execute").checked),
  browser:!!(capabilities().browser&&$("tool-browser").checked),images:!!(capabilities().images&&!state.temporary&&$("tool-images").checked),
  extensions:Array.from(selectedExtensions),skills:window.aprilSelectedSkills?window.aprilSelectedSkills():[],
@@ -156,7 +156,7 @@ function paintControls(){
  if($("connections-dialog").open)paintConnections();
  if($("library-dialog").open)paintLibrary();
  if($("work-dialog").open)paintWork();
- if(!state.connected){$("speak-auto").checked=false;$("experience").value="chat";selectedExtensions.clear();}
+ if(!state.connected){$("speak-auto").checked=false;$("experience").value="auto";selectedExtensions.clear();}
  const due=(state.reminders||[]).filter(row=>!row.done&&row.due*1000<=Date.now());
  const notice=$("due-reminders");notice.replaceChildren();
  if(due.length){const button=el("button","",due.length+" due reminder"+(due.length===1?"":"s"));button.onclick=()=>{$("reminder-list").dataset.key="";paintReminders();$("reminders-dialog").showModal();};notice.append(button);}
@@ -311,7 +311,7 @@ function paintMessages(){
    edit.onclick=()=>{const d=$("edit-dialog");$("edit-text").value=m.body;d.returnValue="cancel";d.onclose=async()=>{if(d.returnValue==="save"){const id=await action(()=>api().edit_message(current,m.id,$("edit-text").value,model(),genOptions()));if(id)select(id);}};d.showModal();};
    branch.onclick=async()=>{const id=await action(()=>api().fork_chat(current,m.id));if(id)select(id);};
    controls.append(edit,branch);
-   if(!state.temporary&&m.status==="complete"&&m.body.length<=1200&&m.body.trim()){
+   if(!state.temporary&&!state.private_chat&&m.status==="complete"&&m.body.length<=1200&&m.body.trim()){
     const remember=el("button","","Remember");remember.disabled=localBusy||state.busy;remember.onclick=()=>action(()=>api().remember_message(current,m.id));controls.append(remember);
    }
    turn.append(controls);
@@ -320,7 +320,7 @@ function paintMessages(){
    const tools=el("div","tools"),copy=el("button","","Copy");copy.onclick=()=>copyNative(m.body,copy);copy.disabled=!m.body;tools.append(copy);
    if(m===state.messages[state.messages.length-1]){const retry=el("button","","Retry");retry.disabled=localBusy||state.busy||!state.models.length;retry.onclick=()=>action(()=>api().retry(current,model(),genOptions()));tools.append(retry);}
    if(m.status==="complete"){
-    const speak=el("button","","Read aloud");speak.onclick=async()=>{try{const result=await api().speak_text(m.body);if(result.error){uiError=result.error;paintControls();}}catch(_){uiError="Read aloud unavailable.";paintControls();}};tools.append(speak);
+    if(!state.private_chat){const speak=el("button","","Read aloud");speak.onclick=async()=>{try{const result=await api().speak_text(m.body);if(result.error){uiError=result.error;paintControls();}}catch(_){uiError="Read aloud unavailable.";paintControls();}};tools.append(speak);}
     const save=el("button","","Save reply");save.onclick=async()=>{const fmt=await dialog("Save reply","Choose md, txt, pdf or docx.","md");if(fmt&&["md","txt","pdf","docx"].includes(fmt.toLowerCase()))await exportSpec({format:fmt.toLowerCase(),title:"APRIL response",body:m.body},save,m.id);};tools.append(save);
    }
    if(m.status==="complete"){const branch=el("button","","Branch");branch.disabled=state.busy||localBusy;branch.onclick=async()=>{const id=await action(()=>api().fork_chat(current,m.id));if(id)select(id);};tools.append(branch);}

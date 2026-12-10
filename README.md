@@ -1,5 +1,14 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The latest [integrated workflow update](docs/DECEMBER_10_PARITY_IMPLEMENTATION.md)
+adds automatic Chat/Work/Code/Research selection, separately encrypted private
+conversations, opt-in saving of clear preferences, bounded voice-session app
+reads, spreadsheet formula fill, reviewed external plugin catalogs and calculated
+routes. The optional worker now supports verified inbound email tasks and
+credential-expiry health. See [private-chat setup](PRIVATE_CHATS.md),
+[artifact/catalog/route details](docs/DECEMBER_ARTIFACTS_CATALOG_ROUTES.md) and
+[inbound email setup](deploy/remote-worker/EMAIL_SETUP.md).
+
 APRIL combines ChatGPT sign-in and local conversation history with repository
 investigation, connected apps, persistent writing, research, and explicitly
 enabled local execution. It runs on Intel and Apple Silicon Macs. SQLite stays
@@ -104,8 +113,9 @@ still need a separate service or cannot be supplied by a desktop code update.
   the plan alongside actual tool receipts. A model can request review, but cannot
   certify its own outcome as owner-accepted.
 - **Voice context** explicitly selects completed messages from the current saved
-  chat, approved memory and connected apps for real-time audio. App reads remain
-  bounded and individually reviewed. Optional captions can be reviewed and saved
+  chat, approved memory and connected apps for real-time audio. App reads are
+  individually reviewed by default; an optional native-reviewed session grant
+  permits up to twelve reads from the fixed selected apps. Optional captions can be reviewed and saved
   once; images, screen captures and video frames require their own submission.
 - **Response composition** combines supported data components in one response.
   Scenario calculators evaluate bounded arithmetic locally, and layout repair

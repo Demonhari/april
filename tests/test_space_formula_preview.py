@@ -26,7 +26,7 @@ class SpaceFormulaPreviewTests(unittest.TestCase):
 
     def test_unsupported_and_error_dependencies_never_look_like_zero(self):
         spec = validate({"format": "xlsx", "title": "Test", "rows": [
-            [{"formula": "=1/0"}, {"formula": "=A1+2"}, {"formula": "=DATE(2026,1,1)"}, "<script>"]]
+            [{"formula": "=1/0"}, {"formula": "=A1+2"}, {"formula": "=CEILING(2.5,1)"}, "<script>"]]
         })
         result = calculated_rows(spec)[0]["rows"][0]
         self.assertTrue(all("Not calculated locally" in value for value in result[:3]))

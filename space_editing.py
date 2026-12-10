@@ -222,6 +222,63 @@ def _paste(content, operation):
                     + "Existing number formats are kept. Review the draft and save a revision to keep it."}
 
 
+def _bounded_range(reference, rows):
+    if not isinstance(reference, str) or len(reference) > 24:
+        raise ChatError("Enter a bounded A1 range such as B2:D20.")
+    parts = reference.strip().upper().split(":")
+    if len(parts) not in (1, 2):
+        raise ChatError("Choose one cell or one rectangular A1 range.")
+    first, last = _coordinate(parts[0]), _coordinate(parts[-1])
+    if first[0] > last[0] or first[1] > last[1] or last[0] >= len(rows) or last[1] >= len(rows[0]):
+        raise ChatError("The copy and destination ranges must fit inside the existing worksheet.")
+    return first, last
+
+
+def _fill(content, operation):
+    """Copy a snapshotted range, translating only validated typed formulas."""
+    from openpyxl.formula.translate import Translator, TranslatorError
+    from openpyxl.utils.cell import get_column_letter
+    _fields(operation, ("type", "sheet", "source", "destination"))
+    sheet = _sheet(content, operation["sheet"])
+    rows = sheet["rows"]
+    (sr, sc), (er, ec) = _bounded_range(operation["source"], rows)
+    (dr, dc), (fr, fc) = _bounded_range(operation["destination"], rows)
+    height, width = er - sr + 1, ec - sc + 1
+    target_height, target_width = fr - dr + 1, fc - dc + 1
+    if target_height * target_width > 5000:
+        raise ChatError("Copy at most 5,000 destination cells at a time.")
+    if target_height % height or target_width % width:
+        raise ChatError("The destination dimensions must be exact multiples of the source range dimensions.")
+    snapshot = copy.deepcopy([row[sc:ec + 1] for row in rows[sr:er + 1]])
+    changed, formulas, replaced = 0, 0, 0
+    for r in range(dr, fr + 1):
+        for c in range(dc, fc + 1):
+            source_r, source_c = (r - dr) % height, (c - dc) % width
+            value = copy.deepcopy(snapshot[source_r][source_c])
+            if _formula(value):
+                origin = f"{get_column_letter(sc + source_c + 1)}{sr + source_r + 1}"
+                destination = f"{get_column_letter(c + 1)}{r + 1}"
+                try:
+                    value["formula"] = Translator(value["formula"], origin=origin).translate_formula(destination)
+                except (TranslatorError, ValueError, TypeError):
+                    raise ChatError("Copying this range would create an invalid formula reference. Adjust the source or destination.") from None
+                formulas += 1
+            previous = rows[r][c]
+            replaced += _formula(previous)
+            if type(previous) is not type(value) or type(_scalar(previous)) is not type(_scalar(value)) or previous != value:
+                changed += 1
+            rows[r][c] = value
+    # transform() validates every translated reference and the final dependency
+    # graph before returning anything; invalid/circular edits cannot be applied.
+    return {"operation": "fill", "changed_cells": changed, "translated_formulas": formulas,
+            "replaced_formulas": replaced, "source": operation["source"].strip().upper(),
+            "destination": operation["destination"].strip().upper(),
+            "note": f"Copied {height} × {width} source cells into {target_height} × {target_width} destination cells; "
+                    f"{changed} cells changed and {formulas} formulas copied with relative references translated. "
+                    "Absolute references, literal text and number formats are preserved. Overlaps use the original source values. "
+                    "Review the draft and save a revision to keep it."}
+
+
 def _arrange(content, operation):
     _fields(operation, ("type", "slide", "elements", "action"))
     slide, indices, action = operation["slide"], operation["elements"], operation["action"]
@@ -306,9 +363,9 @@ def transform(kind, title, content, operation):
     if not isinstance(operation, dict):
         raise ChatError("Choose a supported draft operation.")
     op = operation.get("type")
-    if kind == "workbook" and op in ("pivot", "format", "paste"):
+    if kind == "workbook" and op in ("pivot", "format", "paste", "fill"):
         proposed = _workbook(proposed)
-        receipt = {"pivot": _pivot, "format": _format, "paste": _paste}[op](proposed, operation)
+        receipt = {"pivot": _pivot, "format": _format, "paste": _paste, "fill": _fill}[op](proposed, operation)
     elif kind == "presentation" and op == "arrange":
         receipt = _arrange(proposed, operation)
     elif kind == "page" and op == "replace":

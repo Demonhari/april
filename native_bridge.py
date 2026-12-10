@@ -21,7 +21,10 @@ revise_document run_work_item save_document save_file_edit save_image save_prefe
 save_project search_library send set_project_retrieval speak_text start_voice state
 steer_work stop stop_speech sync_project view_image work_details
 send_followup task_followups discard_followup task_progress
-memory_state set_auto_memory save_memory review_memory get_conversation_summary
+memory_state set_auto_memory set_memory_autosave save_memory review_memory get_conversation_summary
+new_private_chat unlock_private_chats lock_private_chats private_chat_activity
+remote_worker_health remote_email_receipts
+plugin_catalog_import plugin_catalog_fetch plugin_catalog_export plugin_catalog_clear review_catalog_package
 set_work_dependencies get_work_plan get_resume_plan resume_ready_work configure_monitor monitor_events
 project_knowledge_sources search_project_knowledge read_project_range
 list_skills get_skill save_skill delete_skill extension_tools set_extension_tools refresh_extension
@@ -86,4 +89,5 @@ class NativeAPI:
             operation = getattr(controller, name)
             if not callable(operation):
                 raise TypeError("The native UI operation is not callable: " + name)
-            setattr(self, name, operation)
+            wrapper = getattr(controller, "_private_ui_operation", None)
+            setattr(self, name, wrapper(name, operation) if callable(wrapper) else operation)

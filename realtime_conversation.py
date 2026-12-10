@@ -11,7 +11,7 @@ import json
 import time
 import uuid
 
-from realtime_context import (MAX_TRANSCRIPT_CHARS, MAX_TRANSCRIPT_ITEMS,
+from realtime_context import (MAX_TRANSCRIPT_CHARS, MAX_TRANSCRIPT_ITEMS, MAX_SESSION_READS,
                               clean_read_result)
 from realtime_voice import RealtimeSession, RealtimeVoiceError, IDENTIFIER, session_configuration
 
@@ -224,7 +224,7 @@ class ContextRealtimeSession(RealtimeSession):
                 if not isinstance(call_id, str) or not IDENTIFIER.fullmatch(call_id) or call_id in self._seen_calls:
                     raise RealtimeVoiceError("The audio service repeated or misidentified a read. No read was replayed.")
                 self._seen_calls.add(call_id)
-                if self._tool_calls >= 12:
+                if self._tool_calls >= MAX_SESSION_READS:
                     raise RealtimeVoiceError("This voice session reached its twelve-read limit. Start a new reviewed session to continue.")
                 self._tool_calls += 1
                 spec = self._mapping.get(name)

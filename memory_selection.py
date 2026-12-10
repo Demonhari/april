@@ -25,7 +25,10 @@ def provenance(row):
         kind, label = "retained_source", "Owner-approved memory; original source is no longer linked"
     else:
         kind, label = "owner_entry", "Owner-entered memory"
+    if row.get("auto_saved"):
+        label = "Automatically saved explicit preference; original wording retained"
     return {"kind": kind, "label": label, "verified_fact": False,
+            "automatically_saved": bool(row.get("auto_saved")),
             "source_chat": row.get("source_chat"), "source_message": row.get("source_message"),
             "original_quote": quote}
 

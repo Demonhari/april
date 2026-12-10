@@ -95,6 +95,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         return value
 
     def _ledger_for(self, store):
+        if getattr(store,"is_private",False) is True:
+            return store.private_ledger
         return self.temporary_ledger if store is self.temporary else self.ledger
 
     def _capability_state(self, chat_id=None):
@@ -758,6 +760,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
 
     def close_capabilities(self):
+        self._close_private_chats()
         self._end_realtime_voice()
         self._clear_site_releases()
         self._oauth_cancel.set()

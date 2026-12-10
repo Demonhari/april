@@ -89,14 +89,14 @@ class TypedFormulaPreviewTests(unittest.TestCase):
         self.assertEqual(report["references_used"], 0)
         limited = calculation_report(formulas(['=IFERROR(SUM(Data!B2:B5),0)']), reference_budget=1)
         self.assertEqual(limited["cells"][0]["reason"], "reference_limit")
-        unsupported = calculation_report(formulas(['=IFERROR(DATE(2026,1,1),0)', '=IFERROR(DATE(1/0,1,1),0)',
+        unsupported = calculation_report(formulas(['=IFERROR(CEILING(2.5,1),0)', '=IFERROR(CEILING(1/0,1),0)',
                                                    '=VLOOKUP("A",Data!A2:C5,2,TRUE)',
                                                    '=MATCH("A",Data!A2:A5,1)',
                                                    '=VLOOKUP("*",Data!A2:C5,2,FALSE)']))
         self.assertEqual(unsupported["calculated"], 0)
         self.assertTrue(all(cell["reason"] == "unsupported_expression" for cell in unsupported["cells"]))
         dependency = validate({"format": "xlsx", "title": "Dependencies", "rows": [
-            [{"formula": "=DATE(2026,1,1)"}, {"formula": "=IFERROR(A1,0)"}]]})
+            [{"formula": "=CEILING(2.5,1)"}, {"formula": "=IFERROR(A1,0)"}]]})
         self.assertEqual(calculation_report(dependency)["cells"][1]["reason"], "dependency_unavailable")
         html = preview(formulas(['=IF(TRUE,"<script>alert(1)</script>","no")']), calculate=True)
         self.assertNotIn("<script>", html)

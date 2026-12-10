@@ -10,7 +10,7 @@ persistent storage and then connect it in APRIL's **Hosted read-only work** pane
 The server uses the same bounded `chat_with_tools` inference path and fixed
 read/computation dispatch as APRIL's local schedules. A submitted job contains a
 title, prompt, authorized model, explicit provider list and web-search choice.
-A job defaults to one segment and fifteen minutes. Worker 1.1 accepts optional,
+A job defaults to one segment and fifteen minutes. Worker 1.2 accepts optional,
 explicitly reviewed limits of 1–12 segments and 1–120 total minutes. Output remains
 bounded to 250,000 result characters across segments. It has no
 shell, coding runtime, desktop, browser, image billing, MCP extensions or provider
@@ -81,6 +81,31 @@ ChatGPT-plan or provider tokens. Rotate the private configuration and restart th
 single worker instance when necessary. A failed authorization produces a failed
 receipt and pauses its schedule; no paid fallback is attempted. Successful text
 sign-in on your Mac alone does not make the hosted worker ready.
+
+### Credential health and renewal
+
+Where the provider gives a known expiry, set `chatgpt_expires_at` to its Unix
+timestamp and put provider timestamps in `provider_expires_at`, keyed by the
+configured provider name. Omit a timestamp or use `null` if it is unknown.
+These fields are operator-supplied lifecycle metadata; APRIL does not decode
+unverified token claims or treat a future expiry as proof of live entitlement.
+
+After connecting to worker 1.2, choose **Check service** in **Worker health and
+task inbox**. It shows unknown, valid-within-configured-lifetime, expiring-within-
+one-hour, or expired state for the plan and each provider, plus queue counts.
+The authenticated `/v1/health` endpoint contains no credentials. This explicit
+read does not call the provider or incur model usage. Reconnect an older saved
+connection once to discover the new health and inbox controls.
+
+Known expired credentials block new manual/scheduled submissions and are checked
+again before queued inference and whenever a token is used. An expired unselected
+provider does not block unrelated jobs. Scheduled submission failures pause the
+schedule. Accepted email deliveries retain a durable failed-job receipt instead
+of disappearing if authorization expired. Rotate through the provider's supported
+server authorization flow, update the private configuration, and restart the
+single worker. Review incomplete work before continuing it; credential renewal
+does not replay any run. A token with unknown expiry may still be revoked or
+expire at the provider and produce the ordinary failed receipt.
 
 ## Run the service
 
@@ -173,12 +198,39 @@ commands. Repeating an event ID returns its existing job; new events are limited
 to one per trigger every five minutes. Trigger keys do not permit listing other
 jobs. Provision and rotate them separately from each user's worker API key.
 
+Event delivery identifiers survive result removal and restarts, so deleting a
+job cannot silently make an old event run again. Each account retains at most
+10,000 event identifiers; operator review is required at that bound. The event
+receipt and job are committed together.
+
+## Inbound email tasks
+
+Worker 1.2 includes an opt-in **SES/SNS inbox** with actual provider-signature
+verification and fixed server-configured read-only task scopes. Exact sender
+and envelope recipient allowlists, SES spam/virus/DMARC checks, bounded MIME
+handling, durable delivery receipts and replay protection apply before work is
+accepted. The inbox never sends mail or supplies execution tools. Text/CSV/JSON
+attachments can contribute bounded source text; unsupported attachment content
+is explicitly omitted and represented by size/type/hash metadata.
+
+See [EMAIL_SETUP.md](deploy/remote-worker/EMAIL_SETUP.md) for the executable setup
+flow, private configuration example, explicit subscription confirmation command,
+provider requirements, retention and content limits. No mailbox or AWS resource
+is created automatically. The native **Check service** action lists only the
+current account's configured routes and verified receipts; email results use
+the same cancellation, incomplete-work review and explicit/opted-in import
+workflow as other remote jobs.
+
 ## Verification scope
 
 Offline tests exercise real SQLite durability, namespace isolation, fixed
 read-only dispatch, scheduling, idempotency, authenticated triggers, cancellation,
 failure handling, API boundaries and local result import with controlled fake
-inference. A production setup still needs real authorization, permitted models,
+inference. Inbound tests use real generated RSA signatures and local certificate
+fixtures, cover signature tampering and certificate-URL restrictions, exercise
+MIME bounds, concurrent redelivery and crash-safe receipt transactions, and never
+send mail or call AWS. Credential tests cover expiry before/during inference and
+schedule pause. A production setup still needs real authorization, permitted models,
 provider scopes, TLS, persistent disk and a live run. No live hosting, OAuth
 registration, paid deployment, always-valid token service, public sharing,
 multi-user live editing or cross-device push delivery is claimed.

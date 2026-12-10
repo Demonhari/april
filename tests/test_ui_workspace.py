@@ -168,6 +168,23 @@ class BrowserHarness(unittest.TestCase):
 
 class WorkspaceBrowserTests(BrowserHarness):
 
+    def test_auto_workflow_submits_only_the_existing_tool_selections(self):
+        page=self.page
+        page.locator("#experience").select_option("auto")
+        page.locator("#web").uncheck()
+        page.locator("#input").fill("Compare the current documentation")
+        page.locator("#send").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='send') && !localBusy")
+        options=page.evaluate("uiCalls.find(c=>c.name==='send').args[3]")
+        self.assertTrue(options["auto_route"])
+        self.assertEqual(options["mode"],"chat")
+        self.assertFalse(options["web"])
+        self.assertFalse(options["execute"])
+        self.assertEqual(options["connector"],"")
+        page.locator("#experience").select_option("code")
+        self.assertFalse(page.evaluate("genOptions().auto_route"))
+        self.assertEqual(page.evaluate("genOptions().mode"),"code")
+
     def test_turn_permissions_reset_after_send(self):
         page=self.page
         page.locator("#capabilities").click();page.locator("#execution-toggle").click()

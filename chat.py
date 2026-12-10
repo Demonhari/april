@@ -126,10 +126,10 @@ class ToolBudgetReached(ChatError):
         self.checkpoint = checkpoint
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, connection=None):
         self.lock = threading.RLock()
         from storage_vault import connect
-        self.db = connect(path)
+        self.db = connection if connection is not None else connect(path)
         self.db.row_factory = sqlite3.Row
         with self.db:
             self.db.execute("PRAGMA foreign_keys = ON")
@@ -151,8 +151,11 @@ class Store:
             raise ChatError("Chat not found.")
         return row
 
+    def _new_chat_id(self):
+        return str(uuid.uuid4())
+
     def create(self, owner):
-        chat_id = str(uuid.uuid4())
+        chat_id = self._new_chat_id()
         with self.lock, self.db:
             self.db.execute("INSERT INTO chats VALUES (?,?,?,?)",
                             (chat_id, owner, "New chat", time.time()))

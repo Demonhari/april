@@ -12,6 +12,8 @@ The rectangle normally must fit within the existing sheet. **Expand worksheet to
 
 Review the cells and choose **Preview**. **Save revision** records the exact new revision using the existing expected-revision check. Saved XLSX export preserves literal text beginning with `=`, formulas elsewhere in the sheet and selected number formats.
 
+**Copy and fill formulas** copies an existing cell or rectangular range into another rectangle on the same worksheet. Destination dimensions must be exact multiples of the source dimensions, allowing a row, column or block to repeat. Relative references move with each copied formula, while `$` absolute references remain fixed. Literal strings, Boolean values and number formats retain their types. Overlapping ranges use an immutable source snapshot. Both ranges must fit the existing worksheet; at most 5,000 destination cells are changed at once. The complete resulting workbook is validated before it replaces the draft, so out-of-bounds translated references and cycles reject the entire operation. Saving remains a separate revision-checked action.
+
 ## Local formula preview
 
 Preview now supports typed numeric, text and Boolean results. Formula evaluation operates on a bounded expression tree and validated references inside the selected workbook. It never evaluates Python or JavaScript, follows external references or changes stored values or exported formula expressions.
@@ -20,19 +22,25 @@ Supported operators are arithmetic `+ - * / ^`, unary `+ -`, percent `%`, text c
 
 | Function group | Local subset |
 | --- | --- |
-| Basic aggregation | `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `PRODUCT`, `MEDIAN` |
+| Basic aggregation | `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `COUNTBLANK`, `PRODUCT`, `MEDIAN` |
 | Statistics and products | `STDEV.S`, `STDEV.P`, `VAR.S`, `VAR.P`, `SUMPRODUCT` |
 | Arithmetic and rounding | `ABS`, `SQRT`, `INT`, `SIGN`, `POWER`, `MOD`, `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `TRUNC` |
 | Conditions and logic | `IF`, `IFERROR`, `AND`, `OR`, `NOT` |
 | Conditional aggregates | `COUNTIF`, `SUMIF`, `AVERAGEIF`, `COUNTIFS`, `SUMIFS`, `AVERAGEIFS` |
-| Exact lookup | `VLOOKUP`, `HLOOKUP`, `INDEX`, `MATCH` |
-| Bounded text | `LEN`, `LEFT`, `RIGHT`, `MID`, `LOWER`, `UPPER`, `TRIM`, `CONCATENATE` |
+| Exact lookup | `VLOOKUP`, `HLOOKUP`, `INDEX`, `MATCH`, `XLOOKUP`, `XMATCH` |
+| Bounded text | `LEN`, `LEFT`, `RIGHT`, `MID`, `LOWER`, `UPPER`, `TRIM`, `CONCATENATE`, `CONCAT`, `TEXTJOIN`, `EXACT`, `FIND`, `SUBSTITUTE`, `REPLACE` |
+| Type inspection | `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL` |
+| Numeric date calculations | `DATE`, `YEAR`, `MONTH`, `DAY`, `EOMONTH`, `WEEKDAY`, `DAYS` |
 
 `IF` evaluates only the selected branch. `IFERROR` handles supported value or arithmetic errors, including a missing exact lookup result. It cannot turn an unsupported function, unavailable formula dependency or exhausted reference budget into a successful fallback. Dependency validation remains conservative across all referenced branches, so an inactive branch cannot make a circular workbook valid.
 
 Lookup modes are deliberately specific: `VLOOKUP` and `HLOOKUP` require an explicit final `FALSE` or `0`; `MATCH` requires an explicit final `0`. `INDEX` returns one bounded cell, using a vector index or explicit row and column. Approximate matching, wildcard patterns and array-returning index selections are not calculated locally. Conditional aggregate ranges must have exactly the same dimensions; criteria support exact text or typed values and ordinary comparison operators, without wildcard patterns. Numeric aggregates ignore nonnumeric range entries rather than inventing numeric values from text.
 
-Rounding digits are bounded to -15 through 15. Text results are bounded to 2,000 characters. Formula token, reference and dependency budgets remain enforced; text or arithmetic errors, unsupported syntax and exhausted budgets have explicit unavailable outcomes. Some formulas accepted for native XLSX export, including date/calendar functions, `CEILING`, `FLOOR` and `MROUND`, still require a spreadsheet application to calculate. This is a local preview subset, not a complete Excel engine, locale implementation or Office recalculation service.
+`XLOOKUP` and `XMATCH` support exact mode `0` with a one-dimensional lookup range, forward search `1` or reverse search `-1`. Omitted modes use exact forward search. Wildcard characters are literal in this exact mode. `XLOOKUP` requires a return range with the same shape and evaluates its optional missing-value fallback only when no match exists. Approximate, binary, wildcard and spilling-array modes stay explicitly unavailable. Workbook exports preserve the original formula text; spreadsheet application/version support still determines how those formulas recalculate outside APRIL.
+
+Date previews use numeric serial values in the exported workbook's 1900 date system, including Excel's historical serial `60` compatibility behavior. `DATE` normalizes month/day overflow; `EOMONTH` finds a month end; `WEEKDAY` supports return types 1–3 and 11–17. Text-date parsing depends on locale and is deliberately unavailable. No device clock, timezone or volatile `TODAY`/`NOW` value is inferred. `DAYS` preserves fractional differences when both arguments are numeric.
+
+Rounding digits are bounded to -15 through 15. Text results are bounded to 2,000 characters. Formula token, reference and dependency budgets remain enforced; text or arithmetic errors, unsupported syntax and exhausted budgets have explicit unavailable outcomes. Some formulas accepted for native XLSX export, including `CEILING`, `FLOOR` and `MROUND`, still require a spreadsheet application to calculate. This is a local preview subset, not a complete Excel engine, locale implementation or Office recalculation service.
 
 ## Arrange editable slide components
 

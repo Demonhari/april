@@ -17,6 +17,9 @@
   const collection = el("section", "section-card");
   collection.innerHTML = '<h3>Collect completed results</h3><p class="caption">While APRIL is open, optionally check this worker for completed jobs and bring the results into local Remote conversations. Your current conversation stays open. This never starts new remote work.</p><label>Check every minutes<input id="remote-import-interval" type="number" min="1" max="60" value="5"></label><div class="section-row"><button id="remote-import-enable">Enable automatic import</button><button id="remote-import-disable">Pause imports</button><button id="remote-import-check">Check now</button></div><p id="remote-import-status" class="note" role="status"></p>';
   panel.querySelector('.dialog-body').insertBefore(collection, panel.querySelector('.dialog-body > .section-card:nth-of-type(2)'));
+  const service = el("section", "section-card"); service.id = "remote-service-section";
+  service.innerHTML = '<div class="section-row"><h3 class="grow">Worker health and task inbox</h3><button id="remote-service-refresh">Check service</button></div><p class="caption">Expiry is reported from private server configuration. A successful check does not verify live plan or provider authorization. Inbox messages can start only the read-only task and scopes configured by the server operator.</p><div id="remote-service-health" role="status"></div><div id="remote-email-routes"></div><div id="remote-email-receipts"></div>';
+  collection.after(service);
   let identity = null, endpoint = null, connection = null, generation = 0;
   const cap = () => capabilities().remote_worker || {};
   const same = saved => saved === generation && state.connected;
@@ -35,6 +38,47 @@
   };
   $("remote-import-disable").onclick = () => action(() => api().configure_remote_result_import(false, cap().auto_import?.interval_seconds || 300));
   $("remote-import-check").onclick = () => action(() => api().check_remote_results_now(), true);
+  async function refreshService() {
+    if (!cap().connected) return;
+    const saved = generation, root = $("remote-service-health");
+    if (cap().info?.health_supported) {
+      const value = await readAction(() => api().remote_worker_health());
+      if (!value || !same(saved)) return;
+      root.replaceChildren();
+      const credentials = value.credentials || {};
+      for (const [name, item] of [["ChatGPT plan", credentials.chatgpt], ...Object.entries(credentials.providers || {})]) {
+        if (!item || typeof item !== "object") continue;
+        const label = item.state === "unknown" ? "expiry not configured" : item.state === "valid" ? "within configured lifetime" : String(item.state || "unknown");
+        root.append(el("p", "note", name + ": " + label + (Number.isFinite(item.expires_at) ? " · " + new Date(item.expires_at * 1000).toLocaleString() : "")));
+      }
+      if (credentials.recovery) root.append(el("p", "caption", String(credentials.recovery)));
+      root.append(el("p", "caption", "Queued: " + (value.jobs?.queued || 0) + " · Running: " + (value.jobs?.running || 0) + " · Incomplete results stay available for review."));
+    }
+    if (!cap().info?.email_supported) return;
+    const inbox = await readAction(() => api().remote_email_receipts());
+    if (!inbox || !same(saved)) return;
+    const routes = $("remote-email-routes"), receipts = $("remote-email-receipts");
+    routes.replaceChildren(); receipts.replaceChildren();
+    routes.append(el("h4", "", "Configured inbox routes"));
+    for (const route of inbox.routes || []) {
+      const row = el("section", "section-card");
+      row.append(el("strong", "", String(route.recipient || "Inbox")), el("p", "caption", String(route.title || "Configured task") + " · " + (route.enabled ? "enabled" : "paused")));
+      row.append(el("p", "caption", "Allowed sender(s): " + (Array.isArray(route.senders) ? route.senders.join(", ") : "")));
+      row.append(el("p", "caption", "Read scopes: " + ((route.providers || []).join(", ") || "none") + (route.web ? " · web search enabled" : "")));
+      if (route.subscription_pending) row.append(el("p", "note", "Awaiting the server operator's SNS subscription confirmation."));
+      routes.append(row);
+    }
+    if (!(inbox.routes || []).length) routes.append(el("p", "caption", "No inbox routes are configured. Follow the server's email setup guide to enable one."));
+    if ((inbox.receipts || []).length) receipts.append(el("h4", "", "Verified email receipts"));
+    for (const receipt of inbox.receipts || []) {
+      const row = el("section", "section-card");
+      row.append(el("strong", "", String(receipt.subject || "Email task")), el("p", "caption", String(receipt.sender || "") + " · " + String(receipt.state || "unknown") + " · " + new Date(receipt.received * 1000).toLocaleString()));
+      if (receipt.attachment_count) row.append(el("p", "caption", receipt.attachment_count + " attachment(s); " + (receipt.attachment_omitted || 0) + " omitted or truncated. The saved task discloses coverage."));
+      row.append(el("p", "caption", "Receipt: " + String(receipt.id || "")));
+      receipts.append(row);
+    }
+  }
+  $("remote-service-refresh").onclick = refreshService;
   async function refresh() {
     if (!cap().connected) return;
     const saved = generation;
@@ -95,7 +139,7 @@
     if (who !== identity || value.endpoint !== endpoint || value.connection_id !== connection) {
       generation++; identity = who; endpoint = value.endpoint; connection = value.connection_id;
       for (const id of ["remote-work-title", "remote-work-prompt", "remote-work-first"]) $(id).value = "";
-      for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result"]) $(id).replaceChildren();
+      for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result", "remote-service-health", "remote-email-routes", "remote-email-receipts"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       $("remote-work-model").dataset.key = "";
       $("remote-work-minutes").value = "15"; $("remote-work-segments").value = "1";
@@ -114,6 +158,8 @@
     $("remote-work-copy-owner").disabled = busy || !value.owner_namespace;
     for (const id of ["remote-work-submit", "remote-work-schedule", "remote-work-refresh"]) $(id).disabled = busy || !value.connected;
     $("remote-work-refresh").disabled = localBusy || !state.connected || !value.connected;
+    $("remote-service-section").hidden = !value.info?.health_supported && !value.info?.email_supported;
+    $("remote-service-refresh").disabled = localBusy || !state.connected || !value.connected;
     const importing = value.auto_import || {};
     $("remote-import-enable").disabled = busy || !value.connected;
     $("remote-import-enable").textContent = importing.enabled ? "Review new import interval" : "Enable automatic import";

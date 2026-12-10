@@ -83,7 +83,7 @@ class FormulaDependencyTests(unittest.TestCase):
 
     def test_unsupported_later_dependencies_never_become_numeric_zero(self):
         spec = validate({"format": "xlsx", "title": "Unsupported", "rows": [
-            [{"formula": "=SUM(B1:B2)"}, {"formula": "=DATE(2026,1,1)"}],
+            [{"formula": "=SUM(B1:B2)"}, {"formula": "=CEILING(2.5,1)"}],
             ["=WEBSERVICE(\"https://example.invalid\")", 3]]})
         report = calculation_report(spec)
         self.assertEqual(report["cells"][0]["reason"], "dependency_unavailable")

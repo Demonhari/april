@@ -116,6 +116,7 @@ class MemoryWorkCapabilitiesMixin:
         def action():
             owner = self._require()
             return {"auto": self.store.settings(owner).get("auto_memory", False),
+                    "auto_save_preferences": self.store.memory_autosave_enabled(owner),
                     "records": self.store.memory_list(owner), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
                     "review_groups": self.store.memory_review_groups(owner),
@@ -123,7 +124,7 @@ class MemoryWorkCapabilitiesMixin:
                     "reconciliation_history": self.store.memory_reconciliation_history(owner),
                     "semantic_recall": self.store.settings(owner).get("semantic_recall", False),
                     "response_preferences":self.store.settings(owner)["response_preferences"],
-                    "method": "Multilingual self-statements and model-categorized exact quotes; suggestions require review. Context applies relevance, project scope and expiration."}
+                    "method": "Exact user statements retain provenance. Only separately enabled, conflict-free language, style, units and timezone preferences can save automatically; other suggestions require review. Context applies relevance, project scope and expiration."}
         return self._action(action)
 
     def set_auto_memory(self, enabled):
@@ -133,7 +134,27 @@ class MemoryWorkCapabilitiesMixin:
                 raise ChatError("Choose whether to suggest memories automatically.")
             settings = self.store.settings(owner)
             self.store.save_settings(owner, {**settings, "auto_memory": enabled})
+            if not enabled:
+                self.store.memory_set_autosave(owner, False)
             return True
+        return self._action(action)
+
+    def set_memory_autosave(self, enabled):
+        def action():
+            owner = self._require()
+            if type(enabled) is not bool:
+                raise ChatError("Choose whether to save clear preferences automatically.")
+            if enabled and not self.store.memory_autosave_enabled(owner):
+                if not self._confirm_native("Automatically save clear preferences?",
+                    "APRIL may save your explicit reply-language, response-style, measurement-unit and timezone preferences from future ordinary chats. "
+                    "It keeps the exact user quote and source. Existing or conflicting memories, facts, project details and model suggestions still need review. "
+                    "Private and temporary chats are excluded. You can inspect, edit or delete these memories and turn this off in Memory."):
+                    return False
+                if self.owner != owner:
+                    raise ChatError("The account changed during memory review. Start again.")
+            if enabled:
+                self.store.save_settings(owner, {**self.store.settings(owner), "auto_memory": True})
+            return self.store.memory_set_autosave(owner, enabled)
         return self._action(action)
 
     def save_memory(self, key, content, category="fact", ident=None, expected_revision=None, replace_conflicts=False, policy=None):

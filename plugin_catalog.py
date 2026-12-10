@@ -25,10 +25,10 @@ _TEMPLATES = (
 )
 
 
-def discover(query="", category="all", installed=(), extensions=(), catalogs=None, connected_providers=()):
+def discover(query="", category="all", installed=(), extensions=(), catalogs=None, connected_providers=(), external=None):
     if not isinstance(query, str) or len(query) > 160:
         raise ChatError("Search workflow templates with up to 160 characters.")
-    categories = sorted({row[1] for row in _TEMPLATES})
+    categories = sorted({row[1] for row in _TEMPLATES} | ({row["category"] for row in external["catalog"]["packages"]} if external else set()))
     if not isinstance(category, str) or category not in ["all", *categories]:
         raise ChatError("Choose an available workflow category.")
     installed_by_id = {row["manifest"]["id"]: row for row in installed}
@@ -47,5 +47,16 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
         items.append({"manifest": manifest, "category": group, "origin": "bundled", "installed": bool(existing),
                       "installed_version": existing["manifest"]["version"] if existing else None,
                       "readiness": connection_readiness(manifest, extensions, catalogs or {}, connected_providers)})
-    return {"items": items, "categories": categories, "local_only": True,
-            "notice": "These editable instruction templates ship with APRIL. There is no hosted marketplace or executable download. Review and install a template, then select its skill and tools for each message. Provider status describes local setup only."}
+    if external:
+        for row in external["catalog"]["packages"]:
+            manifest = validate_manifest(row["manifest"])
+            haystack = " ".join((manifest["name"], manifest["description"], row["category"], *manifest["providers"])).casefold()
+            if category != "all" and category != row["category"] or not all(term in haystack for term in terms):
+                continue
+            existing = installed_by_id.get(manifest["id"])
+            items.append({"manifest": manifest, "category": row["category"], "origin": "external", "installed": bool(existing),
+                "installed_version": existing["manifest"]["version"] if existing else None,
+                "catalog_title": external["catalog"]["title"], "catalog_source": external["source"], "catalog_digest": external["digest"],
+                "readiness": connection_readiness(manifest, extensions, catalogs or {}, connected_providers)})
+    return {"items": items, "categories": categories, "local_only": True, "external_loaded": bool(external),
+            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace or executable download. External catalog contents and publisher identity are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}

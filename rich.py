@@ -92,7 +92,7 @@ def render_block(kind,source):
         if kind in {"april-sources", "april-evidence", "april-timeline"}:
             from source_components import render
             return render(kind, data)
-        if kind in {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports", "april-hourly", "april-rates", "april-standings"}:
+        if kind in {"april-places", "april-products", "april-images", "april-weather", "april-market", "april-sports", "april-hourly", "april-rates", "april-standings", "april-route"}:
             from information_components import render
             return render(kind, data)
         if kind in {"april-table", "april-comparison", "april-quiz", "april-form"}:
