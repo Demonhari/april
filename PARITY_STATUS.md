@@ -10,6 +10,8 @@ includes the integrated 2.9 workflows described in
 The newest changes and the disposition of the remaining comparison items are
 recorded in [the integrated workflow update](docs/DECEMBER_10_PARITY_IMPLEMENTATION.md), building on [10 December implementation](docs/DECEMBER_10_IMPLEMENTATION.md).
 
+The [follow-through update](docs/DECEMBER_10_FOLLOW_THROUGH.md) further extends connected project reads, reviewed work-context memory, local follow-up preparation and unsent email drafts. Its acceptance and remaining limitations are recorded separately.
+
 ## Implemented capabilities and remaining boundaries
 
 | Area | Current implementation | Remaining boundary |

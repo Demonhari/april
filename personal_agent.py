@@ -1,7 +1,7 @@
 """Owner-maintained responsibilities and evidence-bound next-action checkpoints.
 
 This is a local coordinator for existing work and schedules, not another runner.
-Only a deliberate queue action creates a work item. Existing work controls retain
+Only a deliberate queue action or a revision-bound owner opt-in can create a work item. Existing work controls retain
 all model, connector, runtime, native-review and continuation permissions.
 """
 import hashlib
@@ -50,6 +50,12 @@ class PersonalAgent:
                     revision INTEGER NOT NULL, evidence_digest TEXT NOT NULL,
                     work_id TEXT NOT NULL, checkpoint TEXT NOT NULL, created REAL NOT NULL,
                     UNIQUE(owner,responsibility_id,revision,evidence_digest));
+                CREATE TABLE IF NOT EXISTS responsibility_auto_queue(
+                    owner TEXT NOT NULL,
+                    responsibility_id TEXT NOT NULL REFERENCES responsibilities(id) ON DELETE CASCADE,
+                    revision INTEGER NOT NULL, evidence_digest TEXT NOT NULL,
+                    next_check REAL NOT NULL,
+                    PRIMARY KEY(owner,responsibility_id));
             """)
             columns = {row[1] for row in store.db.execute("PRAGMA table_info(responsibility_reviews)")}
             if "evidence_snapshot" not in columns:
@@ -213,7 +219,8 @@ class PersonalAgent:
         return {**public, "sources": sources, "evidence_digest": evidence,
             "review_digest": _digest({"revision": row["revision"], "evidence": evidence}),
             "due": due, "changed": changed, "changes": changes, "suggestions": suggestions[:30],
-            "latest_action": dict(latest) if latest else None}
+            "latest_action": dict(latest) if latest else None,
+            "auto_queue": self._auto_queue_status(owner, row)}
 
     def state(self, owner):
         with self.store.lock:
@@ -325,6 +332,67 @@ class PersonalAgent:
                 (owner, ident, owner, ident))
             return {"id": action_id, "work_id": work_id, "created": True, "available": True,
                 "note": "Next action saved with its evidence checkpoint. Open Work items to review and run it."}
+
+    def _auto_queue_status(self, owner, row):
+        saved = self.store.db.execute(
+            "SELECT revision,next_check FROM responsibility_auto_queue WHERE owner=? AND responsibility_id=?",
+            (owner, row["id"])).fetchone()
+        enabled = bool(saved and saved["revision"] == row["revision"] and row["state"] == "active")
+        return {"enabled": enabled, "needs_review": bool(saved and not enabled),
+                "next_check": saved["next_check"] if enabled else None}
+
+    def configure_auto_queue(self, owner, ident, revision, review_digest, enabled):
+        if type(enabled) is not bool:
+            raise ChatError("Choose whether to enable local follow-up preparation.")
+        with self.store.lock, self.store.db:
+            row, view = self._current(owner, ident, revision, review_digest)
+            if not enabled:
+                self.store.db.execute("DELETE FROM responsibility_auto_queue WHERE owner=? AND responsibility_id=?",
+                                      (owner, ident))
+            else:
+                if row["state"] != "active":
+                    raise ChatError("Resume the responsibility before enabling follow-up preparation.")
+                if not (row["work_ids"] or row["schedule_ids"]):
+                    raise ChatError("Link saved work or schedules before enabling follow-up preparation.")
+                self.store.db.execute("""INSERT INTO responsibility_auto_queue VALUES(?,?,?,?,?)
+                    ON CONFLICT(owner,responsibility_id) DO UPDATE SET revision=excluded.revision,
+                    evidence_digest=excluded.evidence_digest,next_check=excluded.next_check""",
+                    (owner, ident, revision, view["evidence_digest"], time.time() + row["cadence_seconds"]))
+            return self._auto_queue_status(owner, row)
+
+    def auto_queue_due(self, owner):
+        """Prepare local review items from changed saved evidence; never execute them.
+
+        The revision-bound opt-in and original checkpoint deduplication survive
+        restarts. A prior unresolved or removed action requires human review.
+        """
+        now = time.time()
+        created = []
+        with self.store.lock:
+            policies = self.store.db.execute("""SELECT q.* FROM responsibility_auto_queue q
+                JOIN responsibilities r ON r.id=q.responsibility_id AND r.owner=q.owner
+                WHERE q.owner=? AND q.next_check<=? AND r.state='active' AND r.revision=q.revision
+                ORDER BY q.next_check LIMIT 10""", (owner, now)).fetchall()
+            for policy in policies:
+                if len(created) >= 2:
+                    break
+                ident = policy["responsibility_id"]
+                row = self._row(owner, ident)
+                view = self._view(owner, row, now)
+                digest = policy["evidence_digest"]
+                latest = view["latest_action"]
+                if view["evidence_digest"] != digest and (not latest or latest["status"] == "complete"):
+                    # Queue already binds the exact evidence and revision, and
+                    # never starts work or grants access to tools.
+                    result = self.queue(owner, ident, row["revision"], view["review_digest"])
+                    digest = view["evidence_digest"]
+                    if result["created"]:
+                        created.append(result["work_id"])
+                with self.store.db:
+                    self.store.db.execute("""UPDATE responsibility_auto_queue SET evidence_digest=?,next_check=?
+                        WHERE owner=? AND responsibility_id=? AND revision=?""",
+                        (digest, now + row["cadence_seconds"], owner, ident, row["revision"]))
+        return created
 
     def activity(self, owner, ident):
         with self.store.lock:

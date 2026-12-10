@@ -1,5 +1,7 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [follow-through update](docs/DECEMBER_10_FOLLOW_THROUGH.md) adds Linear and ClickUp read-only project connections, an approved-memory overview, opt-in local evidence-driven follow-up preparation, and editable unsent reply drafts for verified completed worker email tasks. These extend the existing owner-controlled desktop workflows; no hosted service is provisioned.
+
 The latest [integrated workflow update](docs/DECEMBER_10_PARITY_IMPLEMENTATION.md)
 adds automatic Chat/Work/Code/Research selection, separately encrypted private
 conversations, opt-in saving of clear preferences, bounded voice-session app

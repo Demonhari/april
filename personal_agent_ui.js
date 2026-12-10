@@ -108,7 +108,16 @@
       remove.onclick = async () => { const token = generation; const value = await action(() => api().remove_responsibility(row.id, row.revision), true); if (value && valid(token)) await refresh(); };
       const monitor = el("button", "", "Schedule read-only check"); monitor.dataset.unavailable = String(row.state !== "active");
       monitor.onclick = () => document.dispatchEvent(new CustomEvent("april:responsibility-monitor", {detail: row}));
-      controls.append(next, monitor, review, timeline, edit, toggle, remove);
+      const autoQueue = el("button", "", row.auto_queue?.enabled ? "Stop preparing follow-ups" : "Prepare follow-ups automatically");
+      autoQueue.dataset.unavailable = String(row.state !== "active" && !row.auto_queue?.enabled);
+      autoQueue.onclick = async () => {
+        const token = generation;
+        const value = await action(() => api().set_responsibility_auto_queue(row.id, row.revision, row.review_digest, !row.auto_queue?.enabled), true);
+        if (value && valid(token)) await refresh();
+      };
+      if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + ". Prepared tasks never run automatically."));
+      else if (row.auto_queue?.needs_review) card.append(el("p", "caption", "Follow-up preparation paused after a responsibility change. Review and enable again if needed."));
+      controls.append(next, autoQueue, monitor, review, timeline, edit, toggle, remove);
       if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
       card.append(note, controls); root.append(card);
     }

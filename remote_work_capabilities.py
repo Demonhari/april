@@ -61,6 +61,16 @@ class RemoteWorkCapabilitiesMixin:
     def remote_worker_health(self):return self._remote_action(lambda:asyncio.run(self.remote_work.health(self._require())),allow_during_work=True)
     def remote_email_receipts(self):return self._remote_action(lambda:asyncio.run(self.remote_work.email_receipts(self._require())),allow_during_work=True)
 
+    def prepare_remote_email_reply(self,receipt_id):
+        def action():
+            owner=self._require()
+            connection=self.remote_work.connection_identity(owner)
+            draft=asyncio.run(self.remote_work.prepare_email_reply(owner,receipt_id))
+            if self._require()!=owner or self.remote_work.connection_identity(owner)!=connection:
+                raise ChatError("The account or worker connection changed. Select the receipt again.")
+            return draft
+        return self._remote_action(action,allow_during_work=True)
+
     def resume_remote_job(self,ident):
         def action():
             owner=self._require()

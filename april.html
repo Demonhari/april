@@ -116,7 +116,7 @@ const genOptions=()=>({web:$("web").checked,effort:$("effort").value,connector:$
  analytics:window.aprilAnalyticsSession?window.aprilAnalyticsSession():""});
 function resetTurnTools(){for(const id of ["tool-execute","tool-browser","tool-images"])$(id).checked=false;const desktop=document.getElementById("tool-desktop");if(desktop)desktop.checked=false;if(window.aprilResetSkills)window.aprilResetSkills();if(window.aprilResetDatasets)window.aprilResetDatasets();if(window.aprilResetCodeProjects)window.aprilResetCodeProjects();if(window.aprilResetAnalytics)window.aprilResetAnalytics();if(window.aprilResetIntelligence)window.aprilResetIntelligence();selectedExtensions.clear();$("connector").value="";paintTurnOptions();}
 
-const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365"};
+const connectionNames={github:"GitHub",render:"Render",gmail:"Gmail",drive:"Google Drive",calendar:"Google Calendar",slack:"Slack",notion:"Notion",dropbox:"Dropbox",microsoft:"Microsoft 365",linear:"Linear",clickup:"ClickUp"};
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;}
 function model(){return $("model").value;}
 function select(id){current=id;version++;snapshot="";activityDetails=null;refreshState();}

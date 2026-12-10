@@ -15,6 +15,8 @@ import httpx
 from local_tools import _function
 from work_engine import bounded
 from connector_documents import RANGE_PROPERTIES
+from project_connectors import (PROVIDERS as PROJECT_PROVIDERS, SCHEMAS as PROJECT_SCHEMAS,
+    TOKEN_HELP as PROJECT_TOKEN_HELP, ProjectReadError, read_project, verify_project)
 
 PROVIDERS = {"slack":"Slack", "notion":"Notion", "dropbox":"Dropbox", "microsoft":"Microsoft 365"}
 TOKEN_HELP = {
@@ -23,6 +25,8 @@ TOKEN_HELP = {
     "dropbox":"Enter a Dropbox scoped access token with account_info.read, files.metadata.read and files.content.read. Choose App Folder access when possible. APRIL reads selected bounded text, PDF, Office and raster image files. Expired tokens must be reconnected.",
     "microsoft":"Enter a Microsoft Graph delegated access token for graph.microsoft.com with User.Read and only the reads you need: Mail.Read, Calendars.Read, Files.Read. APRIL accesses /me only. This manual-token connection does not refresh tokens; reconnect when they expire. No application secrets or write permissions are needed.",
 }
+PROVIDERS.update(PROJECT_PROVIDERS)
+TOKEN_HELP.update(PROJECT_TOKEN_HELP)
 NOTION_VERSION = "2025-09-03"
 S = {"type":"string"}
 SCHEMAS = {
@@ -60,6 +64,8 @@ SCHEMAS = {
     ],
 }
 
+
+SCHEMAS.update(PROJECT_SCHEMAS)
 
 class ExtraConnectionError(ValueError):
     pass
@@ -164,6 +170,9 @@ async def _request(provider,path,token,*,method="GET",params=None,body=None,tran
 
 
 async def verify_token(provider,token,transport=None):
+    if provider in PROJECT_PROVIDERS:
+        try:return await verify_project(provider,token,transport)
+        except ProjectReadError as error:raise ExtraConnectionError(str(error)) from None
     routes={"slack":("auth.test","POST"),"notion":("users/me","GET"),"dropbox":("users/get_current_account","POST"),"microsoft":("me","GET")}
     if provider not in routes:raise ExtraConnectionError("Unknown provider.")
     if provider=="slack" and not token.startswith(("xoxp-","xoxe.xoxp-")):
@@ -225,6 +234,9 @@ def _graph_page(token):
 
 
 async def read_extra(provider,name,args,token,transport=None):
+    if provider in PROJECT_PROVIDERS:
+        try:return await read_project(provider,name,args,token,transport)
+        except ProjectReadError as error:raise ExtraConnectionError(str(error)) from None
     schemas=SCHEMAS.get(provider,[])
     schema=next((row for row in schemas if row["name"]==name),None)
     if schema is None or not isinstance(args,dict) or set(args)!=set(schema["parameters"]["properties"]):

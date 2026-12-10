@@ -232,6 +232,13 @@ def tick(bridge, immediate=False):
                 not immediate and now-bridge._last_schedule_check < 30):
             return False
         bridge._last_schedule_check = now
+        # Local evidence-only preparation is separate from scheduled inference.
+        # It is disabled in a private view and cannot start any task or tool.
+        if hasattr(bridge, "_personal_agent_store") and not getattr(bridge, "_private_view_chat", None):
+            try:
+                bridge._personal_agent_store().auto_queue_due(bridge.owner)
+            except Exception:
+                bridge.error = "Could not prepare a local follow-up. Review your responsibilities; no follow-up was started."
         try:
             job = bridge.schedules.claim(bridge.owner)
         except Exception:

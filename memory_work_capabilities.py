@@ -115,9 +115,11 @@ class MemoryWorkCapabilitiesMixin:
     def memory_state(self):
         def action():
             owner = self._require()
+            from memory_overview import memory_overview
+            records = self.store.memory_list(owner)
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "auto_save_preferences": self.store.memory_autosave_enabled(owner),
-                    "records": self.store.memory_list(owner), "limit": 300,
+                    "records": records, "summary": memory_overview(records), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
                     "review_groups": self.store.memory_review_groups(owner),
                     "relationships": self.store.memory_relationships(owner),

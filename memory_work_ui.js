@@ -48,6 +48,9 @@
   options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["expired", "Expired"], ["all", "All memories"]]);
   const reload = button("Reload", loadMemories), memoryControls = el("div", "section-row"); memoryControls.append(filter, reload);
   const memoryCount = el("div", "caption"), records = el("div"); records.id = "memory-records";
+  const memoryOverview = el("details", "section-card"), overviewBody = el("div"); memoryOverview.id = "memory-overview";
+  memoryOverview.append(el("summary", "", "Approved memory overview"), overviewBody);
+  memory.body.append(memoryOverview);
   memory.body.append(autoLabel, el("p", "caption", "English, Malayalam, Tamil, Hindi and supported transliterated self-statements can become suggestions. The model may categorize exact quotes from your messages; it cannot add invented facts. Suggestions preserve the original wording and source. Credentials, sensitive topics, quoted examples and code are excluded. Review each suggestion before it is used."), memoryCount, memoryControls, records);
   const editor = el("section", "section-card"), editorTitle = el("h3", "", "Add memory");
   const key = input("memory-key", "input", 120), content = input("memory-content", "textarea", 2000), category = el("select"); category.id = "memory-category";
@@ -195,6 +198,18 @@
   }
   function renderMemories() {
     records.replaceChildren();
+    overviewBody.replaceChildren();
+    const overview = memoryData.summary;
+    if (overview && Array.isArray(overview.groups)) {
+      overviewBody.append(el("p", "note", overview.note || ""), el("p", "caption", String(overview.shown) + " of " + String(overview.active) + " approved memories shown · " + String(overview.pending) + " pending review · " + String(overview.expired) + " expired"));
+      for (const group of overview.groups) {
+        const section = el("section", "section-card");
+        section.append(el("h4", "", group.project || "General memory"));
+        for (const entry of group.entries || []) section.append(el("strong", "", entry.key), el("p", "note", entry.content), el("p", "caption", entry.category + " · " + entry.source + (entry.pinned ? " · Pinned" : "") + (entry.expires_at ? " · Expires " + new Date(entry.expires_at * 1000).toLocaleDateString() : "")));
+        overviewBody.append(section);
+      }
+      if (overview.pending) overviewBody.append(button("Review pending memories", () => { filter.value = "suggested"; renderMemories(); }));
+    }
     const selected = memoryData.records.filter(row => filter.value === "all" || filter.value === "expired" && row.expired || filter.value === "current" && ["active", "suggested"].includes(row.state) || row.state === filter.value);
     memoryCount.textContent = memoryData.records.filter(row => row.state === "active" && !row.expired).length + " usable approvals · " + memoryData.records.filter(row => row.state === "suggested").length + " suggestions · " + memoryData.records.filter(row => row.expired).length + " expired · " + memoryData.records.length + " / 300 total";
     for (const row of selected) {
@@ -469,7 +484,7 @@
       clearPreparedMemory();
       selectedMemories.clear(); reviewGroups.replaceChildren(); reviewSelection.replaceChildren(); relationshipList.replaceChildren(); reconciliationHistory.replaceChildren(); reviewKeep.replaceChildren(); reviewKey.value = reviewContent.value = relationshipNote.value = "";
       dependencyTask = monitoredSchedule = summaryChat = null; recoveryPlan = null;
-      records.replaceChildren(); memoryCount.textContent = "";
+      records.replaceChildren(); memoryCount.textContent = ""; overviewBody.replaceChildren(); memoryOverview.open = false;
       summaryText.textContent = summaryMeta.textContent = ""; recovery.replaceChildren();
       dependencyChoices.replaceChildren(); dependencyNote.textContent = "";
       match.value = ""; monitorTitle.textContent = ""; monitorHistory.replaceChildren();

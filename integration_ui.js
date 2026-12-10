@@ -55,7 +55,7 @@
     </section><button id="setup-refresh">Refresh local status</button></div>`;
   document.body.append(dialog);
   const open = el('button', '', 'Setup'); open.id = 'setup-open'; $('account-actions').append(open);
-  const labels = {github:'GitHub',render:'Render',gmail:'Gmail',drive:'Google Drive',calendar:'Google Calendar',slack:'Slack',notion:'Notion',dropbox:'Dropbox',microsoft:'Microsoft 365'};
+  const labels = {github:'GitHub',render:'Render',gmail:'Gmail',drive:'Google Drive',calendar:'Google Calendar',slack:'Slack',notion:'Notion',dropbox:'Dropbox',microsoft:'Microsoft 365',linear:'Linear',clickup:'ClickUp'};
   const oauth = new Set(['slack','notion','dropbox','microsoft']);
   for (const [id, label] of Object.entries(labels)) { const option = el('option', '', label); option.value = id; $('setup-provider').append(option); }
   let account = null, generation = 0, overview = null, checking = false;
@@ -147,6 +147,7 @@
     $('setup-smoke').disabled = busy || !code.enabled || !runtime.enabled || !state.models?.length;
     $('setup-code-open').disabled = busy;
     $('setup-provider-template').disabled = busy || !oauth.has(selected());
+    if (['linear','clickup'].includes(selected())) { $('setup-provider-writes').checked = false; $('setup-provider-writes').disabled = true; }
     for (const id of ['setup-provider-check','setup-provider-check-all','setup-refresh','setup-provider-guide']) $(id).disabled = !state.connected || localBusy || checking;
     $('setup-provider-check-all').disabled ||= !(overview?.providers || []).some(row => row.connected);
     $('setup-provider').disabled = !state.connected || checking;

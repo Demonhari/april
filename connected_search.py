@@ -23,6 +23,7 @@ SEARCH_ROUTES = {
     "dropbox": ("search_file_contents", "available filename/content index", "Provider-indexed matches; account and index coverage vary; file bodies not read"),
     "microsoft": ("search_mail", "mail query", "Mail headers and body previews from the connected mailbox"),
     "render": ("list_services", "service name", "Service metadata only"),
+    "linear": ("search_issues", "issue title substring", "Matching Linear issue titles and metadata; descriptions not searched"),
 }
 
 
@@ -86,7 +87,7 @@ def search_plan(call, providers):
             child_args["page_token"] = ""
         elif provider == "slack":
             child_args["page"] = 1
-        elif provider in {"notion", "dropbox"}:
+        elif provider in {"notion", "dropbox", "linear"}:
             child_args["cursor"] = ""
         elif provider == "microsoft":
             child_args["page_token"] = ""
@@ -159,6 +160,8 @@ def _record(provider, row, namespace):
         if path: next_read = ("read_file_content", {"path": path})
     elif provider == "microsoft" and ident:
         next_read = ("read_mail", {"message_id": ident})
+    elif provider == "linear" and ident:
+        next_read = ("read_issue", {"issue_id": ident})
     result = {"provider": provider, "source_id": ident, "title": title or provider + " result",
               "excerpt": excerpt, "url": url, "source_date": source_date,
               "evidence": "excerpt" if excerpt else "metadata only"}
@@ -174,7 +177,7 @@ def _next_search(provider, child, result):
         if type(page) is not int or not 2 <= page <= 100:
             return None
         args["page"] = page
-    elif provider in {"drive", "microsoft", "notion", "dropbox"}:
+    elif provider in {"drive", "microsoft", "notion", "dropbox", "linear"}:
         field = "next_page_token" if provider in {"drive", "microsoft"} else "next_cursor"
         token = result.get(field)
         bound = 5000 if provider == "microsoft" else 1500 if provider == "drive" else 2000
@@ -197,7 +200,7 @@ async def execute_search(call, providers, execute, *, timeout=READ_TIMEOUT):
             result = await asyncio.wait_for(execute(child), timeout)
             if not isinstance(result, dict) or result.get("error"):
                 return {"provider": provider, "status": "unavailable", "error": "The selected app could not complete this read. Check the connection or use its individual read tools."}
-            key = "messages" if provider in {"gmail", "slack", "microsoft"} else "pages" if provider == "notion" else "services" if provider == "render" else "files"
+            key = "messages" if provider in {"gmail", "slack", "microsoft"} else "pages" if provider == "notion" else "services" if provider == "render" else "issues" if provider == "linear" else "files"
             rows = result.get(key)
             if not isinstance(rows, list):
                 return {"provider": provider, "status": "unavailable", "error": "The app returned an unsupported search result."}

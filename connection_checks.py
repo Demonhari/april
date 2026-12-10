@@ -6,6 +6,7 @@ import time
 import httpx
 
 from extra_connectors import NOTION_VERSION
+from project_connectors import LINEAR_URL, LINEAR_PROFILE, CLICKUP_BASE, PROVIDERS as PROJECT_PROVIDERS
 
 
 # These endpoints only read identity or a single metadata page. POST is the
@@ -20,6 +21,8 @@ PROBES = {
     "notion": ("GET", "https://api.notion.com/v1/users/me", None, None),
     "dropbox": ("POST", "https://api.dropboxapi.com/2/users/get_current_account", None, None),
     "microsoft": ("GET", "https://graph.microsoft.com/v1.0/me", {"$select": "id"}, None),
+    "linear": ("POST", LINEAR_URL, None, {"query": LINEAR_PROFILE, "variables": {}}),
+    "clickup": ("GET", CLICKUP_BASE + "user", None, None),
 }
 MESSAGES = {
     "ready": "The provider accepted a live read. This does not verify every resource or write permission.",
@@ -44,6 +47,13 @@ def _valid(provider, value):
         return isinstance(value.get("storageQuota"), dict)
     if provider == "calendar":
         return "items" not in value or isinstance(value["items"], list)
+    if provider == "linear":
+        if value.get("errors") or not isinstance(value.get("data"), dict):return False
+        viewer = value["data"].get("viewer")
+        return isinstance(viewer, dict) and isinstance(viewer.get("id"), str) and bool(viewer["id"])
+    if provider == "clickup":
+        user = value.get("user")
+        return isinstance(user, dict) and (type(user.get("id")) is int and user["id"] > 0 or isinstance(user.get("id"), str) and bool(user["id"]))
     key = "user_id" if provider == "slack" else "account_id" if provider == "dropbox" else "id"
     return isinstance(value.get(key), str) and bool(value[key]) and (provider != "slack" or value.get("ok") is True)
 
@@ -56,7 +66,7 @@ async def probe_provider(provider, token, *, transport=None):
     started = time.monotonic()
     state, code = "unavailable", None
     method, url, params, body = PROBES[provider]
-    headers = {"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "APRIL-connection-check"}
+    headers = {"Authorization": token if provider in PROJECT_PROVIDERS else "Bearer " + token, "Accept": "application/json", "User-Agent": "APRIL-connection-check"}
     if provider == "notion":
         headers["Notion-Version"] = NOTION_VERSION
     kwargs = {"params": params, "headers": headers}

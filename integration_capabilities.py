@@ -138,6 +138,11 @@ class IntegrationCapabilitiesMixin:
                          "Create a Desktop OAuth client and download its client JSON file.",
                          "Use Connect and select the JSON in the native file picker. Complete Google consent.",
                          "Run Check connection now. Resource-specific permissions are checked during use."]
+            elif provider in {"linear", "clickup"}:
+                from project_connectors import TOKEN_HELP
+                steps = [TOKEN_HELP[provider], "Use Connect and enter the personal token only in the native secure field.",
+                         "Select this app for a chat or read-only schedule. APRIL does not request mutations or automatic renewal.",
+                         "Run Check connection now; specific reads still depend on your permissions."]
             else:
                 steps = ["Create a fine-grained GitHub token limited to the repositories you need." if provider == "github" else
                          "Create a Render API key for the workspace you need.",

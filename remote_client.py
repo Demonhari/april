@@ -197,8 +197,8 @@ class RemoteClient:
                     raise RemoteError("The worker returned invalid credential expiry.")
         return value
 
-    async def email_receipts(self,owner,transport=None):
-        value=await self.request(owner,"GET","/v1/email",transport=transport)
+    async def email_receipts(self,owner,transport=None,*,config=None):
+        value=await self.request(owner,"GET","/v1/email",config=config,transport=transport)
         if value.get("owner_namespace")!=namespace(owner) or value.get("read_only") is not True or not isinstance(value.get("routes"),list) or not isinstance(value.get("receipts"),list) or len(value["routes"])>50 or len(value["receipts"])>100:
             raise RemoteError("The worker returned invalid inbox receipts.")
         for route in value["routes"]:
@@ -216,6 +216,49 @@ class RemoteClient:
                     or any(type(receipt.get(name)) is not int or not 0<=receipt[name]<=5 for name in ("attachment_count","attachment_omitted"))):
                 raise RemoteError("The worker returned an invalid inbox receipt.")
         return value
+    async def prepare_email_reply(self,owner,receipt_id,transport=None):
+        """Read a completed inbound job and prepare a local, unsent draft."""
+        from remote_email import mailbox
+        if not isinstance(receipt_id,str) or not re.fullmatch(r"[0-9a-f]{64}",receipt_id):
+            raise RemoteError("Use a verified email receipt ID.")
+        config=copy.deepcopy(self.config(owner))
+        if not config["info"].get("email_supported"):
+            raise RemoteError("This worker does not advertise verified email intake.")
+        self._assert_connection(owner,config)
+        inbox=await self.email_receipts(owner,transport,config=config)
+        self._assert_connection(owner,config)
+        receipts=[r for r in inbox["receipts"] if r["id"]==receipt_id]
+        if len(receipts)!=1 or receipts[0]["state"]!="completed":
+            raise RemoteError("Choose a completed verified email receipt.")
+        receipt=receipts[0]
+        routes=[r for r in inbox["routes"] if r["id"]==receipt["route_id"]]
+        if len(routes)!=1 or not routes[0]["enabled"]:
+            raise RemoteError("The original inbox route is no longer active.")
+        route=routes[0]
+        try:
+            sender=mailbox(receipt["sender"])
+            recipient=mailbox(receipt["recipient"])
+            if recipient!=mailbox(route["recipient"]) or sender not in {mailbox(s) for s in route["senders"]}:
+                raise ValueError()
+        except Exception:
+            raise RemoteError("The receipt addresses do not match the current verified route.") from None
+        subject=receipt["subject"]
+        if any(ord(c)<32 or ord(c)==127 for c in subject):
+            raise RemoteError("The receipt subject contains invalid header characters.")
+        subject=subject if subject.lower().startswith("re:") else "Re: "+subject
+        job_id=_ident(receipt["job_id"])
+        job=await self.request(owner,"GET","/v1/jobs/"+job_id,config=config,transport=transport)
+        self._assert_connection(owner,config)
+        if job.get("id")!=job_id or job.get("source")!="email" or job.get("state")!="completed":
+            raise RemoteError("The selected receipt does not match a completed inbound-email job.")
+        result=job.get("result")
+        if not isinstance(result,str) or not result.strip() or len(result)>250000:
+            raise RemoteError("The worker returned no usable completed result.")
+        result="".join(c for c in result if c in "\n\t" or ord(c)>=32 and ord(c)!=127)
+        return {"receipt_id":receipt_id,"job_id":job_id,"to":sender,"subject":subject[:254],
+                "body":result[:16000],"truncated":len(result)>16000,"sent":False,
+                "note":"Review and edit this worker-generated text before copying it to your mail app. No email has been sent. Check the saved task's attachment coverage and verify its claims."}
+
     async def recovery(self,owner,ident,transport=None):
         config=copy.deepcopy(self.config(owner))
         if not config["info"].get("recovery_supported"):

@@ -89,3 +89,7 @@ receipts explicitly state their preflight-only concurrency limit.
 - [Notion authorization](https://developers.notion.com/guides/authorization/overview)
 - [Google Docs revision-aware updates](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate)
 - [Microsoft file-content downloads](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0)
+
+## Linear and ClickUp (personal read-only connections)
+
+Choose Connections or Setup → Linear / ClickUp. Enter a personal key in the native secure field, never in chat. Linear supports title-substring search, selected issue reads and paged teams; ClickUp supports workspace discovery, paged task metadata and selected task reads. Use a read-only Linear key restricted to the needed teams; ClickUp personal keys inherit account permissions but APRIL exposes no writes. Linear also participates in the selected-app unified search. ClickUp has no global text-search adapter: select a workspace and inspect pages instead. Keys are manually replaced on expiry or revocation. No OAuth registration or webhook is provisioned. See [Linear API](https://linear.app/developers/graphql), [ClickUp authentication](https://developer.clickup.com/docs/authentication), [ClickUp workspace tasks](https://developer.clickup.com/reference/getfilteredteamtasks).

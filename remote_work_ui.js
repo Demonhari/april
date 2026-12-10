@@ -75,6 +75,22 @@
       row.append(el("strong", "", String(receipt.subject || "Email task")), el("p", "caption", String(receipt.sender || "") + " · " + String(receipt.state || "unknown") + " · " + new Date(receipt.received * 1000).toLocaleString()));
       if (receipt.attachment_count) row.append(el("p", "caption", receipt.attachment_count + " attachment(s); " + (receipt.attachment_omitted || 0) + " omitted or truncated. The saved task discloses coverage."));
       row.append(el("p", "caption", "Receipt: " + String(receipt.id || "")));
+      if (receipt.state === "completed") {
+        const prepare = el("button", "", "Prepare reply draft"), preview = el("div");
+        prepare.onclick = async () => {
+          const current = generation;
+          const draft = await readAction(() => api().prepare_remote_email_reply(receipt.id));
+          if (!draft || !same(current) || !row.isConnected || !panel.open) return;
+          const body = el("textarea"); body.rows = 8; body.maxLength = 16000;
+          body.value = draft.body || ""; body.setAttribute("aria-label", "Edit unsent reply body");
+          const copy = el("button", "", "Copy unsent reply");
+          copy.onclick = () => {
+            if (same(current) && row.isConnected && panel.open) api().copy_text("To: " + draft.to + "\nSubject: " + draft.subject + "\n\n" + body.value);
+          };
+          preview.replaceChildren(el("strong", "", "Unsent reply draft"), el("p", "note", "To: " + draft.to), el("p", "note", "Subject: " + draft.subject), el("p", "caption", draft.note + (draft.truncated ? " The result was shortened to 16,000 characters." : "")), body, copy);
+        };
+        row.append(prepare, preview);
+      }
       receipts.append(row);
     }
   }

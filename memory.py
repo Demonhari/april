@@ -94,6 +94,19 @@ def memory_candidates(text):
                            "content": line, "category": "project" if "project" in terms(line) else "fact"})
         if len(output) >= 6:
             break
+    # Additional explicit professional context is a suggestion, never an approval.
+    # Use the whole message, not sentences from quotations, files or prompts.
+    statement = text.strip()
+    if (not output and len(statement) <= 240 and "\n" not in statement and "\r" not in statement
+            and not _SENSITIVE.search(statement)):
+        patterns = (
+            ("current work goal", r"My current (?:work|project) goal is to (?:build|finish|ship|complete|improve|release|test|document|learn) [A-Za-z0-9][A-Za-z0-9 /_-]{2,160}[.!]?", "project"),
+            ("current work role", r"I work as (?:a |an )?(?:software engineer|developer|product manager|designer|data analyst|project manager|researcher|CTO|engineering manager)[.!]?", "fact"),
+        )
+        for key, pattern, category in patterns:
+            if re.fullmatch(pattern, statement, re.I):
+                output.append({"key": key, "content": statement, "category": category})
+                break
     return output[:6]
 
 

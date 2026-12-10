@@ -57,6 +57,23 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
     def queue_responsibility_action(self, ident, revision, review_digest):
         return self._action(lambda: self._personal_agent_store().queue(self._require(), ident, revision, review_digest), allow_during_work=True)
 
+    def set_responsibility_auto_queue(self, ident, revision, review_digest, enabled):
+        def action():
+            owner = self._require()
+            if type(enabled) is not bool:
+                raise ChatError("Choose whether to enable local follow-up preparation.")
+            agent = self._personal_agent_store()
+            view = agent.detail(owner, ident)
+            if view["revision"] != revision or view["review_digest"] != review_digest:
+                raise ChatError("The responsibility or its linked evidence changed. Refresh first.")
+            if enabled and not self._confirm_native("Prepare local follow-ups automatically?",
+                    view["title"] + "\n\nAt each saved review interval, APRIL may queue one new local Work item if the linked saved evidence changed and there is no unresolved earlier action. It never runs a model or tool, contacts a provider, or sends a message. Editing, pausing or reviewing this responsibility invalidates the opt-in. Open Work items to review and start any prepared action."):
+                return False
+            if self._require() != owner:
+                raise ChatError("The account changed. Review the responsibility again.")
+            return agent.configure_auto_queue(owner, ident, revision, review_digest, enabled)
+        return self._action(action, allow_during_work=True)
+
     def monitor_responsibility(self, ident, revision, review_digest, model, connector, web, when):
         def action():
             owner = self._require()
