@@ -117,6 +117,7 @@
       };
       if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + ". Prepared tasks never run automatically."));
       else if (row.auto_queue?.needs_review) card.append(el("p", "caption", "Follow-up preparation paused after a responsibility change. Review and enable again if needed."));
+      if (row.auto_queue?.blocked_by_unresolved_action) card.append(el("p", "note", "A previously prepared action is unresolved or removed. Finish it or record a new responsibility review before preparing another."));
       controls.append(next, autoQueue, monitor, review, timeline, edit, toggle, remove);
       if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
       card.append(note, controls); root.append(card);

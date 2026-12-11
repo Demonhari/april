@@ -255,7 +255,7 @@ class Expression:
     def check_function(name, count):
         many = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "AND", "OR", "CONCATENATE", "CONCAT", "SUMPRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P"}
         arities = {"IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
-                   "POWER": {2}, "MOD": {2}, "ROUND": {2}, "ROUNDUP": {2}, "ROUNDDOWN": {2}, "TRUNC": {1, 2},
+                   "POWER": {2}, "MOD": {2}, "LARGE": {2}, "SMALL": {2}, "PERCENTILE": {2}, "ROUND": {2}, "ROUNDUP": {2}, "ROUNDDOWN": {2}, "TRUNC": {1, 2},
                    "LEN": {1}, "LEFT": {1, 2}, "RIGHT": {1, 2}, "MID": {3}, "LOWER": {1}, "UPPER": {1}, "TRIM": {1},
                    "VLOOKUP": {4}, "HLOOKUP": {4}, "INDEX": {2, 3}, "MATCH": {3}, "COUNTIF": {2}, "SUMIF": {2, 3}, "AVERAGEIF": {2, 3},
                    "XLOOKUP": {3, 4, 5, 6}, "XMATCH": {2, 3, 4}, "EXACT": {2}, "FIND": {2, 3}, "SUBSTITUTE": {3, 4}, "REPLACE": {4},
@@ -324,6 +324,22 @@ class Expression:
             return self.conditional(name, args)
         if name in {"LEN", "LEFT", "RIGHT", "MID", "LOWER", "UPPER", "TRIM", "CONCATENATE", "CONCAT", "TEXTJOIN", "EXACT", "FIND", "SUBSTITUTE", "REPLACE"}:
             return self.string_function(name, args)
+        if name in {"LARGE", "SMALL", "PERCENTILE"}:
+            if not isinstance(args[0], RangeValues):
+                raise Unavailable()
+            values = sorted(number(v) for v in args[0] if type(v) in (int, float))
+            if not values:
+                raise FormulaError()
+            if name == "PERCENTILE":
+                fraction = number(args[1])
+                if not 0 <= fraction <= 1:
+                    raise FormulaError()
+                index = fraction * (len(values) - 1)
+                low = math.floor(index)
+                high = math.ceil(index)
+                return finite(values[low] + (values[high] - values[low]) * (index - low))
+            rank = self.integer(args[1], 1, len(values))
+            return values[rank - 1] if name == "SMALL" else values[-rank]
         supported = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "MEDIAN", "SQRT", "INT", "SIGN", "POWER", "ROUND", "ROUNDUP", "ROUNDDOWN", "PRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "SUMPRODUCT", "MOD", "TRUNC"}
         if name not in supported:
             raise Unavailable()

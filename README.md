@@ -273,7 +273,7 @@ provides ad-hoc-signed test artifacts.
 | Desktop | Up to four explicitly granted Mac apps with reviewed switching, expiring Accessibility controls and reviewed window captures |
 | Browser | Eight tabs, frames, paginated controls/text, reviewed field-and-button workflows and screenshot-bound canvas clicks, uploads/downloads and optional remembered sign-ins |
 | Images | Region masks, image/blank sketches and separately billed generation/editing with account/chat-bound references, native review and model visual inspection |
-| Provider actions | Guided provider setup, live read probes, registered OAuth, supported refresh and one-use reviewed writes; manual tokens remain read-only |
+| Provider actions | Guided provider setup, live read probes, registered OAuth, supported refresh and one-use reviewed writes; manual tokens remain read-only, including paged Linear/ClickUp discussions and scoped ClickUp task filtering |
 | Extensions and skills | Streamable HTTP MCP with validated text/resources/images, bearer or registered-public-client OAuth/PKCE, per-tool allowlists, reviewed calls and reusable per-turn instruction skills |
 | Interactive responses | Expanded static diagrams, multi-series charts and fixed data components, plus an explicit isolated HTML/JavaScript preview |
 | Scheduled work | Concurrent local scheduled reads and an optional independently provisioned read-only worker with durable jobs, schedules, event triggers and opt-in completed-result import |

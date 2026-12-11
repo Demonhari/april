@@ -87,7 +87,7 @@
           copy.onclick = () => {
             if (same(current) && row.isConnected && panel.open) api().copy_text("To: " + draft.to + "\nSubject: " + draft.subject + "\n\n" + body.value);
           };
-          preview.replaceChildren(el("strong", "", "Unsent reply draft"), el("p", "note", "To: " + draft.to), el("p", "note", "Subject: " + draft.subject), el("p", "caption", draft.note + (draft.truncated ? " The result was shortened to 16,000 characters." : "")), body, copy);
+          preview.replaceChildren(el("strong", "", "Unsent reply draft"), el("p", "note", "To: " + draft.to), el("p", "note", "Subject: " + draft.subject), el("p", "caption", draft.note + (draft.truncated ? " The result was shortened to 16,000 characters." : "") + (draft.attachment_omitted ? " Warning: " + String(draft.attachment_omitted) + " inbound attachment(s) were omitted." : "")), body, copy);
         };
         row.append(prepare, preview);
       }

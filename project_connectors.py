@@ -26,12 +26,15 @@ SCHEMAS = {
         _function("list_teams", "List up to 20 authorized Linear teams. Empty cursor starts.", {"cursor": S}),
         _function("search_issues", "Search authorized Linear issue titles by case-insensitive substring. Empty cursor starts; does not search issue bodies.", {"query": S, "cursor": S}),
         _function("read_issue", "Read a selected Linear issue by its UUID or exact issue identifier.", {"issue_id": S}),
+        _function("list_issue_comments", "Read a selected Linear issue discussion, up to 20 comments. Empty cursor starts.", {"issue_id": S, "cursor": S}),
     ],
     "clickup": [
         _function("profile", "Read the connected ClickUp user's ID and display name.", {}),
         _function("list_workspaces", "List accessible ClickUp workspaces, omitting membership lists.", {}),
         _function("list_tasks", "List task metadata in an explicitly selected ClickUp workspace, newest updated first. Page starts at zero. Includes closed tasks and subtasks; no full-text search.", {"workspace_id": S, "page": I}),
         _function("read_task", "Read one selected ClickUp task by its native task ID (not a URL or custom ID).", {"task_id": S}),
+        _function("search_workspace_tasks", "Filter one explicitly selected workspace task page by a case-insensitive title substring. Not a global search. Page starts at zero; continue even if no matches.", {"workspace_id": S, "query": S, "page": I}),
+        _function("list_task_comments", "Read up to 25 comments on a selected task. Empty start and start_id begin; use both returned values for older comments.", {"task_id": S, "start": S, "start_id": S}),
     ],
 }
 
@@ -41,7 +44,8 @@ LINEAR_PROFILE = "query AprilViewer { viewer { id name } }"
 LINEAR_TEAMS = "query AprilTeams($cursor: String) { teams(first: 20, after: $cursor) { nodes { id name key } pageInfo { hasNextPage endCursor } } }"
 LINEAR_SEARCH = "query AprilIssues($term: String!, $cursor: String) { issues(first: 20, after: $cursor, filter: { title: { containsIgnoreCase: $term } }) { nodes { id identifier title url updatedAt state { name } } pageInfo { hasNextPage endCursor } } }"
 LINEAR_ISSUE = "query AprilIssue($id: String!) { issue(id: $id) { id identifier title description url updatedAt dueDate state { name } team { id name } assignee { id name } } }"
-LINEAR_QUERIES = frozenset({LINEAR_PROFILE, LINEAR_TEAMS, LINEAR_SEARCH, LINEAR_ISSUE})
+LINEAR_COMMENTS = "query AprilIssueComments($id: String!, $cursor: String) { issue(id: $id) { id identifier comments(first: 20, after: $cursor) { nodes { id body createdAt updatedAt user { id name } } pageInfo { hasNextPage endCursor } } } }"
+LINEAR_QUERIES = frozenset({LINEAR_PROFILE, LINEAR_TEAMS, LINEAR_SEARCH, LINEAR_ISSUE, LINEAR_COMMENTS})
 MAX_RESPONSE_BYTES = 2_000_000
 
 
@@ -165,7 +169,7 @@ async def _request(provider, token, *, query=None, variables=None, path=None, pa
         kwargs = {"json": {"query": query, "variables": variables or {}}}
     elif provider == "clickup":
         if (query is not None or variables is not None or not isinstance(path, str) or
-                not re.fullmatch(r"user|team|team/[0-9]{1,20}/task|task/[A-Za-z0-9_-]{1,100}", path)):
+                not re.fullmatch(r"user|team|team/[0-9]{1,20}/task|task/[A-Za-z0-9_-]{1,100}(?:/comment)?", path)):
             raise ProjectReadError("Unapproved ClickUp read.")
         method, url = "GET", CLICKUP_BASE + path
         kwargs = {"params": params}
@@ -215,6 +219,18 @@ def _linear_page(data, field, mapper):
             "next_cursor": cursor if info["hasNextPage"] else "", "has_more": info["hasNextPage"]}
 
 
+def _comment(row, provider):
+    row = _object(row)
+    ident = _identity(row.get("id"))
+    body = row.get("body" if provider == "linear" else "comment_text")
+    if not ident or not isinstance(body, str):
+        raise ProjectReadError("The provider returned an invalid comment.")
+    user = row.get("user")
+    author = _string(user.get("name") or user.get("username"), 180) if isinstance(user, dict) else ""
+    return {"id": ident, "text": body[:4000], "text_truncated": len(body) > 4000,
+            "author": author, "created": _string(row.get("createdAt") if provider == "linear" else row.get("date"), 80)}
+
+
 async def read_project(provider, name, args, token, transport=None):
     schemas = SCHEMAS.get(provider, ())
     schema = next((row for row in schemas if row["name"] == name), None)
@@ -236,6 +252,16 @@ async def read_project(provider, name, args, token, transport=None):
                 page = _linear_page(data, "issues", _linear_issue)
                 result = {"issues": page.pop("items"), **page,
                           "coverage": "Issue titles only; read individual issues for their descriptions."}
+        elif name == "list_issue_comments":
+            ident = _id(args["issue_id"], r"[A-Za-z0-9_-]{1,100}")
+            cursor = _text(args["cursor"], 2000, empty=True) or None
+            data = await _request(provider, token, query=LINEAR_COMMENTS, variables={"id": ident, "cursor": cursor}, transport=transport)
+            issue = _object(data.get("issue"))
+            if ident.casefold() not in {_identity(issue.get("id")).casefold(), _string(issue.get("identifier"), 100).casefold()}:
+                raise ProjectReadError("The provider did not return the selected issue.")
+            page = _linear_page(issue, "comments", lambda row: _comment(row, "linear"))
+            result = {"issue_id": ident, "comments": page.pop("items"), **page,
+                      "coverage": "One discussion page, bounded plain text; attachments and reactions are not included."}
         else:
             ident = _id(args["issue_id"], r"[A-Za-z0-9_-]{1,100}")
             data = await _request(provider, token, query=LINEAR_ISSUE, variables={"id": ident}, transport=transport)
@@ -249,8 +275,9 @@ async def read_project(provider, name, args, token, transport=None):
             rows = data.get("teams")
             result = {"workspaces": [_person(row) for row in _records(rows, 100)],
                       "omitted": max(0, len(rows)-100)}
-        elif name == "list_tasks":
+        elif name in {"list_tasks", "search_workspace_tasks"}:
             ident = _id(args["workspace_id"], r"[0-9]{1,20}")
+            term = _text(args["query"], 200).strip().casefold() if name == "search_workspace_tasks" else None
             page = args["page"]
             if type(page) is not int or not 0 <= page <= 100:
                 raise ProjectReadError("Choose a ClickUp page from zero to 100.")
@@ -266,6 +293,33 @@ async def read_project(provider, name, args, token, transport=None):
             result = {"tasks": tasks, "next_page": page+1 if more and page < 100 else None,
                       "has_more": more, "omitted": max(0, len(rows)-100),
                       "coverage": "Metadata from one selected workspace page; descriptions and custom fields are not included."}
+            if term is not None:
+                result.update(tasks=[task for task in tasks if term in task["name"].casefold()],
+                              scanned=len(tasks), coverage="Case-insensitive title matches from one selected workspace page only; use next_page to continue even when no matches.")
+        elif name == "list_task_comments":
+            ident = _id(args["task_id"], r"[A-Za-z0-9_-]{1,100}")
+            start = _text(args["start"], 20, empty=True)
+            start_id = _text(args["start_id"], 100, empty=True)
+            if bool(start) != bool(start_id) or start and (not re.fullmatch(r"[0-9]{1,20}", start) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", start_id)):
+                raise ProjectReadError("Use both exact comment pagination values, or leave both empty.")
+            params = {"start": start, "start_id": start_id} if start else None
+            data = await _request(provider, token, path="task/"+ident+"/comment", params=params, transport=transport)
+            rows = data.get("comments")
+            comments = [_comment(row, "clickup") for row in _records(rows, 25)]
+            next_page = None
+            if len(rows) >= 25:
+                last = rows[24]
+                date = last.get("date")
+                if type(date) is int:
+                    date = str(date)
+                if not isinstance(date, str) or not re.fullmatch(r"[0-9]{1,20}", date):
+                    raise ProjectReadError("The provider did not supply a usable comment cursor.")
+                next_page = {"start": date, "start_id": comments[-1]["id"]}
+                if next_page == params:
+                    raise ProjectReadError("The comment page did not advance. Narrow the read instead of repeating it.")
+            result = {"task_id": ident, "comments": comments, "next_page": next_page,
+                      "has_more": next_page is not None, "omitted": max(0, len(rows)-25),
+                      "coverage": "One discussion page; a full page may have older comments. Text only; attachments and reactions are not included."}
         else:
             ident = _id(args["task_id"], r"[A-Za-z0-9_-]{1,100}")
             data = await _request(provider, token, path="task/"+ident, transport=transport)

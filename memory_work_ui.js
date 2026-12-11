@@ -210,8 +210,8 @@
       }
       if (overview.pending) overviewBody.append(button("Review pending memories", () => { filter.value = "suggested"; renderMemories(); }));
     }
-    const selected = memoryData.records.filter(row => filter.value === "all" || filter.value === "expired" && row.expired || filter.value === "current" && ["active", "suggested"].includes(row.state) || row.state === filter.value);
-    memoryCount.textContent = memoryData.records.filter(row => row.state === "active" && !row.expired).length + " usable approvals · " + memoryData.records.filter(row => row.state === "suggested").length + " suggestions · " + memoryData.records.filter(row => row.expired).length + " expired · " + memoryData.records.length + " / 300 total";
+    const selected = memoryData.records.filter(row => filter.value === "all" || (filter.value === "expired" ? row.expired : !row.expired && (filter.value === "current" ? ["active", "suggested"].includes(row.state) : row.state === filter.value)));
+    memoryCount.textContent = memoryData.records.filter(row => row.state === "active" && !row.expired).length + " usable approvals · " + memoryData.records.filter(row => row.state === "suggested" && !row.expired).length + " suggestions · " + memoryData.records.filter(row => row.expired).length + " expired · " + memoryData.records.length + " / 300 total";
     for (const row of selected) {
       const card = el("section", "section-card"), head = el("div", "section-row"), actions = el("div", "section-row"); card.dataset.memoryId = row.id;
       head.append(el("strong", "grow", row.memory_key), el("span", "pill", row.state)); card.append(head, el("p", "note", row.content));

@@ -12,6 +12,8 @@ recorded in [the integrated workflow update](docs/DECEMBER_10_PARITY_IMPLEMENTAT
 
 The [follow-through update](docs/DECEMBER_10_FOLLOW_THROUGH.md) further extends connected project reads, reviewed work-context memory, local follow-up preparation and unsent email drafts. Its acceptance and remaining limitations are recorded separately.
 
+The [December 11 desktop depth update](docs/DECEMBER_11_DESKTOP_DEPTH.md) fixes the two missing native bridge entries and adds paged discussions, scoped task filtering, source hints, memory provenance, follow-up blocker visibility, draft attachment coverage and bounded rank/percentile formula previews.
+
 ## Implemented capabilities and remaining boundaries
 
 | Area | Current implementation | Remaining boundary |

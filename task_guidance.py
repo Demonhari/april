@@ -128,6 +128,8 @@ _SOURCE_NAMES = {
     "notion": r"\bnotion\b",
     "dropbox": r"\bdropbox\b",
     "microsoft": r"\b(?:microsoft 365|outlook|onedrive|sharepoint)\b",
+    "linear": r"\blinear\b",
+    "clickup": r"\bclick\s?up\b",
 }
 
 
@@ -160,7 +162,9 @@ def execution_plan(query, options, schemas):
         candidates = list(dict.fromkeys([*[name for name in discovery if name == "web_search" or name.startswith("live_info.") or read_route(name)], *connected_reads]))
         # Rank already registered named-provider routes ahead of generic ones.
         # Preserve other authorized candidates for compound requests.
-        preferred = [name for name in candidates if any(name.startswith((provider + ".", "connected_" + provider + ".")) for provider in hinted_sources)]
+        selected_providers = options.get("providers", ())
+        single_hint = len(selected_providers) == 1 and selected_providers[0] in hinted_sources
+        preferred = [name for name in candidates if (single_hint and name.startswith("connected.")) or any(name.startswith((provider + ".", "connected_" + provider + ".")) for provider in hinted_sources)]
         steps.append({"phase": "gather", "tools": list(dict.fromkeys([*preferred, *candidates])),
                       "done_when": "The relevant actual sources, dates, revisions and coverage are known; unavailable sources are explicit."})
     if "data" in kinds:

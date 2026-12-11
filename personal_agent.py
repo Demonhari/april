@@ -216,11 +216,15 @@ class PersonalAgent:
             LEFT JOIN work_items w ON w.owner=a.owner AND w.id=a.work_id
             WHERE a.owner=? AND a.responsibility_id=? ORDER BY a.created DESC LIMIT 1""", (owner, row["id"])).fetchone()
         public = {key: value for key, value in row.items() if key not in {"owner", "reviewed_digest"}}
+        auto_queue = self._auto_queue_status(owner, row)
+        if auto_queue["enabled"]:
+            auto_queue["blocked_by_unresolved_action"] = bool(latest and latest["status"] != "complete")
+            auto_queue["blocking_work_id"] = latest["work_id"] if auto_queue["blocked_by_unresolved_action"] else None
         return {**public, "sources": sources, "evidence_digest": evidence,
             "review_digest": _digest({"revision": row["revision"], "evidence": evidence}),
             "due": due, "changed": changed, "changes": changes, "suggestions": suggestions[:30],
             "latest_action": dict(latest) if latest else None,
-            "auto_queue": self._auto_queue_status(owner, row)}
+            "auto_queue": auto_queue}
 
     def state(self, owner):
         with self.store.lock:

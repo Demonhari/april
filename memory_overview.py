@@ -1,5 +1,6 @@
 """Read-only, account-filtered overview of explicitly reviewed memory records."""
 from collections import defaultdict
+from memory_selection import provenance
 
 
 def memory_overview(records):
@@ -10,7 +11,8 @@ def memory_overview(records):
         groups[row.get("scope_project") or ""].append({
             "id": row["id"], "key": row["memory_key"], "content": row["content"],
             "category": row["category"], "pinned": bool(row.get("pinned")),
-            "source": "User statement" if row.get("source_message") else "Reviewed entry",
+            "source": provenance(row)["label"],
+            "source_kind": provenance(row)["kind"],
             "expires_at": row.get("expires_at"),
         })
     return {

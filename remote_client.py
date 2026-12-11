@@ -255,8 +255,11 @@ class RemoteClient:
         if not isinstance(result,str) or not result.strip() or len(result)>250000:
             raise RemoteError("The worker returned no usable completed result.")
         result="".join(c for c in result if c in "\n\t" or ord(c)>=32 and ord(c)!=127)
+        if not result.strip():
+            raise RemoteError("The worker returned no usable completed result.")
         return {"receipt_id":receipt_id,"job_id":job_id,"to":sender,"subject":subject[:254],
                 "body":result[:16000],"truncated":len(result)>16000,"sent":False,
+                "attachment_count":receipt["attachment_count"],"attachment_omitted":receipt["attachment_omitted"],
                 "note":"Review and edit this worker-generated text before copying it to your mail app. No email has been sent. Check the saved task's attachment coverage and verify its claims."}
 
     async def recovery(self,owner,ident,transport=None):
