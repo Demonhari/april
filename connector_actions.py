@@ -34,6 +34,9 @@ LABELS = {
     ("dropbox", "write_text_file"): "Write Dropbox text file", ("microsoft", "send_mail"): "Send Microsoft email",
     ("microsoft", "create_event"): "Create Microsoft calendar event",
 }
+from project_actions import SCHEMAS as PROJECT_ACTIONS, LABELS as PROJECT_LABELS
+SCHEMAS.update(PROJECT_ACTIONS)
+LABELS.update(PROJECT_LABELS)
 
 
 def value_digest(value):
@@ -42,6 +45,9 @@ def value_digest(value):
 
 def validate_extra(spec):
     from reviewed_actions import ActionError, text, match, recipients, instant
+    if (spec["provider"], spec["action"]) in PROJECT_ACTIONS:
+        from project_actions import validate_project_action
+        return validate_project_action(spec)
     provider, action, args = spec["provider"], spec["action"], copy.deepcopy(spec["arguments"])
     if set(args) != set(SCHEMAS[provider, action]):
         raise ActionError("Invalid reviewed action arguments.")
@@ -105,6 +111,9 @@ def validate_extra(spec):
 
 async def execute_extra(spec, token, transport=None):
     from reviewed_actions import ActionError
+    if (spec["provider"], spec["action"]) in PROJECT_ACTIONS:
+        from project_actions import execute_project_action
+        return await execute_project_action(spec, token, transport)
     from extra_connectors import NOTION_VERSION
     spec = validate_extra(spec)
     provider, action, v = spec["provider"], spec["action"], spec["arguments"]

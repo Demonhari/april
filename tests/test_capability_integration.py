@@ -120,7 +120,7 @@ class CapabilityIntegrationTests(unittest.TestCase):
         self.assertFalse(self.bridge.busy)
 
     def test_reviewed_action_is_one_use_and_receipt_is_reused_in_context(self):
-        self.bridge.connections.set("owner", "github", {"token": "github_pat_test", "write": True})
+        self.bridge.connections.set("owner", "github", {"token": "github_pat_test", "allow_reviewed_writes": True})
         self.bridge.write_state["github"] = True
         spec = {"provider": "github", "action": "comment_issue", "arguments": {
             "repository": "owner/repo", "number": 7, "body": "Approved update"}}
@@ -139,7 +139,7 @@ class CapabilityIntegrationTests(unittest.TestCase):
         self.assertNotIn("github_pat_test", context)
 
     def test_uncertain_external_action_and_temporary_scope(self):
-        self.bridge.connections.set("owner", "github", {"token": "github_pat_test"})
+        self.bridge.connections.set("owner", "github", {"token": "github_pat_test", "allow_reviewed_writes": True})
         self.bridge.write_state["github"] = True
         spec = {"provider": "github", "action": "comment_issue", "arguments": {
             "repository": "owner/repo", "number": 7, "body": "Approved update"}}

@@ -101,14 +101,18 @@
     <details><summary>Deploy to an existing Render Static Site</summary><p class="caption">Requires connected GitHub, Render reviewed actions, a publication matching the current source and matching provider build settings. GitHub CI for the exact commit is refreshed during preparation and again after native approval; unavailable, incomplete or nonpassing checks block deployment. This rebuilds the GitHub source on Render.</p>
     <label>Existing service ID<input id="coding-site-service" maxlength="104" placeholder="srv-…"></label><button id="coding-site-review" disabled>Prepare deployment review</button>
     <pre id="coding-site-review-payload" class="evidence-json"></pre><button id="coding-site-approve" hidden>Approve deployment in native dialog</button>
-    <button id="coding-site-check" hidden>Check deployment now</button><button id="coding-site-open" hidden>Open verified live site</button><p id="coding-site-deployment" class="note" role="status"></p></details>`;
+    <button id="coding-site-check" hidden>Check deployment now</button><button id="coding-site-open" hidden>Open verified live site</button><p id="coding-site-deployment" class="note" role="status"></p>
+    <h4>Observe live pages</h4><p class="caption">Enable Browser in Capabilities, then enter up to six checks, one per line: /path | expected visible text. APRIL opens the pages in a new visible tab after native review and records whether each phrase is present. Forms and sign-in flows need separate checks.</p>
+    <label class="stack-field">Paths and expected text<textarea id="coding-site-page-checks" maxlength="3000" placeholder="/ | Welcome\n/about | Our team"></textarea></label>
+    <button id="coding-site-observe" disabled>Review and check live pages</button><p id="coding-site-observation-status" class="note" role="status"></p><div id="coding-site-observations"></div></details>`;
   $("coding-dialog").querySelector(".dialog-body").append(panel);
-  let scope = "", epoch = 0, release = null, review = null, deployment = null, liveURL = "";
+  let scope = "", epoch = 0, checkEpoch = 0, release = null, review = null, deployment = null, liveURL = "";
   function reset() {
-    epoch++; release = review = deployment = null; liveURL = "";
+    epoch++; checkEpoch++; release = review = deployment = null; liveURL = "";
     for (const id of ["coding-site-summary", "coding-site-blueprint", "coding-site-review-payload", "coding-site-deployment"]) $(id).textContent = "";
     $("coding-site-files").replaceChildren(); $("coding-site-approve").hidden = $("coding-site-check").hidden = $("coding-site-open").hidden = true;
     $("coding-site-export").disabled = $("coding-site-review").disabled = true;
+    $("coding-site-observation-status").textContent = ""; $("coding-site-observations").replaceChildren();
   }
   function same(stamp) { return stamp === epoch && state.connected; }
   $("coding-site-prepare").onclick = async () => {
@@ -140,6 +144,7 @@
     const value = await action(() => api().approve_site_deployment(id));
     if (!value || !same(stamp)) return;
     deployment = value; liveURL = ""; $("coding-site-open").hidden = true; $("coding-site-check").hidden = false;
+    checkEpoch++; $("coding-site-observation-status").textContent = ""; $("coding-site-observations").replaceChildren();
     $("coding-site-deployment").textContent = `Deployment ${value.deploy_id} started for ${value.requested_commit}. Provider state: ${value.status || "unknown"}. Check the deployment for its actual outcome.`; paint();
   };
   $("coding-site-check").onclick = async () => {
@@ -150,12 +155,37 @@
     liveURL = value.deployment_succeeded && /^https:\/\//i.test(value.site_url || "") ? value.site_url : ""; $("coding-site-open").hidden = !liveURL; paint();
   };
   $("coding-site-open").onclick = () => { if (liveURL) api().open_link(liveURL); };
+  $("coding-site-page-checks").addEventListener("input", () => {
+    checkEpoch++; $("coding-site-observation-status").textContent = ""; $("coding-site-observations").replaceChildren(); paint();
+  });
+  $("coding-site-observe").onclick = async () => {
+    if (!deployment || !liveURL) return;
+    const stamp = epoch, checkStamp = checkEpoch, id = deployment.deploy_id;
+    const lines = $("coding-site-page-checks").value.split("\n").map(line => line.trim()).filter(Boolean);
+    if (!lines.length || lines.length > 6 || lines.some(line => line.indexOf("|") < 1)) {
+      $("coding-site-observation-status").textContent = "Use one to six lines in the form /path | expected visible text."; return;
+    }
+    const checks = lines.map(line => { const split = line.indexOf("|"); return {path: line.slice(0, split).trim(), text: line.slice(split + 1).trim()}; });
+    $("coding-site-observation-status").textContent = "Review the pages in the native dialog, then wait for browser observations.";
+    $("coding-site-observations").replaceChildren();
+    const value = await action(() => api().check_site_pages(id, checks));
+    if (!same(stamp) || checkStamp !== checkEpoch || deployment?.deploy_id !== id) return;
+    if (!value) { $("coding-site-observation-status").textContent = "No new website observations were recorded."; return; }
+    $("coding-site-observation-status").textContent = `${value.all_matched ? "All expected phrases observed" : "Some expected phrases were not observed"} · commit ${value.commit}. ${value.note}`;
+    const table = el("table"), head = el("tr"), rows = el("tbody");
+    for (const name of ["Page", "Expected text", "Observation"]) head.append(el("th", "", name));
+    const thead = el("thead"); thead.append(head); table.append(thead, rows);
+    for (const check of value.checks || []) {
+      const row = el("tr"); row.append(el("td", "", check.path), el("td", "", check.text), el("td", "", check.matched ? "Observed" : "Not observed")); rows.append(row);
+    }
+    $("coding-site-observations").append(table);
+  };
   for (const id of ["coding-site-build", "coding-publish-repo", "coding-publish-base"]) $(id).addEventListener("input", reset);
   $("coding-site-service").addEventListener("input", () => { epoch++; review = null; $("coding-site-review-payload").textContent = ""; $("coding-site-approve").hidden = true; });
   function paint() {
     const cap = capabilities(), coding = cap.coding || {};
     const identity = (state.connected ? cap.account_scope || state.email : "") + ":" + (coding.folder || "");
-    if (identity !== scope) { scope = identity; reset(); $("coding-site-build").value = ""; $("coding-site-service").value = ""; panel.open = false; }
+    if (identity !== scope) { scope = identity; reset(); $("coding-site-build").value = ""; $("coding-site-service").value = ""; $("coding-site-page-checks").value = ""; panel.open = false; }
     const busy = localBusy || state.busy || !state.connected || !coding.enabled;
     $("coding-site-prepare").disabled = busy;
     $("coding-site-export").disabled = busy || !release;
@@ -163,6 +193,7 @@
     $("coding-site-approve").disabled = busy || !review;
     $("coding-site-check").disabled = busy || !deployment;
     $("coding-site-open").disabled = busy || !liveURL;
+    $("coding-site-observe").disabled = busy || !deployment || !liveURL || !cap.browser || !$("coding-site-page-checks").value.trim();
   }
   document.addEventListener("april:state", paint); paint();
 })();

@@ -37,8 +37,18 @@ SCHEMAS.update(EXTRA_ACTIONS)
 LABELS.update(EXTRA_LABELS)
 
 def action_catalog(providers):
-    return [{"provider": provider, "action": action, "arguments": list(fields), "label": LABELS[provider, action]}
-            for (provider, action), fields in SCHEMAS.items() if provider in providers]
+    from project_actions import ARGUMENT_HELP, CONCURRENCY_NOTICE, NOTIFICATION_NOTICE
+    result = []
+    for (provider, action), fields in SCHEMAS.items():
+        if provider not in providers:
+            continue
+        row = {"provider": provider, "action": action, "arguments": list(fields), "label": LABELS[provider, action]}
+        if (provider, action) in ARGUMENT_HELP:
+            row.update(argument_help=ARGUMENT_HELP[provider, action], notification_notice=NOTIFICATION_NOTICE)
+            if action in {"update_issue", "update_task", "add_comment"}:
+                row["concurrency_notice"] = CONCURRENCY_NOTICE
+        result.append(row)
+    return result
 
 class ActionError(RuntimeError):
     pass

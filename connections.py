@@ -74,20 +74,30 @@ class Connections:
         return {name:self.get(owner,name) is not None for name in PROVIDERS}
 
     def write_status(self,owner):
-        return {name: bool((self.get(owner,name) or {}).get("allow_reviewed_writes",False)) and
-            (name not in EXTRA_PROVIDERS or (self.get(owner,name) or {}).get("auth_method") == "provider_oauth") for name in PROVIDERS}
+        result = {}
+        for name in PROVIDERS:
+            record = self.get(owner,name) or {}
+            grant = name not in EXTRA_PROVIDERS or record.get("auth_method") == "provider_oauth"
+            if name in {"linear", "clickup"}:
+                grant = record.get("auth_method") == "project_personal"
+            result[name] = record.get("allow_reviewed_writes") is True and grant
+        return result
 
     def connect_token(self,owner,provider,token,allow_write=False):
         if provider not in {"github","render",*EXTRA_PROVIDERS} or not isinstance(token,str) or not 10<=len(token)<=(16384 if provider in EXTRA_PROVIDERS else 4096) or not token.isascii() or any(ord(c)<33 or ord(c)>126 for c in token):
             raise ConnectionError("Invalid access token.")
         if provider in EXTRA_PROVIDERS:
-            if allow_write is not False:
+            project = provider in {"linear", "clickup"}
+            if type(allow_write) is not bool or allow_write and not project:
                 raise ConnectionError("This connector supports read-only access.")
             try:
                 asyncio.run(verify_token(provider,token))
             except ExtraConnectionError as error:
                 raise ConnectionError(str(error)) from None
-            self.set(owner,provider,{"token":token,"allow_reviewed_writes":False})
+            record = {"token": token, "allow_reviewed_writes": allow_write is True}
+            if project:
+                record["auth_method"] = "project_personal"
+            self.set(owner,provider,record)
             return
         if provider=="github" and not token.startswith("github_pat_"):
             raise ConnectionError("Use a fine-grained GitHub personal access token.")

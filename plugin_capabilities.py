@@ -11,6 +11,38 @@ from plugin_packages import PluginPackages, MAX_BYTES, decode_manifest, connecti
 
 
 class PluginCapabilitiesMixin:
+    def _plugin_drafts(self):
+        from plugin_drafts import PluginDrafts
+        if not hasattr(self, "_plugin_draft_store"):
+            self._plugin_draft_store = PluginDrafts(self.store)
+        return self._plugin_draft_store
+
+    def plugin_drafts_list(self):
+        return self._action(lambda: self._plugin_drafts().list(self._require()), allow_during_work=True)
+
+    def plugin_draft_get(self, ident):
+        return self._action(lambda: self._plugin_drafts().get(self._require(), ident), allow_during_work=True)
+
+    def save_plugin_draft(self, manifest, ident=None, expected_revision=0):
+        def action():
+            owner = self._require()
+            self._plugin_review = None
+            return self._plugin_drafts().save(owner, manifest, ident, expected_revision)
+        return self._action(action, allow_during_work=True)
+
+    def remove_plugin_draft(self, ident, expected_revision):
+        def action():
+            owner = self._require()
+            row = self._plugin_drafts().get(owner, ident)
+            if row["revision"] != expected_revision:
+                raise ChatError("The draft changed. Reopen it before removing.")
+            if not self._confirm_native("Remove this saved plugin draft?", row["name"] or row["package_id"] or "Untitled plugin draft"):
+                return None
+            if self._require() != owner:
+                raise ChatError("The account changed during draft review.")
+            return self._plugin_drafts().remove(owner, ident, expected_revision)
+        return self._action(action, allow_during_work=True)
+
     def _packages(self):
         if not hasattr(self, "_plugin_store"):
             self._plugin_store = PluginPackages(self.store)
@@ -165,6 +197,7 @@ class PluginCapabilitiesMixin:
             if self.owner != owner:
                 raise ChatError("The account changed. Choose the package again.")
             prepared = self._packages().prepare(owner, decode_manifest(raw))
+            prepared["_import_filename"] = os.path.basename(path)
             return self._stage_plugin_review(owner, prepared)
         return self._action(action)
 
@@ -174,6 +207,7 @@ class PluginCapabilitiesMixin:
             owner = self._require()
             self._plugin_review = None
             prepared = self._packages().prepare(owner, manifest)
+            prepared["_visual_editor"] = True
             return self._stage_plugin_review(owner, prepared)
         return self._action(action)
 

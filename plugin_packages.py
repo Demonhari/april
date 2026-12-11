@@ -112,6 +112,9 @@ class PluginPackages:
                     owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
                     manifest TEXT NOT NULL, digest TEXT NOT NULL, updated REAL NOT NULL,
                     PRIMARY KEY(owner,id,revision));
+                CREATE TABLE IF NOT EXISTS plugin_package_origins(
+                    owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
+                    origin TEXT NOT NULL, PRIMARY KEY(owner,id,revision));
             """)
 
     def _row(self, owner, ident):
@@ -123,6 +126,8 @@ class PluginPackages:
         value["manifest"] = json.loads(value["manifest"])
         skill = self.store.db.execute("SELECT revision FROM instruction_skills WHERE owner=? AND id=?", (row["owner"], row["skill_id"])).fetchone()
         value["skill_status"] = "missing" if not skill else "managed" if skill["revision"] == row["skill_revision"] else "locally_edited"
+        origin = self.store.db.execute("SELECT origin FROM plugin_package_origins WHERE owner=? AND id=? AND revision=?", (row["owner"], row["id"], row["revision"])).fetchone()
+        value["origin"] = json.loads(origin["origin"]) if origin else {"kind": "local_package", "publisher_verified": False}
         return value
 
     def list(self, owner):
@@ -137,7 +142,7 @@ class PluginPackages:
                 raise ChatError("Plugin package not found for this account.")
             return self._public(row)
 
-    def prepare(self, owner, manifest):
+    def prepare(self, owner, manifest, *, restoring=False):
         if not isinstance(owner, str) or not owner:
             raise ChatError("Sign in to manage plugin packages.")
         manifest = validate_manifest(manifest)
@@ -146,10 +151,13 @@ class PluginPackages:
             previous = self._public(row) if row else None
         old = previous["manifest"] if previous else {}
         changed = [key for key in manifest if old.get(key) != manifest[key]]
+        if previous and changed and not restoring and tuple(map(int, manifest["version"].split("."))) < tuple(map(int, old["version"].split("."))):
+            raise ChatError("Use a newer version for an update. Use Version history to explicitly review a restore.")
         return {"_owner": owner, "manifest": manifest, "digest": manifest_digest(manifest),
             "expected_revision": previous["revision"] if previous else 0,
             "expected_digest": previous["digest"] if previous else None,
             "previous_version": old.get("version"), "changed_fields": changed,
+            "field_changes": [{"field": key, "before": old.get(key), "after": manifest[key]} for key in changed],
             "skill_status": previous["skill_status"] if previous else "new",
             "notice": "Installs a local instruction skill. Connections, tools and providers require separate setup and selection for each turn."}
 
@@ -175,6 +183,10 @@ class PluginPackages:
                     raise ChatError("The installed skill was edited or removed. Remove this package first; edited skills will be kept.")
                 if manifest["version"] == json.loads(row["manifest"])["version"]:
                     raise ChatError("Changed package contents need a different version number.")
+                if tuple(map(int, manifest["version"].split("."))) < tuple(map(int, json.loads(row["manifest"])["version"].split("."))):
+                    restored = self.store.db.execute("SELECT digest FROM plugin_package_history WHERE owner=? AND id=? AND revision=?", (owner, ident, review.get("_restore_revision"))).fetchone()
+                    if not restored or restored["digest"] != digest:
+                        raise ChatError("Older package contents require an exact Version history restore review.")
                 skill_id, skill_revision = row["skill_id"], row["skill_revision"] + 1
                 self.store.db.execute("UPDATE instruction_skills SET title=?,description=?,instructions=?,revision=?,updated=? WHERE owner=? AND id=?",
                     (manifest["name"], manifest["description"], manifest["instructions"], skill_revision, time.time(), owner, skill_id))
@@ -190,7 +202,22 @@ class PluginPackages:
             self.store.db.execute("INSERT INTO plugin_packages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET manifest=excluded.manifest,digest=excluded.digest,revision=excluded.revision,updated=excluded.updated,skill_id=excluded.skill_id,skill_revision=excluded.skill_revision",
                 (owner, ident, raw, digest, revision + 1, now, skill_id, skill_revision))
             self.store.db.execute("INSERT OR REPLACE INTO plugin_package_history VALUES(?,?,?,?,?,?)", (owner, ident, revision + 1, raw, digest, now))
+            origin = {"kind": "local_package", "publisher_verified": False}
+            if review.get("catalog_source"):
+                source = review["catalog_source"]
+                origin.update(kind="catalog", title=_text(source["title"], 120, "Catalog title", True),
+                              source=_text(source["source"], 2000, "Catalog source", True), catalog_digest=source["digest"])
+                if not isinstance(source["digest"], str) or not re.fullmatch(r"[a-f0-9]{64}", source["digest"]):
+                    raise ChatError("The catalog provenance is invalid. Review the source again.")
+            elif review.get("_import_filename"):
+                origin.update(kind="file_import", source=_text(review["_import_filename"], 255, "Package filename", True))
+            elif review.get("_visual_editor"):
+                origin["kind"] = "visual_editor"
+            elif review.get("_restore_revision"):
+                origin.update(kind="history_restore", restored_revision=review["_restore_revision"])
+            self.store.db.execute("INSERT INTO plugin_package_origins VALUES(?,?,?,?)", (owner, ident, revision + 1, json.dumps(origin, ensure_ascii=True)))
             self.store.db.execute("DELETE FROM plugin_package_history WHERE owner=? AND id=? AND revision<=?", (owner, ident, revision + 1 - MAX_HISTORY))
+            self.store.db.execute("DELETE FROM plugin_package_origins WHERE owner=? AND id=? AND revision<=?", (owner, ident, revision + 1 - MAX_HISTORY))
             return self._public(self._row(owner, ident))
 
     def history(self, owner, ident):
@@ -207,7 +234,9 @@ class PluginPackages:
             row = self.store.db.execute("SELECT manifest FROM plugin_package_history WHERE owner=? AND id=? AND revision=?", (owner, ident, revision)).fetchone()
         if not row:
             raise ChatError("That package revision is no longer available.")
-        return self.prepare(owner, json.loads(row["manifest"]))
+        prepared = self.prepare(owner, json.loads(row["manifest"]), restoring=True)
+        prepared["_restore_revision"] = revision
+        return prepared
 
     def remove(self, owner, ident, expected_revision):
         with self.store.lock, self.store.db:
@@ -219,6 +248,7 @@ class PluginPackages:
             self.store.db.execute("DELETE FROM instruction_skills WHERE owner=? AND id=? AND revision=?", (owner, row["skill_id"], row["skill_revision"]))
             self.store.db.execute("DELETE FROM plugin_packages WHERE owner=? AND id=?", (owner, ident))
             self.store.db.execute("DELETE FROM plugin_package_history WHERE owner=? AND id=?", (owner, ident))
+            self.store.db.execute("DELETE FROM plugin_package_origins WHERE owner=? AND id=?", (owner, ident))
         return {"removed": True, "edited_skill_kept": edited}
 
 

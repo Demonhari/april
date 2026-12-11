@@ -147,7 +147,6 @@
     $('setup-smoke').disabled = busy || !code.enabled || !runtime.enabled || !state.models?.length;
     $('setup-code-open').disabled = busy;
     $('setup-provider-template').disabled = busy || !oauth.has(selected());
-    if (['linear','clickup'].includes(selected())) { $('setup-provider-writes').checked = false; $('setup-provider-writes').disabled = true; }
     for (const id of ['setup-provider-check','setup-provider-check-all','setup-refresh','setup-provider-guide']) $(id).disabled = !state.connected || localBusy || checking;
     $('setup-provider-check-all').disabled ||= !(overview?.providers || []).some(row => row.connected);
     $('setup-provider').disabled = !state.connected || checking;

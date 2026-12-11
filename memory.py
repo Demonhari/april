@@ -351,6 +351,12 @@ class MemoryStoreMixin:
     def memory_extract(self, owner, chat_id, message_id):
         with self.lock, self.db:
             chat = self._require(owner, chat_id)
+            # Profile draft prompts contain selected source records and model
+            # correction requests, not new first-person memory declarations.
+            # Never feed those synthetic prompts back into preference autosave.
+            if (self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_profile_drafts'").fetchone()
+                    and self.db.execute("SELECT 1 FROM memory_profile_drafts WHERE owner=? AND chat_id=?", (owner, chat_id)).fetchone()):
+                return []
             if not self.settings(owner).get("auto_memory"):
                 return []
             row = self.db.execute("SELECT body FROM messages WHERE id=? AND chat_id=? AND role='user' AND status='complete'",
@@ -402,6 +408,14 @@ class MemoryStoreMixin:
             result["characters"] += len(fragment) + 1
             result["relationships"].append(relationship)
         result["budget"]["characters_used"] = result["characters"]
+        from memory_profiles import profile_context
+        profile = profile_context(self, owner, selected, project,
+                                  limit=min(2400, max(0, result["character_limit"] - result["characters"])))
+        result["profile"] = profile
+        if profile["text"]:
+            result["text"] += "\n" + profile["text"]
+            result["characters"] += len(profile["text"]) + 1
+            result["budget"]["characters_used"] = result["characters"]
         return result
 
     def memory_context(self, owner, query, project=""):

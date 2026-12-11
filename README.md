@@ -1,5 +1,12 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [12 December workflow update](docs/DECEMBER_12_IMPLEMENTATION.md) adds
+reviewed recording analysis, source-linked personal context profiles and draft
+refresh schedules, Linear/ClickUp project actions, durable visual plugin drafts,
+reviewed mail delivery from completed worker tasks, responsibility monitor
+controls, and browser observations of exact website deployments. Recording
+analysis uses a separate API connection; ordinary text keeps ChatGPT sign-in.
+
 The [follow-through update](docs/DECEMBER_10_FOLLOW_THROUGH.md) adds Linear and ClickUp read-only project connections, an approved-memory overview, opt-in local evidence-driven follow-up preparation, and editable unsent reply drafts for verified completed worker email tasks. These extend the existing owner-controlled desktop workflows; no hosted service is provisioned.
 
 The latest [integrated workflow update](docs/DECEMBER_10_PARITY_IMPLEMENTATION.md)

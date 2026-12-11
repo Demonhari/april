@@ -88,6 +88,37 @@
             if (same(current) && row.isConnected && panel.open) api().copy_text("To: " + draft.to + "\nSubject: " + draft.subject + "\n\n" + body.value);
           };
           preview.replaceChildren(el("strong", "", "Unsent reply draft"), el("p", "note", "To: " + draft.to), el("p", "note", "Subject: " + draft.subject), el("p", "caption", draft.note + (draft.truncated ? " The result was shortened to 16,000 characters." : "") + (draft.attachment_omitted ? " Warning: " + String(draft.attachment_omitted) + " inbound attachment(s) were omitted." : "")), body, copy);
+          const available = ["gmail", "microsoft"].filter(name => state.connections?.[name] && state.write_connections?.[name]);
+          if (available.length) {
+            const provider = el("select"), choose = el("label", "stack-field", "Send using a reviewed mail connection"), exact = el("div");
+            provider.setAttribute("aria-label", "Reviewed mail connection");
+            for (const name of available) { const option = el("option", "", name === "gmail" ? "Gmail" : "Microsoft"); option.value = name; provider.append(option); }
+            choose.append(provider);
+            const prepareAction = el("button", "", "Review exact email action");
+            let mailReview = null;
+            function invalidate() { mailReview = null; exact.replaceChildren(); }
+            body.addEventListener("input", invalidate); provider.onchange = invalidate;
+            prepareAction.onclick = async () => {
+              if (!same(current) || !row.isConnected || !panel.open) return;
+              invalidate();
+              const selected = provider.value, edited = body.value;
+              const value = await action(() => api().prepare_remote_email_action(receipt.id, selected, edited));
+              if (!value || !same(current) || !row.isConnected || !panel.open || provider.value !== selected || body.value !== edited) return;
+              mailReview = value;
+              const payload = el("pre", "evidence-json", value.preview || ""), approve = el("button", "primary", "Approve and send email");
+              exact.replaceChildren(el("p", "note", value.note + (value.subject_shortened ? " The subject was shortened to the mail provider's 250-character action limit." : "")), payload, approve);
+              approve.onclick = async () => {
+                if (!mailReview || !same(current) || !row.isConnected || !panel.open) return;
+                const reviewId = mailReview.id, chatId = mailReview.chat_id; mailReview = null; approve.disabled = true;
+                const result = await action(() => api().approve_external_action(reviewId));
+                if (!same(current) || !row.isConnected || !panel.open) return;
+                const note = el("p", "note", result ? "The provider accepted the reviewed action. Review its saved receipt; this does not verify delivery." : "No confirmed send is shown here. Review the receipt and provider mailbox before preparing another action.");
+                exact.replaceChildren(note);
+                if (chatId) { const openReceipt = el("button", "", "Open email action receipt"); openReceipt.onclick = () => { if (same(current)) { panel.close(); select(chatId); } }; exact.append(openReceipt); }
+              };
+            };
+            preview.append(choose, prepareAction, exact);
+          } else preview.append(el("p", "caption", "To send from APRIL, connect Gmail or Microsoft and enable reviewed mail actions in Connected apps. The worker remains read-only."));
         };
         row.append(prepare, preview);
       }

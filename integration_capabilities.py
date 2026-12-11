@@ -141,7 +141,7 @@ class IntegrationCapabilitiesMixin:
             elif provider in {"linear", "clickup"}:
                 from project_connectors import TOKEN_HELP
                 steps = [TOKEN_HELP[provider], "Use Connect and enter the personal token only in the native secure field.",
-                         "Select this app for a chat or read-only schedule. APRIL does not request mutations or automatic renewal.",
+                         "Select this app for chat reads or read-only schedules. Separately enabled create, update and comment actions require exact native review. Credentials are not renewed automatically.",
                          "Run Check connection now; specific reads still depend on your permissions."]
             else:
                 steps = ["Create a fine-grained GitHub token limited to the repositories you need." if provider == "github" else

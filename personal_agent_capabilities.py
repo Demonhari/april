@@ -24,7 +24,30 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
         return value
 
     def personal_agent_state(self):
-        return self._action(lambda: self._personal_agent_store().state(self._require()), allow_during_work=True)
+        def action():
+            from responsibility_monitors import ResponsibilityMonitors
+            owner = self._require()
+            monitors = ResponsibilityMonitors(self.store)
+            value = self._personal_agent_store().state(owner)
+            for row in value["items"]:
+                row["monitors"] = monitors.status(owner, row["id"])
+            return value
+        return self._action(action, allow_during_work=True)
+
+    def set_responsibility_monitor(self, ident, control_digest, enabled):
+        def action():
+            from responsibility_monitors import ResponsibilityMonitors
+            owner = self._require()
+            monitors = ResponsibilityMonitors(self.store)
+            if enabled:
+                with self.store.lock:
+                    row = monitors._control(owner, ident)
+                if row["model"] not in {model["slug"] for model in self.models}:
+                    raise ChatError("The monitor's model is unavailable. Review a new check with an available model.")
+                if any(not self.connection_state.get(provider) for provider in row["providers"]):
+                    raise ChatError("Reconnect every selected app before resuming this check.")
+            return monitors.set_enabled(owner, ident, control_digest, enabled, self._confirm_native, lambda: self.owner)
+        return self._action(action, allow_during_work=True)
 
     def save_responsibility(self, spec, ident=None, revision=None):
         return self._action(lambda: self._personal_agent_store().save(self._require(), spec, ident, revision), allow_during_work=True)

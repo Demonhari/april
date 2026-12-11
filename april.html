@@ -416,7 +416,7 @@ function paintConnections(){
  const btn=el("button","",connected?"Disconnect":"Connect read-only");btn.disabled=localBusy||state.busy;
  btn.onclick=()=>action(()=>connected?api().disconnect_app(id):api().connect_app(id,false));
  const upgrade=el("button","",writable?"Reconnect read-only":"Enable reviewed actions");upgrade.disabled=localBusy||state.busy;
- upgrade.onclick=()=>action(()=>api().connect_app(id,!writable));row.append(labelBox,btn);if(["github","render","gmail","drive","calendar"].includes(id))row.append(upgrade);root.append(row);}
+ upgrade.onclick=()=>action(()=>api().connect_app(id,!writable));row.append(labelBox,btn);if(["github","render","gmail","drive","calendar","linear","clickup"].includes(id))row.append(upgrade);root.append(row);}
 
 }
 let libraryMatches=null;

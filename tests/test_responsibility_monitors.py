@@ -154,6 +154,65 @@ class ResponsibilityMonitorTests(unittest.TestCase):
             states.append((latest["state"], latest["notified"]))
         self.assertEqual(states, [("baseline", 0), ("unchanged", 0), ("changed", 1)])
 
+    def test_status_pause_and_reviewed_resume_preserve_exact_scopes(self):
+        ident = self.create()
+        status = self.monitors.status("owner", self.row["id"])[0]
+        self.assertTrue(status["scope_current"])
+        self.monitors.set_enabled("owner", ident, status["control_digest"], False,
+                                  lambda *_: self.fail("Pausing needs no new grant"), lambda: "owner")
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE schedules SET state='interrupted',last_error='Previous attempt interrupted' WHERE id=?", (ident,))
+        status = self.monitors.status("owner", self.row["id"])[0]
+        self.assertEqual(status["state"], "interrupted")
+        self.assertFalse(status["enabled"])
+        dialogs = []
+        def confirm(title, message):
+            dialogs.append(message)
+            self.assertIn("Previous attempt interrupted", message)
+            self.assertIn('"providers": []', message)
+            self.assertIn("No pending tool call is replayed", message)
+            return True
+        result = self.monitors.set_enabled("owner", ident, status["control_digest"], True, confirm, lambda: "owner")
+        self.assertTrue(result["enabled"])
+        self.assertEqual(len(dialogs), 1)
+        row = next(item for item in self.schedules.list("owner") if item["id"] == ident)
+        self.assertEqual((row["state"], row["enabled"], row["providers"], row["web"]), ("queued", 1, [], 0))
+        self.assertIsNone(row["chat_id"])
+
+    def test_monitor_resume_checks_owner_state_and_objective_after_native_dialog(self):
+        ident = self.create()
+        self.schedules.update("owner", ident, False)
+        status = self.monitors.status("owner", self.row["id"])[0]
+        with self.assertRaises(ChatError):
+            self.monitors.set_enabled("other", ident, status["control_digest"], True, lambda *_: True, lambda: "other")
+        self.assertFalse(self.monitors.set_enabled("owner", ident, status["control_digest"], True, lambda *_: False, lambda: "owner"))
+        def change(*_):
+            row = self.agent.detail("owner", self.row["id"])
+            self.agent.change_state("owner", row["id"], row["revision"], False)
+            return True
+        with self.assertRaises((ChatError, ScheduleError)):
+            self.monitors.set_enabled("owner", ident, status["control_digest"], True, change, lambda: "owner")
+        row = self.monitors.status("owner", self.row["id"])[0]
+        self.assertFalse(row["enabled"])
+        self.assertFalse(row["scope_current"])
+        with self.assertRaises(ScheduleError):
+            self.monitors.set_enabled("owner", ident, row["control_digest"], True,
+                                      lambda *_: self.fail("Do not review invalidated scope"), lambda: "owner")
+
+    def test_monitor_control_rejects_stale_receipt_and_running_state(self):
+        ident = self.create()
+        self.schedules.update("owner", ident, False)
+        old = self.monitors.status("owner", self.row["id"])[0]
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE schedules SET last_error='New completion information' WHERE id=?", (ident,))
+        with self.assertRaisesRegex(ChatError, "changed"):
+            self.monitors.set_enabled("owner", ident, old["control_digest"], True, lambda *_: True, lambda: "owner")
+        with self.store.lock, self.store.db:
+            self.store.db.execute("UPDATE schedules SET state='running' WHERE id=?", (ident,))
+        current = self.monitors.status("owner", self.row["id"])[0]
+        with self.assertRaisesRegex(ChatError, "running"):
+            self.monitors.set_enabled("owner", ident, current["control_digest"], False, lambda *_: True, lambda: "owner")
+
 
 if __name__ == "__main__":
     unittest.main()

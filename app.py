@@ -76,6 +76,8 @@ from code_projects_capabilities import CodeProjectsCapabilitiesMixin
 from code_projects import CODE_PROJECT_TOOLS
 from analytics_capabilities import AnalyticsCapabilitiesMixin
 from container_analytics import ANALYTICS_TOOLS
+from recording_analysis_capabilities import RecordingAnalysisMixin
+from memory_profile_capabilities import MemoryProfileCapabilitiesMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -132,7 +134,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(PrivateChatsMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -347,7 +349,7 @@ class Bridge(PrivateChatsMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabili
             owner=self._require()
             if provider not in PROVIDERS or type(allow_write) is not bool:
                 raise ConnectionError("Unknown connected app or permission mode.")
-            if allow_write and provider not in {"github","render","gmail","drive","calendar"}:
+            if allow_write and provider not in {"github","render","gmail","drive","calendar","linear","clickup"}:
                 raise ConnectionError("This connection supports read-only tools. Reviewed writes are unavailable.")
             if not self._confirm_native("Connect "+PROVIDERS[provider] +"?",
                     ("APRIL requests read access and separately reviewed write actions. Each write requires its own approval. " if allow_write else "APRIL requests read-only data. ")+
@@ -385,15 +387,38 @@ class Bridge(PrivateChatsMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabili
         def action():
             owner=self._require()
             checked=validate_action(spec)
-            if not self.write_state.get(checked["provider"]):
-                raise ActionError("Enable reviewed actions in Connected apps first.")
+            connection=self._external_action_identity(owner,checked["provider"])
             selected=self._chat_store(owner,chat_id) if chat_id else None
             if selected is self.temporary:
                 raise ChatError("Use a saved conversation for reviewed external actions.")
             review=self.action_reviews.add(owner,checked)
-            self._review_context[review["id"]]={"owner":owner,"chat_id":chat_id,"spec":checked}
+            self._review_context[review["id"]]={"owner":owner,"chat_id":chat_id,"spec":checked,
+                "connection_id":connection,"spec_digest":self._external_action_digest(checked)}
             return review
         return self._action(action)
+
+    @staticmethod
+    def _external_action_digest(spec):
+        return hashlib.sha256(json.dumps(spec,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+
+    def _external_action_identity(self,owner,provider):
+        if self._require()!=owner or not self.write_state.get(provider):
+            raise ActionError("The account or reviewed-action permission changed. Prepare a fresh review.")
+        if not self.connections.write_status(owner).get(provider):
+            raise ActionError("Enable reviewed actions in Connected apps first.")
+        record=self.connections.get(owner,provider)
+        connection=record.get("connection_id") if isinstance(record,dict) else None
+        if not isinstance(connection,str) or not connection:
+            raise ActionError("Reconnect this app before preparing a reviewed action.")
+        return connection
+
+    def _check_external_action(self,owner,spec,context):
+        if (not isinstance(context,dict) or context.get("owner")!=owner
+                or context.get("spec_digest")!=self._external_action_digest(spec)
+                or context.get("connection_id")!=self._external_action_identity(owner,spec["provider"])):
+            raise ActionError("The reviewed payload or app connection changed. Prepare a fresh review.")
+        if context.get("chat_id"):
+            self.store._require(owner,context["chat_id"])
 
     def approve_external_action(self,ident):
         def action():
@@ -401,22 +426,33 @@ class Bridge(PrivateChatsMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabili
             spec=self.action_reviews.take(owner,ident)
             context=self._review_context.pop(ident,None)
             provider=spec["provider"]
-            if not self.write_state.get(provider):
-                raise ActionError("Reviewed actions are not enabled for this app.")
+            self._check_external_action(owner,spec,context)
+            notices=""
+            if provider in {"linear","clickup"}:
+                from project_actions import CONCURRENCY_NOTICE, NOTIFICATION_NOTICE
+                notices="\n\n"+NOTIFICATION_NOTICE
+                if spec["action"].startswith("update_") or spec["action"]=="add_comment":
+                    notices+="\n"+CONCURRENCY_NOTICE
             if not self._confirm_native("Execute reviewed action?",
-                    action_label(spec)+" via "+PROVIDERS[provider]+". This sends the reviewed payload to the provider. No automatic retries."):
+                    action_label(spec)+" via "+PROVIDERS[provider]+".\n\n"+
+                    json.dumps(spec,ensure_ascii=False,indent=2,allow_nan=False)+
+                    "\n\nThis sends exactly this payload using the reviewed app connection. No automatic retries."+notices):
                 return False
+            self._check_external_action(owner,spec,context)
+            token=self.connections.token(owner,provider)
+            self._check_external_action(owner,spec,context)
             receipt_id=None
             if context and context["owner"]==owner and context["chat_id"]:
                 receipt_id=self.ledger.receipt(owner,context["chat_id"],provider,spec["action"],"pending",spec,{"note":"Approved; awaiting the provider response."},ident)
             try:
-                result=asyncio.run(execute_action(spec,self.connections.token(owner,provider)))
+                result=asyncio.run(execute_action(spec,token))
             except Exception:
                 if receipt_id:
                     self.ledger.receipt_update(owner,receipt_id,"uncertain",{"note":"No confirmed result. Verify provider state before repeating this action."})
                 raise
             if receipt_id:
                 self.ledger.receipt_update(owner,receipt_id,"succeeded",result)
+            self._check_external_action(owner,spec,context)
             return result
         return self._action(action)
 

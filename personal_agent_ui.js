@@ -29,8 +29,8 @@
   const open = el("button", "", "Responsibilities"); open.id = "responsibilities-open";
   document.querySelector(".workspace-nav").append(open);
   let identity = null, generation = 0, request = 0, data = null, editing = null, pending = null;
-  const currentScope = () => state.connected ? capabilities().account_scope || state.email : null;
-  const valid = token => token === generation && state.connected;
+  const currentScope = () => state.connected && !state.private_chat ? capabilities().account_scope || state.email : null;
+  const valid = token => token === generation && !!currentScope();
   const goWork = () => { dialog.close(); preview.close(); $("work-board").click(); };
   function clear() {
     generation++; request++; data = editing = pending = null;
@@ -43,7 +43,7 @@
   }
   function paintAvailability() {
     const who = currentScope(); if (who !== identity) { identity = who; clear(); }
-    const busy = localBusy || !state.connected, due = capabilities().responsibilities?.due || 0;
+    const busy = localBusy || !currentScope(), due = capabilities().responsibilities?.due || 0;
     open.textContent = "Responsibilities" + (due ? " (" + due + " due)" : ""); open.disabled = busy;
     for (const id of ["responsibilities-refresh", "responsibility-new", "responsibility-save", "responsibility-work", "responsibility-schedules"]) $(id).disabled = busy;
     $("responsibility-action-queue").disabled = busy || !pending;
@@ -81,6 +81,18 @@
       }
       for (const suggestion of row.suggestions || []) card.append(el("p", "caption", suggestion.label + " — " + suggestion.reason));
       if (row.latest_action) card.append(el("p", "caption", "Latest next action: " + (row.latest_action.status || "removed") + ". Its exact checkpoint is saved in activity."));
+      for (const check of row.monitors || []) {
+        const health = el("div", "responsibility-check"), controls = el("div", "section-row");
+        health.append(el("strong", "", "Read-only check · " + check.state), el("p", "caption", check.model + " · apps: " + ((check.providers || []).join(", ") || "none") + (check.web ? " · web enabled" : "") + (check.enabled ? " · next due " + new Date(check.next_due * 1000).toLocaleString() : " · paused")));
+        health.append(el("p", check.scope_current ? "caption" : "note", check.scope_note));
+        if (check.last_error) health.append(el("p", "note", check.last_error));
+        const toggle = el("button", "", check.enabled ? "Pause read-only check" : "Review and resume check");
+        toggle.dataset.unavailable = String(check.state === "running" || !check.enabled && !check.scope_current);
+        toggle.onclick = async () => { const token = generation; const value = await action(() => api().set_responsibility_monitor(check.id, check.control_digest, !check.enabled), true); if (value && valid(token)) await refresh(); };
+        controls.append(toggle);
+        if (check.chat_id) { const result = el("button", "", "Open check result"); result.onclick = () => { dialog.close(); select(check.chat_id); }; controls.append(result); }
+        health.append(controls); card.append(health);
+      }
       const controls = el("div", "section-row"), next = el("button", "", "Prepare next action"), review = el("button", "", "Record review"), timeline = el("button", "", "Activity"), edit = el("button", "", "Edit"), toggle = el("button", "", row.state === "active" ? "Pause" : "Resume"), remove = el("button", "", "Remove");
       const note = el("textarea"); note.maxLength = 2000; note.rows = 2; note.placeholder = "Optional review note"; note.setAttribute("aria-label", "Review note for " + row.title);
       next.dataset.unavailable = review.dataset.unavailable = String(row.state !== "active");

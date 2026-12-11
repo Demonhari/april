@@ -39,9 +39,11 @@ class WebsiteReleaseTests(unittest.TestCase):
             def _save_bytes(self, path, data): self.saved = (path, data); return True
         host = Host(); host.store = self.store; host.code_workspace = self.workspace; host.code_workflow = self.workflow
         host.execution = SimpleNamespace(status=lambda: {"enabled": True, "workspace": str(self.folder)})
-        host.connection_records = {provider: {"connection_id": provider+"-connection", "token": "fake-"+provider+"-token"} for provider in ("github", "render")}
+        host.connection_records = {provider: {"connection_id": provider+"-connection", "token": "fake-"+provider+"-token",
+            "allow_reviewed_writes": provider == "render"} for provider in ("github", "render")}
         host.connections = SimpleNamespace(get=lambda owner, provider: host.connection_records.get(provider),
-            token=lambda owner, provider: host.connection_records[provider]["token"])
+            token=lambda owner, provider: host.connection_records[provider]["token"],
+            write_status=lambda owner: {provider: row.get("allow_reviewed_writes", False) for provider, row in host.connection_records.items()})
         host.write_state = {"render": True}; host._confirm_native = Mock(return_value=True)
         host.ledger = SimpleNamespace(receipt=Mock(return_value="receipt"), receipt_update=Mock())
         host.saved = None
@@ -267,6 +269,18 @@ class WebsiteReleaseTests(unittest.TestCase):
         with patch("website_release.read_static_service", AsyncMock(return_value=service)), patch("reviewed_actions.execute_action", AsyncMock()) as execute:
             review = host.prepare_site_deployment(summary["id"], "srv-test")
             with self.assertRaisesRegex(ChatError, "source changed"):
+                host.approve_site_deployment(review["id"])
+            execute.assert_not_awaited()
+
+    def test_stored_render_permission_revoked_during_native_confirmation_blocks_deployment(self):
+        host, summary, _, _, _, service = self.prepared()
+        def confirm(*args):
+            host.connection_records["render"]["allow_reviewed_writes"] = False
+            return True
+        host._confirm_native = confirm
+        with patch("website_release.read_static_service", AsyncMock(return_value=service)), patch("reviewed_actions.execute_action", AsyncMock()) as execute:
+            review = host.prepare_site_deployment(summary["id"], "srv-test")
+            with self.assertRaisesRegex(ChatError, "authorization changed"):
                 host.approve_site_deployment(review["id"])
             execute.assert_not_awaited()
 

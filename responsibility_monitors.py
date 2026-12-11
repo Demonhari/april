@@ -34,6 +34,75 @@ class ResponsibilityMonitors:
                 owner TEXT NOT NULL, responsibility_id TEXT NOT NULL,
                 scope_digest TEXT NOT NULL, approved_revision INTEGER NOT NULL, created REAL NOT NULL)""")
 
+    def _control(self, owner, ident):
+        row = self.store.db.execute("""SELECT s.*,m.responsibility_id,m.scope_digest
+            FROM responsibility_monitors m JOIN schedules s ON s.id=m.schedule_id AND s.owner=m.owner
+            WHERE m.owner=? AND m.schedule_id=?""", (owner, ident)).fetchone()
+        if row is None:
+            raise ChatError("This responsibility check is unavailable in the current account.")
+        value = dict(row)
+        value["providers"] = json.loads(value["providers"])
+        value["control_digest"] = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                                           separators=(",", ":")).encode()).hexdigest()
+        return value
+
+    def status(self, owner, responsibility_id):
+        """Expose actual schedule health and receipts without running work."""
+        with self.store.lock:
+            self.agent._row(owner, responsibility_id)
+            ids = self.store.db.execute("SELECT schedule_id FROM responsibility_monitors WHERE owner=? AND responsibility_id=? ORDER BY created DESC",
+                                        (owner, responsibility_id)).fetchall()
+            result = []
+            for ident, in ids:
+                row = self._control(owner, ident)
+                fields = ("id", "title", "state", "enabled", "next_due", "last_run", "last_error", "chat_id", "model", "providers", "web", "control_digest")
+                value = {key: row[key] for key in fields}
+                try:
+                    self.current(owner, ident)
+                    value.update(scope_current=True, scope_note="Uses the reviewed objective and linked source identities.")
+                except ScheduleError as exc:
+                    value.update(scope_current=False, scope_note=str(exc))
+                result.append(value)
+            return result
+
+    def set_enabled(self, owner, ident, expected, enabled, confirm, current_owner):
+        if not isinstance(ident, str) or not isinstance(expected, str) or type(enabled) is not bool:
+            raise ChatError("Choose the current saved responsibility check.")
+        with self.store.lock:
+            row = self._control(owner, ident)
+            if row["control_digest"] != expected or row["state"] == "running":
+                raise ChatError("The scheduled check changed or is running. Refresh its receipt first.")
+            if enabled:
+                self.current(owner, ident)
+                if row["enabled"]:
+                    raise ChatError("This check is already enabled.")
+                active = self.store.db.execute("""SELECT 1 FROM responsibility_monitors m JOIN schedules s
+                    ON s.id=m.schedule_id AND s.owner=m.owner WHERE m.owner=? AND m.responsibility_id=?
+                    AND s.id!=? AND (s.enabled=1 OR s.state='running')""", (owner, row["responsibility_id"], ident)).fetchone()
+                if active:
+                    raise ChatError("Another check is active for this responsibility. Pause it before resuming this one.")
+        if enabled:
+            review = {key: row[key] for key in ("title", "prompt", "model", "providers", "web", "interval_seconds", "last_error", "chat_id")}
+            if confirm("Resume this read-only check?", json.dumps(review, ensure_ascii=False, indent=2) +
+                    "\n\nReview the previous result before resuming an interrupted or failed check. This enables a new read-only run "
+                    "at the next due check with the same approved objective and sources, using ChatGPT plan allowance. "
+                    "No pending tool call is replayed, no completed result is assumed, and no external write is granted.") is not True:
+                return False
+        with self.store.lock, self.store.db:
+            if current_owner() != owner or self._control(owner, ident)["control_digest"] != expected:
+                raise ChatError("The account or scheduled check changed during review. Refresh first.")
+            if enabled:
+                self.current(owner, ident)
+                active = self.store.db.execute("""SELECT 1 FROM responsibility_monitors m JOIN schedules s
+                    ON s.id=m.schedule_id AND s.owner=m.owner WHERE m.owner=? AND m.responsibility_id=?
+                    AND s.id!=? AND (s.enabled=1 OR s.state='running')""", (owner, row["responsibility_id"], ident)).fetchone()
+                if active:
+                    raise ChatError("Another responsibility check became active during review.")
+            self.store.db.execute("UPDATE schedules SET enabled=?,state=?,last_error='' WHERE owner=? AND id=?",
+                                  (int(enabled), "queued" if enabled else "paused", owner, ident))
+            return {"enabled": enabled, "schedule_id": ident,
+                    "note": "Read-only check resumed with the reviewed scope." if enabled else "Read-only check paused."}
+
     def prepare(self, owner, ident, revision, review_digest, model, providers, web, when):
         with self.store.lock:
             row, view = self.agent._current(owner, ident, revision, review_digest)

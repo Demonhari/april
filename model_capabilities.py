@@ -4,7 +4,9 @@ The account catalog determines model access. These defaults never add a model
 to that catalog. Explicit catalog restrictions always win. ChatGPT's Ultra is a
 product orchestration setting, not a Responses API reasoning.effort value.
 
-Reviewed 2026-12-05:
+Reviewed 2026-12-12:
+https://developers.openai.com/api/docs/models/gpt-6.3-astra
+https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
 https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
 https://developers.openai.com/api/docs/guides/deployment-checklist
 https://developers.openai.com/api/docs/models/gpt-6.1-sol
@@ -18,6 +20,7 @@ import re
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _STANDARD = ("low", "medium", "high", "xhigh", "max")
 _KNOWN = {
+    "gpt-6.3-astra": (_STANDARD, 1050000, 922000, 128000),
     "gpt-6.2-astra": (_STANDARD, 1050000, 922000, 128000),
     "gpt-6.2-sol": (_STANDARD, 1050000, 922000, 128000),
     "gpt-6.1-sol": (_STANDARD, 1050000, 922000, 128000),

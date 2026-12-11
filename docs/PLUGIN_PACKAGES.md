@@ -1,9 +1,20 @@
 # APRIL plugin package format
 
-Open **Capabilities → Plugin packages → Save example package**, edit the JSON,
-then choose **Import package**. Review the instructions, endpoints and digest
-before installing. Use **Tools → Instruction skills** to select the installed
-skill for a message. Connections are set up separately.
+Open **Capabilities → Plugin packages → Create plugin** to author a package in
+the visual editor. Fill in its ID, version, name and instructions; optionally
+add provider IDs and MCP connection recommendations. **Save draft** keeps an
+incomplete form locally for this signed-in account, without installing a skill.
+Saved drafts can be resumed after closing APRIL. Each save checks the last saved
+revision, so an old editor cannot overwrite a newer draft. Up to 50 drafts are
+kept per account. Before closing or switching away from unsaved changes, save
+them or choose **Discard changes**; discarding editor changes keeps saved drafts.
+
+Use **Review plugin** to validate the complete package. An update shows exact
+before/after field values, including the instruction text. Native confirmation
+installs the reviewed package as a local instruction skill. Select that skill
+through **Tools → Instruction skills** for a message. Connections are set up
+separately. You can also save an example JSON package, edit it externally, and
+choose **Import package**.
 
 ```json
 {
@@ -21,7 +32,8 @@ skill for a message. Connections are set up separately.
 Required fields are `schema_version`, `id`, `version`, `name` and `instructions`.
 The ID is a lowercase name such as `personal.research` or `project-review`.
 Version has three numeric components, for example `1.2.0`. Changed content needs
-a different version. Instructions are limited to 24,000 characters, description
+a newer version. An older version can only be restored from exact retained
+version history through a separate review. Instructions are limited to 24,000 characters, description
 to 500 and name to 80. The complete UTF-8 file must not exceed 128 KB. Duplicate
 JSON keys and unknown fields are rejected.
 
@@ -56,6 +68,12 @@ package revision and the managed skill revision. If the skill was edited
 separately, first remove the package; the edited skill is retained. Restore uses
 an available historical manifest through the same preview/native review flow.
 Export writes a credential-free manifest to a native-selected destination.
+The installed package records its SHA-256 digest and whether it came from the
+visual editor, an imported filename, an unverified catalog snapshot, or a
+historical restore. Catalog installs retain the catalog source and digest.
+These records describe local provenance; they do not authenticate a publisher.
+Exported manifests remain portable data-only packages, without local account
+IDs, draft records, credential records or permission grants.
 
 The loader is data-only. Generated instructions remain subordinate to the
 current request and APRIL's existing scopes/reviews. There are no executable

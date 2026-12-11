@@ -71,6 +71,40 @@ class RemoteWorkCapabilitiesMixin:
             return draft
         return self._remote_action(action,allow_during_work=True)
 
+    def prepare_remote_email_action(self, receipt_id, provider, body):
+        """Turn an explicitly edited verified receipt into the normal mail review.
+
+        The hosted worker remains read-only. Only the Mac's separately granted
+        mail connector can execute the resulting one-use native review.
+        """
+        def action():
+            from reviewed_actions import validate_action
+            owner = self._require()
+            if provider not in ("gmail", "microsoft"):
+                raise ChatError("Choose Gmail or Microsoft with reviewed mail actions enabled.")
+            if not isinstance(body, str) or not 1 <= len(body) <= 16000 or not body.strip():
+                raise ChatError("Review a nonempty reply of at most 16,000 characters.")
+            connection = self.remote_work.connection_identity(owner)
+            mail_connection = self._external_action_identity(owner, provider)
+            draft = asyncio.run(self.remote_work.prepare_email_reply(owner, receipt_id))
+            if (self._require() != owner or self.remote_work.connection_identity(owner) != connection
+                    or self._external_action_identity(owner, provider) != mail_connection):
+                raise ChatError("The account, mail app or worker connection changed. Select the receipt again.")
+            # Email ingestion has no provider mailbox message ID, so this is a
+            # new plain-text message, not a fabricated provider thread reply.
+            spec = validate_action({"provider": provider, "action": "send_mail", "arguments": {
+                "to": [draft["to"]], "subject": draft["subject"][:250], "body": body}})
+            chat_id = self.store.create(owner)
+            self.store.rename(owner, chat_id, "Email reply review · " + draft["subject"][:120])
+            prepared = self.prepare_external_action(spec, chat_id)
+            if prepared.get("error") or not isinstance(prepared.get("value"), dict):
+                raise ChatError(prepared.get("error") or "The mail action could not be prepared. Nothing was sent.")
+            return {**prepared["value"], "chat_id": chat_id, "source_receipt_id": receipt_id,
+                "subject_shortened": len(draft["subject"]) > 250, "sent": False,
+                "note": "Review the exact recipient, subject and body below. This sends a new plain-text email through your selected local mail connection, without attachments. "
+                        "Native confirmation is still required; the server cannot send it. Delivery is not guaranteed by an accepted provider request."}
+        return self._remote_action(action)
+
     def resume_remote_job(self,ident):
         def action():
             owner=self._require()

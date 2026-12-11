@@ -317,7 +317,8 @@ class PrivateChatsMixin:
                     "extensions": [], "skills": [], "assistants": [], "study_decks": [], "datasets": [],
                     "default_assistant": {"selection": None, "revision": 0}, "recall": None,
                     "memory": {"auto": False, "active": 0, "suggested": 0}, "generated_images": [],
-                    "voice": {"active": False, "available": False}, "realtime_voice": {"active": False}}
+                    "voice": {"active": False, "available": False}, "realtime_voice": {"active": False},
+                    "recording_analysis": {"connected": False, "available": False}}
             return state
 
     def _private_ui_operation(self, name, operation):

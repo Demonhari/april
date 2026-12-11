@@ -46,6 +46,19 @@ class ResponsibilityMonitorUITests(BrowserHarness):
         self.assertFalse(self.page.evaluate("uiCalls.some(row=>row.name==='monitor_responsibility')"))
         self.assertFalse(self.page.locator("#responsibility-monitor-dialog").evaluate("node=>node.open"))
 
+    def test_failed_check_shows_source_scope_and_requires_explicit_resume(self):
+        page = self.page
+        page.evaluate("""personalData.items[0].monitors=[{id:'check1',state:'interrupted',enabled:false,model:'model1',providers:['github'],web:false,scope_current:true,scope_note:'Reviewed source IDs only',last_error:'Review the partial result before continuing.',chat_id:'chat1',control_digest:'exact-monitor-state'}]""")
+        page.locator("#responsibilities-open").click()
+        page.wait_for_function("document.querySelector('#responsibilities-list .responsibility-check') && !localBusy")
+        self.assertIn("interrupted", page.locator(".responsibility-check").text_content())
+        self.assertIn("Review the partial result", page.locator(".responsibility-check").text_content())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='set_responsibility_monitor')"))
+        page.get_by_role("button", name="Review and resume check", exact=True).click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='set_responsibility_monitor') && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='set_responsibility_monitor').args"), ["check1", "exact-monitor-state", True])
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='run_work_item')"))
+
 
 if __name__ == "__main__":
     import unittest

@@ -4,7 +4,7 @@ from contextlib import ExitStack
 import threading
 import time
 
-from chat import chat_with_tools
+from chat import chat_with_tools, stream
 from connections import SCHEMAS, dispatch_many
 from github_read import GITHUB_READ_NAMES
 from local_tools import LOCAL_TOOLS
@@ -78,6 +78,8 @@ def run_job(bridge, job):
     monitor_scope = None
     briefings = None
     briefing_scope = None
+    profiles = None
+    profile_scope = None
 
     def current_owner():
         with bridge.guard:
@@ -89,6 +91,8 @@ def run_job(bridge, job):
                 monitors.current(owner, ident, monitor_scope)
             if briefings is not None and briefing_scope is not None:
                 briefings.current(owner, ident, briefing_scope)
+            if profiles is not None and profile_scope is not None:
+                profiles.scheduled_context(owner, ident, profile_scope)
 
     class ScopedAccount:
         async def access_token(self):
@@ -115,11 +119,22 @@ def run_job(bridge, job):
         if briefing_context:
             observations.append(briefing_context["observation"])
             task_prompt += briefing_context["prompt"]
-        chat_id = store.create(owner)
+        from memory_profiles import MemoryProfiles
+        profiles = MemoryProfiles(store)
+        profile_context = profiles.scheduled_context(owner, ident)
+        profile_scope = profile_context["scope_digest"] if profile_context else None
+        if profile_context:
+            if providers or job["web"]:
+                raise ScheduleError("Profile refreshes use only selected approved memories. Review a new profile schedule.")
+            observations.append(profile_context["observation"])
+            task_prompt += profile_context["prompt"]
+        chat_id = store.create(owner, profile_context["sources"]["scope_project"] if profile_context else "")
         if running is not None:
             with bridge.guard:running.chat_id=chat_id
         store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
         schedules.attach_result(owner, ident, chat_id)
+        if profile_context:
+            profiles.register_scheduled(owner, ident, chat_id, job["model"], task_prompt, profile_scope)
         mid, prompt, _ = store.begin_turn(owner, chat_id, task_prompt)
         run_id = ledger.begin(owner, chat_id)
         options = {"mode": "research" if job["web"] else "work", "web": bool(job["web"]),
@@ -127,6 +142,8 @@ def run_job(bridge, job):
                    "personalization": "This is explicitly scheduled read-only work. Report evidence and uncertainties. No external actions, code execution, browser, images or extension calls are authorized. Do not promise future work beyond this run."}
         def delta(value):
             current_owner()
+            if profile_scope is not None and (not isinstance(value, str) or sum(map(len, chunks)) + len(value) > 40000):
+                raise ScheduleError("The profile draft exceeded its output limit. Review the result before enabling the schedule again.")
             chunks.append(value)
             store.save(owner, chat_id, mid, "".join(chunks), "streaming")
         def activity(value):
@@ -163,10 +180,15 @@ def run_job(bridge, job):
                 if running is not None:running.loop,running.task=bridge.loop,bridge.task
                 current_owner()
             try:
-                await asyncio.wait_for(chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
-                    execute=execute, on_activity=activity, options=options), MAX_RUN_SECONDS)
+                if profile_scope is not None:
+                    await asyncio.wait_for(stream(ScopedAccount(), job["model"], prompt, delta,
+                        options={"web": False}, on_activity=activity), min(MAX_RUN_SECONDS, 180))
+                else:
+                    await asyncio.wait_for(chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
+                        execute=execute, on_activity=activity, options=options), MAX_RUN_SECONDS)
             except TimeoutError:
-                raise ScheduleError("The scheduled run reached its 15-minute limit. Review its result before enabling it again.") from None
+                duration = "three-minute" if profile_scope is not None else "15-minute"
+                raise ScheduleError("The scheduled run reached its " + duration + " limit. Review its result before enabling it again.") from None
         asyncio.run(work())
         current_owner()
         status = "complete"
@@ -178,7 +200,7 @@ def run_job(bridge, job):
         # Persistence errors must not strand the UI or silently requeue paid work.
         try:
             with ExitStack() as finishing:
-                if briefing_scope is not None or monitor_scope is not None:
+                if briefing_scope is not None or monitor_scope is not None or profile_scope is not None:
                     # Keep the established guard -> store lock order. A profile
                     # edit must either invalidate this completion or pause the
                     # next run after it; finish() cannot undo a concurrent pause.

@@ -4,7 +4,7 @@ from pathlib import Path
 MODULES = (
     "extension_ui.js", "memory_work_ui.js", "artifact_workspace_ui.js", "desktop_ui.js", "native_voice_ui.js", "production_ui.js",
     "coding_workflow_ui.js", "integration_ui.js", "coding_lifecycle_ui.js", "remote_work_ui.js",
-    "media_workflow_ui.js", "preview_ui.js", "task_ui.js", "followup_ui.js", "reasoning_ui.js",
+    "media_workflow_ui.js", "recording_analysis_ui.js", "memory_profile_ui.js", "preview_ui.js", "task_ui.js", "followup_ui.js", "reasoning_ui.js",
     "coding_acceptance_ui.js", "research_ui.js", "response_evaluation_ui.js", "experience_ui.js", "analytics_ui.js",
     "intelligence_ui.js", "workspace_hub_ui.js", "realtime_voice_ui.js", "information_ui.js", "task_assistance_ui.js",
     "output_workflows_ui.js", "space_ui.js", "scientific_ui.js",

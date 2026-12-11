@@ -34,6 +34,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         self._init_realtime_voice()
         self._init_information_capabilities()
         self._init_media_workflows()
+        self._init_recording_analysis()
         self._init_remote_work()
         self.extensions = Extensions(self.store, self.connections.backend)
         self.browser = None
@@ -61,6 +62,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             return
         self._oauth_cancel.set()
         self._reset_media_workflows()
+        self._reset_recording_analysis()
+        if getattr(self, "_memory_profiles", None) is not None:
+            self._memory_profiles.pending.clear()
         self._reset_remote_work()
         self._close_interactive_preview()
         self._work_resume_materials = {}
@@ -111,6 +115,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         state.update(self._extension_artifact_state())
         state.update(self._production_state())
         state.update(self._media_workflow_state())
+        state.update(self._recording_analysis_state())
         state.update(self._remote_work_state())
         state["interactive_preview"]=self._interactive_preview_state()
         state.update(self._desktop_capability_state())
@@ -761,6 +766,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
 
     def close_capabilities(self):
         self._close_private_chats()
+        self._reset_recording_analysis()
+        if getattr(self, "_memory_profiles", None) is not None:
+            self._memory_profiles.pending.clear()
         self._end_realtime_voice()
         self._clear_site_releases()
         self._oauth_cancel.set()

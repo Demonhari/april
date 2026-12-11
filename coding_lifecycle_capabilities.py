@@ -94,7 +94,7 @@ class CodingLifecycleMixin:
     def _check_site_connections(self, owner, identities):
         if self._require() != owner:
             raise ChatError("The account changed. Prepare a fresh website deployment review.")
-        if not self.write_state.get("render"):
+        if not self.write_state.get("render") or not self.connections.write_status(owner).get("render"):
             raise ChatError("Render authorization changed. Prepare a fresh review.")
         for provider, identity in identities.items():
             if self._site_connection_identity(owner, provider) != identity:
@@ -191,28 +191,80 @@ class CodingLifecycleMixin:
             self.ledger.receipt_update(owner, receipt_id, "succeeded", result)
             receipts = getattr(self, "_site_deploy_receipts", {})
             receipts[result["deploy_id"]] = {"owner": owner, "folder": plan["folder"], "service_id": service["id"],
-                "commit": spec["arguments"]["commit_sha"], "url": service["url"], "receipt_id": receipt_id}
+                "commit": spec["arguments"]["commit_sha"], "url": service["url"], "receipt_id": receipt_id,
+                "chat_id": context["chat_id"], "connection_id": context["connections"]["render"]}
             self._site_deploy_receipts = dict(list(receipts.items())[-20:])
             return {**result, "site_url": service["url"]}
         return self._action(action)
 
+    def _site_deployment(self, owner, deploy_id):
+        receipt = getattr(self, "_site_deploy_receipts", {}).get(deploy_id) if isinstance(deploy_id, str) else None
+        if not receipt or receipt["owner"] != owner or receipt["folder"] != str(self.code_workspace._require(owner)):
+            raise ChatError("Select a website deployment started in this account and workspace session.")
+        return receipt
+
+    def _read_site_deployment(self, owner, deploy_id):
+        from connections import read_connected
+        receipt = self._site_deployment(owner, deploy_id)
+        connection = self._site_connection_identity(owner, "render")
+        if receipt.get("connection_id", connection) != connection:
+            raise ChatError("The Render connection changed after deployment. Inspect the site in your provider account.")
+        token = self.connections.token(owner, "render")
+        def current():
+            if (self._require() != owner or self._site_deployment(owner, deploy_id) is not receipt
+                    or self._site_connection_identity(owner, "render") != connection):
+                raise ChatError("The account, workspace or connection changed. Check the current deployment again.")
+        current()
+        result = asyncio.run(read_connected("render", "deployment_status", {"service_id": receipt["service_id"],
+            "deploy_id": deploy_id}, token))
+        current()
+        matches = result.get("commit", {}).get("id") == receipt["commit"]
+        return {**result, "requested_commit": receipt["commit"], "commit_matches": matches,
+            "deployment_succeeded": bool(matches and result.get("status") == "live"), "site_url": receipt["url"],
+            "note": "Provider status and exact commit were checked. Run visible-text checks to observe selected live pages."}
+
     def site_deployment_status(self, deploy_id):
+        return self._action(lambda: self._read_site_deployment(self._require(), deploy_id))
+
+    def check_site_pages(self, deploy_id, checks):
         def action():
-            from connections import read_connected
+            from site_acceptance import validate_checks, check_browser, review_text
             owner = self._require()
-            receipt = getattr(self, "_site_deploy_receipts", {}).get(deploy_id) if isinstance(deploy_id, str) else None
-            if not receipt or receipt["owner"] != owner or receipt["folder"] != str(self.code_workspace._require(owner)):
-                raise ChatError("Select a website deployment started in this account and workspace session.")
-            connection = (self.connections.get(owner, "render") or {}).get("connection_id")
-            result = asyncio.run(read_connected("render", "deployment_status", {"service_id": receipt["service_id"],
-                "deploy_id": deploy_id}, self.connections.token(owner, "render")))
-            if (self._require() != owner or receipt["folder"] != str(self.code_workspace._require(owner))
-                    or (self.connections.get(owner, "render") or {}).get("connection_id") != connection):
-                raise ChatError("The account or workspace changed. Check the current deployment again.")
-            matches = result.get("commit", {}).get("id") == receipt["commit"]
-            return {**result, "requested_commit": receipt["commit"], "commit_matches": matches,
-                "deployment_succeeded": bool(matches and result.get("status") == "live"), "site_url": receipt["url"],
-                "note": "Provider status and exact commit were checked. A live deployment still needs a browser check of the website's behavior."}
+            receipt = self._site_deployment(owner, deploy_id)
+            selected = validate_checks(receipt["url"], checks)
+            browser = self.browser
+            if browser is None:
+                raise ChatError("Enable Browser in Capabilities before checking live pages.")
+            connection = self._site_connection_identity(owner, "render")
+            def current():
+                if (self._require() != owner or self.browser is not browser
+                        or self._site_deployment(owner, deploy_id) is not receipt
+                        or self._site_connection_identity(owner, "render") != connection):
+                    raise ChatError("The account, browser, workspace or provider connection changed. Check the website again.")
+            current()
+            if not self._confirm_native("Check live website pages?", review_text(receipt["commit"], selected)):
+                return False
+            current()
+            status = self._read_site_deployment(owner, deploy_id)
+            if not status["deployment_succeeded"]:
+                raise ChatError("The exact deployed commit is not currently live. Check its provider status first.")
+            current()
+            observed = asyncio.run(check_browser(browser, owner, selected, current))
+            current()
+            # A historical deployment can be replaced while its pages are read.
+            # Never label observed text with a commit that is no longer live.
+            after = self._read_site_deployment(owner, deploy_id)
+            if not after["deployment_succeeded"]:
+                raise ChatError("The deployment changed during observation. No result was accepted for the previous commit.")
+            current()
+            result = {**observed, "deploy_id": deploy_id, "service_id": receipt["service_id"],
+                "commit": receipt["commit"], "site_url": receipt["url"]}
+            chat_id = receipt.get("chat_id")
+            if chat_id:
+                self.store._require(owner, chat_id)
+                result["receipt_id"] = self.ledger.receipt(owner, chat_id, "browser", "site_page_checks", "succeeded",
+                    {"deploy_id": deploy_id, "commit": receipt["commit"], "checks": selected}, result)
+            return result
         return self._action(action)
 
     def save_code_acceptance(self, checks):

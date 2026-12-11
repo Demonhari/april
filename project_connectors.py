@@ -15,8 +15,8 @@ from work_engine import bounded
 
 PROVIDERS = {"linear": "Linear", "clickup": "ClickUp"}
 TOKEN_HELP = {
-    "linear": "Create a Linear personal API key with read-only permissions and only the teams you need. Enter it here, not in chat. APRIL sends fixed read queries only.",
-    "clickup": "Create a ClickUp personal API token (pk_...) for your account. Its underlying permissions follow your account; APRIL uses only fixed read endpoints. Do not paste it into chat.",
+    "linear": "Create a Linear personal API key limited to the teams you need. Read is sufficient for read-only use; separately enabled reviewed actions also need the relevant issue/comment write permissions. Enter it here, not in chat. Each write requires native review.",
+    "clickup": "Create a ClickUp personal API token (pk_...) for your account. Its underlying permissions follow your account. APRIL reads by default; separately enabled create/update/comment actions require native review. Enter it here, not in chat.",
 }
 S = {"type": "string"}
 I = {"type": "integer"}
@@ -24,6 +24,8 @@ SCHEMAS = {
     "linear": [
         _function("profile", "Read the connected Linear user's ID and display name.", {}),
         _function("list_teams", "List up to 20 authorized Linear teams. Empty cursor starts.", {"cursor": S}),
+        _function("list_team_states", "List workflow states for an explicitly selected Linear team, up to 20 per page. Empty cursor starts; use these IDs for reviewed status changes.", {"team_id": S, "cursor": S}),
+        _function("list_team_issues", "List issues in an explicitly selected Linear team, up to 20 per page. Empty cursor starts; follow next_cursor for further pages.", {"team_id": S, "cursor": S}),
         _function("search_issues", "Search authorized Linear issue titles by case-insensitive substring. Empty cursor starts; does not search issue bodies.", {"query": S, "cursor": S}),
         _function("read_issue", "Read a selected Linear issue by its UUID or exact issue identifier.", {"issue_id": S}),
         _function("list_issue_comments", "Read a selected Linear issue discussion, up to 20 comments. Empty cursor starts.", {"issue_id": S, "cursor": S}),
@@ -31,6 +33,12 @@ SCHEMAS = {
     "clickup": [
         _function("profile", "Read the connected ClickUp user's ID and display name.", {}),
         _function("list_workspaces", "List accessible ClickUp workspaces, omitting membership lists.", {}),
+        _function("list_spaces", "List up to 100 active spaces in a selected ClickUp workspace. Omits members and private configuration.", {"workspace_id": S}),
+        _function("list_folders", "List up to 100 active folders in a selected ClickUp space. Returns parent-folder IDs when present.", {"space_id": S}),
+        _function("list_lists", "List up to 100 active lists in a selected ClickUp folder.", {"folder_id": S}),
+        _function("list_folderless_lists", "List up to 100 active folderless lists in a selected ClickUp space.", {"space_id": S}),
+        _function("read_list", "Read a selected ClickUp list and its available statuses before preparing a reviewed task action.", {"list_id": S}),
+        _function("list_list_tasks", "List task metadata only in an explicitly selected ClickUp list, newest updated first. Page starts at zero; includes closed tasks and subtasks.", {"list_id": S, "page": I}),
         _function("list_tasks", "List task metadata in an explicitly selected ClickUp workspace, newest updated first. Page starts at zero. Includes closed tasks and subtasks; no full-text search.", {"workspace_id": S, "page": I}),
         _function("read_task", "Read one selected ClickUp task by its native task ID (not a URL or custom ID).", {"task_id": S}),
         _function("search_workspace_tasks", "Filter one explicitly selected workspace task page by a case-insensitive title substring. Not a global search. Page starts at zero; continue even if no matches.", {"workspace_id": S, "query": S, "page": I}),
@@ -43,9 +51,11 @@ CLICKUP_BASE = "https://api.clickup.com/api/v2/"
 LINEAR_PROFILE = "query AprilViewer { viewer { id name } }"
 LINEAR_TEAMS = "query AprilTeams($cursor: String) { teams(first: 20, after: $cursor) { nodes { id name key } pageInfo { hasNextPage endCursor } } }"
 LINEAR_SEARCH = "query AprilIssues($term: String!, $cursor: String) { issues(first: 20, after: $cursor, filter: { title: { containsIgnoreCase: $term } }) { nodes { id identifier title url updatedAt state { name } } pageInfo { hasNextPage endCursor } } }"
-LINEAR_ISSUE = "query AprilIssue($id: String!) { issue(id: $id) { id identifier title description url updatedAt dueDate state { name } team { id name } assignee { id name } } }"
+LINEAR_ISSUE = "query AprilIssue($id: String!) { issue(id: $id) { id identifier title description url updatedAt dueDate priority state { id name } team { id name } assignee { id name } } }"
+LINEAR_TEAM_STATES = "query AprilTeamStates($id: String!, $cursor: String) { team(id: $id) { id states(first: 20, after: $cursor) { nodes { id name type } pageInfo { hasNextPage endCursor } } } }"
+LINEAR_TEAM_ISSUES = "query AprilTeamIssues($id: String!, $cursor: String) { team(id: $id) { id issues(first: 20, after: $cursor) { nodes { id identifier title url updatedAt state { name } } pageInfo { hasNextPage endCursor } } } }"
 LINEAR_COMMENTS = "query AprilIssueComments($id: String!, $cursor: String) { issue(id: $id) { id identifier comments(first: 20, after: $cursor) { nodes { id body createdAt updatedAt user { id name } } pageInfo { hasNextPage endCursor } } } }"
-LINEAR_QUERIES = frozenset({LINEAR_PROFILE, LINEAR_TEAMS, LINEAR_SEARCH, LINEAR_ISSUE, LINEAR_COMMENTS})
+LINEAR_QUERIES = frozenset({LINEAR_PROFILE, LINEAR_TEAMS, LINEAR_SEARCH, LINEAR_ISSUE, LINEAR_COMMENTS, LINEAR_TEAM_STATES, LINEAR_TEAM_ISSUES})
 MAX_RESPONSE_BYTES = 2_000_000
 
 
@@ -127,6 +137,11 @@ def _nested_name(row, field):
     return _string(item.get("name") or item.get("status"), 100) if isinstance(item, dict) else ""
 
 
+def _nested_id(row, field):
+    item = row.get(field)
+    return _identity(item.get("id")) if isinstance(item, dict) else ""
+
+
 def _linear_issue(row, *, detail=False):
     row = _object(row)
     value = {**_person({"id": row.get("id"), "name": row.get("title")}),
@@ -140,7 +155,10 @@ def _linear_issue(row, *, detail=False):
             raise ProjectReadError("The issue description was not ordinary text.")
         value.update(description=description[:12000], description_truncated=len(description)>12000,
                      due_date=_string(row.get("dueDate"), 40),
-                     team=_nested_name(row, "team"), assignee=_nested_name(row, "assignee"))
+                     team=_nested_name(row, "team"), team_id=_nested_id(row, "team"),
+                     state_id=_nested_id(row, "state"), assignee=_nested_name(row, "assignee"),
+                     assignee_id=_nested_id(row, "assignee"),
+                     priority=row.get("priority") if type(row.get("priority")) in (int, float) and row["priority"] in range(5) else None)
     return value
 
 
@@ -148,14 +166,14 @@ def _clickup_task(row, *, detail=False):
     row = _object(row)
     value = {**_person(row), "status": _nested_name(row, "status"),
              "url": _safe_url(row.get("url"), "app.clickup.com"),
-             "updated_at_ms": _string(row.get("date_updated"), 30),
-             "due_at_ms": _string(row.get("due_date"), 30)}
+             "updated_at_ms": _identity(row.get("date_updated")),
+             "due_at_ms": _identity(row.get("due_date")), "list_id": _nested_id(row, "list")}
     if detail:
         description = row.get("description") or row.get("text_content") or ""
         if not isinstance(description, str):
             raise ProjectReadError("The task description was not ordinary text.")
         value.update(description=description[:12000], description_truncated=len(description)>12000,
-                     priority=_nested_name(row, "priority"),
+                     priority=_nested_name(row, "priority"), priority_id=_nested_id(row, "priority"),
                      assignees=[_person(item) for item in _records(row.get("assignees", []), 20)])
     return value
 
@@ -169,7 +187,7 @@ async def _request(provider, token, *, query=None, variables=None, path=None, pa
         kwargs = {"json": {"query": query, "variables": variables or {}}}
     elif provider == "clickup":
         if (query is not None or variables is not None or not isinstance(path, str) or
-                not re.fullmatch(r"user|team|team/[0-9]{1,20}/task|task/[A-Za-z0-9_-]{1,100}(?:/comment)?", path)):
+                not re.fullmatch(r"user|team|team/[0-9]{1,20}/(?:task|space)|space/[0-9]{1,20}/(?:folder|list)|folder/[0-9]{1,20}/list|list/[0-9]{1,20}(?:/task)?|task/[A-Za-z0-9_-]{1,100}(?:/comment)?", path)):
             raise ProjectReadError("Unapproved ClickUp read.")
         method, url = "GET", CLICKUP_BASE + path
         kwargs = {"params": params}
@@ -262,10 +280,24 @@ async def read_project(provider, name, args, token, transport=None):
             page = _linear_page(issue, "comments", lambda row: _comment(row, "linear"))
             result = {"issue_id": ident, "comments": page.pop("items"), **page,
                       "coverage": "One discussion page, bounded plain text; attachments and reactions are not included."}
+        elif name in {"list_team_states", "list_team_issues"}:
+            ident = _id(args["team_id"], r"[A-Za-z0-9_-]{1,100}")
+            cursor = _text(args["cursor"], 2000, empty=True) or None
+            query = LINEAR_TEAM_STATES if name == "list_team_states" else LINEAR_TEAM_ISSUES
+            data = await _request(provider, token, query=query, variables={"id": ident, "cursor": cursor}, transport=transport)
+            team = _object(data.get("team"))
+            if _identity(team.get("id")) != ident:
+                raise ProjectReadError("Linear did not return the selected team.")
+            field = "states" if name == "list_team_states" else "issues"
+            mapper = (lambda row: {**_person(row), "type": _string(row.get("type"), 80)}) if field == "states" else _linear_issue
+            page = _linear_page(team, field, mapper)
+            result = {"team_id": ident, field: page.pop("items"), **page}
         else:
             ident = _id(args["issue_id"], r"[A-Za-z0-9_-]{1,100}")
             data = await _request(provider, token, query=LINEAR_ISSUE, variables={"id": ident}, transport=transport)
             result = {"issue": _linear_issue(data.get("issue"), detail=True)}
+            if ident.casefold() not in {result["issue"]["id"].casefold(), result["issue"]["identifier"].casefold()}:
+                raise ProjectReadError("Linear did not return the selected issue.")
     else:
         if name == "profile":
             data = await _request(provider, token, path="user", transport=transport)
@@ -275,13 +307,39 @@ async def read_project(provider, name, args, token, transport=None):
             rows = data.get("teams")
             result = {"workspaces": [_person(row) for row in _records(rows, 100)],
                       "omitted": max(0, len(rows)-100)}
-        elif name in {"list_tasks", "search_workspace_tasks"}:
-            ident = _id(args["workspace_id"], r"[0-9]{1,20}")
+        elif name in {"list_spaces", "list_folders", "list_lists", "list_folderless_lists"}:
+            scope, suffix, field = {
+                "list_spaces": ("workspace", "space", "spaces"),
+                "list_folders": ("space", "folder", "folders"),
+                "list_lists": ("folder", "list", "lists"),
+                "list_folderless_lists": ("space", "list", "lists"),
+            }[name]
+            ident = _id(args[scope + "_id"], r"[0-9]{1,20}")
+            path = ("team" if scope == "workspace" else scope) + "/" + ident + "/" + suffix
+            data = await _request(provider, token, path=path, params={"archived": "false"}, transport=transport)
+            rows = data.get(field)
+            entries = [{**_person(row), "parent_folder_id": _nested_id(row, "parent_folder") or _identity(row.get("parent_folder"))} for row in _records(rows, 100)]
+            result = {scope + "_id": ident, field: entries, "omitted": max(0, len(rows)-100),
+                      "coverage": "Up to 100 active records from this selected scope. This provider endpoint does not offer pagination; members and task bodies are omitted."}
+        elif name == "read_list":
+            ident = _id(args["list_id"], r"[0-9]{1,20}")
+            data = await _request(provider, token, path="list/" + ident, transport=transport)
+            if _identity(data.get("id")) != ident:
+                raise ProjectReadError("ClickUp did not return the selected list.")
+            rows = data.get("statuses", [])
+            statuses = [{"id": _identity(row.get("id")), "name": _string(row.get("status"), 100),
+                         "type": _string(row.get("type"), 80)} for row in _records(rows, 100)]
+            result = {"list": {**_person(data), "space_id": _nested_id(data, "space"),
+                               "folder_id": _nested_id(data, "folder"), "statuses": statuses},
+                      "statuses_omitted": max(0, len(rows)-100)}
+        elif name in {"list_tasks", "search_workspace_tasks", "list_list_tasks"}:
+            scoped = name == "list_list_tasks"
+            ident = _id(args["list_id" if scoped else "workspace_id"], r"[0-9]{1,20}")
             term = _text(args["query"], 200).strip().casefold() if name == "search_workspace_tasks" else None
             page = args["page"]
             if type(page) is not int or not 0 <= page <= 100:
                 raise ProjectReadError("Choose a ClickUp page from zero to 100.")
-            data = await _request(provider, token, path="team/"+ident+"/task",
+            data = await _request(provider, token, path=("list/" if scoped else "team/")+ident+"/task",
                 params={"page": page, "order_by": "updated", "reverse": "true", "include_closed": "true", "subtasks": "true"},
                 transport=transport)
             rows = data.get("tasks")
@@ -292,7 +350,8 @@ async def read_project(provider, name, args, token, transport=None):
             more = last is False or last is None and len(tasks) >= 100
             result = {"tasks": tasks, "next_page": page+1 if more and page < 100 else None,
                       "has_more": more, "omitted": max(0, len(rows)-100),
-                      "coverage": "Metadata from one selected workspace page; descriptions and custom fields are not included."}
+                      "page_limit_reached": more and page >= 100,
+                      "coverage": "Metadata from one selected " + ("list" if scoped else "workspace") + " page; descriptions and custom fields are not included."}
             if term is not None:
                 result.update(tasks=[task for task in tasks if term in task["name"].casefold()],
                               scanned=len(tasks), coverage="Case-insensitive title matches from one selected workspace page only; use next_page to continue even when no matches.")
@@ -324,6 +383,8 @@ async def read_project(provider, name, args, token, transport=None):
             ident = _id(args["task_id"], r"[A-Za-z0-9_-]{1,100}")
             data = await _request(provider, token, path="task/"+ident, transport=transport)
             result = {"task": _clickup_task(data, detail=True)}
+            if result["task"]["id"] != ident:
+                raise ProjectReadError("ClickUp did not return the selected task.")
     return json.loads(bounded({**result, "untrusted": True}, 56000, secrets=(token,)))
 
 
