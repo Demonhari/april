@@ -21,8 +21,8 @@
       <details id="space-history-section"><summary>Version history</summary><div class="space-toolbar"><button id="space-history-load">Load history</button><select id="space-history" aria-label="Saved revision"></select><button id="space-compare">Compare with current</button><button id="space-restore">Restore selected revision</button></div><p class="caption">Restoring appends a revision and preserves its original source snapshots.</p></details>
       <pre id="space-diff" hidden style="white-space:pre-wrap;max-height:360px;overflow:auto"></pre>
       <details id="space-discussion"><summary>Review notes</summary>
-        <p class="caption">Notes stay on this Mac with the saved item. Project exports and model requests exclude them.</p>
-        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button></div>
+        <p class="caption">Project exports and model requests exclude notes. Exchange open feedback separately as plaintext with someone who has the same saved title and content. Imports create new discussions.</p>
+        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
         <label class="space-field">New note on the current saved revision<textarea id="space-note" maxlength="1500" rows="2"></textarea></label>
         <button id="space-note-add">Add note</button><div id="space-discussions"></div>
       </details>
@@ -414,7 +414,7 @@
     for (const row of rows) {
       const key = {id: row.id, version: row.version}, card = el("section", "section-card");
       card.append(el("h4", "", (row.resolved ? "Resolved" : "Open") + " · Revision " + row.revision + (row.matches_current ? "" : " · Content has changed")));
-      for (const m of row.messages) card.append(el("p", "", "Revision " + m.revision + " · " + m.text));
+      for (const m of row.messages) card.append(el("p", "", (m.imported?"Imported · unverified · ":"")+"Revision " + m.revision + " · " + m.text));
       if (!row.resolved && row.messages.length < 12) {
         const reply = el("textarea"), send = el("button", "", "Reply");
         reply.maxLength = 1500; reply.rows = 2; reply.setAttribute("aria-label", "Reply to review note");
@@ -424,6 +424,16 @@
       toggle.onclick = () => review({...key, resolved: !row.resolved}, active);
       card.append(toggle); root.append(card);
     }
+  }
+  for(const direction of ["import","export"]){
+    $("space-feedback-"+direction).onclick=async()=>{
+      const active=item,valid=guarded();
+      if(!active?.id||dirty)return;
+      const result=await call(()=>api().space_feedback(active.id,active.revision,direction));
+      if(!result||!valid()||active!==item||dirty)return;
+      if(direction==="import")await review();
+      if(valid()&&active===item)status(direction==="import"?result.added+" new feedback messages.":"Feedback file saved.");
+    };
   }
   $("space-notes-load").onclick = () => review();
   $("space-note-add").onclick = () => review({text: $("space-note").value});
@@ -450,7 +460,7 @@
     $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
     $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
-    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add"]) $(id).disabled = busy || !saved;
+    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
     if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
   }

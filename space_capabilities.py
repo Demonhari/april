@@ -56,6 +56,56 @@ class SpaceCapabilitiesMixin:
         return self._action(lambda: threads(self.space_workspace, self._require(), ident, revision, update),
                             allow_during_work=True)
 
+    def space_feedback(self, ident, revision, direction):
+        from space_reviews import portable_notes, merge_notes
+        import os
+        import stat
+        def action():
+            owner = self._require()
+            space = self.space_workspace
+            if direction == "export":
+                package = portable_notes(space, owner, ident, revision)
+                data = json.dumps(package, ensure_ascii=False, indent=2).encode()
+                if len(data)>384000:
+                    raise ChatError("Choose fewer feedback messages.")
+                if not self._confirm_native("Export feedback outside APRIL?",
+                        f"Export {len(package['notes'])} open notes as plaintext. The file includes a content fingerprint. Anyone with the file can read the feedback."):
+                    return False
+                path = self._pick("SAVE", save_filename="april-feedback.json")
+                if not path:
+                    return False
+                if self._require()!=owner or portable_notes(space,owner,ident,revision)!=package:
+                    raise ChatError("The account or discussion changed. Choose the export again.")
+                return self._save_bytes(path if path.suffix.lower()==".json" else Path(str(path)+".json"),data)
+            if direction!="import":
+                raise ChatError("Choose import or export.")
+            path = self._pick("OPEN", file_types=("APRIL feedback (*.json)",))
+            if path is None:
+                return False
+            try:
+                from plugin_packages import _unique_object
+                with os.fdopen(os.open(path, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+                    info = os.fstat(f.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size>384000:
+                        raise ValueError()
+                    data = f.read(384001)
+                    if len(data)>384000:
+                        raise ValueError()
+                    package = json.loads(data.decode(),object_pairs_hook=_unique_object)
+            except (OSError,ValueError,RecursionError):
+                raise ChatError("Choose an APRIL feedback file up to 384 KB.") from None
+            notes = portable_notes(space,owner,ident,revision,package)
+            if not notes:
+                return {"added":0}
+            if not self._confirm_native("Import feedback into this revision?",
+                    f"{len(notes)} plain text notes from an unverified file. No author identity is verified. "
+                    "Review the text in Discussions after importing. The saved content will not change."):
+                return False
+            if self._require()!=owner:
+                raise ChatError("The account changed. Review again.")
+            return {"added":merge_notes(space,owner,ident,revision,package,notes)}
+        return self._action(action)
+
     def space_compare(self, ident, revision, previous):
         from space_reviews import compare
         return self._action(lambda: compare(self.space_workspace, self._require(), ident, revision, previous),

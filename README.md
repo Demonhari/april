@@ -1,5 +1,11 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [desktop review and recovery update](docs/DESKTOP_REVIEW_AND_RECOVERY.md)
+adds topic-ranked handoff, local file windows, independent answer reviews,
+Git staging, linked GPT-Live tasks, Office editing, feedback exchange and
+paged background collection. Its usage and scope supersede the older
+workflow descriptions below.
+
 The [desktop workflow guide](docs/DESKTOP_WORKFLOW_REVIEW.md) covers opt-in
 web search, project handoffs, larger local attachments, GIFs, Live audio,
 recording coverage, coding rechecks, Space reviews and signed worker events.

@@ -51,10 +51,14 @@
       const reads=row.video_reads||[],coverage=row.coverage;
       if(coverage){
         card.append(el("p","caption",coverage.sampled_frames+" distinct frame times · "+coverage.read_window_seconds+" s of read windows across "+coverage.duration_seconds+" s. "+coverage.note));
-        for(const [start,end] of coverage.outside_read_windows||[]){
-          const fill=el("button","","Ask about "+start+"–"+end+" s");
+        const gaps=[...(coverage.outside_read_windows||[]).map(interval=>["",interval]),
+          ...(coverage.largest_frame_gaps||[]).map(interval=>["visual detail ",interval]),
+          ...(coverage.audio_gaps||[]).map(interval=>["sound ",interval])];
+        for(const [focus,[start,end]] of gaps){
+
+          const fill=el("button","","Ask about "+focus+start+"–"+end+" s");
           fill.onclick=()=>{
-            $("recording-question").value="Focus on "+start+"–"+end+" seconds. Describe what you actually observe and cite the timestamps. Flag any remaining gaps.";
+            $("recording-question").value="Focus on "+focus+start+"–"+end+" seconds. Describe what you actually observe and cite the timestamps. Flag any remaining gaps.";
             $("recording-status").textContent="Choose the same video and review the new request before running it.";
             $("recording-question").focus();
           };

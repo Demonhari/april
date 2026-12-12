@@ -19,10 +19,10 @@ class LiveVoiceSession(RealtimeSession):
     """No delegated backend, automatic retries, app grants or transcript storage."""
     audio_append_event = "session.input_audio.append"
 
-    def __init__(self, token, owner, audio, *, voice="marin", minutes=15, connector=live_connection):
+    def __init__(self, token, owner, audio, *, voice="marin", minutes=15, connector=live_connection, **context):
         if voice not in LIVE_VOICES:
             raise RealtimeVoiceError("Select a supported Live voice.")
-        super().__init__(token, owner, audio, minutes=minutes, connector=connector)
+        super().__init__(token, owner, audio, minutes=minutes, connector=connector, **context)
         self.voice = voice
         self.finalized = False
         self.configuration = {"type": "session.start", "session": {

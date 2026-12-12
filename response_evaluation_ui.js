@@ -58,6 +58,9 @@
         const time = v => v.median_seconds + " s median" + (v.p95_seconds == null ? "" : " · " + v.p95_seconds + " s p95");
         root.append(el("p", "note", paired.timed_pairs + " timed pairs · APRIL " + time(paired.april) + " · ChatGPT " + time(paired.chatgpt)));
       }
+      for (const item of (paired.review_priorities||[]).slice(0,10)){
+        root.append(el("p","note","Review "+item.case_id+" · "+item.deficits.map(d=>d.dimension+" "+d.gap+" lower").join(", ")));
+      }
       for (const r of Object.values(paired.rubrics)) {
         root.append(el("p", "caption", r.label + " · APRIL higher " + r.april_higher + " · Equal " + r.same + " · ChatGPT higher " + r.chatgpt_higher));
       }

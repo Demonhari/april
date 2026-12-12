@@ -264,6 +264,20 @@ class VoiceScopeBoundaryTests(StoreFixture, unittest.TestCase):
         with patch("realtime_voice_capabilities.sys.platform", "darwin"), patch("native_realtime_audio.NativeRealtimeAudio", return_value=Audio()), patch.object(ContextRealtimeSession, "start"):
             host.start_realtime_voice("marin", 5, self.chat, scope or {**SCOPE, "connector": "github"})
         return host._realtime_voice
+    def test_linked_live_uses_reviewed_context_and_no_ambient_grant(self):
+        from linked_live import LinkedLiveSession
+        self.message("user","Recent selected context")
+        host=self.host()
+        with patch("realtime_voice_capabilities.sys.platform","darwin"), patch("native_realtime_audio.NativeRealtimeAudio",return_value=Audio()), patch.object(LinkedLiveSession,"start"):
+            with self.assertRaises(ChatError):
+                host.start_realtime_voice("gleam",5,self.chat,{**SCOPE,"connector":"github"},engine="live_linked")
+            self.assertTrue(host.start_realtime_voice("gleam",5,self.chat,SCOPE,engine="live_linked"))
+        value=host._realtime_voice
+        self.assertEqual(value.chat_id,self.chat)
+        self.assertEqual(value.context_summary["history_messages"],1)
+        self.assertEqual(value.status()["engine"],"live_linked")
+        self.assertFalse(value._mapping)
+
     def test_connection_replacement_during_exact_native_read_review_prevents_dispatch(self):
         host = self.host(); session = self.start(host)
         def approve(*_): host.record = {"connection_id": "replacement"}; return True

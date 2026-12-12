@@ -79,25 +79,30 @@ class RemoteResultImporter:
         try:
             async with asyncio.timeout(45):
                 check()
-                result = await client.request(owner, "GET", "/v1/jobs", config=config, transport=transport)
-                check()
-                jobs = result.get("jobs")
-                if not isinstance(jobs, list) or len(jobs) > 100:
-                    raise RemoteError("The remote job list is outside the supported bounds.")
-                candidates = []
-                for job in jobs:
-                    if not isinstance(job, dict):
-                        raise RemoteError("The remote job list is invalid.")
-                    if job.get("state") == "completed":
-                        ident = _ident(job.get("id"))
-                        if ident not in candidates:
-                            candidates.append(ident)
-                if candidates:
-                    with self.store.lock:
-                        known = {item[0] for item in self.store.db.execute(
-                            "SELECT job_id FROM remote_imports WHERE owner=? AND endpoint=? AND job_id IN (" + ",".join("?" for _ in candidates) + ")",
-                            (owner, config["endpoint"], *candidates))}
-                    candidates = [ident for ident in candidates if ident not in known]
+                path, seen, candidates = "/v1/jobs", set(), []
+                # Reach completed jobs behind newer imports or unfinished work.
+                # Only a validated ID may affect the next same-origin GET path.
+                for _ in range(10):
+                    check()
+                    result = await client.request(owner, "GET", path, config=config, transport=transport)
+                    check()
+                    jobs = result.get("jobs")
+                    if not isinstance(jobs, list) or len(jobs)>100 or any(not isinstance(j,dict) for j in jobs):
+                        raise RemoteError("Invalid remote job list.")
+                    ids = list(dict.fromkeys(_ident(j.get("id")) for j in jobs if j.get("state")=="completed"))
+                    if ids:
+                        with self.store.lock:
+                            known = {item[0] for item in self.store.db.execute(
+                                "SELECT job_id FROM remote_imports WHERE owner=? AND endpoint=? AND job_id IN (" +
+                                ",".join("?" for _ in ids) + ")", (owner,config["endpoint"],*ids))}
+                        candidates.extend(i for i in ids if i not in known and i not in candidates)
+                    if len(candidates)>=5 or result.get("next_before") is None:
+                        break
+                    cursor = _ident(result["next_before"])
+                    if cursor in seen or len(jobs)!=100 or cursor!=jobs[-1].get("id"):
+                        raise RemoteError("Invalid worker page cursor.")
+                    seen.add(cursor)
+                    path = "/v1/jobs/before/"+cursor
                 for ident in candidates[:5]:
                     check()
                     value = await client.import_result(owner, ident, transport, config=config, ensure_current=check,

@@ -405,6 +405,24 @@ def _assess(catalog, passages, claims, resolver=None):
         repeated = sum(len(ids) > 1 for ids in quoted.values())
         observations["repeated_support_quotes"] = repeated
         gaps = list(claim["missing_evidence"])
+        # Detect substantial quote overlap even when snippets have different boundaries.
+        def shingles(item):
+            words = re.findall(r"\w+", item["quote"].casefold())[:500]
+            return {tuple(words[i:i+5]) for i in range(len(words)-4)}
+        fragments = [shingles(item) for item in supporting]
+        related = []
+        for i, left in enumerate(fragments):
+            for j, right in enumerate(fragments[:i]):
+                if min(len(left), len(right)) < 8 or supporting[i]["evidence_id"] == supporting[j]["evidence_id"]:
+                    continue
+                overlap = len(left & right) / min(len(left), len(right))
+                if overlap >= .75:
+                    related.append([supporting[j]["passage_id"], supporting[i]["passage_id"]])
+        observations["overlapping_passages"] = related[:20]
+        if related:
+            gaps.append("Supporting quotes substantially overlap. Check whether the publishers relied on a common source.")
+        if contrary:
+            gaps.append("Reconcile the contrary evidence before relying on this claim.")
         if len(supporting) > 1 and len(supporting_hosts) == 1:
             gaps.append("All identified supporting URLs use one hostname. Seek corroboration from another publisher.")
         if repeated:

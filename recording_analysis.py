@@ -95,21 +95,30 @@ def public_recording(record):
 
 def video_coverage(duration, reads):
     """Union successful request windows. Sampled frames do not imply continuous observation."""
-    segments, frames = [], set()
+    segments, audio, frames = [], [], set()
     for read in reads:
         if read.get("state") != "read":
             continue
         frames.update(read["frame_times_seconds"])
+        if read["audio_returned"]:
+            audio.append((read["start_seconds"], read["end_seconds"]))
         if read["frame_count"] or read["audio_returned"]:
             segments.append((read["start_seconds"], read["end_seconds"]))
-    cursor, gaps = 0, []
-    for start, end in sorted(segments):
-        if start > cursor:
-            gaps.append([cursor, start])
-        cursor = max(cursor, end)
-    if cursor < duration:
-        gaps.append([cursor, duration])
-    return {"duration_seconds": duration, "sampled_frames": len(frames),
+    def missing(windows):
+        cursor, gaps = 0, []
+        for start, end in sorted(windows):
+            if start > cursor:
+                gaps.append([cursor,start])
+            cursor = max(cursor,end)
+        if cursor < duration:
+            gaps.append([cursor,duration])
+        return gaps
+    times = [0, *sorted(frames), duration]
+    sparse = sorted(([a,b] for a,b in zip(times,times[1:]) if b-a >= 1),
+                    key=lambda pair: pair[0]-pair[1])[:5]
+    gaps = missing(segments)
+    return {"audio_gaps": missing(audio), "largest_frame_gaps": sparse,
+            "duration_seconds": duration, "sampled_frames": len(frames),
             "outside_read_windows": gaps,
             "read_window_seconds": round(duration - sum(end - start for start, end in gaps), 3),
             "note": "Read windows may contain only sparse frames or sound. Gaps received no media."}

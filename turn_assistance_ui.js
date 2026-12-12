@@ -9,8 +9,10 @@
     const key=JSON.stringify([account,current,!!blocked]);
     if(key!==scope){
       if($("web").dataset.single){$("web").checked=false;delete $("web").dataset.single;}
+      $("source-filter").value="";$("source-start").value="1";
       scope=key;auto.checked=false;repairs.value="0";
     }
+    $("source-choose").disabled=!!blocked||state.busy||localBusy;
     auto.disabled=!!blocked||state.busy||localBusy||$("experience").value!=="auto";
     repairs.disabled=!!blocked||state.busy||localBusy||!$("tool-execute").checked;
     const text=$("input").value.trim(), connector=$("connector");
@@ -41,6 +43,11 @@
       }catch(_){/* Suggestions must never block normal chat. */}
     },250);
   }
+  $("source-choose").onclick=async()=>{
+    if(!$("source-start").reportValidity())return;
+    const saved=scope,added=await action(()=>api().choose_source_window(Number($("source-start").value),$("source-filter").value));
+    if(added&&saved===scope)$("turn-options-dialog").close();
+  };
   $("web").addEventListener("change",()=>{delete $("web").dataset.single;});
   for(const id of ["smart-web","web","connector","experience","tool-execute"])
     $(id).addEventListener("change",()=>{refresh();paintTurnOptions();});

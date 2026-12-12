@@ -44,6 +44,16 @@ class ResearchEvidenceTests(unittest.TestCase):
         self.assertTrue(all(row["quote_matched"] for row in claim["passages"]))
         self.assertEqual(claim["passages"][0]["urls"], ["https://evidence.example/a"])
 
+    def test_overlapping_quotes_across_distinct_domains_are_flagged(self):
+        text="The bridge opened in 2020 and connected villages on the east and west banks of the river"
+        citations=[]
+        for host,quote in (("alpha",text),("beta","Local report says "+text)):
+            receipt=self.receipt(quote,"https://"+host+".example/news")
+            citations.append({"passage_id":self.passage(receipt)["passage_id"],"quote":quote,"stance":"supports"})
+        claim=self.assess(citations)["claims"][0]
+        self.assertEqual(len(claim["source_observations"]["overlapping_passages"]),1)
+        self.assertFalse(claim["independently_verified"])
+
     def test_duplicate_quotes_and_one_supporting_host_are_reported(self):
         quote = "The bridge opened in spring of 2020."
         refs = [self.receipt(quote, "https://evidence.example/" + slug) for slug in ("a", "b")]

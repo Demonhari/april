@@ -7,6 +7,28 @@ from artifact_schema import document_blocks, plain, NUMBER_FORMATS
 
 def validate_operation(fmt, change):
     op = change.get("operation")
+    if fmt == "docx" and op == "replace_run":
+        if (set(change) != {"operation","paragraph","run","expected","replacement"}
+                or any(type(change[k]) is not int or not 1<=change[k]<=5000 for k in ("paragraph","run"))):
+            raise ArtifactError("Choose a paragraph and run by one-based index and exact text.")
+        return {**change,"expected":clean(change["expected"],4000),"replacement":clean(change["replacement"],4000)}
+    if fmt == "pptx" and op == "align_text":
+        if (set(change) != {"operation","slide","expected_title","texts","edge"}
+                or change["edge"] not in ("left","right","top","bottom")
+                or not isinstance(change["texts"],list) or not 2 <= len(change["texts"]) <= 12
+                or type(change["slide"]) is not int or not 1 <= change["slide"] <= 100):
+            raise ArtifactError("Choose 2–12 text boxes and a common edge.")
+        texts=[clean(v,4000) for v in change["texts"]]
+        if len(set(texts)) != len(texts) or any(not s.strip() for s in texts):
+            raise ArtifactError("Use distinct exact text labels.")
+        return {**change,"texts":texts,"expected_title":clean(change["expected_title"],4000)}
+    if fmt == "xlsx" and op == "data_bar":
+        from artifact_design import color
+        if set(change) != {"operation","sheet","range","color"}:
+            raise ArtifactError("Select a numeric range and a bar color.")
+        region = validate_operation("xlsx", {"operation":"format_range","sheet":change["sheet"],
+            "range":change["range"],"number_format":"0.00","bold":False})
+        return {**change,"sheet":region["sheet"],"color":color(change["color"])}
     if fmt == "docx" and op == "table_cell":
         if (set(change) != {"operation", "table", "row", "column", "expected", "replacement"}
                 or any(type(change[k]) is not int or not 1 <= change[k] <= limit
@@ -141,6 +163,16 @@ def _slide_title(slide):
 def apply_operation(document,fmt,change):
     op=change["operation"]
     if fmt=="docx":
+        if op == "replace_run":
+            from docx.oxml.ns import qn
+            try:
+                run = document.paragraphs[change["paragraph"]-1].runs[change["run"]-1]
+            except IndexError:
+                raise ArtifactError("Paragraph or run is missing.") from None
+            if run.text != change["expected"] or any(node.tag not in (qn("w:t"),qn("w:rPr")) for node in run._r):
+                raise ArtifactError("Select a simple text run with the exact current wording.")
+            run.text = change["replacement"]
+            return dict(change)
         if op == "table_cell":
             from docx.oxml.ns import qn
             try:
@@ -193,6 +225,13 @@ def apply_operation(document,fmt,change):
             if change["sheet"] not in document.sheetnames:
                 raise ArtifactError("The requested worksheet does not exist.")
             sheet=document[change["sheet"]]
+        if op == "data_bar":
+            from openpyxl.formatting.rule import DataBarRule
+            if any(type(cell.value) not in (int,float) for row in sheet[change["range"]] for cell in row):
+                raise ArtifactError("Data bars require a populated numeric range.")
+            sheet.conditional_formatting.add(change["range"],DataBarRule(
+                start_type="min",end_type="max",color="FF"+change["color"],showValue=True))
+            return dict(change)
         if op == "color_scale":
             from openpyxl.formatting.rule import ColorScaleRule
             if any(type(cell.value) not in (int, float) for row in sheet[change["range"]] for cell in row):
@@ -268,6 +307,24 @@ def apply_operation(document,fmt,change):
     slide=document.slides[change["slide"]-1]
     if _slide_title(slide)!=change["expected_title"]:
         raise ArtifactError("The slide title differs from the proposal. Review the source again.")
+    if op == "align_text":
+        edge = change["edge"]
+        axis, size, limit = (("left","width",document.slide_width) if edge in ("left","right")
+                             else ("top","height",document.slide_height))
+        boxes = []
+        for text in change["texts"]:
+            matches = [s for s in slide.shapes if s.has_text_frame and s.text == text]
+            if len(matches)!=1 or matches[0].rotation:
+                raise ArtifactError("Each text box must be unique and unrotated.")
+            boxes.append(matches[0])
+        far = edge in ("right","bottom")
+        target = getattr(boxes[0],axis) + (getattr(boxes[0],size) if far else 0)
+        positions = [target - (getattr(box,size) if far else 0) for box in boxes]
+        if any(pos<0 or pos+getattr(box,size)>limit for pos,box in zip(positions,boxes)):
+            raise ArtifactError("Alignment would move text off the slide.")
+        for box,pos in zip(boxes,positions):
+            setattr(box,axis,pos)
+        return dict(change)
     if op == "position_text":
         matches = [s for s in slide.shapes if s.has_text_frame and s.text == change["text"]]
         if len(matches) != 1 or matches[0].rotation:

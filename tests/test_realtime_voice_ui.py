@@ -54,6 +54,27 @@ class RealtimeVoiceUITests(BrowserHarness):
         self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args"),
                          ["gleam", 15, None, None, "balanced", "live"])
 
+    def test_linked_live_needs_new_context_choices_and_never_carries_an_app_grant(self):
+        page=self.page
+        page.locator("#voice-open").click()
+        page.locator("#realtime-connect").click()
+        page.wait_for_function("!localBusy")
+        page.locator("#realtime-linked").check()
+        page.locator("#realtime-history").check()
+        page.locator("#realtime-connector").select_option("github")
+        page.locator("#realtime-engine").select_option("live_linked")
+        self.assertFalse(page.locator("#realtime-history").is_checked())
+        self.assertTrue(page.locator("#realtime-connector").is_disabled())
+        page.locator("#realtime-memory").check()
+        page.locator("#realtime-transcript-enabled").check()
+        page.locator("#realtime-start").click()
+        page.wait_for_function("!localBusy && uiState.capabilities.realtime_voice.active")
+        args=page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args")
+        self.assertTrue(args[2])
+        self.assertEqual(args[3],dict(history=False,memory=True,transcript=True,connector="",read_policy="each_read"))
+        self.assertEqual(args[4:],["balanced","live_linked"])
+        self.assertTrue(page.locator("#realtime-visual-panel").is_hidden())
+
     def test_session_read_grant_requires_linked_selected_apps_and_resets_on_account_change(self):
         page=self.page
         page.locator("#voice-open").click();page.locator("#realtime-connect").click()

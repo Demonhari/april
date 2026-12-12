@@ -6,7 +6,9 @@ from pathlib import Path
 
 # A receipt is not an instruction to a shell. Only identify simple test commands.
 _TEST = re.compile(r"(?:\./verify\.sh|(?:python3?|\.venv/bin/python) -m (?:pytest|unittest(?: discover)?)|"
-                   r"pytest|npm (?:run )?test|cargo test|go test|swift test|node --test)"
+                   r"pytest|(?:npm|pnpm|yarn|bun) (?:run )?(?:test(?::(?:unit|ci|integration|e2e))?|build|lint|typecheck|check|verify)"
+                   r"|npx (?:--no-install )?(?:vitest run|jest|tsc --noEmit)|cargo (?:test|check|build|clippy)"
+                   r"|go (?:test|build|vet)|swift (?:test|build)|node --test|ruff check|mypy|make (?:test|check|lint|build))"
                    r"(?: [a-zA-Z0-9_./:-]+)*\Z")
 
 
@@ -32,6 +34,7 @@ def failed_test(proof, root, expected=None):
         name=parts[2]
     cwd=last.get("cwd")
     if (not isinstance(name,str) or len(name)>1000 or not _TEST.fullmatch(name) or
+            re.search(r"(?:^| )(?:--(?:fix|write|update|updateSnapshot|watch|install|yes|exec)|-u|-y)(?: |$)",name) or
             not isinstance(cwd,str) or not Path(cwd).is_relative_to(root) or ".." in Path(cwd).parts):
         return None
     if expected is not None and (name,cwd)!=expected:return None

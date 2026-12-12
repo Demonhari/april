@@ -299,9 +299,18 @@ class Worker:
             context=json.loads(bounded(resume_context(job,inherited),100000,secrets=secrets_to_hide))
             return self.submit(owner,job["spec"],request_key,"continuation",recovery=context,parent_id=ident)
 
-    def list_jobs(self,owner):
+    def list_jobs(self,owner,before=None):
         self.account(owner)
-        with self.lock:rows=self.db.execute("SELECT id,state,source,created,finished,error,spec FROM jobs WHERE owner=? ORDER BY created DESC LIMIT 100",(owner,)).fetchall()
+        query = "SELECT id,state,source,created,finished,error,spec FROM jobs WHERE owner=?"
+        params = [owner]
+        with self.lock:
+            if before is not None:
+                cursor = self.db.execute("SELECT created FROM jobs WHERE owner=? AND id=?", (owner,before)).fetchone()
+                if cursor is None:
+                    raise RemoteError("Job cursor expired. Refresh the job list.",404)
+                query += " AND (created,id)<(?,?)"
+                params.extend([cursor[0],before])
+            rows=self.db.execute(query+" ORDER BY created DESC,id DESC LIMIT 100",params).fetchall()
         return [{key:row[key] for key in ("id","state","source","created","finished","error")}|{"title":json.loads(row["spec"])["title"]} for row in rows]
 
     def add_schedule(self,owner,spec,request_key,first_run,interval):
@@ -570,8 +579,10 @@ class Worker:
             return {"owner_namespace":owner,"read_only":True,"server_time":self.clock(),"jobs":counts,
                     "credentials":credential_health(account,self.clock()),"email_routes":sum(row["owner_namespace"]==owner for row in self.email.routes.values())}
         if method=="GET" and parts==["v1","email"]:return self.email.status(owner)
+        if method=="GET" and ((len(parts)==4 and parts[:3]==["v1","jobs","before"]) or parts==["v1","jobs"]):
+            page = self.list_jobs(owner, parts[3] if len(parts)==4 else None)
+            return {"jobs":page, **({"next_before":page[-1]["id"]} if len(page)==100 else {})}
         if parts==["v1","jobs"]:
-            if method=="GET":return {"jobs":self.list_jobs(owner)}
             if method=="POST" and isinstance(payload,dict) and set(payload)=={"job","request_key"}:return self.submit(owner,payload["job"],payload["request_key"])
         if len(parts)==3 and parts[:2]==["v1","jobs"]:
             if method=="GET":return self.detail(owner,parts[2])

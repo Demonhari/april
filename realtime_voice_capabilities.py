@@ -105,13 +105,16 @@ class RealtimeVoiceCapabilitiesMixin:
             if sys.platform != "darwin":
                 raise ChatError("Real-time microphone audio requires the macOS app.")
             from live_voice import LIVE_MODEL, LIVE_VOICES, LiveVoiceSession
-            live = engine == "live"
-            if engine not in ("live","realtime") or live and (scope is not None or chat_id is not None or turn_style != "balanced"):
+            linked_live = engine == "live_linked"
+            live = engine in ("live", "live_linked")
+            if engine not in ("live","realtime","live_linked") or (live and turn_style != "balanced") or (engine == "live" and (scope is not None or chat_id is not None)):
                 raise ChatError("GPT-Live is an independent audio session. Select Realtime for app context or manual turns.")
             if voice not in (LIVE_VOICES if live else VOICES) or type(minutes) is not int or minutes not in (5, 15, 30) or turn_style not in TURN_STYLES:
                 raise ChatError("Choose a supported voice, turn style and session time limit.")
             selected_scope = checked_scope(scope)
             linked = scope is not None
+            if linked_live and (not linked or selected_scope["connector"]):
+                raise ChatError("Link GPT-Live to a saved chat. Choose apps separately when reviewing a spoken task.")
             snapshot = {"events": [], "history_messages": 0, "history_omitted": 0,
                         "context_characters": 0, "memory_included": False}
             providers, identities, tools, mapping = (), {}, [], {}
@@ -140,7 +143,8 @@ class RealtimeVoiceCapabilitiesMixin:
                 " minutes. API billing is separate from your ChatGPT plan. APRIL uses the voice “" + voice +
                 "” with native echo cancellation. Mute pauses microphone transmission and clears unsent input; "
                 "End closes the session. APRIL never saves raw audio. ")
-            disclosure += "GPT-Live manages continuous conversation. No delegated work. " if live else {"balanced": "Turn style: Balanced. A 550 ms pause ends your turn; speech can interrupt a reply. ",
+            disclosure += ("GPT-Live uses reviewed context. App access is only available in separately reviewed spoken tasks. "
+                           if linked_live else "GPT-Live manages continuous conversation. No delegated work. ") if live else {"balanced": "Turn style: Balanced. A 550 ms pause ends your turn; speech can interrupt a reply. ",
                 "patient": "Turn style: Patient. Semantic end-of-turn detection with low eagerness allows longer pauses; it may respond more slowly. Speech can interrupt a reply. ",
                 "manual": "Turn style: Send each turn. Audio is transmitted while listening, up to 60 seconds per turn. Choose Send spoken turn to request a reply; automatic interruption is off. Input is paused while a reply is requested. "}[turn_style]
             if linked:
@@ -157,7 +161,8 @@ class RealtimeVoiceCapabilitiesMixin:
                     "Existing chat attachments and other conversations are not shared. Selected app reads may return bounded document excerpts. "
                     "No browser, desktop, local code or external write access is included. "
                     "Images/screens/video frames require a separate explicit submission. ")
-                disclosure += ("Live captions use separately billed " + TRANSCRIPTION_MODEL + " transcription. Captions remain in memory until you review and save them in this conversation; unsaved captions expire. "
+                disclosure += (("GPT-Live captions are approximate. " if linked_live else "Live captions use separately billed " + TRANSCRIPTION_MODEL + " transcription. ") +
+                    "Captions remain in memory until you review and save them in this conversation. Unsaved captions expire. "
                     if selected_scope["transcript"] else "Live conversation captions will not be retained. ")
                 disclosure += "Starting replaces any earlier unsaved voice transcript."
             else:
@@ -214,7 +219,9 @@ class RealtimeVoiceCapabilitiesMixin:
                             "name": spec["name"], "arguments": json.dumps(args, ensure_ascii=False)}, providers, token_for)
                         check()
                         return result
-                    session = ContextRealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style,
+                    from linked_live import LinkedLiveSession
+                    audio_session = LinkedLiveSession if linked_live else ContextRealtimeSession
+                    session = audio_session(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style,
                         context_events=snapshot["events"], context_summary={**{key: value for key, value in snapshot.items() if key not in ("events", "revision")},
                             "read_policy": selected_scope["read_policy"], "read_limit": MAX_SESSION_READS},
                         transcript=selected_scope["transcript"], tools=tools, tool_mapping=mapping,

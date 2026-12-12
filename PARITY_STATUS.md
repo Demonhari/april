@@ -1,5 +1,11 @@
 # APRIL 2.8 capability comparison
 
+The [desktop review and recovery update](docs/DESKTOP_REVIEW_AND_RECOVERY.md)
+adds topic-ranked handoff, local file windows, independent answer reviews,
+Git staging, linked GPT-Live tasks, Office editing, feedback exchange and
+paged background collection. Its usage and scope supersede the older
+workflow descriptions below.
+
 This records the December 2026 implementation. Source behavior, offline tests,
 configured services and observed model quality are separate evidence. APRIL
 remains a personal desktop-only macOS assistant for Intel and Apple Silicon.

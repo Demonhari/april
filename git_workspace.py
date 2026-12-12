@@ -162,10 +162,12 @@ def capture_source(workspace, owner, *, include_bodies=False):
         "scope_note": "Eligible tracked source and nonignored new files; ignored dependencies, private paths and generated outputs are outside this source digest."}
 
 
-def _run(executable, folder, args, input_bytes=b"", limit=MAX_OUTPUT):
+def _run(executable, folder, args, input_bytes=b"", limit=MAX_OUTPUT, *, index_file=None):
     environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0",
         "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+    if index_file is not None:
+        environment["GIT_INDEX_FILE"] = str(index_file)
     command = [executable, "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.devnull,
         "-c", "protocol.allow=never", "-c", "protocol.ext.allow=never", "-c", "protocol.ssh.allow=never",
         "-c", "protocol.https.allow=never", "-c", "protocol.http.allow=never", "-c", "protocol.file.allow=never", *args]

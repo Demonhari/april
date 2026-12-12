@@ -191,7 +191,7 @@ def _validate_records(rows, records):
 def paired_observations(comparisons, index):
     """Compare only identical recorded setups, never average unrelated rubrics."""
     from statistics import median
-    timings, scores = [], {}
+    timings, scores, priority = [], {}, []
     for row in comparisons:
         if not row["matched_setup"]:
             continue
@@ -200,12 +200,19 @@ def paired_observations(comparisons, index):
         a, b = (index[(row["case_id"], surface)] for surface in ("april", "chatgpt"))
         if any(item["human_review_status"] != "scored" or item["evidence_coverage"]["missing"] for item in (a, b)):
             continue
+        deficits = []
         for dimension in a["rubric"]:
             key = dimension["id"]
             delta = a["human_review"]["scores"][key] - b["human_review"]["scores"][key]
             counts = scores.setdefault(key, {"label": RUBRIC[key], "april_higher": 0, "same": 0, "chatgpt_higher": 0})
             counts["april_higher" if delta > 0 else "chatgpt_higher" if delta < 0 else "same"] += 1
-    result = {"timed_pairs": len(timings), "rubrics": scores,
+            if delta < 0:
+                deficits.append({"dimension": key, "gap": -delta})
+        if deficits:
+            priority.append({"case_id": row["case_id"], "deficits": deficits,
+                             "largest_gap": max(item["gap"] for item in deficits)})
+    priority.sort(key=lambda item: (-item["largest_gap"], item["case_id"]))
+    result = {"timed_pairs": len(timings), "rubrics": scores, "review_priorities": priority,
               "note": "Only matched captures are compared. Scores require current reviews and requested evidence on both answers. Timings describe these runs and include device and network effects."}
     if timings:
         for name in ("april", "chatgpt"):
@@ -366,6 +373,12 @@ def markdown_report(report):
     paired = report.get("paired_observations", {})
     if paired:
         lines.extend(["", "## Matched observations", "", paired["note"], ""])
+        if paired.get("review_priorities"):
+            lines.extend(["### Cases to investigate", ""])
+            for item in paired["review_priorities"]:
+                labels = ", ".join(safe(d["dimension"]) + " " + str(d["gap"]) + " lower" for d in item["deficits"])
+                lines.append("- " + safe(item["case_id"]) + " · " + labels)
+            lines.append("")
         if paired["timed_pairs"]:
             lines.append(f"{paired['timed_pairs']} timed pairs. Median APRIL minus ChatGPT duration {paired['median_difference_seconds']} s.")
             for name in ("april", "chatgpt"):

@@ -627,6 +627,13 @@ async def chat_with_tools(account, model, prompt, on_delta, transport=None,
         personalization+="\nThe owner enabled a local execution workspace. Use execution.run to implement changes and run checks in that selected folder. The runtime cannot access outside its sandbox or the network. It can read selected attachments staged there. Network/API actions still require separately reviewed connector proposals. Cite actual commands and exit codes from returned evidence; do not equate a generated answer with passing tests."
     if options.get("context_trimmed"):
         personalization+="\nSome older conversation context was omitted to fit the request budget. Do not assume it is available."
+    if options.get("mode") == "research" and not options.get("_delegation_child"):
+        personalization += ("\nPlan the investigation around the requested decisions. Identify the material claims, "
+            "look for direct primary evidence and a contrary source, compare dates, trace copied sources back to their origin, "
+            "and use research_evidence when available to audit uncertain claims. Disclose uncovered questions.")
+    if options.get("parallel") and any(t.get("name") == "research" for t in options.get("_extra_tools", ())):
+        personalization += ("\nFor complex comparisons or plans, use research.review on a provisional conclusion before finalizing. "
+            "Reserve three of the six worker slots. Reconcile conflicts using real evidence, never worker votes.")
     if options.get("research_plan"):
         personalization+="\nOwner's research plan and acceptance criteria:\n"+options["research_plan"]
     if options.get("_extra_tools"):

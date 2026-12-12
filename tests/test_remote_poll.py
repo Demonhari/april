@@ -59,6 +59,21 @@ class RemotePollTests(unittest.IsolatedAsyncioTestCase):
     async def poll(self):
         return await self.importer.poll(OWNER, self.client, self.current, commit_lock=self.guard, transport=self.transport)
 
+    async def test_completed_work_behind_a_full_page_is_reachable(self):
+        await self.connect()
+        completed, = await self.complete(1)
+        with self.worker.db:
+            for n in range(100):
+                job=self.worker.submit(namespace(OWNER),SPEC,"later-cancelled-job-"+str(n))
+                self.worker.cancel(namespace(OWNER),job["id"])
+        self.importer.configure(OWNER,self.client,True,60)
+        self.calls.clear()
+        self.assertEqual((await self.poll())["imported"],1)
+        self.assertEqual(self.calls[0],("GET","/v1/jobs"))
+        self.assertTrue(self.calls[1][1].startswith("/v1/jobs/before/"))
+        self.assertEqual(self.calls[-1],("GET","/v1/jobs/"+completed))
+        self.assertTrue(all(method=="GET" for method,_ in self.calls))
+
     async def test_off_by_default_and_no_provider_request_before_opt_in(self):
         await self.connect(); self.calls.clear()
         self.assertFalse(self.importer.state(OWNER, self.client)["enabled"])

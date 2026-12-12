@@ -38,7 +38,7 @@ class TurnAssistanceTests(unittest.TestCase):
         for text in ("Price today without browsing", "No web, current price", "Latest, use only my files"):
             self.assertFalse(suggestions(text)["web"])
         self.assertTrue(suggestions("ഇന്നത്തെ കാലാവസ്ഥ")["web"])
-        for option in ({"smart_web": 1}, {"repair_attempts": True}, {"repair_attempts": 3}):
+        for option in ({"smart_web": 1}, {"repair_attempts": True}, {"repair_attempts": 6}):
             with self.assertRaises((ValueError, ChatError)):
                 generation_options(option)
 

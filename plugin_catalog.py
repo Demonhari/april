@@ -58,5 +58,18 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
                 "installed_version": existing["manifest"]["version"] if existing else None,
                 "catalog_title": external["catalog"]["title"], "catalog_source": external["source"], "catalog_digest": external["digest"],
                 "readiness": connection_readiness(manifest, extensions, catalogs or {}, connected_providers)})
+    for item in items:
+        manifest = item["manifest"]
+        old = installed_by_id.get(manifest["id"], {}).get("manifest")
+        item["comparison"] = "Available"
+        if old:
+            current, candidate = old["version"], manifest["version"]
+            item["comparison"] = "Installed" if old == manifest else "Changed at same version"
+            if current != candidate:
+                # Manifest versions have three bounded numeric components.
+                a, b = (tuple(map(int, v.split("."))) for v in (current, candidate))
+                item["comparison"] = "Update available" if b>a else "Older version"
+            item["added_providers"] = sorted(set(manifest["providers"])-set(old.get("providers",[])))
+            item["instructions_changed"] = old.get("instructions") != manifest["instructions"]
     return {"items": items, "categories": categories, "local_only": True, "external_loaded": bool(external),
             "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace or executable download. External catalog contents and publisher identity are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}

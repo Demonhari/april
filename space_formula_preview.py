@@ -254,7 +254,7 @@ class Expression:
     @staticmethod
     def check_function(name, count):
         many = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "AND", "OR", "CONCATENATE", "CONCAT", "SUMPRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P"}
-        arities = {"IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
+        arities = {"PMT": {3,4,5}, "FV": {3,4,5}, "PV": {3,4,5}, "IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
                    "POWER": {2}, "MOD": {2}, "LARGE": {2}, "SMALL": {2}, "PERCENTILE": {2}, "ROUND": {2}, "ROUNDUP": {2}, "ROUNDDOWN": {2}, "TRUNC": {1, 2},
                    "LEN": {1}, "LEFT": {1, 2}, "RIGHT": {1, 2}, "MID": {3}, "LOWER": {1}, "UPPER": {1}, "TRIM": {1},
                    "VLOOKUP": {4}, "HLOOKUP": {4}, "INDEX": {2, 3}, "MATCH": {3}, "COUNTIF": {2}, "SUMIF": {2, 3}, "AVERAGEIF": {2, 3},
@@ -289,6 +289,24 @@ class Expression:
         return int(value)
 
     def function(self, name, args):
+        if name in {"PMT","FV","PV"}:
+            rate, periods, amount = map(number, args[:3])
+            other = number(args[3]) if len(args)>3 else 0
+            due = self.integer(args[4],0,1) if len(args)>4 else 0
+            if not -1 < rate <= 100 or not 0 < periods <= 12000:
+                raise FormulaError()
+            exponent = periods*math.log1p(rate)
+            if abs(exponent)>225:
+                raise FormulaError()
+            growth = math.exp(exponent)
+            factor = (math.expm1(exponent)/rate if rate else periods)*(1+rate*due)
+            if not factor:
+                raise FormulaError()
+            if name == "PMT":
+                return finite(-(amount*growth+other)/factor)
+            if name == "PV":
+                return finite(-(amount*factor+other)/growth)
+            return finite(-(other*growth+amount*factor))
         if name in {"AND", "OR", "NOT"}:
             if name == "NOT":
                 if len(args) != 1:

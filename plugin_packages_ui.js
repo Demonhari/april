@@ -31,7 +31,7 @@
     const root=$("plugin-discovery-list"),terms=$("plugin-discovery-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),category=$("plugin-discovery-category").value;
     root.replaceChildren();
     const matching=discoveryRows.filter(row=>{
-      const m=row.manifest,haystack=[m.name,m.description,row.category,...m.providers].join(" ").toLocaleLowerCase();
+      const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers].join(" ").toLocaleLowerCase();
       return (category==="all"||row.category===category)&&terms.every(term=>haystack.includes(term));
     });
     $("plugin-discovery-count").textContent=matching.length+" of "+discoveryRows.length+" available workflows";
@@ -39,6 +39,10 @@
     for(const row of matching){
       const m=row.manifest,card=el("section","section-card"),preview=el("details"),use=el("button","","Edit template");
       card.append(el("h4","",m.name),el("p","caption",m.description),el("p","caption",row.category+" · "+(row.installed?"Installed "+row.installed_version:"Not installed")));
+      if(row.installed){
+        card.append(el("p","note",(row.comparison||"Installed")+" · candidate "+m.version+
+          (row.instructions_changed?" · instructions changed":"")+(row.added_providers?.length?" · new providers "+row.added_providers.join(", "):"")));
+      }
       preview.append(el("summary","","Inspect template instructions"),el("pre","artifact-prose",m.instructions));card.append(preview);
       if(row.origin==="external"){
         card.append(el("p","caption","External catalog: "+row.catalog_title+" · "+row.catalog_source),el("p","caption","Catalog SHA-256: "+row.catalog_digest+" · Contents and publisher identity unverified."));

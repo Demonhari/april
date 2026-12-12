@@ -3,7 +3,7 @@
   "use strict";
   const section=el("section","section-card"),body=$("voice-dialog").querySelector(".dialog-body");
   section.innerHTML='<h3>Real-time audio · optional</h3><p class="caption">Natural speech with spoken interruption and automatic language matching. Requires a dedicated OpenAI API key and separate API billing. Microphone audio goes to OpenAI only during a session you start. Raw audio is never saved by APRIL.</p>'+
-    '<label class="stack-field">Voice engine<select id="realtime-engine"><option value="realtime">Realtime · linked tasks and turn controls</option><option value="live">GPT-Live 1.1 · independent conversation</option></select></label>'+
+    '<label class="stack-field">Voice engine<select id="realtime-engine"><option value="realtime">Realtime · linked tasks and turn controls</option><option value="live">GPT-Live 1.1 · independent conversation</option><option value="live_linked">GPT-Live 1.1 · saved chat and reviewed tasks</option></select></label>'+
     '<div class="form-grid"><label class="stack-field">Voice<select id="realtime-voice"><option value="marin">Marin</option><option value="cedar">Cedar</option><option value="coral">Coral</option></select></label><label class="stack-field">Time limit<select id="realtime-minutes"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option></select></label></div>'+
     '<label class="stack-field">Turn ending<select id="realtime-turn-style"><option value="balanced">Balanced · pause to reply</option><option value="patient">Patient · wait for a complete thought</option><option value="manual">Send each turn · you choose when</option></select></label><p id="realtime-turn-note" class="caption"></p>'+
     '<label class="check-label"><input id="realtime-linked" type="checkbox"> Link audio to this saved conversation</label><p id="realtime-scope-note" class="caption"></p>'+
@@ -79,13 +79,20 @@
     const owner=who(),linked=$("realtime-linked").checked;
     const args=[$("realtime-voice").value,Number($("realtime-minutes").value)];
     if($("realtime-engine").value==="live")args.push(null,null,"balanced","live");
+    else if($("realtime-engine").value==="live_linked"){
+      if(!current||state.temporary||!linked)return;
+      args.push(current,{history:$("realtime-history").checked,memory:$("realtime-memory").checked,transcript:$("realtime-transcript-enabled").checked,connector:"",read_policy:"each_read"},"balanced","live_linked");
+    }
     else if(linked){if(!current||state.temporary){note("Select an ordinary saved conversation first.");return;}args.push(current,{history:$("realtime-history").checked,memory:$("realtime-memory").checked,transcript:$("realtime-transcript-enabled").checked,connector:$("realtime-connector").value,read_policy:$("realtime-session-reads").checked?"session":"each_read"});}
     if($("realtime-turn-style").value!=="balanced"){if(!linked)args.push(null,null);args.push($("realtime-turn-style").value);}
     closeReview();note("");const result=await call("start_realtime_voice",...args);if(owner===who()&&!result)note(uiError||"Session was not started.");
   };
   $("realtime-mute").onclick=()=>control("mute_realtime_voice",!capabilities().realtime_voice?.muted);
   $("realtime-send-turn").onclick=()=>control("submit_realtime_turn");
-  $("realtime-engine").onchange=()=>{$("realtime-linked").checked=false;$("realtime-turn-style").value="balanced";paint();};
+  $("realtime-engine").onchange=()=>{
+    $("realtime-linked").checked=$("realtime-engine").value==="live_linked";
+    for(const id of ["realtime-history","realtime-memory","realtime-transcript-enabled","realtime-session-reads"])$(id).checked=false;
+    $("realtime-connector").value="";$("realtime-turn-style").value="balanced";paint();};
   $("realtime-turn-style").onchange=paint;
   $("realtime-end").onclick=end.onclick=()=>control("end_realtime_voice");
   $("realtime-linked").onchange=paint;
@@ -165,7 +172,9 @@
     if(owner!==identity){identity=owner;$("realtime-engine").value="realtime";$("realtime-voice").value="marin";$("realtime-minutes").value="15";$("realtime-turn-style").value="balanced";for(const id of ["realtime-linked","realtime-history","realtime-memory","realtime-transcript-enabled","realtime-session-reads"])$(id).checked=false;$("realtime-connector").value="";$("realtime-visual-question").value="";$("realtime-visual-files").replaceChildren();$("realtime-visual-files").dataset.key="";$("realtime-transcript").replaceChildren();$("realtime-transcript").dataset.key="";closeReview();clearTaskResult();$("realtime-task-picker").replaceChildren();$("realtime-task-picker").dataset.key="";note("");}
     const value=capabilities().realtime_voice||{},active=!!value.active;
     if(!active&&(!current||state.temporary))$("realtime-linked").checked=false;
-    const live=$("realtime-engine").value==="live";
+    const linkedLive=$("realtime-engine").value==="live_linked";
+    const live=linkedLive||$("realtime-engine").value==="live";
+    if(linkedLive&&!active)$("realtime-linked").checked=!!current&&!state.temporary;
     $("realtime-engine").disabled=active;
     const voices=live?["marin","gleam","halo","nira","ripple","meridian","willow"]:["marin","cedar","coral"];
     choices($("realtime-voice"),voices.map(v=>[v,v[0].toUpperCase()+v.slice(1)]),"marin");
@@ -183,18 +192,21 @@
     $("realtime-caption").textContent=active?(value.caption||""):"";
     $("realtime-connect").disabled=!state.connected||active||localBusy;
     $("realtime-disconnect").disabled=!state.connected||!value.connected;
-    $("realtime-start").disabled=!state.connected||!value.available||!value.connected||active||capabilities().voice?.active||localBusy||state.busy||(linked&&(!current||state.temporary));
+    $("realtime-start").disabled=!state.connected||!value.available||!value.connected||active||capabilities().voice?.active||localBusy||state.busy||((linked||linkedLive)&&(!current||state.temporary));
     $("realtime-end").disabled=!active;
     $("realtime-mute").disabled=!active||["connecting","authorizing"].includes(value.state);
     $("realtime-mute").textContent=value.muted?"Unmute microphone":"Mute microphone";
     $("realtime-voice").disabled=$("realtime-minutes").disabled=$("realtime-turn-style").disabled=active;
-    if(live){$("realtime-turn-style").disabled=true;$("realtime-turn-note").textContent="GPT-Live manages interruptions and timing. Only microphone audio is shared. Choose Realtime for linked tasks.";}
+    if(live){$("realtime-turn-style").disabled=true;$("realtime-turn-note").textContent=linkedLive?"Select captions to review spoken tasks. Choose apps per task. Reviewed results can be discussed during this call.":"GPT-Live manages interruptions and timing. Only microphone audio is shared. Choose Realtime for linked tasks.";}
     $("realtime-linked").disabled=live||active||!current||state.temporary||!state.connected;
     $("realtime-scope").hidden=!linked;
     $("realtime-scope-note").textContent=active&&value.chat_id?"Linked to "+title(value.chat_id)+". Context settings are fixed until End.":!current||state.temporary?"Choose an ordinary saved conversation to share context, save captions or ask visual questions.":linked?"You choose exactly what to share from "+title(current)+" below.":"Independent audio: no chat history, memory, files, tools or saved captions.";
     for(const id of ["realtime-history","realtime-memory","realtime-transcript-enabled","realtime-connector"])$(id).disabled=active||!linked;
     $("realtime-session-reads").disabled=active||!linked||!$("realtime-connector").value;
     if(!active&&(!linked||!$("realtime-connector").value))$("realtime-session-reads").checked=false;
+    if(linkedLive){
+      $("realtime-connector").disabled=true;$("realtime-session-reads").disabled=true;
+    }
     const apps=Object.keys(state.connections||{}).filter(name=>state.connections[name]),selector=$("realtime-connector"),appKey=JSON.stringify(apps);
     if(selector.dataset.key!==appKey&&!active){const prior=selector.value;selector.dataset.key=appKey;selector.replaceChildren(new Option("No connected app",""));for(const name of apps)selector.append(new Option(connectionNames[name]||name,name));if(apps.length>1)selector.append(new Option("All connected read-only apps","all"));selector.value=apps.includes(prior)||(prior==="all"&&apps.length>1)?prior:"";}
     const rows=Array.isArray(value.transcript)?value.transcript:[];
@@ -226,8 +238,8 @@
     if(taskResult&&(taskResult.owner!==owner||!canInspect(taskResult)||taskResult.id!==task?.id||taskResult.message_id!==task.message_id||taskResult.status!==task.status))clearTaskResult();
     $("realtime-task-speak").disabled=!taskResult?.complete||!taskResult.text||active||capabilities().voice?.active;
     $("realtime-task-speak").textContent=taskResult?.text?.length>12000?"Read first 12,000 characters aloud":"Read result aloud on this Mac";
-    $("realtime-visual-panel").hidden=!active||!value.chat_id;
-    const visualReady=active&&value.chat_id===current&&!localBusy,files=$("realtime-visual-files"),candidates=Array.isArray(value.visual_candidates)?value.visual_candidates:[],fileKey=JSON.stringify([current,value.chat_id,candidates]);
+    $("realtime-visual-panel").hidden=live||!active||!value.chat_id;
+    const visualReady=!live&&active&&value.chat_id===current&&!localBusy,files=$("realtime-visual-files"),candidates=Array.isArray(value.visual_candidates)?value.visual_candidates:[],fileKey=JSON.stringify([current,value.chat_id,candidates]);
     if(files.dataset.key!==fileKey){files.dataset.key=fileKey;files.replaceChildren();for(const row of candidates){const label=el("label","check-label"),check=el("input");check.type="checkbox";check.value=String(row.index);check.onchange=paint;label.append(check,document.createTextNode(row.name+" · "+row.kind));files.append(label);}if(!candidates.length)files.append(el("p","caption","No queued images. Choose or capture an image, then check it here."));}
     for(const input of files.querySelectorAll("input"))input.disabled=!visualReady;
     for(const id of ["realtime-visual-file","realtime-visual-screen","realtime-visual-video"])$(id).disabled=!visualReady||state.busy;

@@ -78,6 +78,19 @@ class ProductionCapabilitiesMixin:
     def code_git(self):
         return self._action(lambda: self.code_workspace.git(self._require()))
 
+    def code_hunks(self, path, unstage):
+        from git_staging import list_hunks
+        return self._action(lambda: list_hunks(self.code_workspace, self._require(), path, unstage))
+
+    def change_code_index(self, path, unstage, digest, selection):
+        from git_staging import change_index
+        def action():
+            owner = self._require()
+            def review(title, detail):
+                return self._confirm_native(title, detail) and self.owner == owner
+            return change_index(self.code_workspace, owner, path, unstage, digest, selection, review)
+        return self._action(action)
+
     def enable_code_execution(self):
         """Use the already selected folder, with the runtime's native grant review."""
         def action():

@@ -622,6 +622,31 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
     def save_preferences(self,settings):
         return self._action(lambda:self.store.save_settings(self._require(),settings))
 
+    def choose_source_window(self, position=1, query=""):
+        def action():
+            owner = self._require()
+            import webview
+            from source_windows import prepare_window
+            enum = getattr(webview, "FileDialog", None)
+            selected = self._window.create_file_dialog(enum.OPEN if enum else webview.OPEN_DIALOG, allow_multiple=False)
+            if not selected:
+                return False
+            file = prepare_window(selected if isinstance(selected, str) else selected[0], position, query)
+            if self.owner != owner or len(self.pending_files) >= MAX_FILES or attachment_size(self.pending_files+[file]) > MAX_REQUEST_BYTES:
+                raise AttachmentError("Account changed or attachment limit reached. Check your pending files.")
+            if not self._confirm_native("Attach this source excerpt?", file["part"]["text"][:1300] +
+                    "\n\nPreview of up to 1,300 characters. The excerpt contains " +
+                    str(file["size"]) + " bytes. Only the excerpt will be sent when you submit."):
+                return False
+            if self.owner != owner:
+                raise AttachmentError("Account changed. Choose the source again.")
+            combined = self.pending_files+[file]
+            if len(combined) > MAX_FILES or attachment_size(combined) > MAX_REQUEST_BYTES:
+                raise AttachmentError("Split these files between messages.")
+            self.pending_files = combined
+            return metadata(combined)
+        return self._action(action)
+
     def choose_files(self):
         def action():
             self._require()
@@ -1083,6 +1108,7 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                     _function("run","Carry out a coding or analysis task in the approved local folder. Permitted edits and commands can proceed; runtime approval requests are reviewed natively and evidence is recorded.",{"task":{"type":"string"}})]})
             if options.get("parallel"):
                 extra_tools.append({"type":"namespace","name":"research","description":"Independent read-only research workers using the same selected account and apps.","tools":[
+                    _function("review","Check an important proposed answer or plan with three independent workers: evidence, counterexamples and acceptance. Use up to 1200 characters for question and 2400 for proposal. Counts toward the six-question limit.",{"question":{"type":"string"},"proposal":{"type":"string"}}),
                     _function("delegate","Run up to three independent research questions concurrently; at most six delegated questions per turn.",{"tasks":{"type":"array","items":{"type":"string"}}})]})
             options["_extra_tools"]=extra_tools
             def record_tool(call,result):
@@ -1244,8 +1270,9 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                                     "source_digest":proof["source_digest"],"command":check[0],
                                     "exit_code":proof["commands"][-1]["exit_code"]},kind="execution")
                             return {**result,"text":str(result.get("text") or "".join(child_text))[-40000:],"note":"Use actual command results to judge verification; local work cannot publish remotely."}
-                        if namespace=="research" and name=="delegate" and options.get("parallel") and set(args)=={"tasks"}:
-                            tasks=args["tasks"]
+                        if namespace=="research" and options.get("parallel") and (name=="review" or name=="delegate" and set(args)=={"tasks"}):
+                            from independent_review import review_tasks, reconcile
+                            tasks=review_tasks(args) if name=="review" else args["tasks"]
                             if not isinstance(tasks,list) or not 1<=len(tasks)<=3 or any(not isinstance(t,str) or not 1<=len(t)<=4000 for t in tasks) or delegated_count+len(tasks)>6:
                                 raise ChatError("Delegate one to three questions at a time, up to six per turn.")
                             delegated_count+=len(tasks)
@@ -1284,7 +1311,9 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                                 except Exception as exc:
                                     ledger.step(owner,run_id,"Research worker",{"question":question,"error":safe_error(exc)},status="failed",kind="agent")
                                     return {"question":question,"error":safe_error(exc)}
-                            return {"workers":await asyncio.gather(*(child(q) for q in tasks))}
+                            workers = await asyncio.gather(*(child(q) for q in tasks))
+                            require_current()
+                            return reconcile(workers) if name=="review" else {"workers":workers}
                         return {"error":"This capability was not enabled for the current turn."}
                     except asyncio.CancelledError:
                         raise

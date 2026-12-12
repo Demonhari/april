@@ -58,7 +58,7 @@ def generation_options(value, model=None):
     plan = value.get("research_plan", "")
     if not isinstance(plan, str) or len(plan) > 8000:
         raise ChatError("Keep the research plan under 8,000 characters.")
-    for name, default, minimum, maximum in (("repair_attempts", 0, 0, 2), ("max_segments", 4, 1, 12), ("max_minutes", 20, 1, 120)):
+    for name, default, minimum, maximum in (("repair_attempts", 0, 0, 5), ("max_segments", 4, 1, 12), ("max_minutes", 20, 1, 120)):
         selected = value.get(name, default)
         if type(selected) is not int or not minimum <= selected <= maximum:
             raise ChatError("Choose " + name.replace("_", " ") + " between " + str(minimum) + " and " + str(maximum) + ".")

@@ -107,3 +107,52 @@ def compare(space, owner, ident, revision, previous):
         used += len(line) + 1
     return {"same": old["digest"] == current["digest"], "limited": limited,
             "diff": "\n".join(output), "previous": previous, "current": revision}
+
+
+def portable_notes(space, owner, ident, revision, incoming=None):
+    """Exchange only open feedback matching the visible title and saved content.
+
+    Reference IDs, accounts, timestamps, history, hidden assets and the content
+    itself never leave through this format. Incoming notes are untrusted text.
+    """
+    with space.store.lock, space.store.db as db:
+        row = _revision(space, owner, ident, revision)
+        key = hashlib.sha256(json.dumps([row["title"], row["kind"], json.loads(row["payload"])],
+                                        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        rows = threads(space, owner, ident, revision)
+        messages = [m["text"] for r in rows if r["matches_current"] and not r["resolved"]
+                    for m in r["messages"] if m["revision"] == revision]
+        if incoming is None:
+            if not messages or len(messages)>60:
+                raise ChatError("Choose a revision with 1–60 open feedback messages.")
+            return {"schema":"april.notes.1","content_digest":key,"notes":list(dict.fromkeys(messages))}
+        if (not isinstance(incoming,dict) or set(incoming)!={"schema","content_digest","notes"}
+                or incoming["schema"]!="april.notes.1" or incoming["content_digest"]!=key
+                or not isinstance(incoming["notes"],list) or not 1<=len(incoming["notes"])<=60):
+            raise ChatError("Choose a feedback file for the same saved title and content.")
+        known = {m["text"] for r in rows if r["matches_current"] for m in r["messages"]}
+        pending = []
+        for note in incoming["notes"]:
+            if (not isinstance(note,str) or not 1<=len(note)<=1500 or not note.strip()
+                    or any(ord(c)<32 and c not in "\r\n\t" or 0xd800<=ord(c)<=0xdfff for c in note)):
+                raise ChatError("Feedback contains invalid text.")
+            if note.strip() not in known:
+                known.add(note.strip())
+                pending.append(note.strip())
+        if len(rows)+len(pending)>60:
+            raise ChatError("These notes exceed the remaining discussion space.")
+        return pending
+
+
+def merge_notes(space, owner, ident, revision, incoming, approved):
+    with space.store.lock, space.store.db as db:
+        pending = portable_notes(space,owner,ident,revision,incoming)
+        if pending != approved:
+            raise ChatError("Feedback changed while reviewing. Review it again.")
+        current = _revision(space,owner,ident,revision)
+        for text in pending:
+            now = time.time()
+            messages = [{"text":text,"revision":revision,"created":now,"imported":True}]
+            db.execute("INSERT INTO space_reviews VALUES(?,?,?,?,?,1,0,?)",
+                       (uuid.uuid4().hex,ident,revision,current["digest"],json.dumps(messages),now))
+        return len(pending)
