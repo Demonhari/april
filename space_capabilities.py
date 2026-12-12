@@ -51,6 +51,16 @@ class SpaceCapabilitiesMixin:
     def space_history(self, ident):
         return self._action(lambda: self.space_workspace.history(self._require(), ident), allow_during_work=True)
 
+    def space_reviews(self, ident, revision, update=None):
+        from space_reviews import threads
+        return self._action(lambda: threads(self.space_workspace, self._require(), ident, revision, update),
+                            allow_during_work=True)
+
+    def space_compare(self, ident, revision, previous):
+        from space_reviews import compare
+        return self._action(lambda: compare(self.space_workspace, self._require(), ident, revision, previous),
+                            allow_during_work=True)
+
     def space_restore(self, ident, revision, expected_revision):
         return self._action(lambda: self.space_workspace.restore(self._require(), ident, revision, expected_revision), allow_during_work=True)
 

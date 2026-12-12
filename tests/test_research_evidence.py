@@ -44,6 +44,14 @@ class ResearchEvidenceTests(unittest.TestCase):
         self.assertTrue(all(row["quote_matched"] for row in claim["passages"]))
         self.assertEqual(claim["passages"][0]["urls"], ["https://evidence.example/a"])
 
+    def test_duplicate_quotes_and_one_supporting_host_are_reported(self):
+        quote = "The bridge opened in spring of 2020."
+        refs = [self.receipt(quote, "https://evidence.example/" + slug) for slug in ("a", "b")]
+        citations = [{"passage_id":self.passage(ref)["passage_id"], "quote":quote, "stance":"supports"} for ref in refs]
+        result = self.assess(citations)["claims"][0]
+        self.assertEqual(result["source_observations"]["repeated_support_quotes"], 1)
+        self.assertIn("one hostname", " ".join(result["missing_evidence"]))
+
     def test_fabricated_or_other_run_passages_and_paraphrases_are_rejected(self):
         source = self.receipt("The bridge opened in 2020.")
         cited = {"passage_id": self.passage(source)["passage_id"], "quote": "The bridge opened in 2021.", "stance": "supports"}

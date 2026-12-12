@@ -113,6 +113,23 @@ source material under the operator's original task. No email command can enable
 extra providers, change the model, add write tools, change credentials, pick a
 remote URL, execute a shell command, or create an outbound reply.
 
+## Optional document and image analysis
+
+Leave `attachment_analysis` false for text-only delivery. When explicitly true
+on a trusted route, PDF, DOCX, XLSX and PPTX with matching filenames and MIME
+types can contribute embedded text within the existing shared excerpt budget.
+The parser does not run macros. Invalid or unreadable input gets an omission
+receipt. The operator should enable this only when the configured model and
+data policy allow the selected material.
+
+Up to two PNG, JPEG, WebP or GIF attachments can also supply first-frame JPEG
+vision inputs with metadata stripped. The combined data URLs are capped at
+512,000 characters. The worker stores these copies in the job database during
+queueing and execution. Leaving queued/running state removes the image rows.
+They are excluded from job details, evidence records and later manual resumes.
+This is a logical deletion. Treat database files, backups, input text and
+model results as sensitive. Review the job output before sharing it.
+
 ## Attachment and retention limits
 
 | Input | Enforced treatment |
@@ -123,8 +140,8 @@ remote URL, execute a shell command, or create an outbound reply.
 | Plain body | At most 6,000 characters included, with truncation disclosed |
 | HTML body | Text extraction only; scripts, styles, remote images and URLs are not executed/fetched |
 | Text/Markdown/CSV/JSON attachments | At most 2,500 text characters total, with truncation disclosed |
-| PDFs, Office documents, images, archives and other types | Filename, media type, size and SHA-256 receipt only; unsupported contents explicitly omitted |
-| Complete model input | At most 16,000 characters, including fixed instructions and source JSON |
+| Other attachments | Metadata and SHA-256 by default. The optional policy above permits supported documents and images. Archives remain excluded. |
+| Model text input | At most 16,000 characters, including fixed instructions and source JSON |
 | Durable delivery records | At most 10,000 per owner; operator review required at the limit |
 
 The inbox is intended for short task material. Larger files can be reviewed

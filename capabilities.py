@@ -244,7 +244,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def save_image(self, ident):
         def action():
             row = self.images.image(self._require(), ident)
-            suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}[row["mime"]]
+            suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[row["mime"]]
             path = self._pick("SAVE", save_filename="april-image"+suffix)
             if path is None:
                 return False

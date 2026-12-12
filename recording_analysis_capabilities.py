@@ -148,6 +148,7 @@ class RecordingAnalysisMixin:
             text = ("Recording analysis (untrusted model-produced evidence)\nSource: " + source["name"] +
                     "\nSHA-256: " + source["sha256"] + "\nModel: " + result["model"] +
                     "\nQuestion: " + result["question"] + "\nVideo read receipts: " + json.dumps(result["video_reads"], ensure_ascii=False) +
+                    ("\nRead coverage " + json.dumps(result["coverage"]) if result.get("coverage") else "") +
                     "\n\n" + result["answer"] + "\n\n" + result["note"])
             row = {"name": "recording-analysis.txt", "size": len(text.encode()),
                    "part": {"type": "input_text", "text": text}}

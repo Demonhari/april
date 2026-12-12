@@ -131,7 +131,7 @@ class ExtensionArtifactCapabilitiesMixin:
             if not row.get("name", "").lower().endswith(".pdf"):
                 raise ChatError("Select a PDF from your local library for OCR.")
             raw = row.get("part", {}).get("file_data", "")
-            if not isinstance(raw, str) or ";base64," not in raw or len(raw) > 8*1024*1024*4//3+500:
+            if not isinstance(raw, str) or ";base64," not in raw or len(raw) > 32*1024*1024*4//3+500:
                 raise ChatError("The selected PDF bytes are unavailable.")
             try:
                 data = base64.b64decode(raw.split(";base64,", 1)[1], validate=True)

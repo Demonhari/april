@@ -22,6 +22,8 @@ window.pywebview.api=new Proxy(beforeSpaceApi,{get:(target,name)=>{
   uiCalls.push({name,args:structuredClone(args)});
   if(uiHoldActions.includes(name)){const value=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return value;}
   if(name==="space_list"){const query=(args[1]||"").toLowerCase();return {value:{project:"Work",items:Object.values(uiSpace).filter(row=>!query||row.title.toLowerCase().includes(query)||JSON.stringify(row.content).toLowerCase().includes(query)).map(({id,chat_id,project,kind,title,revision,updated})=>({id,chat_id,project,kind,title,revision,updated,...(query?{matched_in:title.toLowerCase().includes(query)?"title":"content"}:{})}))}};}
+  if(name==="space_reviews")return {value:[{id:"test",revision:1,version:1,resolved:false,matches_current:true,messages:[{revision:1,text:args[2].text}]}]};
+  if(name==="space_compare")return {value:{same:false,diff:"<img id=unsafe-diff>",limited:false}};
   if(name==="space_get")return {value:structuredClone(uiSpace[args[0]])};
   if(name==="space_sources")return {value:[{kind:"draft",id:"draft1",title:"Source notes"}]};
   if(name==="space_save"){
@@ -55,6 +57,21 @@ class SpaceBrowserTests(BrowserHarness):
     def open_space(self):
         self.page.locator("#space-open").click()
         self.page.wait_for_function("uiCalls.some(c=>c.name==='space_sources') && !localBusy")
+
+    def test_review_note_and_revision_diff_are_plain_text(self):
+        page = self.page
+        self.open_space()
+        page.locator('[data-space-id="page1"]').click()
+        page.locator("#space-discussion summary").click(timeout=5000)
+        page.locator("#space-note").fill("<img id=unsafe-note>")
+        page.locator("#space-note-add").click()
+        page.wait_for_function("document.getElementById('space-discussions').textContent.includes('unsafe-note')", timeout=5000)
+        self.assertFalse(page.locator("#unsafe-note").count())
+        page.locator("#space-history-section summary").click()
+        page.locator("#space-history-load").click()
+        page.locator("#space-compare").click()
+        page.wait_for_function("document.getElementById('space-diff').textContent.includes('unsafe-diff')", timeout=5000)
+        self.assertFalse(page.locator("#unsafe-diff").count())
 
     def new_item(self, kind):
         self.open_space()

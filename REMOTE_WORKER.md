@@ -203,6 +203,44 @@ job cannot silently make an old event run again. Each account retains at most
 10,000 event identifiers; operator review is required at that bound. The event
 receipt and job are committed together.
 
+## Signed GitHub and Slack events
+
+Use a dedicated entry in `triggers` with the same `id`, `owner_namespace` and
+fixed `job` fields shown above. Add exactly one `source` object from the examples
+below. For these entries `token` holds the provider signing secret. Bearer
+delivery to `/v1/events` is disabled for signed entries.
+
+```json
+{"provider":"github","repository":"owner/project","event":"pull_request"}
+```
+
+Choose the repository name exactly as GitHub reports it. Choose one of
+`pull_request`, `issues` or `push`. Register a JSON webhook at
+`https://YOUR_WORKER/v1/hooks/TRIGGER_ID` with its own random URL-safe secret
+of 32–256 characters. Include the same secret in the private trigger entry.
+A verified ping does not queue a job. The worker checks the SHA-256 signature
+and repository, filters branch pushes or selected issue/PR actions, and deduplicates
+the signed body. Enable only the selected event on that webhook.
+
+```json
+{"provider":"slack","team":"T123456","channel":"C123456","app":"A123456"}
+```
+
+Use the Slack app signing secret for this dedicated trigger. Set the Events
+API Request URL to the matching HTTPS hook path and subscribe to the appropriate
+channel message event. The worker answers signed verification challenges,
+checks the signature and timestamp within five minutes, and requires the exact
+workspace, app and channel. Bot and subtype messages are ignored. The Slack
+event ID supplies deduplication. Each trigger secret must be unique.
+
+Forward the raw body and original signature headers through your HTTPS proxy.
+Payloads above 512 KiB are rejected. The endpoint acknowledges valid deliveries
+without returning job contents. Only a receipt identifier derived from the
+event is queued alongside a fixed task. Use the existing explicitly configured
+read permissions to look up current project information. Event text is excluded
+from the prompt. The same five-minute rate limit and durable idempotency rules
+apply. Rate-limited events receive HTTP 429 and are not buffered.
+
 ## Inbound email tasks
 
 Worker 1.2 includes an opt-in **SES/SNS inbox** with actual provider-signature

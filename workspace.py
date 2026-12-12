@@ -430,7 +430,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
 
     def library_add(self,owner,files):
         if not isinstance(files,list) or not 1<=len(files)<=MAX_FILES or attachment_size(files)>MAX_REQUEST_BYTES:
-            raise ChatError("Choose up to five supported files within the attachment limit.")
+            raise ChatError("Choose up to ten supported files within the attachment limit.")
         records=[]
         for row in files:
             if "index" not in row:
@@ -676,6 +676,10 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             if project and project[0]:
                 parts.append("Project instructions:\n"+project[0])
             if prefs["recall"]:
+                from turn_assistance import project_handoff
+                recent_exchange=project_handoff(self.db,owner,chat["project"],chat_id,query)
+                if recent_exchange:
+                    parts.append(recent_exchange)
                 rows=recall_history_rows(self.db,owner,chat_id,chat["project"],context_query,
                                          semantic=prefs["semantic_recall"])
                 source_rows=[{**dict(row),"title":row["title"][:150]+" · "+row["role"]+" message "+str(row["id"])} for row in rows]

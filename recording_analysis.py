@@ -93,6 +93,28 @@ def public_recording(record):
     return {key: copy.deepcopy(record[key]) for key in ("id", "name", "kind", "bytes", "sha256", "metadata")}
 
 
+def video_coverage(duration, reads):
+    """Union successful request windows. Sampled frames do not imply continuous observation."""
+    segments, frames = [], set()
+    for read in reads:
+        if read.get("state") != "read":
+            continue
+        frames.update(read["frame_times_seconds"])
+        if read["frame_count"] or read["audio_returned"]:
+            segments.append((read["start_seconds"], read["end_seconds"]))
+    cursor, gaps = 0, []
+    for start, end in sorted(segments):
+        if start > cursor:
+            gaps.append([cursor, start])
+        cursor = max(cursor, end)
+    if cursor < duration:
+        gaps.append([cursor, duration])
+    return {"duration_seconds": duration, "sampled_frames": len(frames),
+            "outside_read_windows": gaps,
+            "read_window_seconds": round(duration - sum(end - start for start, end in gaps), 3),
+            "note": "Read windows may contain only sparse frames or sound. Gaps received no media."}
+
+
 def _output_text(output):
     parts = []
     for item in output:
@@ -258,6 +280,8 @@ class RecordingAnalysis:
                                   "model": MODEL, "status": "complete", "answer": answer, "requests": requests,
                                   "video_reads": observed, "created": time.time(), "billing": "separate API",
                                   "note": "Model analysis is not an exhaustive transcript or proof of events outside the inspected intervals. The original recording remains local."}
+                        if record["kind"] == "video":
+                            result["coverage"] = video_coverage(record["metadata"]["duration_seconds"], observed)
                         with self.lock, self.store.lock, self.store.db:
                             check()
                             self.store.db.execute("INSERT INTO recording_results VALUES(?,?,?,?,?)",

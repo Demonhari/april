@@ -51,6 +51,17 @@
     const root = $("response-eval-report"); root.replaceChildren();
     const report = value.report, summary = report.summary || {};
     root.append(el("h3", "", "Captured results"), el("p", "note", summary.complete_captures + " complete captures · " + summary.mechanical_checks + " mechanical checks · " + summary.failed_checks + " failed checks"));
+    const paired = report.paired_observations;
+    if (paired?.timed_pairs || Object.keys(paired?.rubrics || {}).length) {
+      root.append(el("h4", "", "Matched observations"), el("p", "caption", paired.note));
+      if (paired.timed_pairs) {
+        const time = v => v.median_seconds + " s median" + (v.p95_seconds == null ? "" : " · " + v.p95_seconds + " s p95");
+        root.append(el("p", "note", paired.timed_pairs + " timed pairs · APRIL " + time(paired.april) + " · ChatGPT " + time(paired.chatgpt)));
+      }
+      for (const r of Object.values(paired.rubrics)) {
+        root.append(el("p", "caption", r.label + " · APRIL higher " + r.april_higher + " · Equal " + r.same + " · ChatGPT higher " + r.chatgpt_higher));
+      }
+    }
     if (summary.scored_captures != null) root.append(el("p", "caption", summary.scored_captures + " captures with every rubric dimension scored · " + (summary.captures_missing_evidence || 0) + " captures missing requested evidence. Scores reflect the evaluator's judgment of these answers."));
     const actions = el("div", "section-row");
     for (const [kind, title] of [["captures", "Export captured JSONL"], ["markdown", "Save review report"]]) {

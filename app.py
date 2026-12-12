@@ -28,7 +28,7 @@ from connections import Connections, ConnectionError, PROVIDERS, GOOGLE_SCOPES, 
 from git_changes import prepare_change, apply_change, ReviewQueue, ChangeError
 from reviewed_actions import validate_action, execute_action, ActionQueue, ActionError, action_label
 from workspace_files import snapshot_folder, snapshot_metadata, dispatch_workspace, workspace_call, WorkspaceError, combine_snapshots, MAX_FOLDERS
-from attachments import prepare_file, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
+from attachments import prepare_file, prepare_batch, metadata, attachment_size, MAX_FILES, MAX_REQUEST_BYTES, AttachmentError, message_text
 from capabilities import CapabilitiesMixin
 from information_capabilities import InformationCapabilitiesMixin
 from execution import ExecutionError
@@ -631,9 +631,10 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
             selected=self._window.create_file_dialog(mode,allow_multiple=True)
             if not selected:
                 return metadata(self.pending_files)
+            if isinstance(selected,str):selected=[selected]
             if len(selected)+len(self.pending_files)>MAX_FILES:
-                raise AttachmentError("Choose at most five files per message.")
-            files=[prepare_file(path) for path in selected]
+                raise AttachmentError("Choose at most ten files per message.")
+            files=prepare_batch(selected, self.pending_files)
             combined=self.pending_files+files
             if attachment_size(combined)>MAX_REQUEST_BYTES:
                 raise AttachmentError("Combined attachment request is too large.")
@@ -744,8 +745,8 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
             selected=self._window.create_file_dialog(mode,allow_multiple=True)
             if not selected:return False
             if isinstance(selected,str):selected=[selected]
-            if len(selected)>MAX_FILES:raise AttachmentError("Import at most five files at a time.")
-            self.store.library_add(owner,[prepare_file(path) for path in selected])
+            if len(selected)>MAX_FILES:raise AttachmentError("Import at most ten files at a time.")
+            self.store.library_add(owner,prepare_batch(selected))
             return True
         return self._action(action)
 
@@ -894,13 +895,17 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                     raise ChatError("Select an extension connected to this account.")
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 guidance_request=text if text is not None else next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
+                if selected is self.temporary:
+                    options.pop("smart_web",None)
+                    options.pop("repair_attempts",None)
+                current_request=guidance_request
                 from conversation_context import retrieval_query
                 guidance_context=retrieval_query(guidance_request,selected.messages(owner,chat_id))
                 if guidance_context["used_history"]:
                     guidance_request=guidance_context["query"]
                 from workflow_router import route_options
                 options=route_options(guidance_request,options,resumed=resume_run_id is not None,
-                                      has_materials=bool(turn_files or turn_workspace))
+                                      has_materials=bool(turn_files or turn_workspace),current_request=current_request)
                 from reasoning_profile import choose_effort
                 options["_reasoning_choice"]=choose_effort(selected_model,guidance_request,options)
                 options["_effective_effort"]=options["_reasoning_choice"]["effort"]
@@ -1148,7 +1153,7 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                         if namespace=="desktop" and options.get("desktop") and self.desktop:
                             return await self.desktop.run(owner,call)
                         if namespace=="images" and options.get("images"):
-                            if name in {"generate","apply_visual_edit"}:
+                            if name in {"generate","apply_visual_edit","animate"}:
                                 return await optional_request(lambda approve:self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),approve),"images",name,{"model":args.get("model")})
                             return await self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),lambda *_:False)
                         if namespace=="artifacts" and name in {"inspect_export","review_export"}:
@@ -1163,6 +1168,10 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                                 return result
                         if namespace=="execution" and name=="run" and options.get("execute") and set(args)=={"task"}:
                             if not isinstance(args["task"],str) or not 1<=len(args["task"])<=40000:raise ChatError("Local work task is too large.")
+                            from verification_loop import failed_test,repair_request,still_current
+                            repair_limit=options.get("repair_attempts",0) if selected is self.store else 0
+                            grant=self.execution._require(owner) if repair_limit and hasattr(self.execution,"_require") else None
+                            declined=False
                             staged=self.execution.stage_attachments(owner,options.get("_turn_files",[]))
                             task=args["task"]+"\n\nSelected turn attachments copied into the workspace:\n"+"\n".join(staged)
                             child_text=[]
@@ -1178,30 +1187,62 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                                     ledger.step(owner,run_id,"Local work · "+kind,value,status=step_status,kind="execution")
                                 activity("Local work · "+(str(value.get("label") or value.get("kind") or "running")[:150]))
                             async def approval(value):
+                                nonlocal declined
                                 review=json.dumps(value,ensure_ascii=False,indent=2)
                                 if len(review)>24000:
+                                    declined=True
                                     ledger.step(owner,run_id,"Approval needs a smaller change",{"note":"The runtime approval was too large to review completely. Split it into smaller operations."},status="blocked",kind="execution")
                                     return False
                                 require_current()
                                 approved=await asyncio.to_thread(self._confirm_native,"Review local work action",review)
                                 require_current()
+                                if not approved:declined=True
                                 return approved
-                            checkpoint=self._code_checkpoint(owner,"Before coding run") if selected is self.store else None
-                            if checkpoint:
-                                ledger.step(owner,run_id,"Text checkpoint",checkpoint,kind="execution")
-                            verification=self._code_verification_begin(owner,chat_id,task)
-                            try:
-                                result=await self.execution.run(owner,model,task,await self.account.access_token(),child_text.append,event,approval,
-                                    thread_id=ledger.execution_thread(owner,chat_id),effort=None if options.get("_effective_effort",options.get("effort")) in (None,"auto") else options.get("_effective_effort",options.get("effort","auto")),ephemeral=selected is self.temporary)
-                                self._code_verification_finish(verification,result)
-                            except (Exception,asyncio.CancelledError):
-                                self._code_verification_finish(verification)
-                                raise
-                            finally:
+                            thread_id=ledger.execution_thread(owner,chat_id)
+                            check=None
+                            seen_sources=set()
+                            while True:
+                                require_current()
+                                access=await self.account.access_token()
+                                require_current()
+                                if check is not None:
+                                    if not still_current(self,owner,grant,proof):
+                                        raise ChatError("Workspace changed. Automatic repair stopped before editing.")
+                                    require_current()
+                                    child_text.clear()
+                                checkpoint=self._code_checkpoint(owner,"Before coding run") if selected is self.store else None
                                 if checkpoint:
-                                    try:self._seal_code_checkpoint(owner,checkpoint["id"])
-                                    except Exception:ledger.step(owner,run_id,"Checkpoint needs review",{"checkpoint":checkpoint["id"],"note":"The runtime ended before its checkpoint could be sealed; compare workspace files manually."},status="blocked",kind="execution")
-                            if result.get("thread_id"):ledger.finish(owner,run_id,"running",result["thread_id"])
+                                    ledger.step(owner,run_id,"Text checkpoint",checkpoint,kind="execution")
+                                verification=self._code_verification_begin(owner,chat_id,task)
+                                try:
+                                    result=await self.execution.run(owner,model,task,access,child_text.append,event,approval,
+                                        thread_id=thread_id,effort=None if options.get("_effective_effort",options.get("effort")) in (None,"auto") else options.get("_effective_effort",options.get("effort","auto")),ephemeral=selected is self.temporary)
+                                    proof=self._code_verification_finish(verification,result)
+                                except (Exception,asyncio.CancelledError):
+                                    self._code_verification_finish(verification)
+                                    raise
+                                finally:
+                                    if checkpoint:
+                                        try:self._seal_code_checkpoint(owner,checkpoint["id"])
+                                        except Exception:
+                                            declined=True
+                                            ledger.step(owner,run_id,"Checkpoint needs review",{"checkpoint":checkpoint["id"],"note":"The runtime ended before its checkpoint could be sealed; compare workspace files manually."},status="blocked",kind="execution")
+                                if result.get("thread_id"):ledger.finish(owner,run_id,"running",result["thread_id"])
+                                used=options.get("_repairs_used",0)
+                                if check and result.get("thread_id")!=thread_id:
+                                    break
+                                thread_id=result.get("thread_id")
+                                if not grant or declined or not thread_id or not checkpoint or used>=repair_limit:
+                                    break
+                                check=failed_test(proof,grant.workspace,check)
+                                if not check or proof["source_digest"] in seen_sources:
+                                    break
+                                seen_sources.add(proof["source_digest"])
+                                options["_repairs_used"]=used+1
+                                task=repair_request(check,used+1)
+                                ledger.step(owner,run_id,"Local test repair",{"attempt":used+1,"limit":repair_limit,
+                                    "source_digest":proof["source_digest"],"command":check[0],
+                                    "exit_code":proof["commands"][-1]["exit_code"]},kind="execution")
                             return {**result,"text":str(result.get("text") or "".join(child_text))[-40000:],"note":"Use actual command results to judge verification; local work cannot publish remotely."}
                         if namespace=="research" and name=="delegate" and options.get("parallel") and set(args)=={"tasks"}:
                             tasks=args["tasks"]

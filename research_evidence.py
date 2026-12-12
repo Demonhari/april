@@ -394,7 +394,21 @@ def _assess(catalog, passages, claims, resolver=None):
         contrary = [item for item in linked if item["stance"] == "contradicts"]
         domains = sorted({urlsplit(url).hostname for item in linked for url in item["urls"] if urlsplit(url).hostname})
         observations = _source_observations(linked)
+        supporting_hosts = {urlsplit(url).hostname for item in supporting for url in item["urls"] if urlsplit(url).hostname}
+        observations["supporting_hostnames"] = sorted(supporting_hosts)
+        # The same quoted passage may be syndicated at several different URLs.
+        quoted = {}
+        for item in supporting:
+            normalized = " ".join(item["quote"].casefold().split())
+            if len(normalized) >= 24:
+                quoted.setdefault(normalized, set()).add(item["evidence_id"])
+        repeated = sum(len(ids) > 1 for ids in quoted.values())
+        observations["repeated_support_quotes"] = repeated
         gaps = list(claim["missing_evidence"])
+        if len(supporting) > 1 and len(supporting_hosts) == 1:
+            gaps.append("All identified supporting URLs use one hostname. Seek corroboration from another publisher.")
+        if repeated:
+            gaps.append("Multiple receipts quote the same supporting text. Check for syndicated or copied material.")
         if not supporting:
             gaps.append("No supporting passage was supplied.")
         if linked and all(item["coverage"] == "discovery_excerpt" for item in linked):

@@ -13,7 +13,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 MAX_TEXT = 180000
-MAX_BYTES = 8 * 1024 * 1024
+from attachments import MAX_FILE_BYTES as MAX_BYTES
 MAX_EXPANDED = 32 * 1024 * 1024
 MAX_ENTRY = 8 * 1024 * 1024
 CHUNK_VERSION = 1
@@ -224,7 +224,7 @@ def ocr_pdf(data, pages=None, renderer=None, recognizer=None):
     claiming macOS framework execution. Missing native support is reported.
     """
     if not isinstance(data, bytes) or len(data) > MAX_BYTES:
-        raise IndexError("Choose a PDF within the 8 MiB OCR limit.")
+        raise IndexError("Choose a PDF within the 32 MiB OCR limit.")
     if pages is not None and (not isinstance(pages, list) or not 1 <= len(pages) <= 20
             or any(type(page) is not int or page < 1 for page in pages) or len(set(pages)) != len(pages)):
         raise IndexError("Choose up to twenty distinct positive page numbers.")

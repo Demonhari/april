@@ -7,6 +7,22 @@ from artifact_schema import document_blocks, plain, NUMBER_FORMATS
 
 def validate_operation(fmt, change):
     op = change.get("operation")
+    if fmt == "docx" and op == "table_cell":
+        if (set(change) != {"operation", "table", "row", "column", "expected", "replacement"}
+                or any(type(change[k]) is not int or not 1 <= change[k] <= limit
+                       for k, limit in (("table", 100), ("row", 2000), ("column", 50)))):
+            raise ArtifactError("Supply one-based table, row and column with exact current and replacement text.")
+        return {**change, "expected": clean(change["expected"], 4000), "replacement": clean(change["replacement"], 4000)}
+    if fmt == "pptx" and op == "position_text":
+        if (set(change) != {"operation", "slide", "expected_title", "text", "box"}
+                or type(change["slide"]) is not int or not 1 <= change["slide"] <= 100
+                or not isinstance(change["box"], list) or len(change["box"]) != 4
+                or any(type(n) not in (int, float) or not 0 <= n <= 100 for n in change["box"])):
+            raise ArtifactError("Choose one slide and a [left, top, width, height] box in slide percentages.")
+        x, y, width, height = change["box"]
+        if width < 3 or height < 3 or x + width > 100 or y + height > 100:
+            raise ArtifactError("Keep the entire text box within the slide.")
+        return {**change, "expected_title": clean(change["expected_title"], 4000), "text": clean(change["text"], 4000)}
     if fmt=="xlsx" and op=="worksheet_layout":
         from artifact_design import sheet_layout
         if set(change)!={"operation","sheet","columns","layout"} or type(change["columns"]) is not int or not 1<=change["columns"]<=50:
@@ -65,6 +81,13 @@ def validate_operation(fmt, change):
         if op=="append_rows" and (type(change["expected_rows"]) is not int or not 0<=change["expected_rows"]<=2000):
             raise ArtifactError("Supply the worksheet's current row count.")
         return {**change,"sheet":name,"rows":[[plain(value,2000) for value in row] for row in rows]}
+    if fmt == "xlsx" and op == "color_scale":
+        from artifact_design import color
+        if set(change) != {"operation", "sheet", "range", "low", "high"}:
+            raise ArtifactError("Select a range and low and high colors.")
+        region = validate_operation("xlsx", {"operation": "format_range", "sheet": change["sheet"],
+            "range": change["range"], "number_format": "0.00", "bold": False})
+        return {**change, "sheet": region["sheet"], "low": color(change["low"]), "high": color(change["high"])}
     if fmt=="xlsx" and op=="format_range":
         if set(change)!={"operation","sheet","range","number_format","bold"} or change["number_format"] not in NUMBER_FORMATS or type(change["bold"]) is not bool:
             raise ArtifactError("Choose a bounded cell range, supported number format and bold setting.")
@@ -118,6 +141,27 @@ def _slide_title(slide):
 def apply_operation(document,fmt,change):
     op=change["operation"]
     if fmt=="docx":
+        if op == "table_cell":
+            from docx.oxml.ns import qn
+            try:
+                table = document.tables[change["table"] - 1]
+                row = table.rows[change["row"] - 1]
+                if len(row.cells) != len(table.columns):
+                    raise ArtifactError("This row has an irregular layout.")
+                cell = row.cells[change["column"] - 1]
+            except IndexError:
+                raise ArtifactError("The target table cell does not exist.") from None
+            if (len(cell.paragraphs) != 1 or cell.tables or cell.text != change["expected"]
+                    or cell._tc.xpath("./w:tcPr/w:vMerge|./w:tcPr/w:gridSpan")
+                    or len(cell.paragraphs[0].runs) != 1):
+                raise ArtifactError("Select a simple unmerged table cell with exact text in one run.")
+            paragraph = cell.paragraphs[0]
+            run = paragraph.runs[0]
+            if (run.text != cell.text or any(child.tag not in (qn("w:r"), qn("w:pPr")) for child in paragraph._p)
+                    or any(child.tag not in (qn("w:rPr"), qn("w:t")) for child in run._r)):
+                raise ArtifactError("Complex table cell content needs manual review.")
+            run.text = change["replacement"]
+            return dict(change)
         if op in {"append_blocks","insert_blocks"}:
             after=None
             if op=="insert_blocks":
@@ -149,6 +193,13 @@ def apply_operation(document,fmt,change):
             if change["sheet"] not in document.sheetnames:
                 raise ArtifactError("The requested worksheet does not exist.")
             sheet=document[change["sheet"]]
+        if op == "color_scale":
+            from openpyxl.formatting.rule import ColorScaleRule
+            if any(type(cell.value) not in (int, float) for row in sheet[change["range"]] for cell in row):
+                raise ArtifactError("Color scale needs a populated numeric range.")
+            sheet.conditional_formatting.add(change["range"], ColorScaleRule(
+                start_type="min", start_color="FF" + change["low"], end_type="max", end_color="FF" + change["high"]))
+            return dict(change)
         if op=="worksheet_layout":
             if sheet.max_column!=change["columns"]:
                 raise ArtifactError("Worksheet column count differs from the proposal.")
@@ -217,6 +268,15 @@ def apply_operation(document,fmt,change):
     slide=document.slides[change["slide"]-1]
     if _slide_title(slide)!=change["expected_title"]:
         raise ArtifactError("The slide title differs from the proposal. Review the source again.")
+    if op == "position_text":
+        matches = [s for s in slide.shapes if s.has_text_frame and s.text == change["text"]]
+        if len(matches) != 1 or matches[0].rotation:
+            raise ArtifactError("Choose one unrotated text box with unique exact text.")
+        shape = matches[0]
+        shape.left, shape.top, shape.width, shape.height = (
+            round(size * n / 100) for size, n in zip(
+                [document.slide_width, document.slide_height] * 2, change["box"]))
+        return dict(change)
     if op=="format_text":
         from pptx.util import Pt
         from pptx.dml.color import RGBColor

@@ -131,6 +131,9 @@ class SpaceWorkspace:
                     PRIMARY KEY(item_id,revision));
             """)
 
+            from space_reviews import setup
+            setup(store.db)
+
     def _chat(self, owner, chat_id):
         return dict(self.store._require(owner, chat_id))
 

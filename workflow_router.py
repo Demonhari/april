@@ -71,7 +71,19 @@ def resolve_workflow(request, options, *, resumed=False, has_materials=False):
             "note": "Auto selects the workflow only. Model, effort, tool selections, approvals and spending limits stay as selected."}
 
 
-def route_options(request, options, *, resumed=False, has_materials=False):
+def route_options(request, options, *, resumed=False, has_materials=False, current_request=None):
     """Return a detached options mapping with the route receipt attached."""
+    from turn_assistance import suggestions
+    hint = suggestions(request if current_request is None else current_request)
+    enabled = bool(not resumed and options.get("auto_route") and options.get("smart_web")
+                   and not options.get("_private_chat") and not options.get("web") and hint["web"])
+    if enabled:
+        options = {**options, "web": True}
     route = resolve_workflow(request, options, resumed=resumed, has_materials=has_materials)
+    if not resumed:
+        route.update(web_automatically_selected=enabled, suggested_apps=hint["apps"])
+        if enabled:
+            route["note"] = "The chat's automatic search preference selected web access for this request. Other tool permissions remain unchanged."
+        if enabled and route["mode"] != "code":
+            route.update(mode="research", reason="Current information requested. Using the automatic web option you enabled.")
     return {**options, "mode": route["mode"], "_workflow_route": route}

@@ -38,6 +38,29 @@ class SpaceStoreTests(unittest.TestCase):
     def page(self, title="Plan", body="First version", **kwargs):
         return self.space.save("alice", self.chat, "page", title, {"body": body}, **kwargs)
 
+    def test_review_thread_stays_bound_to_saved_version_and_owner(self):
+        from space_reviews import compare, threads
+        item = self.page()
+        ident = item["id"]
+        note, = threads(self.space, "alice", ident, 1, {"text": "Please clarify."})
+        self.assertTrue(note["matches_current"])
+        self.page(body="Updated version", ident=ident, expected_revision=1)
+        view = compare(self.space, "alice", ident, 2, 1)
+        self.assertIn("-First version", view["diff"])
+        self.assertIn("+Updated version", view["diff"])
+        self.assertNotIn("Please clarify", view["diff"])
+        key = {"id": note["id"], "version": 1}
+        for who, rev in (("bob", 2), ("alice", 1)):
+            with self.assertRaises(ChatError):
+                threads(self.space, who, ident, rev, {**key, "text": "stale"})
+        updated, = threads(self.space, "alice", ident, 2, {**key, "text": "Done"})
+        self.assertFalse(updated["matches_current"])
+        self.assertEqual(updated["messages"][1]["revision"], 2)
+        with self.assertRaises(ChatError):
+            threads(self.space, "alice", ident, 2, {**key, "resolved": True})
+        closed, = threads(self.space, "alice", ident, 2, {**key, "version": 2, "resolved": True})
+        self.assertTrue(closed["resolved"])
+
     def test_owner_project_and_ungrouped_scopes_are_independent(self):
         item = self.page()
         self.assertEqual(self.space.list("alice", self.other_chat)["items"][0]["id"], item["id"])

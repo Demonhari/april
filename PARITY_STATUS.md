@@ -21,6 +21,13 @@ reviewed desktop mail delivery, responsibility monitor controls, and deployed
 page observations. These are implemented workflows; live API/device acceptance
 and infrastructure provisioning remain separate from offline verification.
 
+The [desktop workflow guide](docs/DESKTOP_WORKFLOW_REVIEW.md) updates the
+following rows with optional web activation, project continuity, independent
+Live audio, animated GIFs, recording coverage, pinned dependency setup,
+bounded repair turns, control checks, Word/Excel/PowerPoint edits, local
+discussion threads, signed provider events and matched assessment summaries.
+Separate provider credentials and live verification still apply.
+
 ## Implemented capabilities and remaining boundaries
 
 | Area | Current implementation | Remaining boundary |

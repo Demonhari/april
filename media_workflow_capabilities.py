@@ -10,6 +10,7 @@ from chat import ChatError
 from media import SIZES, QUALITIES, BACKGROUNDS
 
 MEDIA_WORKFLOW_INSTRUCTIONS = """
+For images.generate use gpt-image-2.6-sunburst by default. For a looping GIF use images.animate.
 Images can list_generated and inspect_generated in this conversation. For a follow-up edit,
 reuse the saved image_id in generate.generated_image_ids; do not require an export/reupload.
 If the current message includes an owner-prepared visual edit ID, use images.apply_visual_edit
@@ -17,12 +18,16 @@ with that exact ID, the user's changes and the selected image model. The native 
 the mask and sketch references; ordinary generate does not apply those marked regions.
 Image settings size/quality/background use 'default' unless requested otherwise.
 Office edit proposals support structural changes in addition to exact replacements:
-DOCX {operation:'append_blocks',blocks:[...]}, {operation:'insert_blocks',after_text:'exact paragraph',blocks:[...]},
+DOCX {operation:'table_cell',table:1,row:2,column:1,expected:'Old',replacement:'New'} for a simple single-run cell,
+{operation:'append_blocks',blocks:[...]}, {operation:'insert_blocks',after_text:'exact paragraph',blocks:[...]},
 {operation:'paragraph_style',text:'exact paragraph',style:'Heading 1',expected_occurrences:1}.
-XLSX {operation:'add_sheet',sheet:'New',rows:[[...]]},
+XLSX {operation:'color_scale',sheet:'Sheet1',range:'B2:B8',low:'EEF4FA',high:'1256A0'} for numeric values,
+{operation:'worksheet_layout',sheet:'Sheet1',columns:3,layout:{column_widths:[20,18,18],freeze_panes:'A2',autofilter:true}},
+{operation:'add_sheet',sheet:'New',rows:[[...]]},
 {operation:'append_rows',sheet:'Sheet1',expected_rows:3,rows:[[...]]},
 {operation:'format_range',sheet:'Sheet1',range:'A1:C4',number_format:'0.00',bold:false}.
-PPTX {operation:'reorder_slides',order:[2,1,3]},
+PPTX {operation:'position_text',slide:1,expected_title:'Exact title',text:'Unique text',box:[8,25,84,45]} in slide percentages left/top/width/height,
+{operation:'reorder_slides',order:[2,1,3]},
 {operation:'slide_notes',slide:1,expected_title:'Exact title',text:'notes'},
 {operation:'delete_slide',slide:2,expected_title:'Exact title'},
 {operation:'append_slide',title:'Next steps',bullets:['One'],notes:''}.
@@ -49,6 +54,21 @@ class MediaWorkflowMixin:
         return {"image_preferences":self.images.preferences(self.owner) if self.owner else None,
                 "image_options":{"sizes":list(SIZES),"qualities":list(QUALITIES),"backgrounds":list(BACKGROUNDS)},
                 "artifact_rendering":availability()}
+
+    def save_named_reference(self, chat_id, ident, name):
+        def action():
+            owner = self._require()
+            if self._chat_store(owner,chat_id) is not self.store:
+                raise ChatError("Choose a saved conversation.")
+            if (not isinstance(name,str) or not 1 <= len(name.strip()) <= 60 or
+                    not all(c.isalnum() or c in " _-" for c in name)):
+                raise ChatError("Name your reference with letters, numbers, spaces, underscores or hyphens.")
+            row = self.images.attachment(owner,chat_id,ident)
+            row["name"] = name.strip()+"."+row["name"].rsplit(".",1)[1]
+            if self.owner != owner:
+                raise ChatError("The account changed. Choose the image again.")
+            return self.store.library_add(owner,[row])[0]
+        return self._action(action)
 
     def image_preferences(self):
         return self._action(lambda:self.images.preferences(self._require()))

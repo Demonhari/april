@@ -37,6 +37,23 @@ window.pywebview.api=new Proxy(originalRealtimeApi,{get:(target,name)=>{
 class RealtimeVoiceUITests(BrowserHarness):
     EXTRA_MOCK = MOCK
 
+    def test_live_switch_clears_context_and_does_not_start_automatically(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        page.locator("#realtime-connect").click()
+        page.wait_for_function("!localBusy")
+        page.locator("#realtime-linked").check()
+        page.locator("#realtime-engine").select_option("live")
+        self.assertFalse(page.locator("#realtime-linked").is_checked())
+        self.assertTrue(page.locator("#realtime-linked").is_disabled())
+        self.assertTrue(page.locator("#realtime-turn-style").is_disabled())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='start_realtime_voice')"))
+        page.locator("#realtime-voice").select_option("gleam", timeout=4000)
+        page.locator("#realtime-start").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='start_realtime_voice') && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='start_realtime_voice').args"),
+                         ["gleam", 15, None, None, "balanced", "live"])
+
     def test_session_read_grant_requires_linked_selected_apps_and_resets_on_account_change(self):
         page=self.page
         page.locator("#voice-open").click();page.locator("#realtime-connect").click()

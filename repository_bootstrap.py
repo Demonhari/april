@@ -27,8 +27,40 @@ def clone_plan(repository, branch, head, parent):
         "expires_at": time.time() + 86400}
 
 
-def program(plan):
-    return ("#!/usr/bin/env python3\n\"\"\"Review, then run with Python 3.11+. Exported by APRIL.\"\"\"\nPLAN = " + repr(plan) + "\n" + PROGRAM).encode("utf-8")
+def program(plan, *, dependencies=False):
+    body = PROGRAM
+    if dependencies:
+        from bootstrap_program import PROGRAM as setup
+        support = setup.partition("def main():")[0]
+        body = support + body.replace('    print("No tests or package installation were run.")', DEPENDENCIES)
+        body = body.replace("package installation are disabled.", "automatic installation are disabled. A separate dependency review follows.")
+        body = body.replace("prepare dependencies and run", "check readiness and run")
+    return ("#!/usr/bin/env python3\n\"\"\"Review, then run with Python 3.11+. Exported by APRIL.\"\"\"\nPLAN = " + repr(plan) + "\n" + body).encode("utf-8")
+
+
+DEPENDENCIES = r'''
+    manifests = {}
+    for name in ("package.json", "package-lock.json", "requirements.txt"):
+        if (destination / name).exists():
+            raw = read_manifest(destination, name)
+            expected = run(["rev-parse", "--verify", PLAN["head"] + ":" + name], True).strip()
+            actual = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest().encode()
+            if actual != expected:
+                raise RuntimeError("The dependency manifest differs from the pinned commit.")
+            manifests[name] = hashlib.sha256(raw).hexdigest()
+    recipes = []
+    if {"package.json", "package-lock.json"} <= manifests.keys():
+        recipes.append("npm")
+    if "requirements.txt" in manifests:
+        recipes.append("python")
+    if not recipes:
+        print("No supported dependency set found. No packages or tests ran.")
+        return
+    print("Dependency manifest hashes (SHA-256):", json.dumps(manifests))
+    prepare_dependencies({"kind": "dependencies", "workspace": str(destination),
+        "identity": [created.st_dev, created.st_ino], "allow_scripts": False,
+        "manifests": manifests, "recipes": recipes, "expires_at": PLAN["expires_at"]})
+'''
 
 
 PROGRAM = r'''

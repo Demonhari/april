@@ -3,6 +3,7 @@
   "use strict";
   const section=el("section","section-card"),body=$("voice-dialog").querySelector(".dialog-body");
   section.innerHTML='<h3>Real-time audio · optional</h3><p class="caption">Natural speech with spoken interruption and automatic language matching. Requires a dedicated OpenAI API key and separate API billing. Microphone audio goes to OpenAI only during a session you start. Raw audio is never saved by APRIL.</p>'+
+    '<label class="stack-field">Voice engine<select id="realtime-engine"><option value="realtime">Realtime · linked tasks and turn controls</option><option value="live">GPT-Live 1.1 · independent conversation</option></select></label>'+
     '<div class="form-grid"><label class="stack-field">Voice<select id="realtime-voice"><option value="marin">Marin</option><option value="cedar">Cedar</option><option value="coral">Coral</option></select></label><label class="stack-field">Time limit<select id="realtime-minutes"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option></select></label></div>'+
     '<label class="stack-field">Turn ending<select id="realtime-turn-style"><option value="balanced">Balanced · pause to reply</option><option value="patient">Patient · wait for a complete thought</option><option value="manual">Send each turn · you choose when</option></select></label><p id="realtime-turn-note" class="caption"></p>'+
     '<label class="check-label"><input id="realtime-linked" type="checkbox"> Link audio to this saved conversation</label><p id="realtime-scope-note" class="caption"></p>'+
@@ -77,12 +78,14 @@
   $("realtime-start").onclick=async()=>{
     const owner=who(),linked=$("realtime-linked").checked;
     const args=[$("realtime-voice").value,Number($("realtime-minutes").value)];
-    if(linked){if(!current||state.temporary){note("Select an ordinary saved conversation first.");return;}args.push(current,{history:$("realtime-history").checked,memory:$("realtime-memory").checked,transcript:$("realtime-transcript-enabled").checked,connector:$("realtime-connector").value,read_policy:$("realtime-session-reads").checked?"session":"each_read"});}
+    if($("realtime-engine").value==="live")args.push(null,null,"balanced","live");
+    else if(linked){if(!current||state.temporary){note("Select an ordinary saved conversation first.");return;}args.push(current,{history:$("realtime-history").checked,memory:$("realtime-memory").checked,transcript:$("realtime-transcript-enabled").checked,connector:$("realtime-connector").value,read_policy:$("realtime-session-reads").checked?"session":"each_read"});}
     if($("realtime-turn-style").value!=="balanced"){if(!linked)args.push(null,null);args.push($("realtime-turn-style").value);}
     closeReview();note("");const result=await call("start_realtime_voice",...args);if(owner===who()&&!result)note(uiError||"Session was not started.");
   };
   $("realtime-mute").onclick=()=>control("mute_realtime_voice",!capabilities().realtime_voice?.muted);
   $("realtime-send-turn").onclick=()=>control("submit_realtime_turn");
+  $("realtime-engine").onchange=()=>{$("realtime-linked").checked=false;$("realtime-turn-style").value="balanced";paint();};
   $("realtime-turn-style").onchange=paint;
   $("realtime-end").onclick=end.onclick=()=>control("end_realtime_voice");
   $("realtime-linked").onchange=paint;
@@ -159,9 +162,13 @@
   };
   function paint(){
     const owner=who();
-    if(owner!==identity){identity=owner;$("realtime-voice").value="marin";$("realtime-minutes").value="15";$("realtime-turn-style").value="balanced";for(const id of ["realtime-linked","realtime-history","realtime-memory","realtime-transcript-enabled","realtime-session-reads"])$(id).checked=false;$("realtime-connector").value="";$("realtime-visual-question").value="";$("realtime-visual-files").replaceChildren();$("realtime-visual-files").dataset.key="";$("realtime-transcript").replaceChildren();$("realtime-transcript").dataset.key="";closeReview();clearTaskResult();$("realtime-task-picker").replaceChildren();$("realtime-task-picker").dataset.key="";note("");}
+    if(owner!==identity){identity=owner;$("realtime-engine").value="realtime";$("realtime-voice").value="marin";$("realtime-minutes").value="15";$("realtime-turn-style").value="balanced";for(const id of ["realtime-linked","realtime-history","realtime-memory","realtime-transcript-enabled","realtime-session-reads"])$(id).checked=false;$("realtime-connector").value="";$("realtime-visual-question").value="";$("realtime-visual-files").replaceChildren();$("realtime-visual-files").dataset.key="";$("realtime-transcript").replaceChildren();$("realtime-transcript").dataset.key="";closeReview();clearTaskResult();$("realtime-task-picker").replaceChildren();$("realtime-task-picker").dataset.key="";note("");}
     const value=capabilities().realtime_voice||{},active=!!value.active;
     if(!active&&(!current||state.temporary))$("realtime-linked").checked=false;
+    const live=$("realtime-engine").value==="live";
+    $("realtime-engine").disabled=active;
+    const voices=live?["marin","gleam","halo","nira","ripple","meridian","willow"]:["marin","cedar","coral"];
+    choices($("realtime-voice"),voices.map(v=>[v,v[0].toUpperCase()+v.slice(1)]),"marin");
     const linked=$("realtime-linked").checked;
     const phase={connecting:"Connecting",authorizing:"Checking microphone permission",listening:"Listening",responding:"Replying",playing:"Playing reply",ended:"Session ended",time_limit:"Session time limit reached",error:"Session stopped"}[value.state]||"Ready";
     const text=value.error||(!value.available?"Available in the macOS app.":active?(value.muted?"Microphone muted":phase)+" · "+(value.seconds||0)+"s / "+((value.limit_minutes||15)*60)+"s":value.connected?phase+" · Audio API connected":"Connect a dedicated audio API key to enable this option.");
@@ -181,7 +188,8 @@
     $("realtime-mute").disabled=!active||["connecting","authorizing"].includes(value.state);
     $("realtime-mute").textContent=value.muted?"Unmute microphone":"Mute microphone";
     $("realtime-voice").disabled=$("realtime-minutes").disabled=$("realtime-turn-style").disabled=active;
-    $("realtime-linked").disabled=active||!current||state.temporary||!state.connected;
+    if(live){$("realtime-turn-style").disabled=true;$("realtime-turn-note").textContent="GPT-Live manages interruptions and timing. Only microphone audio is shared. Choose Realtime for linked tasks.";}
+    $("realtime-linked").disabled=live||active||!current||state.temporary||!state.connected;
     $("realtime-scope").hidden=!linked;
     $("realtime-scope-note").textContent=active&&value.chat_id?"Linked to "+title(value.chat_id)+". Context settings are fixed until End.":!current||state.temporary?"Choose an ordinary saved conversation to share context, save captions or ask visual questions.":linked?"You choose exactly what to share from "+title(current)+" below.":"Independent audio: no chat history, memory, files, tools or saved captions.";
     for(const id of ["realtime-history","realtime-memory","realtime-transcript-enabled","realtime-connector"])$(id).disabled=active||!linked;

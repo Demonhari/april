@@ -85,7 +85,7 @@ class CodingWorkflow:
                 commands.append({**command,"matches_final_source":matches})
             payload={"status":result["status"],"head":source["head"],"source_digest":source["digest"],
                 "file_count":source["file_count"],"excluded":source["excluded"],"scope_note":source["scope_note"],
-                "commands":commands,"limited":ticket["limited"],"note":ticket["snapshot_error"],
+                "commands":commands,"limited":ticket["limited"] or bool(ticket["started"]),"note":ticket["snapshot_error"],
                 "interpretation":"Command exit codes are execution evidence. APRIL does not infer that an arbitrary successful command is a test suite."}
             with self.store.lock,self.store.db:
                 self.store._require(ticket["owner"],ticket["chat_id"])

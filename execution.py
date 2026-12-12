@@ -370,8 +370,9 @@ class CodexAgent:
         file bytes; no archive is extracted and no paths from an archive are used.
         """
         grant = self._require(owner)
-        if not isinstance(attachments, list) or len(attachments) > 5:
-            raise ExecutionError("Attach at most five files to local work.")
+        from attachments import MAX_FILES, MAX_FILE_BYTES, MAX_REQUEST_BYTES
+        if not isinstance(attachments, list) or len(attachments) > MAX_FILES:
+            raise ExecutionError("Attach at most ten files to local work.")
         if self._running:
             raise ExecutionError("Wait for local work to stop before staging attachments.")
         prepared, total = [], 0
@@ -383,7 +384,7 @@ class CodexAgent:
             part = row["part"]
             if part.get("type") in ("input_file", "input_image"):
                 encoded = part.get("file_data" if part["type"] == "input_file" else "image_url")
-                if not isinstance(encoded, str) or len(encoded) > 12 * 1024 * 1024:
+                if not isinstance(encoded, str) or len(encoded) > MAX_REQUEST_BYTES:
                     raise ExecutionError("Invalid inline attachment data.")
                 match = re.fullmatch(r"data:([A-Za-z0-9.+/-]+);base64,([A-Za-z0-9+/=\r\n]+)", encoded)
                 if not match:
@@ -406,11 +407,11 @@ class CodexAgent:
                     safe_name += ".excerpt.txt"
             else:
                 raise ExecutionError("Unsupported prepared attachment.")
-            if not content or len(content) > 8 * 1024 * 1024:
-                raise ExecutionError("Local attachment copies must be nonempty and at most 8 MiB.")
+            if not content or len(content) > MAX_FILE_BYTES:
+                raise ExecutionError("Local attachment copies must be nonempty and at most 32 MiB.")
             total += len(content)
-            if total > 12 * 1024 * 1024:
-                raise ExecutionError("Local attachment copies exceed 12 MiB.")
+            if total > MAX_REQUEST_BYTES:
+                raise ExecutionError("Local attachment copies exceed 46 MiB.")
             prepared.append((str(len(prepared) + 1) + "-" + safe_name, content))
         if not prepared:
             return []

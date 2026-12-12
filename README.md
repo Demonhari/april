@@ -1,5 +1,10 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [desktop workflow guide](docs/DESKTOP_WORKFLOW_REVIEW.md) covers opt-in
+web search, project handoffs, larger local attachments, GIFs, Live audio,
+recording coverage, coding rechecks, Space reviews and signed worker events.
+Use its walkthrough to verify each feature and check the setup it needs.
+
 The [12 December workflow update](docs/DECEMBER_12_IMPLEMENTATION.md) adds
 reviewed recording analysis, source-linked personal context profiles and draft
 refresh schedules, Linear/ClickUp project actions, durable visual plugin drafts,

@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 
+from attachments import MAX_FILE_BYTES, MAX_REQUEST_BYTES, MAX_FILES as MAX_TURN_FILES, MAX_IMAGE_BYTES
+
 MAGIC = b"APRIL-PROJECT\x00\x01"
 MAX_BUNDLE = 48 * 1024 * 1024
 MAX_CHATS = 200
@@ -188,14 +190,14 @@ def _attachment(row):
     name = _text(row["name"], 180)
     if "/" in name or "\\" in name or any(ord(c) < 32 for c in name):
         raise SyncError("Portable attachments must have ordinary filenames.")
-    if type(row["size"]) is not int or not 0 <= row["size"] <= 8 * 1024 * 1024:
-        raise SyncError("Portable attachment exceeds 8 MiB.")
+    if type(row["size"]) is not int or not 0 <= row["size"] <= MAX_FILE_BYTES:
+        raise SyncError("Portable attachment exceeds 32 MiB.")
     part = row["part"]
     if not isinstance(part, dict):
         raise SyncError("Invalid portable attachment body.")
     kind = part.get("type")
     if kind == "input_text" and set(part) == {"type", "text"}:
-        _text(part["text"], 70000, True)
+        _text(part["text"], 161000, True)
     elif kind in ("input_image", "input_file"):
         key = "image_url" if kind == "input_image" else "file_data"
         expected = {"type", key} | ({"filename"} if kind == "input_file" else set())
@@ -208,14 +210,14 @@ def _attachment(row):
             "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        if not isinstance(value, str) or len(value) > 12 * 1024 * 1024 or "," not in value:
+        if not isinstance(value, str) or len(value) > MAX_REQUEST_BYTES or "," not in value:
             raise SyncError("Invalid portable media attachment.")
         header, encoded = value.split(",", 1)
         if header not in {"data:" + mime + ";base64" for mime in allowed}:
             raise SyncError("External attachment URLs cannot be imported.")
         try:
             raw = base64.b64decode(encoded, validate=True)
-            if not raw or len(raw) > 8 * 1024 * 1024:
+            if not raw or len(raw) > (MAX_IMAGE_BYTES if kind=="input_image" else MAX_FILE_BYTES):
                 raise ValueError()
         except (ValueError, TypeError):
             raise SyncError("Invalid attachment encoding or size.") from None
@@ -272,7 +274,7 @@ def _validate_payload(payload):
             if message["role"] not in ("user", "assistant") or message["status"] not in ("complete", "failed", "stopped"):
                 raise SyncError("Portable messages cannot grant instructions or execution authority.")
             _text(message["body"], 500000, True)
-            if not isinstance(message["files"], list) or len(message["files"]) > 5:
+            if not isinstance(message["files"], list) or len(message["files"]) > MAX_TURN_FILES:
                 raise SyncError("Invalid portable message attachments.")
             message["files"] = [_attachment(row) for row in message["files"]]
             from attachments import attachment_size, MAX_REQUEST_BYTES

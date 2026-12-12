@@ -28,6 +28,14 @@ window.pywebview.api=new Proxy(originalRecordingApi,{get:(target,name)=>{
 class RecordingBrowserTests(BrowserHarness):
     EXTRA_MOCK=MOCK
 
+    def test_composer_prefills_question_without_billing_or_sending(self):
+        page = self.page
+        page.locator("#input").fill("Which speakers mentioned the launch?")
+        page.locator("#composer-recording").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='recording_choose') && !localBusy", timeout=4000)
+        self.assertEqual(page.locator("#recording-question").input_value(), "Which speakers mentioned the launch?")
+        self.assertFalse(page.evaluate("uiCalls.some(c=>['send','recording_start'].includes(c.name))"))
+
     def open(self):
         self.page.locator("#capabilities").click()
         self.page.locator("#recording-open").click()

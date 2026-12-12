@@ -5,6 +5,7 @@
   "recipient": "april@YOUR_VERIFIED_DOMAIN.example",
   "senders": ["owner@YOUR_ALLOWED_SENDER_DOMAIN.example"],
   "enabled": false,
+  "attachment_analysis": false,
   "min_interval_seconds": 300,
   "job": {
     "title": "Review inbound research material",

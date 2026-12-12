@@ -106,6 +106,13 @@ class IntelligenceCapabilitiesMixin:
     def list_study_decks(self):
         return self._action(lambda: self._study_decks().list(self._require()), allow_during_work=True)
 
+    def suggest_turn_tools(self, text):
+        from turn_assistance import suggestions
+        def action():
+            self._require()
+            return suggestions(text)
+        return self._action(action, allow_during_work=True)
+
     def preview_task_settings(self,text,model,options=None):
         def action():
             from generation import generation_options

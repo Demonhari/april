@@ -102,6 +102,30 @@ class CheckoutTests(unittest.TestCase):
         exec(compile(PROGRAM, "exported_checkout", "exec"), values)
         return values
 
+    def test_optional_checkout_review_checks_manifest_hash_before_separate_confirmation(self):
+        import hashlib
+        script = program(self.plan, dependencies=True)
+        scope = {"__name__": "test"}
+        exec(compile(script, "exported_checkout", "exec"), scope)
+        raw = b"example==1.0\n"
+        commands = []
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            self.assertFalse(kwargs["shell"])
+            if "checkout" in cmd:
+                (kwargs["cwd"] / "requirements.txt").write_bytes(raw)
+            if cmd[-1].endswith(":requirements.txt"):
+                blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+                return SimpleNamespace(stdout=blob.encode())
+            return SimpleNamespace(stdout=b"a"*40)
+        with patch("shutil.which", return_value="/usr/bin/git"), patch("subprocess.run", side_effect=run), \
+                patch("builtins.input", side_effect=["CHECK OUT","NO"]) as prompt, contextlib.redirect_stdout(io.StringIO()):
+            scope["main"]()
+        self.assertEqual(prompt.call_count, 2)
+        self.assertIn("SET UP", prompt.call_args.args[0])
+        self.assertTrue(all(cmd[0] == "/usr/bin/git" for cmd in commands))
+        self.assertNotIn("SET UP", program(self.plan).decode())
+
     def test_cancel_is_read_only_and_existing_destinations_are_rejected(self):
         self.assertIn("a" * 40, program(self.plan).decode())
         scope = self.scope()

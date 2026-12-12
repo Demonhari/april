@@ -68,6 +68,39 @@ class CapabilityIntegrationTests(unittest.TestCase):
         with patch("app.chat_with_tools", responder), patch("app.threading.Thread", ImmediateThread):
             return self.bridge.send(self.chat, text, "model", options)
 
+    def test_selected_repair_reuses_thread_and_stops_when_the_same_source_fails_again(self):
+        import subprocess, shutil
+        if not shutil.which("git"):
+            self.skipTest("Requires local Git")
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root).resolve()
+            (folder / "app.py").write_text("pass\n")
+            for command in (["init","-b","main"], ["add","app.py"],
+                            ["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-m","base"]):
+                subprocess.run(["git",*command],cwd=folder,check=True,capture_output=True)
+            grant = SimpleNamespace(workspace=folder)
+            calls, outputs = [], []
+            async def run(owner, model, prompt, token, delta, event, approve, **kwargs):
+                calls.append((kwargs["thread_id"], prompt))
+                item={"id":"check","type":"commandExecution","command":"python -m unittest","cwd":str(folder)}
+                event({"kind":"tool","phase":"started","item":item})
+                event({"kind":"tool","phase":"completed","item":{**item,"status":"failed","exitCode":1,
+                    "aggregatedOutput":"untrusted failure text"}})
+                return {"thread_id":"thread_test","status":"completed","text":"Verification failed."}
+            self.bridge.execution=SimpleNamespace(status=lambda:{"enabled":True,"running":False,"workspace":str(folder)},
+                _require=lambda owner:grant,stage_attachments=lambda *_:[],run=run,revoke=Mock(),cancel=Mock())
+            async def respond(account, model, prompt, delta, **kwargs):
+                result=await kwargs["execute"]({"namespace":"execution","name":"run",
+                    "arguments":json.dumps({"task":"Repair the test failure"})})
+                outputs.append(result)
+                delta("Unable to verify")
+            self.send("Fix this", {"mode":"code","execute":True,"repair_attempts":2},respond)
+            self.assertEqual(len(calls),2,outputs)
+            self.assertEqual(calls[1][0],"thread_test")
+            self.assertIn("Repair pass 1",calls[1][1])
+            self.assertNotIn("untrusted failure text",calls[1][1])
+            self.assertEqual(outputs[0]["text"],"Verification failed.")
+
     def test_execution_selection_effort_thread_and_saved_evidence(self):
         observed = []
 

@@ -6,7 +6,7 @@
   panel.innerHTML = '<h3>Project goal</h3><p class="caption">Save the intended result and how to verify it. The same goal links the selected folder, sandbox work, command evidence and publication. It stays available after restart.</p><label class="stack-field">Goal<textarea id="coding-goal" maxlength="4000" placeholder="What should this project do when the change is complete?"></textarea></label><label class="stack-field">Required verification<textarea id="coding-goal-verification" maxlength="2000" placeholder="Tests, build commands and behavior that must be checked"></textarea></label><div class="section-row"><button id="coding-goal-save">Save goal</button><button id="coding-goal-load">Load goal and current evidence</button><button id="coding-goal-setup">Prepare environment</button><button id="coding-goal-run" class="primary">Run saved goal and verification</button></div><p id="coding-goal-message" class="note" role="status"></p><div id="coding-goal-evidence"></div>';
   body.prepend(panel);
   const checkout = el("details", "section-card");
-  checkout.innerHTML = '<summary>Start from a GitHub repository</summary><p class="caption">Pin the selected branch to an exact commit, then save an inspectable checkout program. Run it in Terminal and choose the resulting folder here.</p><div class="field-grid"><label>Repository<input id="coding-clone-repo" maxlength="201" placeholder="owner/repository"></label><label>Branch<input id="coding-clone-branch" maxlength="120" value="main"></label></div><button id="coding-clone-export">Save exact checkout setup</button><p id="coding-clone-result" class="note" role="status"></p>';
+  checkout.innerHTML = '<summary>Start from a GitHub repository</summary><p class="caption">Pin the selected branch to an exact commit, then save an inspectable checkout program. Run it in Terminal and choose the resulting folder here.</p><div class="field-grid"><label>Repository<input id="coding-clone-repo" maxlength="201" placeholder="owner/repository"></label><label>Branch<input id="coding-clone-branch" maxlength="120" value="main"></label></div><label><input type="checkbox" id="coding-clone-deps"> Include a separate dependency setup review in Terminal for npm and Python</label><button id="coding-clone-export">Save exact checkout setup</button><p id="coding-clone-result" class="note" role="status"></p>';
   body.prepend(checkout);
   let scope = null, generation = 0, savedGoal = null;
   const currentScope = stamp => stamp === generation && state.connected;
@@ -67,7 +67,7 @@
   };
   $("coding-clone-export").onclick = async () => {
     const stamp = generation;
-    const result = await action(() => api().export_repository_bootstrap($("coding-clone-repo").value.trim(), $("coding-clone-branch").value.trim()));
+    const result = await action(() => api().export_repository_bootstrap($("coding-clone-repo").value.trim(), $("coding-clone-branch").value.trim(), ...($("coding-clone-deps").checked ? [true] : [])));
     if (result && currentScope(stamp)) $("coding-clone-result").textContent = result.next_step + "\nCommit " + result.head + "\nDestination " + result.destination;
   };
   function paint() {
@@ -76,7 +76,7 @@
     if (identity !== scope) {
       scope = identity; generation++; savedGoal = null;
       for (const id of ["coding-goal", "coding-goal-verification", "coding-clone-repo"]) $(id).value = "";
-      $("coding-clone-branch").value = "main";
+      $("coding-clone-branch").value = "main"; $("coding-clone-deps").checked = false;
       $("coding-goal-message").textContent = ""; $("coding-clone-result").textContent = ""; $("coding-goal-evidence").replaceChildren();
     }
     const busy = localBusy || state.busy || !state.connected;
@@ -102,8 +102,8 @@
     <label>Existing service ID<input id="coding-site-service" maxlength="104" placeholder="srv-…"></label><button id="coding-site-review" disabled>Prepare deployment review</button>
     <pre id="coding-site-review-payload" class="evidence-json"></pre><button id="coding-site-approve" hidden>Approve deployment in native dialog</button>
     <button id="coding-site-check" hidden>Check deployment now</button><button id="coding-site-open" hidden>Open verified live site</button><p id="coding-site-deployment" class="note" role="status"></p>
-    <h4>Observe live pages</h4><p class="caption">Enable Browser in Capabilities, then enter up to six checks, one per line: /path | expected visible text. APRIL opens the pages in a new visible tab after native review and records whether each phrase is present. Forms and sign-in flows need separate checks.</p>
-    <label class="stack-field">Paths and expected text<textarea id="coding-site-page-checks" maxlength="3000" placeholder="/ | Welcome\n/about | Our team"></textarea></label>
+    <h4>Observe live pages</h4><p class="caption">Enable Browser in Capabilities, then enter up to twelve checks, one per line. Use /path | visible text or prefix an exact label with button:, link: or field:. After native review APRIL opens a visible tab and checks for the text or an enabled control. Forms and sign-in flows need separate checks.</p>
+    <label class="stack-field">Paths and expected text<textarea id="coding-site-page-checks" maxlength="3000" placeholder="/ | Welcome\n/about | Our team\n/contact | button: Send"></textarea></label>
     <button id="coding-site-observe" disabled>Review and check live pages</button><p id="coding-site-observation-status" class="note" role="status"></p><div id="coding-site-observations"></div></details>`;
   $("coding-dialog").querySelector(".dialog-body").append(panel);
   let scope = "", epoch = 0, checkEpoch = 0, release = null, review = null, deployment = null, liveURL = "";
@@ -162,10 +162,14 @@
     if (!deployment || !liveURL) return;
     const stamp = epoch, checkStamp = checkEpoch, id = deployment.deploy_id;
     const lines = $("coding-site-page-checks").value.split("\n").map(line => line.trim()).filter(Boolean);
-    if (!lines.length || lines.length > 6 || lines.some(line => line.indexOf("|") < 1)) {
-      $("coding-site-observation-status").textContent = "Use one to six lines in the form /path | expected visible text."; return;
+    if (!lines.length || lines.length > 12 || lines.some(line => line.indexOf("|") < 1)) {
+      $("coding-site-observation-status").textContent = "Use one to twelve lines in the form /path | expected visible text."; return;
     }
-    const checks = lines.map(line => { const split = line.indexOf("|"); return {path: line.slice(0, split).trim(), text: line.slice(split + 1).trim()}; });
+    const checks = lines.map(line => {
+      const split = line.indexOf("|"), path = line.slice(0, split).trim(), text = line.slice(split + 1).trim();
+      const match = /^(button|link|field):\s*(.+)$/i.exec(text);
+      return match ? {path, text: match[2], kind: match[1].toLowerCase()} : {path, text};
+    });
     $("coding-site-observation-status").textContent = "Review the pages in the native dialog, then wait for browser observations.";
     $("coding-site-observations").replaceChildren();
     const value = await action(() => api().check_site_pages(id, checks));
@@ -176,7 +180,7 @@
     for (const name of ["Page", "Expected text", "Observation"]) head.append(el("th", "", name));
     const thead = el("thead"); thead.append(head); table.append(thead, rows);
     for (const check of value.checks || []) {
-      const row = el("tr"); row.append(el("td", "", check.path), el("td", "", check.text), el("td", "", check.matched ? "Observed" : "Not observed")); rows.append(row);
+      const row = el("tr"); row.append(el("td", "", check.path), el("td", "", (check.kind && check.kind !== "text" ? check.kind + " · " : "") + check.text), el("td", "", check.matched ? "Observed" : "Not observed")); rows.append(row);
     }
     $("coding-site-observations").append(table);
   };

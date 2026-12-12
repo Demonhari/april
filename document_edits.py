@@ -61,7 +61,7 @@ def _source_bytes(source,spec):
         raise ArtifactError("Selected filename does not match the proposal.")
     part=source.get("part",{})
     encoded=part.get("file_data","")
-    if part.get("type")!="input_file" or not isinstance(encoded,str) or ";base64," not in encoded or len(encoded)>12*1024*1024:
+    if part.get("type")!="input_file" or not isinstance(encoded,str) or ";base64," not in encoded or len(encoded)>46*1024*1024:
         raise ArtifactError("Select a supported file attachment.")
     try:
         data=base64.b64decode(encoded.split(";base64,",1)[1],validate=True)

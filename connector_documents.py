@@ -11,10 +11,11 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from document_index import MAX_BYTES, extract_text
+from document_index import extract_text
 from document_ranges import RANGE_LIMITS, read_range
 from work_engine import bounded, _redact_text
 
+MAX_BYTES = 8 * 1024 * 1024  # Separate connector download budget.
 TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".xml", ".log",
                            ".py", ".js", ".ts", ".css", ".html", ".sql", ".toml", ".ini"})
 DOCUMENT_MIMES = {

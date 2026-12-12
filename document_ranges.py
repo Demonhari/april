@@ -39,7 +39,7 @@ def read_range(attachment, unit, start, end, sheet=""):
         except (ValueError,TypeError):
             raise IndexError("Invalid document encoding.") from None
         if len(raw)>MAX_BYTES:
-            raise IndexError("Original document exceeds the 8 MiB range-read limit.")
+            raise IndexError("Original document exceeds the 32 MiB range-read limit.")
         if suffix==".pdf" and unit=="pages":
             from pypdf import PdfReader
             reader=PdfReader(io.BytesIO(raw),strict=True)

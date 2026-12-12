@@ -97,14 +97,18 @@ class RealtimeVoiceCapabilitiesMixin:
             except Exception:
                 return {"error": "Audio stopped, but the Keychain connection could not be removed. Try disconnecting again."}
 
-    def start_realtime_voice(self, voice="marin", minutes=15, chat_id=None, scope=None, turn_style="balanced"):
+    def start_realtime_voice(self, voice="marin", minutes=15, chat_id=None, scope=None, turn_style="balanced", engine="realtime"):
         def action():
             owner = self._require()
             with self._realtime_control:
                 generation = self._realtime_generation
             if sys.platform != "darwin":
                 raise ChatError("Real-time microphone audio requires the macOS app.")
-            if voice not in VOICES or type(minutes) is not int or minutes not in (5, 15, 30) or turn_style not in TURN_STYLES:
+            from live_voice import LIVE_MODEL, LIVE_VOICES, LiveVoiceSession
+            live = engine == "live"
+            if engine not in ("live","realtime") or live and (scope is not None or chat_id is not None or turn_style != "balanced"):
+                raise ChatError("GPT-Live is an independent audio session. Select Realtime for app context or manual turns.")
+            if voice not in (LIVE_VOICES if live else VOICES) or type(minutes) is not int or minutes not in (5, 15, 30) or turn_style not in TURN_STYLES:
                 raise ChatError("Choose a supported voice, turn style and session time limit.")
             selected_scope = checked_scope(scope)
             linked = scope is not None
@@ -132,11 +136,11 @@ class RealtimeVoiceCapabilitiesMixin:
             token = self._realtime_keys.read(owner)
             if not token:
                 raise ChatError("Connect a dedicated real-time audio API key first.")
-            disclosure = ("Your microphone audio will be sent directly to OpenAI's " + MODEL + " for up to " + str(minutes) +
+            disclosure = ("Your microphone audio will be sent directly to OpenAI's " + (LIVE_MODEL if live else MODEL) + " for up to " + str(minutes) +
                 " minutes. API billing is separate from your ChatGPT plan. APRIL uses the voice “" + voice +
                 "” with native echo cancellation. Mute pauses microphone transmission and clears unsent input; "
                 "End closes the session. APRIL never saves raw audio. ")
-            disclosure += {"balanced": "Turn style: Balanced. A 550 ms pause ends your turn; speech can interrupt a reply. ",
+            disclosure += "GPT-Live manages continuous conversation. No delegated work. " if live else {"balanced": "Turn style: Balanced. A 550 ms pause ends your turn; speech can interrupt a reply. ",
                 "patient": "Turn style: Patient. Semantic end-of-turn detection with low eagerness allows longer pauses; it may respond more slowly. Speech can interrupt a reply. ",
                 "manual": "Turn style: Send each turn. Audio is transmitted while listening, up to 60 seconds per turn. Choose Send spoken turn to request a reply; automatic interruption is off. Input is paused while a reply is requested. "}[turn_style]
             if linked:
@@ -217,7 +221,10 @@ class RealtimeVoiceCapabilitiesMixin:
                         tool_handler=read if tools else None, chat_id=chat_id, scope_current=current)
                     self._realtime_voice = session
                 else:
-                    self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style)
+                    if live:
+                        self._realtime_voice = LiveVoiceSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes)
+                    else:
+                        self._realtime_voice = RealtimeSession(token, owner, NativeRealtimeAudio(), voice=voice, minutes=minutes, turn_style=turn_style)
                 self._realtime_voice.start()
             return True
         return self._action(action)

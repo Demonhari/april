@@ -126,7 +126,7 @@ def setup_commands(plan, root, env):
     return commands
 
 
-def main():
+def prepare_dependencies(PLAN):
     if sys.version_info < (3, 11):
         raise RuntimeError("Run this setup program with Python 3.11 or newer.")
     if time.time() > PLAN["expires_at"]:
@@ -162,6 +162,10 @@ def main():
         checked_root(PLAN)
         print("Setup commands finished. Return to APRIL, enable Local work for the project and check readiness.")
         print("Run a real project test before treating the environment as verified.")
+
+
+def main():
+    prepare_dependencies(PLAN)
 
 
 if __name__ == "__main__":

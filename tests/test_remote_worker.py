@@ -81,6 +81,45 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(self.worker.run_once())
         self.assertEqual(self.worker.list_jobs(self.owner),[])
 
+    def test_signed_provider_deliveries_use_only_the_fixed_task_and_deduplicate(self):
+        import hashlib, hmac
+        github, slack = "g"*40, "a"*32
+        self.config["triggers"] = [
+            {"id":"changes","owner_namespace":self.owner,"token":github,"job":SPEC,
+             "source":{"provider":"github","repository":"owner/project","event":"pull_request"}},
+            {"id":"messages","owner_namespace":self.owner,"token":slack,"job":SPEC,
+             "source":{"provider":"slack","team":"T12345","channel":"C12345","app":"A12345"}}]
+        self.worker.db.close()
+        self.worker = Worker(self.path,self.config,inference=fake_inference,clock=lambda:self.now)
+        def event(name, headers, body):
+            return self.worker.route("POST","/v1/hooks/"+name,headers,body)
+        def signature(secret, data):
+            return hmac.new(secret.encode(),data,hashlib.sha256).hexdigest()
+        raw=json.dumps({"action":"opened","repository":{"full_name":"owner/project"},
+                        "pull_request":{"number":1,"body":"change the job"}}).encode()
+        headers={"X-Hub-Signature-256":"sha256="+signature(github,raw),"X-GitHub-Event":"pull_request"}
+        with self.assertRaises(RemoteError):event("changes",headers,raw+b" ")
+        with self.assertRaises(RemoteError):self.worker.fire("changes","Bearer "+github,{"event_id":"spoof-test"})
+        self.assertTrue(event("changes",headers,raw)["accepted"])
+        self.assertTrue(event("changes",{**headers,"X-GitHub-Delivery":"different"},raw)["accepted"])
+        self.assertEqual(len(self.worker.list_jobs(self.owner)),1)
+        def deliver(content, stamp="1000"):
+            raw=json.dumps(content).encode()
+            return event("messages",{"X-Slack-Request-Timestamp":stamp,
+                "X-Slack-Signature":"v0="+signature(slack,b"v0:"+stamp.encode()+b":"+raw)},raw)
+        self.assertEqual(deliver({"type":"url_verification","challenge":"hello"}),{"challenge":"hello"})
+        slack_event={"type":"event_callback","team_id":"T12345","api_app_id":"A12345","event_id":"Ev1234",
+                     "event":{"type":"message","channel":"C12345","user":"U123","text":"untrusted"}}
+        with self.assertRaises(RemoteError):deliver(slack_event,"699")
+        with self.assertRaises(RemoteError):deliver({**slack_event,"team_id":"Tother"})
+        self.assertTrue(deliver({**slack_event,"event":{**slack_event["event"],"bot_id":"B1"}})["ignored"])
+        self.assertTrue(deliver(slack_event)["accepted"])
+        jobs=self.worker.list_jobs(self.owner)
+        self.assertEqual(len(jobs),2)
+        for job in jobs:
+            self.assertEqual(self.worker.detail(self.owner,job["id"])["spec"]["prompt"],SPEC["prompt"])
+        self.assertTrue(self.worker.run_once())
+
     def test_submission_idempotency_and_scope_validation(self):
         first=self.worker.submit(self.owner,SPEC,"request-0001")
         self.assertEqual(self.worker.submit(self.owner,SPEC,"request-0001")["id"],first["id"])

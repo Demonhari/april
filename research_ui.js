@@ -135,6 +135,7 @@
         const observations = claim.source_observations;
         if (observations) {
           card.append(el("p", "caption", observations.distinct_receipts + " saved receipts · " + observations.distinct_source_urls + " source URLs · " + observations.passages_with_reported_publication_or_update_date + " passages with reported publication/update dates. These counts do not establish authority or independence."));
+          if(observations.supporting_hostnames?.length)card.append(el("p","caption","Supporting hosts · "+observations.supporting_hostnames.join(", ")));
           for (const repeated of observations.repeated_source_urls || []) card.append(el("p", "caption", "Repeated source across " + repeated.receipt_ids.length + " receipts: " + repeated.url));
         }
         for (const passage of claim.passages || []) {

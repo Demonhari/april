@@ -8,6 +8,22 @@
   dialog.setAttribute("aria-labelledby","recording-title");
   dialog.innerHTML=`<div class="dialog-head"><h2 id="recording-title">Analyze a recording</h2><button id="recording-close">Close</button></div><div class="dialog-body"><p class="caption">Choose audio up to 32 MiB and twenty minutes, or video up to 128 MiB and ten minutes. FFmpeg and FFprobe inspect the selected file locally. Original videos stay local; requested frames and soundtrack clips are sent to the model.</p><button id="recording-choose">Choose recording</button><p id="recording-source" class="note"></p><label class="stack-field">What would you like to know?<textarea id="recording-question" maxlength="6000" rows="3" placeholder="Summarize the discussion with timestamps, or inspect the event around 00:30."></textarea></label><div class="dialog-actions"><button id="recording-start" class="primary">Review and analyze</button><button id="recording-cancel">Cancel analysis</button><button id="recording-refresh">Refresh results</button></div><p id="recording-status" class="note" role="status" aria-live="polite"></p><div id="recording-results"></div></div>`;
   document.body.append(dialog);
+  const shortcut=el("button","","Recording");
+  shortcut.id="composer-recording";
+  shortcut.title="Ask about an audio or video file with the recording API";
+  $("attach").after(shortcut);
+  shortcut.onclick=async()=>{
+    if(!current){
+      const id=await action(()=>api().new_chat(false,$("project-filter").value));
+      if(!id)return;
+      select(id);
+    }
+    paint();
+    if(!cap().connected){$("capabilities-dialog").showModal();section.scrollIntoView();return;}
+    if(!$("recording-question").value)$("recording-question").value=$("input").value.slice(0,6000);
+    $("recording-open").click();
+    if(!selected)$("recording-choose").click();
+  };
   let scope=null,chat=null,selected=null,job=null,epoch=0,polling=false,timer=null;
   const who=()=>state.connected?(capabilities().account_scope||state.email):null;
   const valid=(token,owner,id)=>token===epoch&&owner===who()&&id===current;
@@ -17,6 +33,7 @@
     if(scope!==who()||chat!==current){clear();scope=who();chat=current;}
     const busy=!scope||!chat||state.temporary||state.private_chat||state.private||localBusy||state.busy;
     const info=cap();
+    shortcut.disabled=!!(!scope||state.temporary||state.private_chat||state.private||localBusy||state.busy);
     $("recording-open").disabled=busy;
     $("recording-connect").disabled=busy||job?.status==="running";
     $("recording-disconnect").disabled=!scope||!info.connected||localBusy;
@@ -31,7 +48,19 @@
     for(const row of results||[]){
       const card=el("section","section-card"),answer=el("p","",row.answer||""),use=el("button","","Add analysis to a message");answer.style.whiteSpace="pre-wrap";
       card.append(el("h3","",row.source?.name||"Recording"),el("p","caption",row.question||""),answer);
-      const reads=row.video_reads||[];
+      const reads=row.video_reads||[],coverage=row.coverage;
+      if(coverage){
+        card.append(el("p","caption",coverage.sampled_frames+" distinct frame times · "+coverage.read_window_seconds+" s of read windows across "+coverage.duration_seconds+" s. "+coverage.note));
+        for(const [start,end] of coverage.outside_read_windows||[]){
+          const fill=el("button","","Ask about "+start+"–"+end+" s");
+          fill.onclick=()=>{
+            $("recording-question").value="Focus on "+start+"–"+end+" seconds. Describe what you actually observe and cite the timestamps. Flag any remaining gaps.";
+            $("recording-status").textContent="Choose the same video and review the new request before running it.";
+            $("recording-question").focus();
+          };
+          card.append(fill);
+        }
+      }
       if(reads.length)card.append(el("p","caption","Inspected intervals: "+reads.map(r=>`${r.start_seconds}–${r.end_seconds}s (${r.frame_count} frames${r.audio_returned?", audio":""}; ${r.state})`).join(" · ")));
       card.append(el("p","caption",row.note||""),use);
       use.onclick=async()=>{const token=epoch,owner=who(),id=current;const value=await action(()=>api().recording_attach_result(id,row.id));if(value&&valid(token,owner,id)){dialog.close();$("capabilities-dialog").close();$("input").focus();}};

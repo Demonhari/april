@@ -42,6 +42,34 @@ class ImagesTests(unittest.IsolatedAsyncioTestCase):
         self.png = stream.getvalue()
         self.encoded = base64.b64encode(self.png).decode("ascii")
 
+    async def test_animation_requires_review_and_returns_verified_gif_only(self):
+        stream = io.BytesIO()
+        Image.new("RGB", (512,512), "red").save(stream, format="GIF", save_all=True,
+            append_images=[Image.new("RGB", (512,512), "blue")], loop=0, duration=100)
+        requests = []
+        def reply(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(stream.getvalue()).decode()}]})
+        args = {"model": IMAGE_MODEL, "prompt": "Two colored squares", "reference_indexes": [],
+                "generated_image_ids": [], "frame_count": 2, "frame_duration_ms": 100}
+        async def animate(approve, inputs=args):
+            return await self.images.run("owner", self.chat, "animate", inputs, [], approve, httpx.MockTransport(reply))
+        self.assertTrue((await animate(lambda *_: False))["cancelled"])
+        with self.assertRaises(MediaError):
+            await animate(lambda *_: True, {**args, "frame_count": 17})
+        self.assertFalse(requests)
+        output = await animate(lambda title, detail: "2 frames" in detail)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["output_format"], "gif")
+        self.assertEqual(requests[0]["size"], "512x512")
+        self.assertEqual(self.images.image("owner", output["image_id"], self.chat)["mime"], "image/gif")
+        self.assertNotIn("image/gif", output["_image_inputs"][0])
+        stream = io.BytesIO(self.png)
+        with self.assertRaises(MediaError) as exc:
+            await animate(lambda *_: True)
+        self.assertEqual(exc.exception.outcome, "uncertain")
+        self.assertEqual(len(requests), 2)
+
     def tearDown(self):
         self.store.db.close()
         self.temp.cleanup()

@@ -134,7 +134,7 @@ def validate_configuration(event, voice, expected=None):
         raise RealtimeVoiceError("The audio service did not confirm the requested voice settings. The microphone was not opened.")
 
 
-def websocket_connection(token, owner):
+def websocket_connection(token, owner, *, live=False):
     from websockets.asyncio.client import connect
 
     class DirectConnection(connect):
@@ -144,7 +144,7 @@ def websocket_connection(token, owner):
 
     logger = logging.Logger("april.private.realtime", level=logging.CRITICAL + 1)
     logger.disabled = True
-    return DirectConnection(ENDPOINT,
+    return DirectConnection("wss://api.openai.com/v1/live/sessions" if live else ENDPOINT,
         additional_headers={"Authorization": "Bearer " + token,
                             "OpenAI-Safety-Identifier": RealtimeKeys.key(owner)},
         proxy=None, compression=None, open_timeout=12, close_timeout=2,
@@ -322,6 +322,8 @@ class RealtimeSession:
     def _outbound_current(self):
         return not self._stopped
 
+    audio_append_event = "input_audio_buffer.append"
+
     async def _send_audio(self, socket):
         while True:
             epoch, value = await self._queue.get()
@@ -344,7 +346,7 @@ class RealtimeSession:
                     self._pending_bytes = max(0, self._pending_bytes - len(value))
                     if self._stopped or self._muted or epoch != self._epoch:
                         continue
-                value = {"type": "input_audio_buffer.append", "audio": base64.b64encode(value).decode("ascii")}
+                value = {"type": self.audio_append_event, "audio": base64.b64encode(value).decode("ascii")}
             if not self._outbound_current():
                 return
             await socket.send(json.dumps(value, separators=(",", ":")))
@@ -463,6 +465,18 @@ class RealtimeSession:
     async def _close_session_tasks(self):
         """Optional per-session work cancellation; no reconnect or replay."""
 
+    async def _handshake(self, socket):
+        created = await self._receive(socket)
+        if created["type"] != "session.created":
+            raise RealtimeVoiceError("The audio service did not initialize the session.")
+        await socket.send(json.dumps(self.configuration))
+        updated = await self._receive(socket)
+        validate_configuration(updated, self.voice, self.configuration)
+        await self._prepare_socket(socket)
+
+    async def _finish_stream(self, socket):
+        """Optional protocol-specific close and usage acknowledgement."""
+
     async def run(self):
         self._loop, self._task = asyncio.get_running_loop(), asyncio.current_task()
         self._queue = asyncio.Queue(maxsize=64)
@@ -474,13 +488,7 @@ class RealtimeSession:
             async with self.connector(token, self.owner) as socket:
                 token = None
                 async with asyncio.timeout(15):
-                    created = await self._receive(socket)
-                    if created["type"] != "session.created":
-                        raise RealtimeVoiceError("The audio service did not initialize the session.")
-                    await socket.send(json.dumps(self.configuration))
-                    updated = await self._receive(socket)
-                    validate_configuration(updated, self.voice, self.configuration)
-                    await self._prepare_socket(socket)
+                    await self._handshake(socket)
                 if self._stopped:
                     return
                 self._phase = "authorizing"
@@ -493,12 +501,19 @@ class RealtimeSession:
                 self._phase = "listening"
                 tasks = [asyncio.create_task(self._read_events(socket)),
                          asyncio.create_task(self._send_audio(socket))]
-                done, _ = await asyncio.wait(tasks, timeout=max(0, self.minutes * 60 - (self.clock() - self._started)),
-                                             return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    self._phase = "time_limit"
-                for task in done:
-                    task.result()
+                try:
+                    done, _ = await asyncio.wait(tasks, timeout=max(0, self.minutes * 60 - (self.clock() - self._started)),
+                                                 return_when=asyncio.FIRST_COMPLETED)
+                    if not done:
+                        self._phase = "time_limit"
+                    for task in done:
+                        task.result()
+                finally:
+                    self._ready = False
+                    for worker in tasks:
+                        worker.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    await self._finish_stream(socket)
         except asyncio.CancelledError:
             pass
         except RealtimeVoiceError as exc:

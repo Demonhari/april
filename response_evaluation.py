@@ -188,6 +188,34 @@ def _validate_records(rows, records):
     return by_id, captures
 
 
+def paired_observations(comparisons, index):
+    """Compare only identical recorded setups, never average unrelated rubrics."""
+    from statistics import median
+    timings, scores = [], {}
+    for row in comparisons:
+        if not row["matched_setup"]:
+            continue
+        if row["captured_latency"]:
+            timings.append(row["captured_latency"])
+        a, b = (index[(row["case_id"], surface)] for surface in ("april", "chatgpt"))
+        if any(item["human_review_status"] != "scored" or item["evidence_coverage"]["missing"] for item in (a, b)):
+            continue
+        for dimension in a["rubric"]:
+            key = dimension["id"]
+            delta = a["human_review"]["scores"][key] - b["human_review"]["scores"][key]
+            counts = scores.setdefault(key, {"label": RUBRIC[key], "april_higher": 0, "same": 0, "chatgpt_higher": 0})
+            counts["april_higher" if delta > 0 else "chatgpt_higher" if delta < 0 else "same"] += 1
+    result = {"timed_pairs": len(timings), "rubrics": scores,
+              "note": "Only matched captures are compared. Scores require current reviews and requested evidence on both answers. Timings describe these runs and include device and network effects."}
+    if timings:
+        for name in ("april", "chatgpt"):
+            values = sorted(row[name + "_seconds"] for row in timings)
+            result[name] = {"median_seconds": round(median(values), 3),
+                            "p95_seconds": values[math.ceil(.95 * len(values)) - 1] if len(values) >= 20 else None}
+        result["median_difference_seconds"] = round(median(t["difference_seconds"] for t in timings), 3)
+    return result
+
+
 def evaluate(rows, records):
     by_id, captures = _validate_records(rows, records)
     results = []
@@ -262,6 +290,7 @@ def evaluate(rows, records):
                             "verdict": "Human judgment required; mechanical checks are not a parity score."})
     checks = [check for result in results for check in result["mechanical_checks"]]
     return {"schema_version": 3, "offline": True, "model_calls": 0, "results": results, "comparisons": comparisons,
+            "paired_observations": paired_observations(comparisons, result_index),
             "score_labels": SCORE_LABELS,
             "summary": {"cases": len(rows), "captures": len(records), "complete_captures": sum(result["status"] == "needs_human_review" for result in results),
                         "mechanical_checks": len(checks), "failed_checks": sum(not check["passed"] for check in checks),
@@ -334,6 +363,19 @@ def markdown_report(report):
     for row in report["results"]:
         failed = "; ".join(check["check"] for check in row["mechanical_checks"] if not check["passed"]) or "None recorded"
         lines.append("| " + " | ".join(map(safe, (row["case_id"], row["surface"], row["status"], failed, "Recorded" if row["human_review"] else "Needed"))) + " |")
+    paired = report.get("paired_observations", {})
+    if paired:
+        lines.extend(["", "## Matched observations", "", paired["note"], ""])
+        if paired["timed_pairs"]:
+            lines.append(f"{paired['timed_pairs']} timed pairs. Median APRIL minus ChatGPT duration {paired['median_difference_seconds']} s.")
+            for name in ("april", "chatgpt"):
+                values = paired[name]
+                tail = f", p95 {values['p95_seconds']} s" if values["p95_seconds"] is not None else ""
+                lines.append(f"- {name.upper() if name == 'april' else 'ChatGPT'} median {values['median_seconds']} s{tail}.")
+        if paired["rubrics"]:
+            lines.extend(["", "| Criterion | APRIL higher | Equal | ChatGPT higher |", "| --- | --- | --- | --- |"])
+            for item in paired["rubrics"].values():
+                lines.append(f"| {item['label']} | {item['april_higher']} | {item['same']} | {item['chatgpt_higher']} |")
     lines.extend(["", "## Matched case review", ""])
     for row in report["comparisons"]:
         lines.append("- " + safe(row["case_id"]) + ": " + safe(row["review_status"].replace("_", " ")) + ". " + safe(" ".join(row["review_gaps"])))

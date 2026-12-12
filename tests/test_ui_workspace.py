@@ -185,6 +185,26 @@ class WorkspaceBrowserTests(BrowserHarness):
         self.assertFalse(page.evaluate("genOptions().auto_route"))
         self.assertEqual(page.evaluate("genOptions().mode"),"code")
 
+    def test_search_suggestion_does_not_select_until_owner_clicks(self):
+        page=self.page
+        page.evaluate("""() => {
+          const original=window.pywebview.api;
+          window.pywebview.api=new Proxy(original,{get(target,key) {
+            return key==="suggest_turn_tools" ? async()=>({value:{web:true,apps:[]}}) : target[key];
+          }});
+        }""")
+        page.locator("#experience").select_option("auto")
+        page.locator("#web").uncheck()
+        page.locator("#input").fill("Today's weather")
+        button=page.get_by_role("button",name="Search the web for this message")
+        button.wait_for(state="visible",timeout=3000)
+        self.assertFalse(page.evaluate("genOptions().web"))
+        button.click()
+        page.locator("#send").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='send') && !localBusy")
+        self.assertTrue(page.evaluate("uiCalls.find(c=>c.name==='send').args[3].web"))
+        self.assertFalse(page.evaluate("genOptions().web"))
+
     def test_turn_permissions_reset_after_send(self):
         page=self.page
         page.locator("#capabilities").click();page.locator("#execution-toggle").click()

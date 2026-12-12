@@ -346,8 +346,10 @@ class CodingLifecycleMixin:
             except (ChatError, RuntimeError) as exc:
                 return {"error": str(exc)}
 
-    def export_repository_bootstrap(self, repository, branch="main"):
+    def export_repository_bootstrap(self, repository, branch="main", dependencies=False):
         def action():
+            if type(dependencies) is not bool:
+                raise ChatError("Choose checkout only or a separate dependency review.")
             owner = self._require()
             repository_name, branch_name = repository_target(repository, branch)
             if not self.connection_state.get("github"):
@@ -363,7 +365,8 @@ class CodingLifecycleMixin:
             plan = repository_bootstrap.clone_plan(repository_name, branch_name, head, parent)
             if not self._confirm_native("Export exact repository checkout?", repository_name + "\nBranch: " + branch_name + "\nCommit: " + head +
                     "\nDestination: " + plan["parent"] + "/" + plan["name"] +
-                    "\n\nThe standalone program creates a new folder after you review it in Terminal. No APRIL credentials are exported. Git may request private-repository authorization directly. Existing files, submodules and package setup are left alone."):
+                    "\n\nThe standalone program creates a new folder after you review it in Terminal. No APRIL credentials are exported. Git may request private-repository authorization directly. Existing files and submodules are left alone." +
+                    (" Review npm and Python dependency downloads separately in Terminal before installation." if dependencies else " No packages will be installed.")):
                 return False
             if self._require() != owner:
                 raise ChatError("The account changed. Export a fresh checkout program.")
@@ -371,7 +374,7 @@ class CodingLifecycleMixin:
             if current["parent_identity"] != plan["parent_identity"]:
                 raise ChatError("The destination changed. Export a fresh checkout program.")
             path = self._pick("SAVE", save_filename="april-checkout-" + plan["name"][:60] + ".py")
-            if path is None or not self._save_bytes(path, repository_bootstrap.program(plan)):
+            if path is None or not self._save_bytes(path, repository_bootstrap.program(plan, dependencies=dependencies)):
                 return False
             return {"saved": True, "name": path.name, "repository": repository_name, "head": head,
                 "destination": plan["parent"] + "/" + plan["name"],

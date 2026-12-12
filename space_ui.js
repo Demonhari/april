@@ -18,7 +18,14 @@
       <details><summary>Prepare a revision with APRIL</summary><label class="space-field">Revision request<textarea id="space-instruction" rows="3" maxlength="4000" placeholder="Explain the changes, or ask to revise using the linked local sources."></textarea></label><p class="caption">This prepares a message containing the saved item and bounded local source excerpts. Review the message and select any connected apps before sending.</p></details></fieldset>
       <div class="space-toolbar"><button id="space-save" class="primary">Save revision</button><button id="space-preview">Preview</button><button id="space-discard">Discard edits</button><button id="space-revise">Prepare revision message</button></div>
       <div class="space-toolbar"><select id="space-export-format" aria-label="Export format"></select><button id="space-export">Export saved version…</button><button id="space-check">Check linked sources</button><button id="space-refresh-sources">Record current source versions</button></div>
-      <details id="space-history-section"><summary>Version history</summary><div class="space-toolbar"><button id="space-history-load">Load history</button><select id="space-history" aria-label="Saved revision"></select><button id="space-restore">Restore selected revision</button></div><p class="caption">Restoring appends a revision and preserves its original source snapshots.</p></details>
+      <details id="space-history-section"><summary>Version history</summary><div class="space-toolbar"><button id="space-history-load">Load history</button><select id="space-history" aria-label="Saved revision"></select><button id="space-compare">Compare with current</button><button id="space-restore">Restore selected revision</button></div><p class="caption">Restoring appends a revision and preserves its original source snapshots.</p></details>
+      <pre id="space-diff" hidden style="white-space:pre-wrap;max-height:360px;overflow:auto"></pre>
+      <details id="space-discussion"><summary>Review notes</summary>
+        <p class="caption">Notes stay on this Mac with the saved item. Project exports and model requests exclude them.</p>
+        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button></div>
+        <label class="space-field">New note on the current saved revision<textarea id="space-note" maxlength="1500" rows="2"></textarea></label>
+        <button id="space-note-add">Add note</button><div id="space-discussions"></div>
+      </details>
       <div id="space-preview-output" class="space-preview" hidden></div></div></main></div></div>`;
   document.body.append(panel);
   const openButton = el("button", "", "Space"); openButton.id = "space-open"; document.querySelector(".workspace-nav").append(openButton);
@@ -30,7 +37,11 @@
   let sheetIndex = 0, rowStart = 0, columnStart = 0, slideIndex = 0, selectedCell = null, loadSequence = 0;
   let searchSequence = 0, contentMatches = null;
   const status = text => { $("space-status").textContent = text || ""; };
-  function changed() { dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
+  function clearReviews(){
+    $("space-discussions").replaceChildren(); $("space-note").value = ""; $("space-discussion").open = false;
+    $("space-diff").textContent = ""; $("space-diff").hidden = true;
+  }
+  function changed() { $("space-diff").hidden = true; dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
   function guarded() { const captured = epoch; return () => captured === epoch && !!owner() && !!current; }
   async function call(fn) {
     const valid = guarded(), result = await action(fn, true);
@@ -79,7 +90,7 @@
   function setItem(value, isNew = false) {
     item = clone(value); baseline = isNew ? null : clone(value); dirty = isNew; sheetIndex = rowStart = columnStart = slideIndex = 0; selectedCell = null;
     $("space-title").value = item.title; $("space-preview-output").hidden = true; $("space-preview-output").replaceChildren();
-    $("space-history").replaceChildren(); $("space-instruction").value = ""; $("space-history-section").open = false;
+    clearReviews(); $("space-history").replaceChildren(); $("space-instruction").value = ""; $("space-history-section").open = false;
     renderEditor(); paintReferences(); paintList(); paint();
   }
   function fresh(kind) {
@@ -383,6 +394,39 @@
   $("space-check").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), value = await call(() => api().space_check_sources(active.id)); if (value && valid() && item === active) { if (value.revision !== active.revision) { status("This item changed. Reopen its latest saved revision before checking sources."); return; } paintReferences(value); $("space-links-section").open = true; status(value.note); } };
   $("space-refresh-sources").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), chat = current, value = await call(() => api().space_refresh_sources(active.id, active.revision, chat)); if (value && valid() && item === active) { setItem(value); status("Recorded current local source versions. The item's contents were not revised. Use a revision request to update the contents."); await refreshList(); } };
   $("space-history-load").onclick = async () => { if (!item?.id) return; const active = item, valid = guarded(), rows = await call(() => api().space_history(active.id)); if (rows && valid() && active === item) options($("space-history"), rows.map(row => [String(row.revision), "Revision " + row.revision + " · " + new Date(row.created * 1000).toLocaleString()])); };
+  $("space-compare").onclick = async () => {
+    if (!item?.id || dirty || !$("space-history").value) return;
+    const active = item, previous = Number($("space-history").value);
+    const view = await call(() => api().space_compare(active.id, active.revision, previous));
+    if (!view || active !== item || dirty || previous !== Number($("space-history").value)) return;
+    $("space-diff").hidden = false;
+    $("space-diff").textContent = (view.same ? "Identical saved content." : view.diff || "Saved content differs outside this text view.")
+      + (view.limited ? "\nOnly part of the comparison is shown." : "");
+  };
+  $("space-history").onchange = () => { $("space-diff").hidden = true; };
+  async function review(update, active = item) {
+    if (!active?.id || active !== item || dirty) return;
+    const rows = await call(() => api().space_reviews(active.id, active.revision, update || null));
+    if (!Array.isArray(rows) || active !== item || dirty) return;
+    const root = $("space-discussions"); root.replaceChildren();
+    if (update?.text && !update.id) $("space-note").value = "";
+    if (!rows.length) root.append(el("p", "caption", "No review notes yet."));
+    for (const row of rows) {
+      const key = {id: row.id, version: row.version}, card = el("section", "section-card");
+      card.append(el("h4", "", (row.resolved ? "Resolved" : "Open") + " · Revision " + row.revision + (row.matches_current ? "" : " · Content has changed")));
+      for (const m of row.messages) card.append(el("p", "", "Revision " + m.revision + " · " + m.text));
+      if (!row.resolved && row.messages.length < 12) {
+        const reply = el("textarea"), send = el("button", "", "Reply");
+        reply.maxLength = 1500; reply.rows = 2; reply.setAttribute("aria-label", "Reply to review note");
+        send.onclick = () => review({...key, text: reply.value}, active); card.append(reply, send);
+      }
+      const toggle = el("button", "", row.resolved ? "Reopen" : "Resolve");
+      toggle.onclick = () => review({...key, resolved: !row.resolved}, active);
+      card.append(toggle); root.append(card);
+    }
+  }
+  $("space-notes-load").onclick = () => review();
+  $("space-note-add").onclick = () => review({text: $("space-note").value});
   $("space-restore").onclick = async () => { if (!item?.id || dirty || !$("space-history").value) return; const active = item, valid = guarded(), value = await call(() => api().space_restore(active.id, Number($("space-history").value), active.revision)); if (value && valid() && active === item) { setItem(value); status("Restored the selected contents as revision " + value.revision + "."); await refreshList(); } };
   $("space-revise").onclick = async () => { if (!item?.id || dirty) return; const active = item, valid = guarded(), chat = current, value = await call(() => api().space_revision_prompt(active.id, active.revision, $("space-instruction").value, chat)); if (!value || !valid() || item !== active) return; panel.close(); if (current !== value.chat_id) select(value.chat_id); const input = $("input"); input.value = (input.value.trim() ? input.value.trimEnd() + "\n\n" : "") + value.prompt; input.dispatchEvent(new Event("input")); input.focus(); };
   async function importResponse(spec, message) {
@@ -400,13 +444,13 @@
     for (const section of root.querySelectorAll(".draft-block")) { const saveButton = el("button", "space-response-save", "Edit in Space"); saveButton.disabled = message.status !== "complete" || state.temporary; saveButton.onclick = () => { if (owner() === activeOwner && current === activeChat) importResponse({format: "md", title: section.querySelector("strong")?.textContent || "Draft", body: section.querySelector("textarea")?.value || ""}, message); }; section.append(saveButton); }
   };
   function paint() {
-    const next = scope(); if (next !== identity) { identity = next; epoch++; loadSequence++; searchSequence++; contentMatches = null; $("space-search-note").textContent = ""; item = baseline = imported = null; dirty = false; items = sources = []; $("space-content").replaceChildren(); $("space-list").replaceChildren(); $("space-references").replaceChildren(); $("space-preview-output").replaceChildren(); $("space-preview-output").hidden = true; $("space-title").value = $("space-instruction").value = $("space-search").value = ""; $("space-history").replaceChildren(); $("space-source-choice").replaceChildren(); $("space-import-target").replaceChildren(); $("space-import-target-label").hidden = true; status(""); if (panel.open) panel.close(); }
+    const next = scope(); if (next !== identity) { clearReviews(); identity = next; epoch++; loadSequence++; searchSequence++; contentMatches = null; $("space-search-note").textContent = ""; item = baseline = imported = null; dirty = false; items = sources = []; $("space-content").replaceChildren(); $("space-list").replaceChildren(); $("space-references").replaceChildren(); $("space-preview-output").replaceChildren(); $("space-preview-output").hidden = true; $("space-title").value = $("space-instruction").value = $("space-search").value = ""; $("space-history").replaceChildren(); $("space-source-choice").replaceChildren(); $("space-import-target").replaceChildren(); $("space-import-target-label").hidden = true; status(""); if (panel.open) panel.close(); }
     const ready = !!owner() && !!current && !state.temporary, busy = localBusy || !ready;
     openButton.disabled = busy; openButton.title = state.temporary ? "Space is available in saved conversations." : "Open the current project's local workspace";
     $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
     $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
-    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore"]) $(id).disabled = busy || !saved;
+    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add"]) $(id).disabled = busy || !saved;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
     if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
   }

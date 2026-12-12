@@ -23,6 +23,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+import provider_events
 from chat import ChatError, ToolBudgetReached, chat_with_tools
 from connections import PROVIDERS, dispatch_many
 from background import _read_authorized
@@ -148,12 +149,17 @@ def validate_accounts(config):
     if not isinstance(config.get("triggers",[]),list):raise RemoteError("Event triggers must be an explicit list.")
     triggers={}
     for row in config.get("triggers",[]):
-        if not isinstance(row,dict) or set(row)!={"id","token","owner_namespace","job"}:raise RemoteError("Invalid event trigger configuration.")
+        if not isinstance(row,dict) or set(row)-{"source"}!={"id","token","owner_namespace","job"}:raise RemoteError("Invalid event trigger configuration.")
         ident=row["id"];owner=row["owner_namespace"];token=row["token"]
         if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",ident) or ident in triggers or owner not in accounts:
             raise RemoteError("Each event trigger needs a unique ID and configured owner namespace.")
         if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}",token) or token in keys:
             raise RemoteError("Each event trigger needs a distinct random token.")
+        if "source" in row:
+            try:provider_events.validate_source(row["source"])
+            except provider_events.EventError as exc:raise RemoteError(str(exc)) from None
+            if any(token in (a["chatgpt_access_token"], *a["providers"].values()) for a in accounts.values()):
+                raise RemoteError("Use a separate signing secret for provider events.")
         triggers[ident]={**row,"job":validate_job(row["job"],accounts[owner])};keys.add(token)
     if len(triggers)>100:raise RemoteError("Configure at most one hundred event triggers.")
     try:validate_routes(config,accounts,validate_job)
@@ -357,7 +363,19 @@ class Worker:
 
     def fire(self,ident,authorization,payload):
         trigger=self.triggers.get(ident)
-        if not trigger or not isinstance(authorization,str) or not hmac.compare_digest(authorization,"Bearer "+trigger["token"]):raise RemoteError("Event authorization failed.",401)
+        if not trigger or "source" in trigger or not isinstance(authorization,str) or not hmac.compare_digest(authorization,"Bearer "+trigger["token"]):raise RemoteError("Event authorization failed.",401)
+        return self._enqueue_event(ident,trigger,payload)
+
+    def provider_event(self,ident,headers,raw):
+        trigger=self.triggers.get(ident)
+        if not trigger or "source" not in trigger:raise RemoteError("Unknown event route.",404)
+        try:verified=provider_events.verify_event(trigger,headers,raw,self.clock())
+        except provider_events.EventError as exc:raise RemoteError(str(exc),401) from None
+        if "event_id" not in verified:return verified
+        self._enqueue_event(ident,trigger,verified)
+        return {"accepted":True}
+
+    def _enqueue_event(self,ident,trigger,payload):
         if not isinstance(payload,dict) or set(payload)!={"event_id"}:raise RemoteError("Event triggers accept an event_id only; their task is configured on the server.")
         event_id=self.request_key(payload["event_id"]);key="event:"+ident+":"+event_id
         self.request_key(key)
@@ -463,7 +481,8 @@ class Worker:
                 self.active=(row["id"],asyncio.get_running_loop(),asyncio.current_task())
                 current=self.db.execute("SELECT state FROM jobs WHERE owner=? AND id=?",(owner,row["id"])).fetchone()
                 if current is None or current[0] in {"cancelled","cancelling"}:raise asyncio.CancelledError()
-            prompt=[{"role":"user","content":spec["prompt"]}]
+            initial_content=self.email.prompt(row,spec["prompt"])
+            prompt=[{"role":"user","content":initial_content}]
             recovery=json.loads(row["recovery"])
             if recovery:
                 prompt.append({"role":"user","content":continuation_message(recovery)})
@@ -490,7 +509,7 @@ class Worker:
                     if segment>=limits["max_segments"] or len(seen_evidence)==evidence_before:
                         state,error="paused","The reviewed work budget ended or no new evidence was found. Review the saved checkpoint before continuing."
                         break
-                    prompt=[{"role":"user","content":spec["prompt"]},
+                    prompt=[{"role":"user","content":initial_content},
                             {"role":"user","content":continuation_message(resume_context({"id":row["id"],"state":"paused","checkpoint":checkpoint,"evidence":evidence,"evidence_omitted":evidence_omitted},recovery))}]
                     chunks.clear()
             if state=="completed" and not "".join(chunks).strip():raise RemoteError("The job completed without a result.")
@@ -533,6 +552,8 @@ class Worker:
         if parsed.query or parsed.fragment or parsed.scheme:raise RemoteError("Use a fixed worker API path.")
         parts=parsed.path.strip("/").split("/")
         if method=="GET" and parts==["healthz"]:return {"ok":True}
+        if method=="POST" and len(parts)==3 and parts[:2]==["v1","hooks"]:
+            return self.provider_event(parts[2],headers,payload)
         if method=="POST" and len(parts)==3 and parts[:2]==["v1","events"]:
             return self.fire(parts[2],headers.get("Authorization",""),payload)
         if method=="POST" and len(parts)==3 and parts[:2]==["v1","email"]:
@@ -580,11 +601,13 @@ def handler_for(worker):
             try:
                 raw_length=self.headers.get("Content-Length","0")
                 limit=MAX_EMAIL_REQUEST if self.command=="POST" and re.fullmatch(r"/v1/email/[A-Za-z0-9_-]{1,80}",self.path) else MAX_REQUEST
+                hook=self.command=="POST" and re.fullmatch(r"/v1/hooks/[A-Za-z0-9_-]{1,80}",self.path)
+                if hook:limit=provider_events.MAX_BYTES
                 if not raw_length.isdigit() or len(raw_length)>8 or int(raw_length)>limit or self.headers.get("Transfer-Encoding"):
                     raise RemoteError("The worker request is too large or uses unsupported transfer encoding.",413)
                 raw=self.rfile.read(int(raw_length))
                 if len(raw)!=int(raw_length):raise RemoteError("Incomplete request.")
-                payload=json.loads(raw) if raw else None
+                payload=raw if hook else json.loads(raw) if raw else None
                 output=worker.route(self.command,self.path,self.headers,payload)
             except RemoteError as exc:code,output=exc.status,{"error":str(exc)}
             except (ValueError,UnicodeError):code,output=400,{"error":"Use bounded JSON."}
