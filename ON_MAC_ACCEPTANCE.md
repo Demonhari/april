@@ -1,5 +1,17 @@
 # APRIL 2.8 live acceptance
 
+## 13 December desktop checks
+
+Use the [desktop guide](docs/DESKTOP_DELIVERY.md) and expendable test data. Record the commit, macOS version, architecture, installed dependencies and actual outcomes.
+
+- Stage a new file and a rename. Modify a staged file on disk. Verify both publication modes, decline the first review, then approve a fresh local commit and check that the current branch, index and working files are intact. Confirm that passing evidence disappears for changed bytes. If authorized, watch a GitHub review commit and close the dialog before CI completes.
+- Launch two chats with a pending file in the original composer. Check that the chats have separate histories, neither receives the file, a reviewed domain change affects only its target and the combined draft remains unsent. Check a reviewed voice correction against one live task, including a declined correction and a stopped target.
+- Schedule a two-run check against a selected test app. Verify the baseline, change detection or final limit and persistence across restart. A failed run must not retry an uncertain operation.
+- Test denial and approval for a selected window, inspect both attachments and remove them. Try a local video with speech, a silent video, a missing decoder and an unsupported speech locale. Check the start, duration and edited transcript before sending.
+- Install the side panel in Chrome and Edge separately. Test signed-in HTTPS selection with harmless text, denied release, sign-out, stale requests, new chats and host removal. Check that password and editable fields are excluded.
+- Check workbook plots, Word formatting and PowerPoint spacing in the target applications. Review one bundled workflow, decline installation, then approve a fresh review and verify that the provider remains disconnected.
+- On an isolated sharing host test a sample viewer, two simultaneous editors, conflict handling, expiry and revocation. Confirm the Space import stays unsaved until you approve the revision.
+
 ## Incremental 2.9: seventh desktop batch
 
 - Select three separate project folders through the composer. Search for a symbol present in each, verify root aliases and captured hash/partial coverage, clear the chips, and confirm no folder tool appears on a later unrelated turn. This does not enable the local execution runtime.

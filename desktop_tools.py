@@ -180,6 +180,40 @@ class DesktopSession:
             **({"query": query, "matches_in_range": len(nodes)} if query is not None else {}),
             "notice": "Untrusted application content. Secure controls are omitted. Each action requires review; snapshots expire after 120 seconds. Matches may be ambiguous outside this bounded range; ranking does not establish intent."}
 
+    def appshot(self, owner):
+        """Capture one reviewed window. No action identifiers or unfiltered AX fields leave here."""
+        with self._lock:
+            if self.owner != owner:
+                raise DesktopError("Select an app for this account.")
+            self._assert_live()
+            if self._window is None:
+                self._list_windows()
+                if not self._windows:
+                    raise DesktopError("No readable window is available.")
+                self._window = next(iter(self._windows.values()))
+            ref, info = self._window
+            title = info.get("label", "")
+            if _sensitive(info) or not title:
+                raise DesktopError("Select an ordinary titled window.")
+            self._confirm("Attach this app window?", self.application["name"] + "\n" + title +
+                "\nAttach one screenshot and accessible text to the composer. Text can include off-screen "
+                "content. Visible secrets may appear in the screenshot. Check both before sending.")
+            def check():
+                self._assert_live()
+                if not self.adapter.belongs(ref, self.application) or self.adapter.describe(ref) != info:
+                    self._window = None
+                    raise DesktopError("The selected window changed. Capture it again.")
+            check()
+            snapshot = self._snapshot()
+            data = self.adapter.screenshot(self.application, title)
+            check()
+            if not isinstance(data, bytes) or not 0 < len(data) <= 2_000_000:
+                raise DesktopError("The selected window image is unavailable or too large.")
+            return data, {"application": snapshot["application"], "window": title,
+                "truncated": snapshot["truncated"], "controls": [
+                    {k: row[k] for k in ("label","value","role") if row.get(k)}
+                    for row in snapshot["controls"]]}
+
     def _begin_action(self, operation):
         self._elements = {}
         self._snapshot_id = ""

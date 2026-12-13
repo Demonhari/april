@@ -62,7 +62,53 @@ def _read_source(workspace, owner, relative, byte_limit=MAX_SOURCE_FILE_BYTES):
         for fd in reversed(opened):os.close(fd)
 
 
-def capture_source(workspace, owner, *, include_bodies=False):
+def _stage_entries(raw, omitted):
+    """Read the index independently of HEAD. A rename adds a new index path."""
+    staged, excluded = {}, set()
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        try:
+            meta, name = record.split(b"\t", 1)
+            mode, oid, stage = meta.decode("ascii").split()
+            path = name.decode("utf-8")
+        except (UnicodeError, ValueError):
+            raise ChatError("Invalid Git index entry. Review it locally.") from None
+        if stage != "0":
+            raise ChatError("Resolve Git merge conflicts before preparing publication.")
+        if not re.fullmatch(r"[0-9a-f]{40}", oid) or path in staged or path in excluded:
+            raise ChatError("Ambiguous Git index entry.")
+        if not reviewable_path(path) or set(path.split("/")) & omitted or mode not in {"100644", "100755"}:
+            excluded.add(path)
+        else:
+            staged[path] = {"sha": oid, "mode": mode}
+    return staged, excluded
+
+
+def _stage_bodies(run, staged):
+    """Read raw Git objects in one bounded batch, never through checkout filters."""
+    ids = sorted({row["sha"] for row in staged.values()})
+    if not ids:
+        return {}
+    data = run(["cat-file", "--batch"], 64_000_000 + len(ids)*100,
+               ("\n".join(ids)+"\n").encode("ascii"))
+    offset, bodies = 0, {}
+    for oid in ids:
+        end = data.find(b"\n", offset, offset+100)
+        if end < 0 or not re.fullmatch(oid.encode()+rb" blob [0-9]+", data[offset:end]):
+            raise ChatError("A staged object is missing or invalid.")
+        size = int(data[offset:end].split()[-1])
+        offset = end+1
+        raw = data[offset:offset+size]
+        if (size > MAX_SOURCE_FILE_BYTES or data[offset+size:offset+size+1] != b"\n"
+                or hashlib.sha1(b"blob %d\0" % size + raw).hexdigest() != oid):
+            raise ChatError("A staged blob exceeds 8 MiB or failed verification.")
+        bodies[oid] = raw
+        offset += size+1
+    return bodies
+
+
+def capture_source(workspace, owner, *, include_bodies=False, staged_only=False):
     """Pin raw local source and HEAD without Git filters, hooks, or network.
 
     The digest covers eligible tracked files and nonignored untracked files.
@@ -74,9 +120,11 @@ def capture_source(workspace, owner, *, include_bodies=False):
     executable = shutil.which("git")
     if not executable or Path(executable).resolve().is_relative_to(folder):
         raise ChatError("Install Git outside the selected workspace first.")
-    def run(args, limit=2_000_000):
+    if type(staged_only) is not bool:
+        raise ChatError("Select workspace or staged changes.")
+    def run(args, limit=2_000_000, payload=b""):
         workspace._require(owner)
-        code, raw, limited = _run(executable, folder, args, limit=limit)
+        code, raw, limited = _run(executable, folder, args, payload, limit=limit)
         if limited or code:
             raise ChatError("Git source inspection failed or exceeded its bound. Inspect the repository locally.")
         return raw
@@ -91,8 +139,11 @@ def capture_source(workspace, owner, *, include_bodies=False):
         raise ChatError("GitHub publication needs an existing SHA-1 Git commit.")
     raw_tree = run(["ls-tree", "-rz", "--full-tree", head])
     raw_untracked = run(["ls-files", "--others", "--exclude-standard", "-z"])
-    if run(["ls-files", "--unmerged", "-z"]):
-        raise ChatError("Resolve Git merge conflicts before preparing publication.")
+    index_command = ["ls-files", "--stage", "-z"]
+    raw_index = run(index_command)
+    staged, protected = _stage_entries(raw_index, OMIT)
+    if any(record.startswith(b"S ") for record in run(["ls-files", "-t", "-z"]).split(b"\0")):
+        raise ChatError("Sparse checkout paths require a full checkout before source review.")
     tracked, excluded = {}, []
     for record in raw_tree.split(b"\0"):
         if not record:continue
@@ -112,20 +163,39 @@ def capture_source(workspace, owner, *, include_bodies=False):
         untracked = {p.decode("utf-8", "strict") for p in raw_untracked.split(b"\0") if p}
     except UnicodeError:
         raise ChatError("An untracked Git path cannot be represented safely for review.") from None
-    paths = set(tracked)
-    for path in untracked:
+    paths = set(tracked) | set(staged)
+    outside_head = {row["path"] for row in excluded}
+    if protected - outside_head or protected & set(tracked):
+        raise ChatError("The index includes a new protected path or unsupported file type. Review it locally.")
+    if staged_only and any(path not in tracked and entry["sha"] == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+                           for path,entry in staged.items()):
+        # "git add -N" uses the empty blob as a placeholder. An actual staged
+        # empty file has the same object ID. Ask Git which paths are committed.
+        added = set(run(["diff","--cached","--no-ext-diff","--no-textconv","--no-renames",
+                         "--ita-invisible-in-index","--name-only","--diff-filter=A","-z",head,"--"]).split(b"\0"))
+        if any(path.encode() not in added for path in set(staged)-set(tracked)):
+            raise ChatError("An intent-to-add path has no staged content. Stage it fully or unstage it.")
+    if staged_only and outside_head - protected:
+        raise ChatError("Staged changes remove an unsupported path. Review it locally.")
+    for path in (() if staged_only else untracked):
         if reviewable_path(path) and not any(part in OMIT for part in path.split("/")):
             paths.add(path)
         else:
             excluded.append({"path": path[:300], "reason": "protected or generated untracked path"})
     if len(paths) > 1500:
         raise ChatError("Source review supports at most 1,500 eligible files. Narrow the project or review locally.")
+    bodies = _stage_bodies(run, staged) if staged_only else {}
     manifest, changes, total, changed_bytes = {}, [], 0, 0
     for path in sorted(paths):
-        value = _read_source(workspace, owner, path)
+        if staged_only:
+            entry = staged.get(path)
+            value = (bodies[entry["sha"]], entry["mode"]) if entry else None
+        else:
+            value = _read_source(workspace, owner, path)
         previous = tracked.get(path)
         if value is None:
-            manifest[path] = None
+            if previous:
+                manifest[path] = None
             if previous:changes.append({"path": path, "operation": "delete",
                 "base_blob_sha": previous["sha"], "base_mode": previous["mode"]})
             continue
@@ -153,13 +223,18 @@ def capture_source(workspace, owner, *, include_bodies=False):
             if row["content_kind"] == "text":row["body"]=body
             else:row["content_base64"]=base64.b64encode(raw).decode("ascii")
         changes.append(row)
-    if head != run(["rev-parse", "--verify", "HEAD"]).decode().strip() or raw_untracked != run(["ls-files", "--others", "--exclude-standard", "-z"]):
+    if (head != run(["rev-parse", "--verify", "HEAD"]).decode().strip()
+            or raw_index != run(index_command)
+            or raw_untracked != run(["ls-files", "--others", "--exclude-standard", "-z"])):
         raise ChatError("The repository changed during source inspection. Retry.")
     workspace._require(owner)
-    scope = {"head": head, "files": manifest, "excluded": sorted(excluded, key=lambda row:row["path"])}
+    # Version the fingerprint so incomplete legacy snapshots cannot match new receipts.
+    scope = {"format": 2, "head": head, "files": manifest, "excluded": sorted(excluded, key=lambda row:row["path"])}
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**scope, "digest": digest, "changes": changes, "file_count": len(manifest), "bytes": total,
-        "scope_note": "Eligible tracked source and nonignored new files; ignored dependencies, private paths and generated outputs are outside this source digest."}
+        "staged_only": staged_only,
+        "scope_note": ("Staged files only. Test results apply only when their exact captured source matches the index."
+                       if staged_only else "Eligible tracked source and nonignored new files; ignored dependencies, private paths and generated outputs are outside this source digest.")}
 
 
 def _run(executable, folder, args, input_bytes=b"", limit=MAX_OUTPUT, *, index_file=None):

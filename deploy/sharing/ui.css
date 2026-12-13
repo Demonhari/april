@@ -1,0 +1,8 @@
+:root{color-scheme:light dark; font:16px/1.5 system-ui,sans-serif}
+main{max-width:840px;margin:40px auto;padding:0 20px}header{font-weight:700;letter-spacing:.12em;border-bottom:1px solid #8886;padding:14px 0}
+header span{letter-spacing:0;font-weight:400;opacity:.75;margin-left:10px}h1{line-height:1.15}
+label{display:block;margin:16px 0}button,input,textarea{font:inherit;border:1px solid #8886;border-radius:8px;box-sizing:border-box;padding:10px}
+input:not([type=checkbox]),textarea{width:100%;margin-top:6px}button{cursor:pointer;margin:5px 8px 5px 0}
+button:disabled{opacity:.5}#create,#save{background:#2866bd;color:white}
+textarea{min-height:40vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+#status,#conflict{border-left:3px solid #678ccc;padding-left:14px}#links{overflow-wrap:anywhere}

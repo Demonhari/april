@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>APRIL</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui}body{margin:18px}h1{font-size:20px;letter-spacing:.07em}
+textarea,button{box-sizing:border-box;padding:10px;border:1px solid #8886;border-radius:10px;font:inherit}
+textarea{width:100%;resize:vertical;margin:6px 0}button{cursor:pointer}button:disabled{opacity:.5}
+main{white-space:pre-wrap;overflow-wrap:anywhere}article{padding:12px 0;border-bottom:1px solid #8886}
+#ask{background:#3868cd;color:white}p{font-size:13px}label{display:block;margin-top:12px}
+</style>
+<h1>APRIL</h1><main></main>
+<p>Open from the toolbar on a public HTTPS page. Only selected text and the origin are offered for review. Keep private details out of the selection.</p>
+<button id="read">Use tab selection</button> <button id="clear">New chat</button>
+<label id="source" hidden>Selected text<textarea id="excerpt" rows="5" maxlength="5000"></textarea></label>
+<label>Message<textarea id="question" rows="4" maxlength="2000"></textarea></label>
+<button id="ask">Review in APRIL</button> <button id="fetch" hidden>Check reply</button>
+<p role="status" id="notice"></p><script src="panel.js"></script></html>

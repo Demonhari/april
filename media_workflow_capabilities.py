@@ -18,6 +18,8 @@ with that exact ID, the user's changes and the selected image model. The native 
 the mask and sketch references; ordinary generate does not apply those marked regions.
 Image settings size/quality/background use 'default' unless requested otherwise.
 Office edit proposals support structural changes in addition to exact replacements:
+DOCX {operation:'replace_phrase',paragraph:1,expected:'Exact unique words',replacement:'New wording'} spans ordinary runs, using the first matched style.
+PPTX {operation:'distribute_text',slide:1,expected_title:'Exact title',texts:['First','Middle','Last'],axis:'horizontal'} spaces boxes equally horizontally or vertically.
 DOCX {operation:'replace_run',paragraph:1,run:2,expected:'Current',replacement:'Updated'} preserves styling.
 XLSX {operation:'data_bar',sheet:'Sheet1',range:'B2:B8',color:'157F99'} requires numeric cells.
 PPTX {operation:'align_text',slide:1,expected_title:'Exact title',texts:['Anchor','Second box'],edge:'left'} aligns to the first box.

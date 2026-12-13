@@ -7,6 +7,25 @@ from artifact_schema import document_blocks, plain, NUMBER_FORMATS
 
 def validate_operation(fmt, change):
     op = change.get("operation")
+    if fmt == "docx" and op == "replace_phrase":
+        if (set(change) != {"operation","paragraph","expected","replacement"}
+                or type(change["paragraph"]) is not int or not 1 <= change["paragraph"] <= 5000):
+            raise ArtifactError("Select one paragraph and an exact phrase.")
+        expected = clean(change["expected"], 4000)
+        replacement = clean(change["replacement"], 4000)
+        if (not expected.strip() or expected != change["expected"] or replacement != change["replacement"]
+                or any(ch in expected+replacement for ch in "\n\r\t")):
+            raise ArtifactError("Use an exact nonempty phrase and single-line text.")
+        return dict(change)
+    if fmt == "pptx" and op == "distribute_text":
+        if (set(change) != {"operation","slide","expected_title","texts","axis"}
+                or change["axis"] not in ("horizontal","vertical")):
+            raise ArtifactError("Choose horizontal or vertical distribution.")
+        alignment = {k:v for k,v in change.items() if k not in ("operation","axis")}
+        checked = validate_operation("pptx", {**alignment,"operation":"align_text","edge":"left"})
+        if len(checked["texts"]) < 3:
+            raise ArtifactError("Choose at least three different boxes.")
+        return {**change,"texts":checked["texts"],"expected_title":checked["expected_title"]}
     if fmt == "docx" and op == "replace_run":
         if (set(change) != {"operation","paragraph","run","expected","replacement"}
                 or any(type(change[k]) is not int or not 1<=change[k]<=5000 for k in ("paragraph","run"))):
@@ -163,6 +182,31 @@ def _slide_title(slide):
 def apply_operation(document,fmt,change):
     op=change["operation"]
     if fmt=="docx":
+        if op == "replace_phrase":
+            from docx.oxml.ns import qn
+            try:
+                paragraph = document.paragraphs[change["paragraph"]-1]
+            except IndexError:
+                raise ArtifactError("Paragraph is missing.") from None
+            runs = paragraph.runs
+            if (any(child.tag not in (qn("w:pPr"),qn("w:r")) for child in paragraph._p)
+                    or any(child.tag not in (qn("w:t"),qn("w:rPr")) for run in runs for child in run._r)):
+                raise ArtifactError("Select ordinary text without fields, links, or embedded objects.")
+            expected, text = change["expected"], paragraph.text
+            start = text.find(expected)
+            if start < 0 or text.find(expected,start+1) >= 0:
+                raise ArtifactError("Choose one unambiguous occurrence in the selected paragraph.")
+            end, offset = start+len(expected), 0
+            for run in runs:
+                before = run.text
+                finish = offset + len(before)
+                if offset < end and finish > start:
+                    prefix = before[:max(0,start-offset)]
+                    replacement = change["replacement"] if offset <= start else ""
+                    run.text = prefix + replacement + before[end-offset:]
+                offset = finish
+            return {**change,"before":text[max(0,start-120):end+120],
+                    "after":paragraph.text[max(0,start-120):start+len(change["replacement"])+120]}
         if op == "replace_run":
             from docx.oxml.ns import qn
             try:
@@ -307,6 +351,26 @@ def apply_operation(document,fmt,change):
     slide=document.slides[change["slide"]-1]
     if _slide_title(slide)!=change["expected_title"]:
         raise ArtifactError("The slide title differs from the proposal. Review the source again.")
+    if op == "distribute_text":
+        axis, size, limit = (("left","width",document.slide_width) if change["axis"] == "horizontal"
+                             else ("top","height",document.slide_height))
+        boxes = []
+        for text in change["texts"]:
+            matches = [s for s in slide.shapes if s.has_text_frame and s.text == text]
+            if len(matches) != 1 or matches[0].rotation:
+                raise ArtifactError("Use unique labels on unrotated text boxes.")
+            boxes.append(matches[0])
+        boxes.sort(key=lambda box: getattr(box,axis))
+        start = getattr(boxes[0],axis)
+        stop = getattr(boxes[-1],axis) + getattr(boxes[-1],size)
+        free = stop-start-sum(getattr(box,size) for box in boxes)
+        if free < 0 or start < 0 or stop > limit:
+            raise ArtifactError("The selected boxes need more space between the outer edges.")
+        occupied = 0
+        for index,box in enumerate(boxes):
+            setattr(box,axis,start+occupied+round(index*free/(len(boxes)-1)))
+            occupied += getattr(box,size)
+        return dict(change)
     if op == "align_text":
         edge = change["edge"]
         axis, size, limit = (("left","width",document.slide_width) if edge in ("left","right")

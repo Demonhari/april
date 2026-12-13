@@ -77,7 +77,7 @@ class CompositionBrowserTests(BrowserHarness):
           return target[name];}});} """)
         self.page.locator("#capabilities").click(); self.page.locator("#plugin-packages-open").click()
         self.page.locator("#plugin-package-discover").click()
-        self.page.wait_for_function("document.querySelector('#plugin-discovery-list').children.length===6")
+        self.page.wait_for_function("document.querySelector('#plugin-discovery-list').children.length===11")
         self.page.locator("#plugin-discovery-search").fill("github")
         self.assertEqual(self.page.locator("#plugin-discovery-list h4").all_text_contents(), ["Repository change review"])
         self.assertIn("live access unverified", self.page.locator("#plugin-discovery-list").inner_text())

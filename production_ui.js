@@ -16,7 +16,7 @@
     <p class="caption">Edit selected text files, inspect Git changes and review text checkpoints. Commands and analysis run through the separately enabled Local work sandbox.</p>
     <div class="coding-layout"><aside><input id="coding-filter" placeholder="Filter files" aria-label="Filter workspace files"><button id="coding-refresh">Refresh files</button><div id="coding-files" class="coding-files"></div></aside>
     <section class="coding-editor"><strong id="coding-path" class="coding-path">Select a text file</strong><textarea id="coding-body" spellcheck="false" aria-label="Code editor" disabled></textarea><div class="section-row"><button id="coding-save" class="primary">Save file</button><button id="coding-reload">Reload file</button><span id="coding-save-status" class="caption"></span></div></section></div>
-    <details><summary>Git changes</summary><button id="coding-git-refresh">Refresh Git diff</button><p class="caption">Stage or unstage individual blocks of tracked text in the local Git index. Publishing a review branch still uses the entire saved workspace.</p><div id="git-hunks"></div><pre id="coding-git" class="evidence-json"></pre></details>
+    <details><summary>Git changes</summary><button id="coding-git-refresh">Refresh Git diff</button><p class="caption">Stage or unstage individual blocks of tracked text in the local Git index. Choose staged changes only in Publish to leave unstaged changes out.</p><div id="git-hunks"></div><pre id="coding-git" class="evidence-json"></pre></details>
     <details><summary>Text checkpoints and rollback</summary><p class="caption">Checkpoints cover captured UTF-8 files within the displayed size limits. New files, binary files, credentials and omitted files are kept during rollback.</p><button id="coding-checkpoint-refresh">Refresh checkpoints</button><div id="coding-checkpoints"></div></details>
     <section class="section-card"><h3>Run, test or analyze</h3><textarea id="coding-task" class="coding-terminal" maxlength="8000" placeholder="For example: run the test suite, investigate the failure, and show the command output." aria-label="Sandbox task"></textarea><div class="section-row"><button id="coding-run" class="primary">Run with Codex</button><button id="coding-open-activity">View command evidence</button></div><p id="coding-task-result" class="caption"></p></section>
   `);
@@ -82,7 +82,19 @@
           const checks=parts.map((part,i)=>{
             const label=el("label","check-label"),box=el("input");box.type="checkbox";
             label.append(box,el("span","","Include block "+(i+1)));
-            blocks.append(label,el("pre","evidence-json",part));return box;
+            const annotate=el("button","","Comment on block "+(i+1));
+            annotate.onclick=()=>{
+              if(generation!==viewGeneration||ticket!==sequence)return;
+              const note=el("textarea","");note.maxLength=1200;note.placeholder="What should change here?";
+              const add=el("button","","Add to coding task");
+              add.onclick=()=>{
+                if(!note.value.trim()||generation!==viewGeneration||ticket!==sequence)return;
+                $("coding-task").value+="\n"+path+" · "+(undo?"staged":"unstaged")+" "+part.split("\n")[0]+"\n"+note.value.trim()+"\n";
+                note.remove();add.remove();annotate.disabled=false;
+              };
+              annotate.disabled=true;annotate.after(note,add);note.focus();
+            };
+            blocks.append(label,el("pre","evidence-json",part),annotate);return box;
           });
           const apply=el("button","primary",undo?"Review unstaging":"Review staging");
           apply.onclick=async()=>{

@@ -405,6 +405,39 @@ class RealtimeVoiceCapabilitiesMixin:
             return {"chat_id": chat_id, "draft": original if text is None else text.strip(), "sent": False, "grants_changed": False}
         return self._action(action)
 
+    def steer_realtime_task(self, review_id, index, chat_id, text, task_id):
+        """Send an explicitly chosen caption to a specific running saved turn."""
+        def action():
+            owner, review = self._checked_realtime_task_review(review_id, chat_id, True)
+            original = completed_user_caption(review["rows"], index)
+            if not isinstance(text, str) or not 1 <= len(text.strip()) <= 8000 or "\0" in text:
+                raise ChatError("Choose a completed request and review its text.")
+            def target():
+                running = next((task for task in self.tasks.active(owner) if task.id == task_id), None)
+                if (not running or not running.saved_chat or running.cancelled or not running.accepting_input
+                        or self._chat_store(owner, running.chat_id) is not self.store):
+                    raise ChatError("Select a running saved chat that still accepts follow-ups.")
+                if self.pending_files or self.pending_workspace:
+                    raise ChatError("Remove pending materials before sending a text correction.")
+                return running, self.store._require(owner, running.chat_id)["title"]
+            task, title = target()
+            if not self._confirm_native("Steer this running task?",
+                    "Only the reviewed text will enter this existing task. Its tools and approvals "
+                    "stay unchanged. A running local coding turn may also receive the correction.\n" +
+                    json.dumps({"task":title,"id":task.id,"recognized":original,"send":text.strip()},
+                               ensure_ascii=False,indent=2)):
+                return False
+            with self._realtime_control:
+                user, current = self._checked_realtime_task_review(review_id, chat_id, True)
+                if user != owner or current is not review or target() != (task, title):
+                    raise ChatError("Audio or destination changed. Review again.")
+                self._realtime_transcript_review = None
+                result = self.send_followup(task.chat_id, text.strip())
+                if result.get("error"):
+                    raise ChatError(result["error"])
+                return result["value"]
+        return self._action(action, allow_during_work=True)
+
     def run_realtime_task(self, review_id, index, chat_id, text, model, options=None, separate=False):
         """Dispatch a reviewed caption to the linked chat or a separate saved chat."""
         def action():

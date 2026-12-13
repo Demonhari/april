@@ -114,6 +114,17 @@
     if(!result||selected!==review||selected.owner!==who()||chat!==current||state.temporary||input.value.trim()||result.chat_id!==chat||result.sent!==false||result.grants_changed!==false)return;
     input.value=result.draft;input.dispatchEvent(new Event("input"));closeReview();$("voice-dialog").close();input.focus();
   };
+  const steer=el("div","section-row");
+  steer.innerHTML='<label>Running chat <select id="spoken-target"></select></label><button id="spoken-steer">Send as a correction</button>';
+  $("realtime-task-run").parentElement.after(steer);
+  $("spoken-steer").onclick=async()=>{
+    const selected=review, chat=current, index=$("realtime-task-caption").value, target=$("spoken-target").value;
+    if(!selected?.live||!index||!target||selected.owner!==who()||selected.chat!==chat)return;
+    const result=await action(()=>api().steer_realtime_task(selected.id,Number(index),chat,$("realtime-task-text").value,target),true);
+    if(selected!==review||selected.owner!==who()||chat!==current)return;
+    if(result?.queued){closeReview();note("Queued the correction for the selected chat. Audio stays open.");}
+    else note(uiError||"Correction cancelled.");
+  };
   $("realtime-task-run").onclick=async()=>{
     const selected=review,chat=current,index=$("realtime-task-caption").value;
     if(!selected||selected.owner!==who()||selected.chat!==chat||state.temporary||!index)return;
@@ -224,6 +235,15 @@
     const taskReady=!localBusy&&!exclusiveBusy&&(!active||review?.live)&&review&&review.chat===current&&!state.temporary&&$("realtime-task-caption").options.length&&$("realtime-task-text").value.trim();
     $("realtime-task-prepare").disabled=!taskReady||taskBusy||separate;
     $("realtime-task-run").disabled=!taskReady||!state.models.length||(taskBusy&&!separate)||(state.running_tasks||[]).length>=4||(review?.live&&genOptions().speak);
+    const destinations=(state.running_tasks||[]).filter(t=>t.saved_chat&&!t.stopping&&t.accepting_input);
+    const spoken=$("spoken-target"), destKey=JSON.stringify(destinations.map(t=>t.id));
+    if(spoken.dataset.key!==destKey){
+      const old=spoken.value;spoken.dataset.key=destKey;spoken.replaceChildren();
+      destinations.forEach(t=>spoken.append(new Option(title(t.chat_id),t.id)));
+      if(destinations.some(t=>t.id===old))spoken.value=old;
+    }
+    steer.hidden=!review?.live||!destinations.length;
+    $("spoken-steer").disabled=!taskReady||!review?.live;
     $("realtime-task-tools").disabled=localBusy||exclusiveBusy||!review;
     $("realtime-task-settings").textContent="Current turn · "+($("experience").value||"chat")+" · "+(model()||"Choose a model")+" · "+(selectedToolLabels().join(" · ")||"No connected tools")+(genOptions().speak?" · Local spoken reply":"");
     if(review&&(review.owner!==owner||review.chat!==current||review.chat!==value.chat_id||active!==review.live||value.transcript_saved))closeReview();

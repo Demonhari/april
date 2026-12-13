@@ -22,7 +22,7 @@
       <pre id="space-diff" hidden style="white-space:pre-wrap;max-height:360px;overflow:auto"></pre>
       <details id="space-discussion"><summary>Review notes</summary>
         <p class="caption">Project exports and model requests exclude notes. Exchange open feedback separately as plaintext with someone who has the same saved title and content. Imports create new discussions.</p>
-        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
+        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-share-copy">Save sharing copy</button><button id="space-shared-draft">Load shared edits</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
         <label class="space-field">New note on the current saved revision<textarea id="space-note" maxlength="1500" rows="2"></textarea></label>
         <button id="space-note-add">Add note</button><div id="space-discussions"></div>
       </details>
@@ -41,7 +41,7 @@
     $("space-discussions").replaceChildren(); $("space-note").value = ""; $("space-discussion").open = false;
     $("space-diff").textContent = ""; $("space-diff").hidden = true;
   }
-  function changed() { $("space-diff").hidden = true; dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
+  function changed() { document.querySelector("#space-content .space-analysis")?.replaceChildren(); $("space-diff").hidden = true; dirty = true; $("space-preview-output").hidden = true; status("Unsaved edits. Save a revision to keep these changes."); paint(); }
   function guarded() { const captured = epoch; return () => captured === epoch && !!owner() && !!current; }
   async function call(fn) {
     const valid = guarded(), result = await action(fn, true);
@@ -198,6 +198,46 @@
     });
     details.append(el("p", "caption", "Only this exact occurrence changes. The result stays in the editable draft until you save a revision.")); root.append(details);
   }
+  function analysisPanel(sheet) {
+    const panel=el("details","section-card"), controls=el("div","space-toolbar"), output=el("div");
+    panel.append(el("summary","","Analyze two columns locally"),controls,output);
+    const columns=sheet.rows[0].map((v,i)=>[String(i),columnName(i)+" · "+String(scalar(v)??"").slice(0,35)]);
+    const axis=(name,index)=>{
+      const select=el("select"),label=el("label","",name);
+      options(select,columns,String(index));label.append(select);controls.append(label);return select;
+    };
+    const x=axis("X column",0), y=axis("Y column",1);
+    const start=el("input"), label=el("label","","First data row");
+    start.type="number";start.value=sheet.rows.length>1?"2":"1";start.min="1";start.max=String(sheet.rows.length);
+    label.append(start);controls.append(label);
+    output.setAttribute("role","status");output.classList.add("space-analysis");
+    const args=()=>[item.title,item.content,sheetIndex,Number(x.value),Number(y.value),Number(start.value)];
+    let request=0;
+    controls.oninput=()=>{request++;output.replaceChildren();};
+    button(controls,"Plot and calculate",async()=>{
+      if(!$("space-fields").reportValidity())return;
+      const id=++request, before=JSON.stringify(args());
+      output.replaceChildren();
+      const result=await call(()=>api().space_analyze(...args()));
+      if(!result||id!==request||!panel.isConnected||!item||JSON.stringify(args())!==before)return;
+      const fmt=n=>n===null?"undefined":String(Number(n.toPrecision(6)));
+      output.append(el("p","",result.count+" numeric pairs · "+result.excluded+" excluded rows"),
+        el("p","","Slope "+fmt(result.slope)+" · Intercept "+fmt(result.intercept)+" · Correlation "+fmt(result.correl)+" · R² "+fmt(result.rsq)));
+      const canvas=el("canvas");canvas.width=800;canvas.height=340;canvas.style.width="100%";
+      canvas.setAttribute("aria-label","Scatter plot of "+columnName(Number(x.value))+" against "+columnName(Number(y.value))+" with fitted line");
+      const ctx=canvas.getContext("2d"), xs=result.points.map(p=>p[0]),ys=result.points.map(p=>p[1]);
+      const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
+      const px=v=>94+634*(v-xmin)/(xmax-xmin), py=v=>ymax===ymin?161:292-262*(v-ymin)/(ymax-ymin);
+      ctx.fillStyle=ctx.strokeStyle=getComputedStyle(panel).color;ctx.font="15px sans-serif";
+      ctx.strokeRect(94,30,634,262);ctx.textAlign="center";ctx.fillText(fmt(xmin),94,320);ctx.fillText(fmt(xmax),728,320);
+      ctx.textAlign="right";ctx.fillText(fmt(ymin),86,py(ymin)+5,82);if(ymin!==ymax)ctx.fillText(fmt(ymax),86,35,82);
+      ctx.fillStyle="#218cba";for(const [a,b] of result.points){ctx.beginPath();ctx.arc(px(a),py(b),3,0,Math.PI*2);ctx.fill();}
+      ctx.beginPath();ctx.rect(94,30,634,262);ctx.clip();ctx.beginPath();ctx.strokeStyle="#d37b29";ctx.lineWidth=2;
+      ctx.moveTo(94,py(result.slope*xmin+result.intercept));ctx.lineTo(728,py(result.slope*xmax+result.intercept));ctx.stroke();
+      output.append(canvas,el("p","caption","Blue dots show numeric pairs. The line is a least-squares fit. Blanks, text and booleans are excluded in pairs."));
+    });
+    return panel;
+  }
   function renderWorkbook(root) {
     const workbook = sheets(), sheet = workbook[sheetIndex], toolbar = el("div", "space-toolbar"), selector = el("select"); selector.setAttribute("aria-label", "Worksheet");
     options(selector, workbook.map((row, index) => [String(index), row.name]), String(sheetIndex));
@@ -206,6 +246,7 @@
     button(toolbar, "Remove worksheet", () => { workbook.splice(sheetIndex, 1); sheetIndex = 0; changed(); renderEditor(); }, workbook.length <= 1);
     root.append(toolbar); field(root, "Worksheet name", sheet.name, value => { sheet.name = value; }, {maxLength: 31});
     root.append(el("p", "caption", "Edit cells directly. Choose Formula explicitly for a calculation; ordinary text beginning with = stays literal. Preview calculates supported arithmetic, conditional, text and exact lookup formulas locally. Unsupported formulas are marked; the exported workbook retains all expressions."));
+    if(sheet.rows[0].length>1)root.append(analysisPanel(sheet));
     const inspector = el("div", "space-toolbar"), selected = el("span", "caption", "Select a cell to change its type."), typeSelect = el("select"); typeSelect.setAttribute("aria-label", "Cell type"); options(typeSelect, [["text", "Text"], ["number", "Number"], ["formula", "Formula"], ["boolean", "Boolean"], ["blank", "Blank"]]); typeSelect.disabled = true; inspector.append(selected, typeSelect); root.append(inspector);
     const wrap = el("div", "space-grid"), table = el("table"), head = el("thead"), hr = el("tr"); hr.append(el("th", "", ""));
     const endColumn = Math.min(sheet.rows[0].length, columnStart + 10), endRow = Math.min(sheet.rows.length, rowStart + 16);
@@ -374,6 +415,21 @@
   }
   $("space-title").oninput = () => { if (!item) return; item.title = $("space-title").value; changed(); };
   $("space-save").onclick = save;
+  $("space-share-copy").onclick=async()=>{
+    if(!item?.id||dirty)return;
+    if(await call(()=>api().share_text_copy(current,item.id,item.revision)))status("Saved a plaintext copy. Review it before publishing on a configured sharing host.");
+  };
+  $("space-shared-draft").onclick=async()=>{
+    if(!item?.id||dirty)return;
+    const active=item, value=await call(()=>api().space_shared_draft(current,active.id,active.revision));
+    if(!value?.content||active!==item||dirty)return;
+    item.content=value.content;sheetIndex=rowStart=columnStart=slideIndex=0;selectedCell=null;
+    renderEditor();changed();status("Unverified shared draft. Inspect the edits, then save a revision or discard.");
+  };
+  const share=el("button","","Save chat sharing copy");
+  share.id="share-chat-copy";
+  $("project-sharing-dialog").querySelector(".dialog-body").prepend(share);
+  share.onclick=async()=>{if(current)await action(()=>api().share_text_copy(current));};
   $("space-new").onclick = () => { if (!canReplace()) return; imported = null; $("space-import-target-label").hidden = true; setItem(fresh($("space-new-kind").value), true); status("New " + labels[item.kind].toLowerCase() + ". Save when ready."); };
   $("space-discard").onclick = () => { imported = null; $("space-import-target-label").hidden = true; if (baseline) setItem(baseline); else { item = baseline = null; dirty = false; $("space-content").replaceChildren(); paint(); } status("Unsaved edits discarded."); };
   $("space-search").oninput = () => { searchSequence++; contentMatches = null; paintList(); paint(); };
@@ -460,7 +516,8 @@
     $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
     $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
-    const saved = !!item?.id && !dirty; for (const id of ["space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
+    share.disabled=busy||!!state.private_chat||!!state.busy;
+    const saved = !!item?.id && !dirty; for (const id of ["space-share-copy","space-shared-draft","space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
     if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
   }

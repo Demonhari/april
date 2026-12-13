@@ -1,0 +1,31 @@
+# Optional text sharing host
+
+This is a standalone, single-owner web application for publishing a reviewed text copy. It has no APRIL database, Keychain, model, mail, browser or tool access. The Mac client never registers a host or uploads content. The owner supplies any text file through the site's file chooser.
+
+## Before using real content
+
+- Use a dedicated HTTPS origin. Disable request body, authorization header and browser telemetry capture at the proxy. Configure rate limits and a 500,000-byte maximum body. The app serves its own HTML, CSS and JavaScript. Rebuild the image regularly and review pinned dependencies for updates. Keep the browser and reverse proxy on one origin.
+- Set a random, unique `APRIL_PUBLISH_KEY` of at least 32 characters through the hosting provider's secret configuration. A 32-byte URL-safe random value works. Do not reuse a provider token or put a secret in a URL. Anyone with the publisher key can create, list and revoke shared copies.
+- Use one application instance with a private persistent disk writable by UID 10001. Set `APRIL_SHARE_DB` to an absolute path on this volume. The container default is `/data/shared.sqlite3`. The database stores the title and text in plaintext. Select a hosting, disk encryption and backup policy suitable for the data. Anyone with access to the service or disk may be able to read the material.
+- Treat viewer and editor links as credentials. URLs contain high-entropy tokens in the fragment. The page clears that fragment after loading and uses the token for same-origin requests. The database stores token digests. Anyone with a valid link can read or copy the text. An editor can also replace the shared body. Identity verification, per-user invitations and an audit trail are outside this service.
+
+## Run an isolated smoke check
+
+Build from the repository root. The following example binds to loopback, uses a temporary in-memory filesystem and expects `APRIL_PUBLISH_KEY` to be set in your shell. It discards test data when the container exits.
+
+```sh
+docker build -f deploy/sharing/Dockerfile -t april-sharing .
+docker run --rm -p 127.0.0.1:8770:8770 --tmpfs /data:uid=10001,mode=0700 \
+  --env APRIL_PUBLISH_KEY april-sharing
+```
+
+Open [the local sharing page](http://127.0.0.1:8770/) on the same machine. Publish a harmless sample, then open the viewer and editor links in separate tabs. Keep the original links because a page refresh clears the session. Change one copy, check that the other refreshes, and try saving from two editors. A stale editor must compare and reconcile the newer revision. Revoke the sample and check both links again. The `/healthz` endpoint checks configuration and whether SQLite can open a transaction.
+
+For optional Render hosting, inspect [render.yaml](render.yaml). The blueprint references the Dockerfile from the repository root and requests one **paid** service with persistent storage. Review costs, network controls, the generated secret, disk permissions and readiness before using it. Creating or pushing these files does not provision a service.
+
+## Limits and housekeeping
+
+- Up to 100 active copies. A single title is limited to 180 characters. A body holds up to 120,000 characters subject to the encoded request limit. Links last from one hour to 30 days.
+- Only the latest saved version is kept in the active table. Download an independent copy if you need earlier revisions. Viewers poll every five seconds while the page is visible. Unsaved edits stay in the browser.
+- Revoking a copy deletes its active row and invalidates both tokens. Expired copies are refused and cleared during subsequent data requests. Removing rows does not securely erase disk blocks, backups or previously downloaded content.
+- Rotating the publisher key does not invalidate individual links. Revoke the affected entries under **Manage existing links** when needed. An owner who loses a URL must revoke and republish the text.

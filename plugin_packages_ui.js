@@ -49,6 +49,15 @@
         const inspect=el("button","primary","Review catalog package");
         inspect.onclick=async()=>{if(!account()||localBusy||state.busy||draftBusy||!canLeaveDraft())return;const saved=generation;clearDraft();review(null);const value=await action(()=>api().review_catalog_package(m.id,row.catalog_digest));if(valid(saved)&&dialog.open){review(value||null);if(value)$("plugin-package-review").scrollIntoView({block:"nearest"});}};
         card.append(inspect);use.textContent="Edit package";
+      }else if(row.origin==="bundled"){
+        const install=el("button","primary","Review template");
+        install.onclick=async()=>{
+          if(!account()||localBusy||state.busy||draftBusy||!canLeaveDraft())return;
+          const saved=generation;clearDraft();review(null);
+          const value=await action(()=>api().review_plugin_draft(m));
+          if(valid(saved)&&dialog.open){review(value||null);if(value)$("plugin-package-review").scrollIntoView({block:"nearest"});}
+        };
+        card.append(install);
       }
       for(const provider of row.readiness.providers||[])card.append(el("p","caption",provider.id+" · "+(provider.connected?"credential configured locally; live access unverified":"separate setup required")));
       if(!m.providers.length&&!m.extensions.length)card.append(el("p","caption","Can use supplied content without a connected provider. Available model and tools still depend on your setup."));

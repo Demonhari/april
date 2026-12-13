@@ -454,23 +454,28 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             return True
         return self._action(action)
 
-    def create_schedule(self, title, prompt, model, connector, web, when, interval_seconds=0):
+    def create_schedule(self, title, prompt, model, connector, web, when, interval_seconds=0, limit=0, match=""):
         def action():
             owner = self._require()
             from connections import selected_providers
             if model not in {m["slug"] for m in self.models}:
                 raise ChatError("Choose an available model.")
             providers = selected_providers(connector, self.connection_state)
-            from schedules import validate_schedule
+            from schedules import validate_schedule, check_watch
+            match_text = check_watch(interval_seconds, limit, match)
             value=validate_schedule(owner,title,prompt,model,providers,web,when,interval_seconds)
             repeat="Once" if not value["interval_seconds"] else "Every "+str(value["interval_seconds"])+" seconds"
+            if limit:
+                if not providers:
+                    raise ChatError("Choose a connected app so this watch can check structured read evidence.")
+                repeat += " up to "+str(limit)+" runs. Stop on "+("literal match: "+match_text if match_text else "changed evidence after baseline")
             if not self._confirm_native("Schedule read-only work?", value["title"]+"\n"+value["prompt"]+
                     "\nModel: "+value["model"]+"\nApps: "+(", ".join(value["providers"]) or "none")+
                     "\nFirst run: "+value["when"]+"\nRepeat: "+repeat+"\nWeb search: "+("on" if value["web"] else "off")+
                     "\nThis uses ChatGPT plan allowance at the scheduled time. It may read the selected apps, but cannot execute code, use browser/extensions/images or perform external writes. "
                     "Background runs need the optional macOS agent, a signed-in session, and an awake connected Mac."):
                 return False
-            return self.schedules.add(owner,value["title"],value["prompt"],value["model"],value["providers"],value["web"],value["when"],value["interval_seconds"])
+            return self.schedules.add(owner,value["title"],value["prompt"],value["model"],value["providers"],value["web"],value["when"],value["interval_seconds"],limit=limit,match=match_text)
         return self._action(action)
 
     def change_schedule(self, ident, enabled=None, delete=False):

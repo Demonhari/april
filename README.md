@@ -1,5 +1,11 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [13 December desktop guide](docs/DESKTOP_DELIVERY.md) covers staged Git
+publication and verification, parallel chats, adjustable research, bounded
+watches, voice corrections, local media clips, Chrome and Edge side chat,
+workbook analysis and optional sharing. Follow its setup and scope notes
+for the current checkout.
+
 The [desktop review and recovery update](docs/DESKTOP_REVIEW_AND_RECOVERY.md)
 adds topic-ranked handoff, local file windows, independent answer reviews,
 Git staging, linked GPT-Live tasks, Office editing, feedback exchange and
@@ -821,6 +827,9 @@ provide public share URLs, live coediting, automatic deletion propagation or
 closed-app synchronization. The passphrase remains only in memory for the
 current app session.
 
+For separately published text copies see the [optional sharing host](deploy/sharing/README.md).
+It requires deliberate plaintext export and a separately hosted service.
+
 **Encrypted profile backup** separately exports approved memories, instructions,
 appearance and reusable skills. Import displays content for review, preserves
 conflicts and requires native confirmation. It never imports provider credentials
@@ -854,7 +863,7 @@ browser operation, LaunchAgent execution and a locally built app. Passing
 mocked tests is not proof of live provider or macOS compatibility. Native app
 control is limited to explicitly granted Accessibility apps, and all native
 permissions need a live test. Hosted ChatGPT parity, universal Office round-trip
-fidelity, a public sharing backend, live coediting, mobile clients, continuous
+fidelity, a managed sharing backend, live coediting, mobile clients, continuous
 camera/video understanding and an already provisioned hosted service are not
 claimed. Optional real-time audio needs API access and a live device test; its
 protocol and privacy tests do not measure speech quality or latency.

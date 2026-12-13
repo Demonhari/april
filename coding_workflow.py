@@ -121,13 +121,13 @@ class CodingWorkflow:
         proof["acceptance"] = AcceptanceChecks(self.store).status(owner, workspace, source, proof)
         return proof
 
-    async def prepare(self, owner, workspace, repository, branch, message, token, chat_id, transport=None):
+    async def prepare(self, owner, workspace, repository, branch, message, token, chat_id, transport=None, *, staged_only=False):
         self.store._require(owner,chat_id)
-        source=capture_source(workspace,owner,include_bodies=True)
+        source=capture_source(workspace,owner,include_bodies=True,staged_only=staged_only)
         if not source["changes"]:raise ChangeError("There are no local source changes to publish.")
         # Input is generated from actual disk bytes, never supplied by the model.
         prepared=await prepare_source_change(source,repository,branch,message,token,transport)
-        current=capture_source(workspace,owner)
+        current=capture_source(workspace,owner,staged_only=staged_only)
         if current["digest"]!=source["digest"]:raise ChangeError("The local workspace changed while preparing the diff. Prepare it again.")
         proof=self.evidence(owner,workspace,current)
         if proof["acceptance"]["status"] in {"failed", "pending"}:
@@ -135,14 +135,14 @@ class CodingWorkflow:
         self.pending={key:value for key,value in self.pending.items() if value["expires"]>time.monotonic()}
         if len(self.pending)>=8:self.pending.pop(next(iter(self.pending)))
         ident=secrets.token_urlsafe(24)
-        self.pending[ident]={"owner":owner,"expires":time.monotonic()+600,"folder":str(workspace.folder),
+        self.pending[ident]={"staged_only":staged_only,"owner":owner,"expires":time.monotonic()+600,"folder":str(workspace.folder),
             "identity":workspace.identity,"chat_id":chat_id,"source_digest":source["digest"],
             "prepared":copy.deepcopy(prepared),"evidence":proof}
-        return {"id":ident,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
+        return {"staged_only":staged_only,"id":ident,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
             "branch":prepared["new_branch"],"message":prepared["message"],"diff":prepared["diff"],
             "files":[{key:value for key,value in row.items() if key in {"path","operation","mode","sha256","bytes","blob_sha","review_kind","base_sha256","base_bytes","base_blob_sha","base_mode"}} for row in prepared["files"]],
             "verification":proof,"source_digest":source["digest"],
-            "note":"The reviewed payload is frozen from disk. Binary and large files use explicit size/hash summaries instead of text diffs. Limits: 8 MiB per file, 32 MiB changed content. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
+            "note":"The reviewed payload is frozen from the selected source. Binary and large files use explicit size/hash summaries instead of text diffs. Limits: 8 MiB per file, 32 MiB changed content. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
 
     def take(self, owner, ident):
         if not isinstance(ident,str):raise ChangeError("Invalid source review.")
@@ -156,9 +156,9 @@ class CodingWorkflow:
         def validate():
             if row["owner"]!=owner or row["folder"]!=str(workspace._require(owner)) or row["identity"]!=workspace.identity:
                 raise ChangeError("The selected workspace changed. Prepare a fresh publication review.")
-            if capture_source(workspace,owner)["digest"]!=row["source_digest"]:
+            source = capture_source(workspace, owner, staged_only=row["staged_only"])
+            if source["digest"]!=row["source_digest"]:
                 raise ChangeError("The local source changed after review. No branch was published; prepare a new diff.")
-            source = capture_source(workspace, owner)
             current_acceptance = self.evidence(owner, workspace, source)["acceptance"]
             reviewed_acceptance = row["evidence"].get("acceptance", {"checks": []})
             keys = ("id", "label", "kind", "command", "directory")
@@ -169,7 +169,7 @@ class CodingWorkflow:
         validate()
         result=await apply_change(row["prepared"],token,transport,validate_local=validate)
         ident=uuid.uuid4().hex
-        result={**result,"id":ident,"verification":row["evidence"],"source_digest":row["source_digest"],
+        result={**result,"staged_only":row["staged_only"],"id":ident,"verification":row["evidence"],"source_digest":row["source_digest"],
             "verification_binding":{"base_sha":result["base_sha"],"published_tree":result["tree"],"commit":result["commit"],"source_digest":row["source_digest"]}}
         with self.store.lock,self.store.db:
             self.store._require(owner,row["chat_id"])

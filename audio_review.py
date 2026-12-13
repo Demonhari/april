@@ -44,3 +44,36 @@ def review_audio(path, locale, transcriber):
         if not isinstance(result,dict) or result.get("on_device") is not True or not isinstance(result.get("text"),str):
             raise VoiceError("No verified on-device transcript was returned.")
         return {**result,"name":path.name,"sha256":digest.hexdigest(),"bytes":size}
+
+
+def review_recording_clip(path, locale, start, seconds, transcriber):
+    """Transcribe the first audio stream of a selected recording, entirely locally."""
+    import wave
+    from recording_analysis import read_recording
+    from recording_decoder import _run
+    if type(start) is not int or not 0 <= start < 1200 or type(seconds) is not int or not 1 <= seconds <= 300:
+        raise VoiceError("Enter a whole starting second and a length of 1–300 seconds.")
+    record = read_recording(path)
+    details = record["metadata"]
+    if not details["has_audio"] or start >= details["duration_seconds"]:
+        raise VoiceError("Choose a recording with speech and a start before the end.")
+    args = ["-v", "error", "-nostdin", "-threads", "1", "-protocol_whitelist", "pipe"]
+    if record["kind"] == "video":
+        args += ["-f", "mov"]
+    args += ["-i", "pipe:0", "-map", "0:a:0", "-vn", "-ss", str(start), "-t", str(seconds),
+             "-ac","1","-ar","16000","-f","s16le","-c:a","pcm_s16le","pipe:1"]
+    pcm = _run("ffmpeg", args, record["data"], timeout=30, max_bytes=seconds*32000)
+    if not pcm or len(pcm)%2:
+        raise VoiceError("The recording has no decodable speech in this range.")
+    with tempfile.TemporaryDirectory(prefix="april-speech-") as tmp:
+        target = Path(tmp)/"clip.wav"
+        with wave.open(str(target),"wb") as clip:
+            clip.setparams((1,2,16000,0,"NONE","not compressed"))
+            clip.writeframes(pcm)
+        result = transcriber(target,locale)
+        if (not isinstance(result,dict) or result.get("on_device") is not True
+                or not isinstance(result.get("text"),str) or not result["text"].strip()):
+            raise VoiceError("No verified local transcript was returned.")
+        return {"name":record["name"], "sha256":record["sha256"], "locale":locale,
+                "seconds":round(len(pcm)/32000,3), "start":start, "on_device":True,
+                "text":result["text"]}

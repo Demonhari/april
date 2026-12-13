@@ -254,7 +254,8 @@ class Expression:
     @staticmethod
     def check_function(name, count):
         many = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "AND", "OR", "CONCATENATE", "CONCAT", "SUMPRODUCT", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P"}
-        arities = {"PMT": {3,4,5}, "FV": {3,4,5}, "PV": {3,4,5}, "IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
+        arities = {"CORREL": {2}, "RSQ": {2}, "SLOPE": {2}, "INTERCEPT": {2}, "FORECAST": {3}, "FORECAST.LINEAR": {3},
+                   "PMT": {3,4,5}, "FV": {3,4,5}, "PV": {3,4,5}, "IF": {2, 3}, "IFERROR": {2}, "NOT": {1}, "ABS": {1}, "SQRT": {1}, "INT": {1}, "SIGN": {1},
                    "POWER": {2}, "MOD": {2}, "LARGE": {2}, "SMALL": {2}, "PERCENTILE": {2}, "ROUND": {2}, "ROUNDUP": {2}, "ROUNDDOWN": {2}, "TRUNC": {1, 2},
                    "LEN": {1}, "LEFT": {1, 2}, "RIGHT": {1, 2}, "MID": {3}, "LOWER": {1}, "UPPER": {1}, "TRIM": {1},
                    "VLOOKUP": {4}, "HLOOKUP": {4}, "INDEX": {2, 3}, "MATCH": {3}, "COUNTIF": {2}, "SUMIF": {2, 3}, "AVERAGEIF": {2, 3},
@@ -289,6 +290,18 @@ class Expression:
         return int(value)
 
     def function(self, name, args):
+        if name in {"CORREL", "SLOPE", "RSQ", "INTERCEPT", "FORECAST", "FORECAST.LINEAR"}:
+            ys, xs = args[-2:]
+            if not isinstance(xs, RangeValues) or not isinstance(ys, RangeValues) or xs.shape != ys.shape:
+                raise FormulaError()
+            pairs = [(x, y) for x, y in zip(xs, ys) if type(x) in (int, float) and type(y) in (int, float)]
+            result = paired_statistics(pairs)
+            if name in {"FORECAST", "FORECAST.LINEAR"}:
+                return finite(result["intercept"] + result["slope"] * number(args[0]))
+            value = result[name.lower()]
+            if value is None:
+                raise FormulaError()
+            return value
         if name in {"PMT","FV","PV"}:
             rate, periods, amount = map(number, args[:3])
             other = number(args[3]) if len(args)>3 else 0
@@ -617,6 +630,61 @@ def calculation_report(spec, *, reference_budget=100000):
             "reference_limit": reference_budget, "dependency_edges_examined": graph["edges_examined"],
             "local_only": True, "saved_values_changed": False,
             "note": "Bounded typed preview in dependency order; exported formulas are unchanged."}
+
+
+def paired_statistics(pairs):
+    """Least squares using paired numeric observations with a free intercept."""
+    if len(pairs) < 2:
+        raise FormulaError()
+    xs, ys = zip(*pairs)
+    if min(xs) == max(xs):
+        raise FormulaError()
+    xbar, ybar = statistics.fmean(xs), statistics.fmean(ys)
+    xx = math.fsum((x-xbar)**2 for x in xs)
+    yy = math.fsum((y-ybar)**2 for y in ys) if min(ys) != max(ys) else 0.0
+    if not xx:
+        raise FormulaError()
+    xy = math.fsum((x-xbar)*(y-ybar) for x,y in pairs) if yy else 0.0
+    slope = finite(xy/xx)
+    correlation = max(-1.0, min(1.0, finite(xy/math.sqrt(xx)/math.sqrt(yy)))) if yy else None
+    return {"slope": slope, "intercept": finite(ybar-slope*xbar),
+            "correl": correlation, "rsq": correlation**2 if yy else None}
+
+
+def analyze_columns(spec, sheet_index, x, y, first_row):
+    """Summarize exact numeric pairs locally. Never use formatted preview text as data."""
+    from chat import ChatError
+    sheets = spec.get("sheets", [{"name": "Data", "rows": spec.get("rows", [])}])
+    if not all(type(n) is int for n in (x, y, sheet_index, first_row)) or not 0 <= sheet_index < len(sheets):
+        raise ChatError("Select a worksheet and two numeric columns.")
+    sheet = sheets[sheet_index]
+    rows = sheet["rows"]
+    if (not rows or x == y or not 0 <= min(x, y) <= max(x, y) < len(rows[0])
+            or not 1 <= first_row <= len(rows)):
+        raise ChatError("Select two different columns and a valid starting row.")
+    computed = {(c["row"], c["column"]):c for c in calculation_report(spec)["cells"]
+                if c["sheet"] == sheet["name"]}
+    pairs = []
+    for i, row in enumerate(rows[first_row-1:], first_row):
+        pair = []
+        for index in (x, y):
+            cell = row[index]
+            if isinstance(cell, dict) and "formula" in cell:
+                result = computed.get((i, index+1), {})
+                if result.get("status") != "calculated":
+                    raise ChatError("A selected formula on row "+str(i)+" cannot be calculated locally.")
+                cell = result["value"]
+            elif isinstance(cell, dict):
+                cell = cell.get("value")
+            pair.append(cell)
+        if all(type(v) in (float, int) for v in pair):
+            pairs.append(pair)
+    try:
+        stats = paired_statistics(pairs)
+    except (ArithmeticError, FormulaError):
+        raise ChatError("Use at least two numeric pairs with distinct X values in the supported range.") from None
+    return {**stats, "count": len(pairs), "excluded": len(rows)-first_row+1-len(pairs),
+            "points": pairs, "local_only": True}
 
 
 def calculated_rows(spec):

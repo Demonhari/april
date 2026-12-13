@@ -54,6 +54,7 @@ from integration_capabilities import IntegrationCapabilitiesMixin
 from artifact_review import ARTIFACT_TOOLS
 from remote_work_capabilities import RemoteWorkCapabilitiesMixin
 from preview_capabilities import PreviewCapabilitiesMixin
+from parallel_task_capabilities import ParallelTasksMixin, apply_web_updates
 from task_runtime import TaskRegistry, TaskDeadlineReached, automatic_continuation, remaining_seconds
 from task_followups import FollowupCapabilitiesMixin
 from artifact_workspace import ArtifactWorkspaceMixin
@@ -134,7 +135,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -950,6 +951,9 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                 if self._voice_context and self._voice_context.get("chat_id")==chat_id:
                     options["_voice_generation"]=self._voice_context["generation"]
                 running=self.tasks.start(owner,chat_id,options)
+                running.saved_chat = selected is self.store
+                if running.saved_chat and options.get("web"):
+                    running.web_domains=tuple(options.get("research_domains",[]))
                 options["_task_state"]=running
                 options["_automation"]=_automation or {"started":time.monotonic(),"segments":set()}
                 options["_progress_fingerprints"]=[]
@@ -1043,6 +1047,7 @@ class Bridge(PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitie
                 if not rows:
                     if final:running.accepting_input=False
                     return []
+                apply_web_updates(running,rows,options)
                 pieces.clear()
                 live_receipts.clear()
                 if speech_stream is not None:

@@ -117,6 +117,102 @@ class CodingWorkflowTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ChangeError):self.workflow.publication("different",result["id"])
         with self.assertRaises(ChangeError):self.workflow.take("owner",review["id"])
 
+    async def test_added_index_path_invalidates_test_evidence_after_edit(self):
+        from coding_acceptance import AcceptanceChecks
+        path = self.folder/"new.py"
+        path.write_text("assert True\n")
+        self.git("add", "new.py")
+        checks = AcceptanceChecks(self.store)
+        checks.save("owner", self.workspace, self.chat, [
+            {"label":"tests", "kind":"command", "command":"python -m unittest discover"}])
+        ticket = self.workflow.begin("owner", self.folder, self.chat)
+        self.command(ticket)
+        self.workflow.finish(ticket, {"status":"completed"})
+        def status():
+            source = capture_source(self.workspace, "owner")
+            return self.workflow.evidence("owner", self.workspace, source)["acceptance"]["status"]
+        self.assertEqual(status(), "passed")
+        self.assertIn("+assert True", (await self.prepare())["diff"])
+        path.write_text("assert False\n")
+        self.assertEqual(status(), "pending")
+        self.git("add","new.py")
+        self.assertEqual(status(), "pending")
+        with self.assertRaisesRegex(ChangeError,"acceptance"):
+            await self.prepare()
+
+    async def test_intent_to_add_never_becomes_a_published_empty_file(self):
+        path = self.folder/"draft.py"
+        path.write_text("draft")
+        self.git("add","-N","draft.py")
+        with self.assertRaisesRegex(ChatError,"intent-to-add"):
+            capture_source(self.workspace,"owner",staged_only=True)
+        path.write_text("")
+        self.git("add","draft.py")
+        data = capture_source(self.workspace,"owner",staged_only=True)
+        self.assertEqual(data["changes"][0]["bytes"],0)
+
+    async def test_rename_and_staged_only_review_use_index_bytes(self):
+        self.git("mv","app.py","renamed.py")
+        path = self.folder/"renamed.py"
+        path.write_text("working copy\n")
+        ticket = self.workflow.begin("owner",self.folder,self.chat)
+        self.command(ticket)
+        self.workflow.finish(ticket,{"status":"completed"})
+        disk = await self.prepare()
+        self.assertEqual({r["path"]:r["operation"] for r in disk["files"]},
+                         {"app.py":"delete","renamed.py":"create"})
+        self.assertIn("+working copy",disk["diff"])
+        review = await self.workflow.prepare("owner",self.workspace,"owner/repo","main","Rename",
+                                             "token",self.chat,self.transport,staged_only=True)
+        self.assertIn("+print('before')",review["diff"])
+        self.assertNotIn("+working copy",review["diff"])
+        self.assertEqual(review["verification"]["commands"],[])
+        self.git("add","renamed.py")
+        with self.assertRaisesRegex(ChangeError,"changed after review"):
+            await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),
+                                        "token",self.transport)
+        self.assertFalse(self.published)
+
+    async def test_staged_publication_ignores_unstaged_edits_and_checks_exact_tree(self):
+        (self.folder/"new.bin").write_bytes(b"new\0file")
+        self.git("add","new.bin")
+        ticket = self.workflow.begin("owner",self.folder,self.chat)
+        self.command(ticket)
+        self.workflow.finish(ticket,{"status":"completed"})
+        (self.folder/"app.py").write_text("not staged\n")
+        review = await self.workflow.prepare("owner",self.workspace,"owner/repo","main","Binary",
+                                             "token",self.chat,self.transport,staged_only=True)
+        self.assertEqual(review["verification"]["successful_commands"],1)
+        result = await self.workflow.publish("owner",self.workspace,self.workflow.take("owner",review["id"]),
+                                             "token",self.transport)
+        self.assertTrue(result["staged_only"])
+        self.assertEqual(list(self.blobs.values()),[b"new\0file"])
+
+    async def test_local_review_commit_pins_staged_bytes_and_preserves_index_and_head(self):
+        from local_commit import commit_staged
+        args = self.workspace,"owner","April Test","user@example.org","Review changes"
+        self.git("mv","app.py","moved.py")
+        index = self.git("ls-files","--stage")
+        (self.folder/"moved.py").write_text("unrelated edits\n")
+        self.assertFalse(commit_staged(*args,lambda *_:False))
+        result = commit_staged(*args,lambda *_:True)
+        self.assertTrue(result["branch"].startswith("april/review-"))
+        self.assertEqual(self.git("show",result["branch"]+":moved.py"),b"print('before')\n")
+        self.assertEqual(self.git("ls-files","--stage"),index)
+        self.assertEqual(self.git("rev-parse","HEAD").decode().strip(),self.head)
+        self.assertEqual((self.folder/"moved.py").read_text(),"unrelated edits\n")
+        def stage(*_):
+            self.git("add","moved.py")
+            return True
+        with self.assertRaisesRegex(ChatError,"changed"):
+            commit_staged(*args,stage)
+
+    async def test_protected_rename_does_not_publish_a_deletion(self):
+        self.git("mv","app.py",".env")
+        for staged in (False,True):
+            with self.assertRaisesRegex(ChatError,"protected"):
+                capture_source(self.workspace,"owner",staged_only=staged)
+
     async def test_later_source_edit_does_not_inherit_earlier_success(self):
         ticket=self.workflow.begin("owner",self.folder,self.chat)
         self.command(ticket)

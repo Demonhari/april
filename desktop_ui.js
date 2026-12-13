@@ -11,6 +11,22 @@
   const desktop = node("section", "section-card");
   desktop.innerHTML = '<div class="section-row"><h3 class="grow">Selected Mac apps</h3><button id="desktop-disable" hidden>Disconnect apps</button></div><p id="desktop-status" class="note"></p><div class="field-grid"><label>Running applications · select up to four<select id="desktop-app" multiple size="5"><option value="">Refresh to list running apps</option></select></label><div class="section-row"><button id="desktop-refresh">Refresh apps</button><button id="desktop-enable" class="primary">Enable selected apps</button></div></div><p class="caption">Select Desktop for a message to discover the selected apps and inspect the active window’s Accessibility text. APRIL can search current controls and recover fresh evidence after an uncertain action. Switching apps or windows, changing controls and sharing window images each require review. macOS Accessibility permission is required. Terminal, password managers and security settings use their own explicit workflows.</p>';
   body.prepend(desktop);
+  const shot=node("button","","Attach app window + text"), preview=node("pre","evidence-json");
+  shot.id="desktop-appshot";preview.style.maxHeight="180px";preview.style.overflow="auto";
+  desktop.append(shot,preview);
+  shot.onclick=async()=>{
+    const value=await action(()=>api().capture_appshot());
+    preview.textContent=value?.preview||uiError||"";
+  };
+  document.addEventListener("april:state",()=>{
+    shot.disabled=!capabilities().desktop?.enabled||localBusy||state.busy;
+    if(!state.connected||!(state.pending_files||[]).some(r=>r.name==="Window text.txt"))preview.textContent="";
+  });
+  document.addEventListener("keydown",event=>{
+    if(event.metaKey&&event.shiftKey&&event.code==="KeyI"&&!event.repeat&&!shot.disabled){
+      event.preventDefault();shot.click();
+    }
+  });
 
   if (!$("tool-desktop")) {
     const label = node("label", "check-label");
@@ -22,6 +38,14 @@
     check.addEventListener("change", paintTurnOptions);
   }
   const browserCard = $("browser-local").closest("section");
+  const side=node("button","","Enable side chat");
+  side.id="browser-side-chat";
+  side.onclick=()=>action(()=>api().configure_side_chat(capabilities().side_chat?null:model()),true);
+  browserCard.append(side,node("p","caption","Chrome and Edge · Requires the APRIL Side Chat extension and native host. Approve each selected excerpt and reply on this Mac."));
+  document.addEventListener("april:state",()=>{
+    side.disabled=!state.connected||localBusy||(!capabilities().side_chat&&!model());
+    side.textContent=capabilities().side_chat?"Disconnect side chat":"Enable side chat";
+  });
   const rememberLabel = node("label", "check-label");
   const remember = node("input");
   remember.type = "checkbox";
@@ -73,7 +97,13 @@
   transcribe.id = "voice-transcribe";
   const dictate=node("button","","Dictate a message");dictate.id="voice-dictate";
   voiceExtras.append(tune, transcribe,dictate);
-  $("voice-dialog").querySelector(".dialog-body").append(voiceExtras);
+  const clip=node("details","section-card");
+  clip.innerHTML=`<summary>Transcribe part of a video or audio file on this Mac</summary>
+    <p class="caption">Choose up to five minutes of speech. Video up to 10 minutes or audio up to 20 minutes. Requires FFmpeg, FFprobe and an installed on-device speech language. Only reviewed text can be added to your message.</p>
+    <div class="field-grid"><label>Start in seconds<input id="clip-start" type="number" min="0" max="1199" required value="0"></label>
+    <label>Length in seconds<input id="clip-length" type="number" min="1" max="300" required value="60"></label></div>
+    <button id="clip-select">Choose recording and transcribe locally</button>`;
+  $("voice-dialog").querySelector(".dialog-body").append(voiceExtras,clip);
 
   const settings = node("dialog", "workspace-dialog");
   settings.id = "voice-settings-dialog";
@@ -152,15 +182,22 @@
   $("audio-transcript-use").onclick=()=>{
     if(!audioReview||!state.connected||audioReview.generation!==interfaceGeneration||audioReview.chat!==current||localBusy||state.busy)return;
     const text=$("audio-transcript-text").value.trim();if(!text)return;
-    const label="Audio transcript · "+audioReview.result.name+" (reviewed text)";
+    const source=audioReview.result;
+    const label="Audio transcript · "+source.name+(source.start===undefined?"":" · from "+source.start+"s for "+source.seconds+"s")+" (reviewed text)";
     discardAudioReview();transcriptDialog.close();addDraft(label+"\n"+text);
   };
-  transcribe.onclick = async () => {
+  transcribe.onclick = () => beginTranscription(false);
+  $("clip-select").onclick=()=>{
+    if($("clip-start").reportValidity() && $("clip-length").reportValidity())beginTranscription(true);
+  };
+  async function beginTranscription(useClip) {
     const request={generation:interfaceGeneration,chat:current};audioRequest=request;
-    const result = await action(() => api().transcribe_audio($("voice-locale").value));
+    const result = await action(() => useClip ?
+      api().transcribe_clip($("voice-locale").value,Number($("clip-start").value),Number($("clip-length").value)) :
+      api().transcribe_audio($("voice-locale").value));
     if (!result || audioRequest!==request || request.generation !== interfaceGeneration || !state.connected || request.chat!==current || !$("voice-dialog").open) return;
     audioRequest=null;audioReview={...request,result};
-    $("audio-transcript-info").textContent=result.name+" · "+result.seconds+" seconds · "+result.locale+" · SHA-256 "+result.sha256;
+    $("audio-transcript-info").textContent=result.name+(result.start===undefined?"":" · start "+result.start+"s")+" · "+result.seconds+" seconds · "+result.locale+" · SHA-256 "+result.sha256;
     $("audio-transcript-text").value=result.text;
     $("voice-dialog").close();transcriptDialog.showModal();
   };
@@ -232,7 +269,7 @@
     const voice = cap.voice || {};
     sendSpeech.disabled = !voice.active || !["listening","holding"].includes(voice.state) || !voice.text;
     const dictation=cap.dictation||{};
-    tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
+    $("clip-select").disabled = tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
     if(audioReview&&audioReview.chat!==current){discardAudioReview();if(transcriptDialog.open)transcriptDialog.close();}
     $("audio-transcript-use").disabled=busy||!audioReview||!$("audio-transcript-text").value.trim();
     if(dictationReview&&dictationReview.chat!==current){discardDictation();if(dictationDialog.open)dictationDialog.close();}

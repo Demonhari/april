@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: april-shared-text
+    runtime: docker
+    dockerfilePath: ./deploy/sharing/Dockerfile
+    healthCheckPath: /healthz
+    plan: starter
+    numInstances: 1
+    envVars:
+      - key: APRIL_PUBLISH_KEY
+        generateValue: true
+    disk:
+      name: april-shared-text
+      mountPath: /data
+      sizeGB: 1

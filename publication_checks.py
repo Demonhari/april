@@ -49,7 +49,11 @@ async def publication_checks(receipt, token, *, transport=None):
     states = {row["state"] for row in rows}
     def limited(value, key, length):
         count = value.get(key)
-        return type(count) is not int or count > length
+        return type(count) is not int or count != length or length > 100
+    if (len(rows) != len(statuses.get("statuses", [])) + len(checks.get("check_runs", []))
+            or statuses.get("sha", commit) != commit
+            or any(isinstance(r,dict) and r.get("head_sha", commit) != commit for r in checks.get("check_runs", []))):
+        errors["checks"] = "Check evidence is incomplete or belongs to another commit."
     partial = bool(errors.get("checks") or errors.get("statuses") or
                    limited(checks, "total_count", len(checks.get("check_runs", []))) or
                    limited(statuses, "total_count", len(statuses.get("statuses", []))))
@@ -59,6 +63,8 @@ async def publication_checks(receipt, token, *, transport=None):
         state = "incomplete"
     elif not rows:
         state = "not_reported"
+    elif states <= {"neutral","skipped"}:
+        state = "incomplete"
     elif states - {"success", "neutral", "skipped"}:
         state = "pending"
     else:

@@ -4,7 +4,7 @@
 
 In Auto, the optional web selector considers the current message. Common local commands and offline instructions such as “don't go online” suppress automatic selection. An explicit search setting is separate. The language patterns can miss unfamiliar wording. Check the selected tools before submitting sensitive requests.
 
-When conversation recall is on, a request to resume a specific topic ranks the last 96 eligible completed exchanges from other chats in the same project by overlapping terms. User wording breaks ties before recency. A general “continue” uses the newest completed pair. The additional project handoff is omitted when a named topic has no match. Regular recall, memory settings and account boundaries still apply.
+When conversation recall is on, a request to resume a specific topic ranks the last 240 eligible completed exchanges from other chats in the same project by overlapping terms. Up to three historical excerpts can cover different named topics. User wording breaks ties before recency. A general “continue” uses the newest completed pair. The additional project handoff is omitted when a named topic has no match. Regular recall, memory settings and account boundaries still apply.
 
 In Turn options, **Search a large file or repository ZIP** opens a native picker. Select a source up to 512 MiB and review the preview. Only the attached text excerpt travels with the next submitted turn. Use another starting position to inspect more.
 
@@ -28,7 +28,7 @@ The evidence audit now flags substantially overlapping quotations across receipt
 
 Open **Coding workspace → Git changes → Refresh Git diff**. Choose a modified tracked file, select blocks and check the proposed change in the native dialog. Stage and unstage update the local Git index. Working files stay unchanged. This supports ordinary UTF-8 files ending with a newline in standalone checkouts. It rejects stale index contents and changed selections. Large, conflicted, renamed, added, deleted, binary and mode-changing files can require a separate Git client.
 
-**Review workspace diff** still captures eligible saved disk changes, including unstaged edits. Inspect its full diff before publishing. Publication creates a fresh review branch. Pull request, merge and deployment decisions remain separate.
+**Review workspace diff** can capture eligible saved disk changes including unstaged edits, or only the current staged bytes. See [the publication guide](DESKTOP_DELIVERY.md) and inspect the full diff before publishing. Publication creates a fresh review branch. Pull request, merge and deployment decisions remain separate.
 
 For saved local work, choose up to five additional repair attempts. Recognized failures now include common build, lint, type check and test commands. The same final command, working directory, grant, fresh checkpoint and stable source proof are required. A repeated source or an uncertain result stops the loop. This setting grants no dependency installation or network access.
 

@@ -41,6 +41,8 @@ window.pywebview.api=new Proxy(beforeSpaceApi,{get:(target,name)=>{
   }
   if(name==="space_check_sources")return {value:{id:args[0],revision:uiSpace[args[0]].revision,sources:uiSpace[args[0]].references.map(ref=>({...ref,status:"changed",current_revision:2})),note:"Local copies only. No remote provider was contacted."}};
   if(name==="space_refresh_sources"){const row=uiSpace[args[0]];row.revision++;row.references=row.references.map(ref=>({...ref,revision:2,digest:"second"}));uiSpaceHistory[row.id].unshift(structuredClone(row));return {value:structuredClone(row)};}
+  if(name==="space_analyze")return {value:{slope:2,intercept:1,correl:1,rsq:1,points:[[0,1],[2,5]],count:2,excluded:0}};
+  if(name==="space_shared_draft")return {value:{content:{body:"Changes <img id=foreign-element>"}}};
   if(name==="space_preview")return {value:{html:"<p>Validated local preview</p>"}};
   if(name==="space_export")return {value:true};
   if(name==="space_revision_prompt")return {value:{chat_id:args[3]||uiSpace[args[0]].chat_id,prompt:"Review saved revision "+args[1]+": "+args[2]+". Local sources only."}};
@@ -57,6 +59,28 @@ class SpaceBrowserTests(BrowserHarness):
     def open_space(self):
         self.page.locator("#space-open").click()
         self.page.wait_for_function("uiCalls.some(c=>c.name==='space_sources') && !localBusy")
+
+    def test_plot_draws_only_from_reviewed_columns_and_clears_on_edit(self):
+        page=self.page
+        self.open_space()
+        page.locator('[data-space-id="book1"]').click()
+        page.get_by_text("Analyze two columns locally",exact=True).click()
+        page.get_by_text("Plot and calculate",exact=True).click()
+        page.wait_for_function("document.querySelector('.space-analysis canvas')!==null",timeout=4000)
+        self.assertIn("Slope 2",page.locator(".space-analysis").text_content())
+        page.locator('[data-row="1"][data-column="1"]').first.fill("200")
+        self.assertEqual(page.locator(".space-analysis canvas").count(),0)
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='space_save')"))
+
+    def test_shared_text_is_a_local_unsaved_draft(self):
+        page=self.page
+        self.open_space()
+        page.locator('[data-space-id="page1"]').click()
+        page.locator("#space-discussion summary").click()
+        page.locator("#space-shared-draft").click()
+        page.wait_for_function("document.getElementById('space-status').textContent.includes('Unverified')",timeout=4000)
+        self.assertEqual(page.locator("#foreign-element").count(),0)
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='space_save')"))
 
     def test_review_note_and_revision_diff_are_plain_text(self):
         page = self.page

@@ -35,6 +35,10 @@ class PublicationChecksTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["ci_state"], expected)
             self.assertTrue(result["pull_requests"][0]["matches_published_commit"])
 
+    async def test_skipped_only_checks_cannot_certify_the_commit(self):
+        result = await publication_checks(self.receipt,"scoped-token",transport=self.transport(conclusions=("neutral","skipped")))
+        self.assertEqual(result["ci_state"],"incomplete")
+
     async def test_permission_failure_cannot_turn_successful_partial_statuses_green(self):
         result = await publication_checks(self.receipt, "scoped-token", transport=self.transport(statuses=("success",), denied=True))
         self.assertEqual(result["ci_state"], "incomplete")

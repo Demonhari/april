@@ -95,6 +95,13 @@ def next_wall_clock_due(previous_due, now, timezone_name, local_time):
     raise ValueError("No next daily occurrence within the calendar bound.")
 
 
+def check_watch(interval, limit, match):
+    if (type(limit) is not int or not 0 <= limit <= 100 or not isinstance(match, str)
+            or len(match) > 300 or "\0" in match or (limit and not interval) or (match.strip() and not limit)):
+        raise ScheduleError("For a finite watch, choose a repeat interval and 1–100 checks. Optional match text can be up to 300 characters.")
+    return match.strip()
+
+
 class Schedules:
     def __init__(self, store):
         self.store = store
@@ -110,7 +117,10 @@ class Schedules:
                                       ("match_text", "TEXT NOT NULL DEFAULT ''"),
                                       ("evidence_digest", "TEXT NOT NULL DEFAULT ''"),
                                       ("last_matched", "INTEGER NOT NULL DEFAULT 0"),
-                                      ("monitor_state", "TEXT NOT NULL DEFAULT 'off'")):
+                                      ("monitor_state", "TEXT NOT NULL DEFAULT 'off'"),
+                                      ("watch_limit", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("watch_count", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("watch_stop", "TEXT NOT NULL DEFAULT ''")):
                 if name not in columns:
                     store.db.execute("ALTER TABLE schedules ADD COLUMN "+name+" "+declaration)
             store.db.execute("""CREATE TABLE IF NOT EXISTS monitor_events(
@@ -131,7 +141,8 @@ class Schedules:
         with self.store.lock:
             return [{**dict(r), "providers": json.loads(r["providers"])} for r in self.store.db.execute("SELECT * FROM schedules WHERE owner=? ORDER BY next_due", (owner,))]
 
-    def add(self, owner, title, prompt, model, providers, web, when, interval_seconds=0):
+    def add(self, owner, title, prompt, model, providers, web, when, interval_seconds=0, *, limit=0, match=""):
+        match = check_watch(interval_seconds, limit, match)
         value = validate_schedule(owner, title, prompt, model, providers, web, when, interval_seconds)
         ident = str(uuid.uuid4())
         with self.store.lock, self.store.db:
@@ -141,6 +152,10 @@ class Schedules:
             self.store.db.execute("INSERT INTO schedules(id,owner,title,prompt,model,providers,web,next_due,interval_seconds,enabled,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (ident, owner, value["title"], value["prompt"], value["model"], json.dumps(value["providers"]),
                  int(value["web"]), value["next_due"], value["interval_seconds"], 1, "queued"))
+            if limit:
+                self.store.db.execute("""UPDATE schedules SET watch_limit=?, notify_mode=?, match_text=?,
+                    monitor_state='waiting_for_baseline' WHERE owner=? AND id=?""",
+                    (limit, "match" if match else "change", match, owner, ident))
         return ident
 
     def update(self, owner, ident, enabled=None, delete=False):
@@ -156,6 +171,8 @@ class Schedules:
                 raise ScheduleError("Wait for the running scheduled task to finish.")
             if delete:
                 self.store.db.execute("DELETE FROM schedules WHERE owner=? AND id=?", (owner, ident))
+            elif enabled and row["watch_stop"]:
+                raise ScheduleError("This watch has ended. Create a new watch to authorize more checks.")
             elif isinstance(enabled, bool):
                 self.store.db.execute("UPDATE schedules SET enabled=?,state=?,last_error='' WHERE owner=? AND id=?",
                                       (int(enabled), "queued" if enabled else "paused", owner, ident))
@@ -170,7 +187,12 @@ class Schedules:
             if not row:
                 return None
             providers = _providers(json.loads(row["providers"]))
-            changed = self.store.db.execute("UPDATE schedules SET state='running',last_run=? WHERE owner=? AND id=? AND enabled=1 AND state='queued'", (now, owner, row["id"])).rowcount
+            if row["watch_limit"] and row["watch_count"] >= row["watch_limit"]:
+                self.store.db.execute("UPDATE schedules SET enabled=0,state='paused',watch_stop='limit reached' WHERE id=? AND owner=?", (row["id"],owner))
+                return None
+            changed = self.store.db.execute("""UPDATE schedules SET state='running',last_run=?,
+                watch_count=watch_count+(watch_limit>0) WHERE owner=? AND id=? AND enabled=1 AND state='queued'""",
+                (now, owner, row["id"])).rowcount
             return {**dict(row), "state": "running", "last_run": now, "providers": providers} if changed else None
 
     def attach_result(self, owner, ident, chat_id):
@@ -196,6 +218,15 @@ class Schedules:
             interval = row["interval_seconds"]
             # Failed/uncertain runs pause instead of silently spending allowance on retries.
             enabled = bool(interval and not error)
+            if row["watch_limit"]:
+                stop = ""
+                if not error and row["monitor_state"] in {"matched", "changed"}:
+                    stop = row["monitor_state"]
+                elif row["watch_count"] >= row["watch_limit"]:
+                    stop = "limit reached"
+                if stop:
+                    self.store.db.execute("UPDATE schedules SET watch_stop=? WHERE owner=? AND id=?", (stop, owner, ident))
+                    enabled = False
             due = row["next_due"]
             if enabled:
                 # Existing interval schedules remain elapsed-time schedules.
@@ -229,6 +260,8 @@ class Schedules:
             row=self.store.db.execute("SELECT * FROM schedules WHERE owner=? AND id=?",(owner,ident)).fetchone()
             if not row:raise ScheduleError("Scheduled task not found.")
             if row["state"]=="running":raise ScheduleError("Wait for this scheduled run to finish before changing its monitor.")
+            if row["watch_limit"]:
+                raise ScheduleError("Create a new watch to change its reviewed stop condition.")
             self.store.db.execute("UPDATE schedules SET notify_mode=?,match_text=?,evidence_digest='',last_matched=0,monitor_state=? WHERE owner=? AND id=?",
                 (mode,match_text,"off" if mode=="always" else "waiting_for_baseline",owner,ident))
             return True
@@ -286,6 +319,9 @@ class Schedules:
                 state,notify,description="changed",True,"Structured evidence changed since the previous successful observation."
             else:
                 state,notify,description="unchanged",False,"Structured evidence matches the previous successful observation."
+            if row["watch_limit"] and row["watch_count"] >= row["watch_limit"]:
+                notify = True
+                description += " This was the last approved check."
             # No-evidence runs do not replace a valid baseline or reset a match transition.
             if digest:
                 self.store.db.execute("UPDATE schedules SET evidence_digest=?,last_matched=?,monitor_state=? WHERE owner=? AND id=?",

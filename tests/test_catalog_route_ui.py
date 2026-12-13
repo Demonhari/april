@@ -22,10 +22,10 @@ class CatalogRouteBrowserTests(BrowserHarness):
         self.host = Host(self.store, path)
         self.reviews = []
         self.host._confirm_native = lambda title, text: self.reviews.append((title, text)) or True
-        supported = {"plugin_packages_list", "plugin_packages_discover", "plugin_catalog_import", "plugin_catalog_clear", "review_catalog_package", "install_plugin_package"}
+        supported = {"plugin_packages_list", "plugin_packages_discover", "plugin_catalog_import", "plugin_catalog_clear", "review_catalog_package", "review_plugin_draft", "install_plugin_package"}
         self.page.expose_function("nativeCatalogAction", lambda name, args: getattr(self.host, name)(*args) if name in supported else {"error": "Unsupported"})
         self.page.evaluate("""()=>{const previous=window.pywebview.api;window.pywebview.api=new Proxy(previous,{get:(target,name)=>{
-          if(!['plugin_packages_list','plugin_packages_discover','plugin_catalog_import','plugin_catalog_clear','review_catalog_package','install_plugin_package'].includes(name))return target[name];
+          if(!['plugin_packages_list','plugin_packages_discover','plugin_catalog_import','plugin_catalog_clear','review_catalog_package','review_plugin_draft','install_plugin_package'].includes(name))return target[name];
           return async(...args)=>{uiCalls.push({name,args});
             if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>uiPendingActions[name]=resolve);delete uiPendingActions[name];return result;}
             return nativeCatalogAction(name,args);};}});} """)
@@ -33,8 +33,18 @@ class CatalogRouteBrowserTests(BrowserHarness):
     def open_catalog(self):
         self.page.locator("#capabilities").click(); self.page.locator("#plugin-packages-open").click()
         self.page.locator("#plugin-package-discover").click()
-        self.page.wait_for_function("document.querySelector('#plugin-discovery-list').children.length===6")
+        self.page.wait_for_function("document.querySelector('#plugin-discovery-list').children.length===11")
         self.page.locator("#plugin-catalog-controls summary").click()
+
+    def test_provider_template_stages_exact_review_without_automatic_install(self):
+        self.open_catalog()
+        self.page.locator("#plugin-discovery-search").fill("clickup")
+        self.page.get_by_role("button",name="Review template",exact=True).click(timeout=5000)
+        self.page.locator("#plugin-package-install").wait_for(timeout=5000)
+        self.assertIn("ClickUp and Linear handoff",self.page.locator("#plugin-package-review").inner_text())
+        self.assertEqual(self.host._packages().list("owner"),[])
+        self.assertEqual(self.reviews,[])
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>['connect_extension','set_extension_tools','send'].includes(c.name))"))
 
     def test_catalog_import_inspection_install_and_provider_setup_are_distinct_actions(self):
         requests = []; self.page.on("request", lambda request: requests.append(request.url))

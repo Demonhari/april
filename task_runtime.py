@@ -40,6 +40,9 @@ class RunningTask:
     activity: str = "Thinking…"
     cancelled: bool = False
     accepting_input: bool = True
+    saved_chat: bool = False
+    web_domains: tuple | None = None
+    web_updates: dict = field(default_factory=dict)
     loop: object = None
     task: object = None
 
@@ -93,6 +96,7 @@ class TaskRegistry:
             return [{"id": row.id, "chat_id": row.chat_id, "activity": row.activity,
                      "elapsed_seconds": max(0, int(time.monotonic()-row.started)),
                      "stopping": row.cancelled, "accepting_input": row.accepting_input,
+                     "saved_chat":row.saved_chat, "web_domains":list(row.web_domains) if row.web_domains is not None else None,
                      "resources": sorted(row.resources)} for row in self.active(owner)]
 
 

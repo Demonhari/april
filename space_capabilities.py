@@ -56,6 +56,80 @@ class SpaceCapabilitiesMixin:
         return self._action(lambda: threads(self.space_workspace, self._require(), ident, revision, update),
                             allow_during_work=True)
 
+    def share_text_copy(self, chat_id, ident=None, revision=None):
+        """Explicit plaintext export. Never send automatically to the optional host."""
+        def action():
+            owner = self._require()
+            def current():
+                if self._chat_store(owner,chat_id) is not self.store:
+                    raise ChatError("Use a saved ordinary chat for sharing.")
+                if ident is None:
+                    chat = self.store._require(owner,chat_id)
+                    if chat["archived"] or self._chat_busy(chat_id):
+                        raise ChatError("Use an idle, unarchived conversation.")
+                    return "\n\n".join("## "+("You" if row["role"]=="user" else "APRIL")+"\n\n"+row["body"]
+                        for row in self.store.messages(owner,chat_id) if row["role"] in {"user","assistant"}
+                        and row["status"]=="complete" and row["body"].strip())
+                row = self.space_workspace.get(owner,ident)
+                self.space_workspace._context(owner,row,chat_id)
+                if type(revision) is not int or row["revision"]!=revision or row["content"].get("assets"):
+                    raise ChatError("Select the latest saved revision without embedded image copies.")
+                content = row["content"]
+                if set(content)=={"body"}:
+                    return content["body"]
+                return json.dumps(content,ensure_ascii=False,indent=2)
+            value = current()
+            if not 1<=len(value)<=120000 or len(value.encode())>480000:
+                raise ChatError("Choose a nonempty copy of at most 120,000 characters.")
+            kind = "this Space revision" if ident is not None else "all completed messages from this chat"
+            if not self._confirm_native("Export a plaintext sharing copy?",
+                    "Save "+kind+" ("+str(len(value))+" characters). Content may contain private information. "
+                    "Review the file before sharing. This step creates no link and uploads nothing."):
+                return False
+            path = self._pick("SAVE",save_filename="april-copy.txt")
+            if not path:
+                return False
+            if self._require()!=owner or value!=current():
+                raise ChatError("The source changed. Review it again.")
+            return self._save_bytes(path if path.suffix.lower()==".txt" else Path(str(path)+".txt"),value.encode())
+        return self._action(action)
+
+    def space_shared_draft(self, chat_id, ident, revision):
+        """Return validated, untrusted text to the editor. Never save automatically."""
+        def action():
+            import os
+            import stat
+            from plugin_packages import _unique_object
+            owner = self._require()
+            row = self.space_workspace.get(owner,ident)
+            self.space_workspace._context(owner,row,chat_id)
+            if type(revision) is not int or revision!=row["revision"] or row["content"].get("assets"):
+                raise ChatError("Open a current, saved, text-only revision.")
+            path = self._pick("OPEN",file_types=("Shared text (*.md;*.txt;*.json)",))
+            if not path:
+                return False
+            try:
+                with os.fdopen(os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW),"rb") as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise ValueError()
+                    raw = stream.read(480001)
+                text = raw.decode("utf-8")
+                if len(raw)>480000 or not 1<=len(text)<=120000 or "\0" in text:
+                    raise ValueError()
+                if set(row["content"])=={"body"}:
+                    draft = {"body":text}
+                else:
+                    draft = json.loads(text,object_pairs_hook=_unique_object)
+                    if not isinstance(draft,dict) or draft.get("assets"):
+                        raise ValueError()
+            except (ValueError, OSError, RecursionError):
+                raise ChatError("Select a UTF-8 sharing copy matching this page or structured document.") from None
+            content = validate_content(row["kind"],row["title"],draft)
+            if (self._require()!=owner or self.space_workspace.get(owner,ident)["revision"]!=revision):
+                raise ChatError("The account or item changed. Try again.")
+            return {"content":content}
+        return self._action(action)
+
     def space_feedback(self, ident, revision, direction):
         from space_reviews import portable_notes, merge_notes
         import os
@@ -132,6 +206,13 @@ class SpaceCapabilitiesMixin:
                 return {"html": PAGE_MARKDOWN.render(content_checked["body"])}
             return {"html": preview(without_assets(content_checked), calculate=kind == "workbook",
                                     assets=content_checked.get("assets"))}
+        return self._action(action, allow_during_work=True)
+
+    def space_analyze(self, title, content, sheet_index, x, y, first_row):
+        def action():
+            from space_formula_preview import analyze_columns
+            self._require()
+            return analyze_columns(validate_content("workbook", title, content), sheet_index, x, y, first_row)
         return self._action(action, allow_during_work=True)
 
     def space_transform(self, kind, title, content, operation):

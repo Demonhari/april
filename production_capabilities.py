@@ -78,6 +78,15 @@ class ProductionCapabilitiesMixin:
     def code_git(self):
         return self._action(lambda: self.code_workspace.git(self._require()))
 
+    def commit_staged(self, author, email, message):
+        from local_commit import commit_staged
+        def action():
+            owner = self._require()
+            def confirm(title, detail):
+                return self._confirm_native(title, detail) and self.owner == owner
+            return commit_staged(self.code_workspace, owner, author, email, message, confirm)
+        return self._action(action)
+
     def code_hunks(self, path, unstage):
         from git_staging import list_hunks
         return self._action(lambda: list_hunks(self.code_workspace, self._require(), path, unstage))
@@ -166,7 +175,7 @@ class ProductionCapabilitiesMixin:
                 "note":"The protocol probe performs no inference or installation. Local tests run only when requested; remote publication requires a separate exact-diff review."}
         return self._action(action)
 
-    def prepare_code_publish(self,repository,branch,message,chat_id=None):
+    def prepare_code_publish(self,repository,branch,message,chat_id=None,staged_only=False):
         def action():
             owner=self._require()
             self.code_workspace._require(owner)
@@ -175,7 +184,7 @@ class ProductionCapabilitiesMixin:
             if not chat_id or self._chat_store(owner,chat_id) is self.temporary:
                 raise ChangeError("Open a saved conversation for publication receipts.")
             return asyncio.run(self.code_workflow.prepare(owner,self.code_workspace,repository,branch,message,
-                self.connections.token(owner,"github"),chat_id))
+                self.connections.token(owner,"github"),chat_id,staged_only=staged_only))
         return self._action(action)
 
     def approve_code_publish(self,ident):
@@ -186,7 +195,7 @@ class ProductionCapabilitiesMixin:
             row=self.code_workflow.take(owner,ident)
             prepared=row["prepared"]
             proof=row["evidence"]
-            summary=(prepared["repository"]+"\n"+prepared["new_branch"]+"\nBase: "+prepared["base_sha"]+
+            summary=(("Staged changes only\n" if row["staged_only"] else "Saved workspace changes\n")+prepared["repository"]+"\n"+prepared["new_branch"]+"\nBase: "+prepared["base_sha"]+
                 "\nSource digest: "+row["source_digest"]+"\nFiles: "+str(len(prepared["files"]))+
                 "\nMatching successful command receipts: "+str(proof["successful_commands"])+
                 "\nMatching failed command receipts: "+str(proof["failed_commands"])+
