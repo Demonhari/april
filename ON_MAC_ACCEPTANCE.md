@@ -1,5 +1,14 @@
 # APRIL 2.8 live acceptance
 
+## Optional hosted workflows
+
+Follow [the setup guide](docs/HOSTED_WORKFLOWS.md) on an isolated host with a disposable repository and synthetic text.
+
+- Reconnect the worker. Cancel a source review and check that no job was queued. Approve an exact file list, import the result, inspect the diff and decline publication. Move the test branch and verify the old commit is refused.
+- Run a two-attempt watch. Close APRIL during the interval and verify collection on reopening. Inspect the attempt count, condition and stop state. Repeat with credentials removed and verify scheduling pauses.
+- Open one viewer and two editor links. Enable live sharing on both editors, type in each, check the active tab count, test conflicts and revoke the copy. Confirm a Mac import still needs a local save.
+- On the catalog host submit an inert test workflow. Confirm it stays private until approved. Download, load, review and decline one installation. Install once, withdraw the listing and confirm local state remains unchanged.
+
 ## 13 December desktop checks
 
 Use the [desktop guide](docs/DESKTOP_DELIVERY.md) and expendable test data. Record the commit, macOS version, architecture, installed dependencies and actual outcomes.

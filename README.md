@@ -1,5 +1,10 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [hosted workflow guide](docs/HOSTED_WORKFLOWS.md) covers GitHub change
+proposals from an independent worker, recurring checks with stop conditions,
+simultaneous editing of shared text and a moderated workflow marketplace.
+These services require separate setup. No service starts when APRIL opens.
+
 The [13 December desktop guide](docs/DESKTOP_DELIVERY.md) covers staged Git
 publication and verification, parallel chats, adjustable research, bounded
 watches, voice corrections, local media clips, Chrome and Edge side chat,

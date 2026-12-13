@@ -14,6 +14,28 @@
   const limits = el("div", "field-grid"); limits.id = "remote-work-limits";
   limits.innerHTML = '<label>Stop after minutes<input id="remote-work-minutes" type="number" min="1" max="120" value="15"></label><label>Maximum work segments<input id="remote-work-segments" type="number" min="1" max="12" value="1"></label><p class="caption">Additional segments continue only while new evidence is found. Time and plan limits apply to the whole run.</p>';
   $("remote-work-submit").before(limits);
+  const coding=el("details","section-card");
+  coding.id="remote-code";
+  coding.innerHTML=`<summary>Draft GitHub changes on the worker</summary>
+    <p class="caption">Use the title, instructions and model above. Only the selected GitHub paths are read. The worker returns proposed edits for review on your Mac. It cannot execute code or push changes.</p>
+    <div class="field-grid"><label>Repository<input id="remote-code-repo" placeholder="owner/repository" maxlength="201"></label>
+    <label>Branch<input id="remote-code-branch" value="main" maxlength="120"></label></div>
+    <label class="stack-field">Full commit SHA<input id="remote-code-sha" maxlength="40"></label>
+    <button id="remote-code-local">Use selected workspace HEAD</button>
+    <label class="stack-field">Paths, one per line, up to eight<textarea id="remote-code-paths" rows="4" maxlength="2450" placeholder="src/main.py&#10;tests/test_main.py"></textarea></label>
+    <p class="caption">Include project instructions and the relevant files. Missing paths can be proposed as new files. No local files are uploaded.</p>
+    <button id="remote-code-go">Review source task</button>`;
+  $("remote-work-submit").after(coding);
+  const watches=el("fieldset");watches.id="remote-watch";
+  watches.innerHTML=`<legend>Limited watch</legend>
+    <label>Maximum checks<input id="remote-watch-count" type="number" value="0" min="0" max="100"></label>
+    <p class="caption">Zero keeps the regular schedule. Choose 1–100 for a finite watch. An attempted check counts even when it fails.</p>
+    <label>Stop when<select id="remote-watch-stop"><option value="limit">The limit is reached</option>
+      <option value="change">Connected app evidence changes</option><option value="match">Connected app evidence contains text</option></select></label>
+    <label id="remote-watch-text" hidden>Text to match<input id="remote-watch-match" maxlength="240"></label>
+    <label class="check-label"><input type="checkbox" id="remote-watch-carry">Include the previous completed brief from this schedule, up to 4,000 characters</label>`;
+  $("remote-work-schedule").before(watches);
+  $("remote-watch-stop").onchange=()=>{$("remote-watch-text").hidden=$("remote-watch-stop").value!=="match";};
   const collection = el("section", "section-card");
   collection.innerHTML = '<h3>Collect completed results</h3><p class="caption">While APRIL is open, optionally check this worker for completed jobs and bring the results into local Remote conversations. Your current conversation stays open. This never starts new remote work.</p><label>Check every minutes<input id="remote-import-interval" type="number" min="1" max="60" value="5"></label><div class="section-row"><button id="remote-import-enable">Enable automatic import</button><button id="remote-import-disable">Pause imports</button><button id="remote-import-check">Check now</button></div><p id="remote-import-status" class="note" role="status"></p>';
   panel.querySelector('.dialog-body').insertBefore(collection, panel.querySelector('.dialog-body > .section-card:nth-of-type(2)'));
@@ -143,7 +165,7 @@
         const remove = el("button", "", "Remove remote receipt");
         remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_job(job.id)) && same(saved)) await refresh(); };
         card.append(importResult, remove);
-        if (job.state !== "completed" && cap().info?.recovery_supported) {
+        if (job.state !== "completed" && !job.requires_new_review && cap().info?.recovery_supported) {
           const resume = el("button", "", "Review and continue");
           resume.onclick = async () => { const saved = generation; const value = await action(() => api().resume_remote_job(job.id)); if (value?.id && same(saved)) await refresh(); };
           card.append(resume);
@@ -161,6 +183,11 @@
     for (const item of schedules.schedules || []) {
       const card = el("section", "section-card"), toggle = el("button", "", item.enabled ? "Pause schedule" : "Enable schedule");
       card.append(el("strong", "", String(item.spec?.title || "Remote schedule")), el("p", "caption", (item.enabled ? "Next: " + new Date(item.next_due * 1000).toLocaleString() : "Paused") + " · every " + item.interval_seconds / 60 + " minutes"));
+      if (item.watch) {
+        toggle.disabled=!!item.watch.finished;
+        card.append(el("p","note",item.watch.attempts+" / "+item.spec.watch.limit+" checks · "+
+          item.watch.decision+(item.watch.finished?" · ended":"")+(item.spec.watch.carry?" · uses previous brief":"")));
+      }
       if (item.error) card.append(el("p", "note", String(item.error)));
       toggle.onclick = async () => { const saved = generation; if (await action(() => api().set_remote_schedule(item.id, !item.enabled)) && same(saved)) await refresh(); };
       const remove = el("button", "", "Remove schedule"); remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_schedule(item.id)) && same(saved)) await refresh(); };
@@ -175,9 +202,28 @@
     const result = await action(() => api().submit_remote_job(value));
     if (result?.id && same(saved)) { $("remote-work-result").textContent = "Queued remote job " + result.id + ". Refresh to review its receipt."; await refresh(); }
   };
+  $("remote-code-local").onclick=async()=>{
+    const stamp=generation, result=await action(()=>api().code_readiness());
+    if(!same(stamp))return;
+    if(result?.source?.head)$("remote-code-sha").value=result.source.head;
+    $("remote-work-result").textContent=result?.source?.head?"Check the repository and branch against this commit before reviewing.":uiError||"Choose a Git checkout in Coding workspace first.";
+  };
+  $("remote-code-go").onclick=async()=>{
+    const stamp=generation, {title,prompt,model}=spec();
+    const code={repository:$("remote-code-repo").value.trim(),branch:$("remote-code-branch").value.trim(),
+      base_sha:$("remote-code-sha").value.trim(),paths:$("remote-code-paths").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)};
+    const result=await action(()=>api().submit_remote_job({title,prompt,model,web:false,providers:["github"],code}));
+    if(!same(stamp))return;
+    $("remote-work-result").textContent=result?.id?"Queued proposal "+result.id+". Import the completed result to review the proposed changes.":uiError||"No confirmed submission.";
+    if(result?.id)await refresh();
+  };
   $("remote-work-schedule").onclick = async () => {
     const saved = generation, value = spec(), first = new Date($("remote-work-first").value).getTime() / 1000, interval = Number($("remote-work-interval").value) * 60;
     if (!value.title || !value.prompt || !value.model || !Number.isFinite(first) || !Number.isInteger(interval) || interval < 300) { $("remote-work-result").textContent = "Enter a task, first-run time and interval of at least five minutes."; return; }
+    const limit=Number($("remote-watch-count").value), stop=$("remote-watch-stop").value, carry=$("remote-watch-carry").checked;
+    if(!watches.hidden && (limit || stop!=="limit" || carry)) {
+      value.watch={limit,stop,match:stop==="match"?$("remote-watch-match").value.trim():"",carry};
+    }
     const result = await action(() => api().submit_remote_schedule(value, first, interval));
     if (result?.id && same(saved)) { $("remote-work-result").textContent = "Remote schedule created. Review and pause it here when needed."; await refresh(); }
   };
@@ -188,6 +234,10 @@
       for (const id of ["remote-work-title", "remote-work-prompt", "remote-work-first"]) $(id).value = "";
       for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result", "remote-service-health", "remote-email-routes", "remote-email-receipts"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
+      for(const id of ["remote-code-repo","remote-code-sha","remote-code-paths","remote-watch-match"])$(id).value="";
+      $("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
+      $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;
+      $("remote-watch-text").hidden=true;coding.open=false;
       $("remote-work-model").dataset.key = "";
       $("remote-work-minutes").value = "15"; $("remote-work-segments").value = "1";
       $("remote-import-interval").value = String((value.auto_import?.interval_seconds || 300) / 60);
@@ -201,6 +251,9 @@
       const providers = $("remote-work-providers"); providers.replaceChildren();
       for (const provider of value.info?.providers || []) { const label = el("label", "check-label"), check = el("input"); check.type = "checkbox"; check.value = provider; label.append(check, document.createTextNode("Read " + provider)); providers.append(label); }
     }
+    coding.hidden=!value.connected||!value.info?.proposals_supported;
+    watches.hidden=!value.connected||!value.info?.watch_supported;
+    $("remote-code-go").disabled=$("remote-code-local").disabled=busy||coding.hidden;
     open.disabled = busy; $("remote-work-connect").disabled = busy; $("remote-work-disconnect").disabled = busy || !value.connected;
     $("remote-work-copy-owner").disabled = busy || !value.owner_namespace;
     for (const id of ["remote-work-submit", "remote-work-schedule", "remote-work-refresh"]) $(id).disabled = busy || !value.connected;

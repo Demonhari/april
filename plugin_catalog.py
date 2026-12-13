@@ -65,6 +65,11 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
     if external:
         for row in external["catalog"]["packages"]:
             manifest = validate_manifest(row["manifest"])
+            # A marketplace snapshot can include matching built-ins. Do not suppress
+            # different content or versions even if they claim the same package ID.
+            if any(item["origin"]=="bundled" and item["manifest"]==manifest and
+                   item["category"]==row["category"] for item in items):
+                continue
             haystack = " ".join((manifest["name"], manifest["description"], row["category"], *manifest["providers"])).casefold()
             if category != "all" and category != row["category"] or not all(term in haystack for term in terms):
                 continue
@@ -87,4 +92,4 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             item["added_providers"] = sorted(set(manifest["providers"])-set(old.get("providers",[])))
             item["instructions_changed"] = old.get("instructions") != manifest["instructions"]
     return {"items": items, "categories": categories, "local_only": True, "external_loaded": bool(external),
-            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace or executable download. External catalog contents and publisher identity are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}
+            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace connected by default. Import a downloaded marketplace snapshot to browse community workflows. External catalog contents and publisher identity are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}

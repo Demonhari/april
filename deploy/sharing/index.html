@@ -13,6 +13,9 @@
 <label><input id="edit" type="checkbox"> Create a separate editing link</label>
 <button id="create">Publish this copy</button><div id="links"></div></section>
 <section id="page" hidden><h1 id="heading"></h1><p id="meta"></p><pre id="view"></pre>
+<div id="live-controls" hidden><label><input type="checkbox" id="live"> Share my edits as I type</label>
+<p id="activity" role="status"></p>
+<p class="hint">Live edits reach everyone with a link. Separate changes merge automatically. Overlapping changes pause for comparison. Keep a copy before closing.</p></div>
 <textarea id="editor" aria-label="Shared text" hidden maxlength="120000"></textarea>
 <button id="save" hidden>Save for everyone</button><button id="download">Download displayed text</button>
 <section id="conflict" hidden><h2>Newer saved version</h2><pre id="latest"></pre>

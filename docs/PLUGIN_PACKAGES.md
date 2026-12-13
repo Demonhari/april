@@ -77,4 +77,8 @@ IDs, draft records, credential records or permission grants.
 
 The loader is data-only. Generated instructions remain subordinate to the
 current request and APRIL's existing scopes/reviews. There are no executable
-assets or implicit capability grants, and there is no hosted marketplace.
+assets or implicit capability grants. The [optional marketplace](../deploy/marketplace/README.md)
+can distribute reviewed instructions and suggested built-in provider IDs.
+Use **Discover workflows → Community marketplace** to open an operator's
+HTTPS origin in your browser. Loading a downloaded file and installing a
+reviewed skill remain separate steps.

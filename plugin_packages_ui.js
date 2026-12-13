@@ -17,7 +17,14 @@
   $("plugin-draft").before(discovery);
   const catalogControls=el("details");catalogControls.id="plugin-catalog-controls";
   catalogControls.innerHTML='<summary>Load or share a plugin catalog</summary><p class="caption">Load a JSON catalog from a file or a public raw GitHub/Gist URL. The exact URL needs native approval before one download. Catalogs are unverified snapshots for this account session; inspect each package before installing it. Loading a catalog never connects providers or selects tools.</p><label>Public raw catalog URL<input id="plugin-catalog-url" type="url" maxlength="2000" placeholder="https://raw.githubusercontent.com/owner/repo/main/catalog.json"></label><div class="section-row"><button id="plugin-catalog-fetch">Review catalog download</button><button id="plugin-catalog-import">Load catalog file</button><button id="plugin-catalog-export">Save catalog</button><button id="plugin-catalog-clear">Clear loaded catalog</button></div><p class="caption">Save catalog exports the loaded catalog, or your installed packages if none is loaded. Catalogs contain instruction packages and setup recommendations; no executable downloads or grants.</p>';
-  discovery.querySelector("h3").after(catalogControls);
+  const marketplace=el("details","section-card"),marketURL=el("input"),marketOpen=el("button","","Open marketplace in browser");
+  const label=el("label","stack-field","Marketplace HTTPS origin");
+  marketURL.id="plugin-market-url";marketURL.type="url";marketURL.maxLength=255;
+  marketURL.autocomplete="off";marketURL.placeholder="https://market.example.org";
+  label.append(marketURL);marketOpen.id="plugin-market-open";
+  marketplace.append(el("summary","","Community marketplace"),el("p","caption",
+    "Use an independently hosted marketplace you trust. Download a package for Import package, or a complete snapshot for Load catalog file. No account information is forwarded."),label,marketOpen);
+  discovery.querySelector("h3").after(marketplace,catalogControls);
   const discoverButton=el("button","","Discover workflows");discoverButton.id="plugin-package-discover";$("plugin-package-create").before(discoverButton);
   let discoveryRows=[],discoveryRequest=0;
   let identity=null,generation=0,pending=null,draftRequest=0,draftBusy=false,draftId=null,draftRevision=0,draftDirty=false,draftsRequest=0;
@@ -81,6 +88,14 @@
     if(!result||!valid(saved)||!dialog.open)return;
     clearDraft();review(null);status(result.notice||"Loaded catalog cleared. Installed packages are kept.");await discover();
   }
+  marketOpen.onclick=()=>{
+    if(!account()||localBusy||state.busy||draftBusy)return;
+    const input=marketURL.value.trim();
+    if(!/^https:\/\/[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+\/?$/.test(input)){
+      status("Enter just the HTTPS origin of a trusted marketplace.");return;
+    }
+    return action(()=>api().open_link(input));
+  };
   $("plugin-catalog-import").onclick=()=>loadCatalog(()=>api().plugin_catalog_import());
   $("plugin-catalog-fetch").onclick=()=>{const input=$("plugin-catalog-url");if(!input.value.trim()||!input.reportValidity()){status("Enter a complete public raw GitHub or Gist catalog URL.");return;}const url=input.value.trim();return loadCatalog(()=>api().plugin_catalog_fetch(url));};
   $("plugin-catalog-clear").onclick=()=>loadCatalog(()=>api().plugin_catalog_clear());
@@ -202,11 +217,11 @@
   $("plugin-package-template").onclick=()=>action(()=>api().export_plugin_package());
   dialog.addEventListener("cancel",event=>{if(!canLeaveDraft())event.preventDefault();});
   dialog.addEventListener("close",()=>{discoveryRequest++;draftsRequest++;clearDraft();review(null);});
-  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value="";if(dialog.open)dialog.close();}
+  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value="";marketURL.value="";if(dialog.open)dialog.close();}
     const busy=!who||localBusy||state.busy||draftBusy;
     if(!who||!dialog.open){discoveryRows=[];discovery.hidden=true;$("plugin-discovery-list").replaceChildren();$("plugin-discovery-search").value="";}
     discoverButton.disabled=busy;
-    for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review","plugin-draft-save","plugin-draft-cancel","plugin-catalog-url","plugin-catalog-fetch","plugin-catalog-import","plugin-catalog-export","plugin-catalog-clear"])$(id).disabled=busy;
+    for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review","plugin-draft-save","plugin-draft-cancel","plugin-catalog-url","plugin-catalog-fetch","plugin-catalog-import","plugin-catalog-export","plugin-catalog-clear","plugin-market-url","plugin-market-open"])$(id).disabled=busy;
     for(const button of $("plugin-saved-draft-list").querySelectorAll("button"))button.disabled=busy;
     $("plugin-draft-add-connection").disabled=busy||$("plugin-draft-extensions").children.length>=6;
     for(const input of $("plugin-draft").querySelectorAll("input,textarea,select"))input.disabled=busy;

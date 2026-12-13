@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APRIL · Workflow marketplace</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
+<main>
+<header><strong>APRIL</strong> <a href="#contribute">Submit a workflow</a></header>
+<h1>Workflow marketplace</h1>
+<p>Find a set of instructions for your next chat. Check the full text and suggested providers. Community authors are unverified. Every installation requires your approval on the Mac.</p>
+<details><summary>How to use these workflows in APRIL</summary>
+<p>Open Capabilities and choose Manage plugin packages. Download one workflow and select Import package. To browse the entire snapshot offline, go to Discover workflows, open Load or share a plugin catalog and select Load catalog file.</p>
+<p>Review the package before installing it. Select the skill and any tools separately when sending a message.</p>
+<a download="april-marketplace.json" href="/catalog.json">Download full catalog</a></details>
+<div class="filters">
+<label>Search workflows<input type="search" id="search" maxlength="160" placeholder="Try GitHub, calendar or writing"></label>
+<label>Category<select id="category"><option value="">All categories</option></select></label>
+</div>
+<p id="count" role="status"></p>
+<section id="cards" aria-label="Search results"></section>
+<details id="contribute"><summary>Submit a workflow</summary>
+<p>Choose an exported instruction package. Use a new ID outside the april namespace and remove private details, credentials and extension endpoints. The curator sees your submission and can publish it in full. Pending entries expire after seven days.</p>
+<label>Category<input id="group" maxlength="30" pattern="[a-z][a-z0-9\-]{0,29}" value="writing" required></label>
+<label>Choose package JSON<input type="file" id="file" accept=".json,application/json"></label>
+<label>Review the exact package before sending<textarea id="manifest" rows="10" maxlength="131072" spellcheck="false"></textarea></label>
+<button id="send">Submit for review</button>
+<p id="result" role="status"></p>
+</details>
+<details id="curate"><summary>Curator tools</summary>
+<label>Curator key<input type="password" id="key" autocomplete="off"></label>
+<button id="review">Load review queue</button>
+<button id="revision">Queue the package above as an update</button>
+<button id="clear">Clear key and queue</button>
+<p role="status" id="notice"></p>
+<section id="queue"></section>
+</details>
+</main>
+</html>

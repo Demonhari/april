@@ -24,7 +24,9 @@ import uuid
 from urllib.parse import urlsplit
 
 import provider_events
-from chat import ChatError, ToolBudgetReached, chat_with_tools
+import remote_coding
+import remote_watches
+from chat import ChatError, ToolBudgetReached, chat_with_tools, stream
 from connections import PROVIDERS, dispatch_many
 from background import _read_authorized
 from work_engine import bounded, _redact_text
@@ -100,8 +102,8 @@ def _plain(value,label,limit):
 
 def validate_job(value,account=None):
     required={"title","prompt","model","providers","web"}
-    if not isinstance(value,dict) or not required <= set(value) or set(value)-required-{"limits"}:
-        raise RemoteError("Use title, prompt, model, providers, web and optional limits only.")
+    if not isinstance(value,dict) or not required <= set(value) or set(value)-required-{"limits","code","watch"}:
+        raise RemoteError("Choose a supported read-only task, source proposal or recurring watch.")
     title=_plain(value["title"],"job title",160)
     prompt=_plain(value["prompt"],"job instructions",16000)
     model=_plain(value["model"],"model",160)
@@ -114,10 +116,29 @@ def validate_job(value,account=None):
         if set(providers)-set(account["providers"]):raise RemoteError("A selected provider is not configured on the worker.")
         if value["web"] and not account.get("allow_web",False):raise RemoteError("Web search is not enabled for this worker account.")
     result={"title":title,"prompt":prompt,"model":model,"providers":providers,"web":value["web"]}
+    if "code" in value:
+        if providers != ["github"] or value["web"] or "limits" in value or "watch" in value:
+            raise RemoteError("Source proposals use only the selected GitHub inputs in one read-only request.")
+        try:
+            result["code"]=remote_coding.validate_target(value["code"])
+        except remote_coding.ProposalError as exc:
+            raise RemoteError(str(exc)) from None
+    if "watch" in value:
+        try:
+            result["watch"]=remote_watches.checked_watch(value["watch"],providers)
+        except ValueError as exc:
+            raise RemoteError(str(exc)) from None
     if "limits" in value:
         try:result["limits"]=job_limits(value["limits"])
         except ValueError as exc:raise RemoteError(str(exc)) from None
     return result
+
+
+def validate_trigger_job(value, account):
+    checked = validate_job(value, account)
+    if "code" in checked or "watch" in checked:
+        raise RemoteError("Triggers and inbound email cannot create proposals or watches.")
+    return checked
 
 
 def validate_accounts(config):
@@ -160,16 +181,17 @@ def validate_accounts(config):
             except provider_events.EventError as exc:raise RemoteError(str(exc)) from None
             if any(token in (a["chatgpt_access_token"], *a["providers"].values()) for a in accounts.values()):
                 raise RemoteError("Use a separate signing secret for provider events.")
-        triggers[ident]={**row,"job":validate_job(row["job"],accounts[owner])};keys.add(token)
+        triggers[ident]={**row,"job":validate_trigger_job(row["job"],accounts[owner])};keys.add(token)
     if len(triggers)>100:raise RemoteError("Configure at most one hundred event triggers.")
-    try:validate_routes(config,accounts,validate_job)
+    try:validate_routes(config,accounts,validate_trigger_job)
     except EmailError as exc:raise RemoteError(str(exc),exc.status) from None
     return accounts,triggers
 
 
 class Worker:
-    def __init__(self,path,config,*,inference=chat_with_tools,clock=time.time,email_certificate_loader=None):
+    def __init__(self,path,config,*,inference=chat_with_tools,clock=time.time,email_certificate_loader=None,coding_inference=stream):
         self.accounts,self.triggers=validate_accounts(config)
+        self.coding_inference=coding_inference
         self.clock,self.inference=clock,inference
         self.lock=threading.RLock();self.active=None;self._running_job=False;self.stop_event=threading.Event()
         self.db=sqlite3.connect(path,check_same_thread=False);self.db.row_factory=sqlite3.Row
@@ -193,6 +215,7 @@ class Worker:
                 UPDATE jobs SET state='interrupted',error='Worker restarted before completion. Review before submitting another run.' WHERE state IN ('running','cancelling');
                 UPDATE schedules SET enabled=0,error='A run was interrupted. Review its result before enabling again.' WHERE last_job IN (SELECT id FROM jobs WHERE state='interrupted');
             """)
+            remote_watches.schema(self.db)
             if "request_hash" not in {row[1] for row in self.db.execute("PRAGMA table_info(schedules)")}:
                 self.db.execute("ALTER TABLE schedules ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''")
             job_columns={row[1] for row in self.db.execute("PRAGMA table_info(jobs)")}
@@ -215,8 +238,12 @@ class Worker:
                     self.db.execute("UPDATE jobs SET state='cancelled',error='This worker account was removed from server configuration.' WHERE owner=? AND state='queued'",(row[0],))
             for row in self.db.execute("SELECT DISTINCT owner FROM schedules WHERE enabled=1").fetchall():
                 if row[0] not in self.accounts:self.db.execute("UPDATE schedules SET enabled=0,error='This worker account is no longer configured.' WHERE owner=?",(row[0],))
+            for job in self.db.execute("""SELECT j.* FROM jobs j JOIN hosted_watches w
+                    ON j.id=w.last_job AND j.owner=w.owner WHERE w.decision='queued'
+                    AND j.state IN ('interrupted','cancelled')""").fetchall():
+                remote_watches.finish(self.db,job,json.loads(job["spec"])["watch"],job["state"],[],0)
         if str(path)!=":memory:":os.chmod(path,0o600)
-        self.email=EmailIngress(self,validate_routes(config,self.accounts,validate_job),email_certificate_loader)
+        self.email=EmailIngress(self,validate_routes(config,self.accounts,validate_trigger_job),email_certificate_loader)
 
     def account(self,owner):
         if not isinstance(owner,str) or owner not in self.accounts:raise RemoteError("Worker account is not available.",401)
@@ -237,11 +264,16 @@ class Worker:
 
     def submit(self,owner,spec,request_key,source="manual",schedule_id=None,*,recovery=None,parent_id="",commit=True,defer_credentials=False):
         spec=validate_job(spec,self.account(owner));request_key=self.request_key(request_key)
+        if "code" in spec and (source!="manual" or recovery or schedule_id):
+            raise RemoteError("Review a fresh pinned source task for each coding request.")
+        if "watch" in spec and (source!="schedule" or not schedule_id):
+            raise RemoteError("A hosted watch requires its own reviewed schedule.")
         encoded=json.dumps(spec,sort_keys=True);digest=hashlib.sha256(encoded.encode()).hexdigest()
         with self.lock,self.db if commit else nullcontext():
-            old=self.db.execute("SELECT id,payload_hash FROM jobs WHERE owner=? AND request_key=?",(owner,request_key)).fetchone()
+            old=self.db.execute("SELECT id,payload_hash,source,schedule_id FROM jobs WHERE owner=? AND request_key=?",(owner,request_key)).fetchone()
             if old:
-                if old["payload_hash"]!=digest:raise RemoteError("This request identifier already belongs to a different job.",409)
+                if (old["payload_hash"]!=digest or old["source"]!=source or old["schedule_id"]!=schedule_id):
+                    raise RemoteError("This request identifier already belongs to a different job.",409)
                 return self.detail(owner,old["id"])
             if not defer_credentials:
                 try:require_credentials(self.account(owner),spec["providers"],self.clock())
@@ -250,6 +282,11 @@ class Worker:
             queued=self.db.execute("SELECT count(*) FROM jobs WHERE owner=? AND state IN ('queued','running','cancelling')",(owner,)).fetchone()[0]
             if count>=1000 or queued>=20:raise RemoteError("The worker's job limit is reached. Review and remove completed jobs first.",429)
             ident=uuid.uuid4().hex
+            if "watch" in spec:
+                try:
+                    remote_watches.claim(self.db,owner,schedule_id,ident,spec["watch"])
+                except ValueError as exc:
+                    raise RemoteError(str(exc)) from None
             if parent_id:
                 self.db.execute("INSERT INTO continuation_receipts(owner,parent_id,child_id,request_key,created) VALUES(?,?,?,?,?)",
                     (owner,parent_id,ident,request_key,self.clock()))
@@ -270,6 +307,8 @@ class Worker:
 
     def recovery(self,owner,ident):
         job=self.detail(owner,ident)
+        if "code" in job["spec"] or "watch" in job["spec"]:
+            raise RemoteError("Review a fresh source task or manage the original watch schedule.",409)
         if job["state"] not in RECOVERABLE:
             raise RemoteError("Only an incomplete finished job can be continued.",409)
         with self.lock:
@@ -311,10 +350,14 @@ class Worker:
                 query += " AND (created,id)<(?,?)"
                 params.extend([cursor[0],before])
             rows=self.db.execute(query+" ORDER BY created DESC,id DESC LIMIT 100",params).fetchall()
-        return [{key:row[key] for key in ("id","state","source","created","finished","error")}|{"title":json.loads(row["spec"])["title"]} for row in rows]
+        return [{key:row[key] for key in ("id","state","source","created","finished","error")}|{"title":spec["title"],
+                "requires_new_review":"code" in spec or "watch" in spec}
+                for row in rows for spec in [json.loads(row["spec"])]]
 
     def add_schedule(self,owner,spec,request_key,first_run,interval):
         spec=validate_job(spec,self.account(owner));request_key=self.request_key(request_key)
+        if "code" in spec:
+            raise RemoteError("Pinned coding proposals cannot recur.")
         now=self.clock()
         if type(first_run) not in (int,float) or not math.isfinite(first_run) or not now-60<=first_run<=now+366*86400:
             raise RemoteError("Choose a first run within the coming year.")
@@ -328,18 +371,31 @@ class Worker:
             if self.db.execute("SELECT count(*) FROM schedules WHERE owner=?",(owner,)).fetchone()[0]>=50:raise RemoteError("This worker account has fifty schedules.",429)
             ident=uuid.uuid4().hex
             self.db.execute("INSERT INTO schedules(id,owner,request_key,spec,next_due,interval_seconds,enabled,request_hash) VALUES(?,?,?,?,?,?,1,?)",(ident,owner,request_key,json.dumps(spec),first_run,interval,request_hash))
+            if "watch" in spec:
+                self.db.execute("INSERT INTO hosted_watches(schedule,owner) VALUES(?,?)",(ident,owner))
             return {"id":ident,"enabled":True}
 
     def schedules(self,owner):
         self.account(owner)
-        with self.lock:rows=self.db.execute("SELECT * FROM schedules WHERE owner=? ORDER BY next_due LIMIT 50",(owner,)).fetchall()
-        return [{key:row[key] for key in ("id","next_due","interval_seconds","enabled","last_job","error")}|{"spec":json.loads(row["spec"])} for row in rows]
+        with self.lock:
+            rows=self.db.execute("SELECT * FROM schedules WHERE owner=? ORDER BY next_due LIMIT 50",(owner,)).fetchall()
+            result=[]
+            for row in rows:
+                info={k:row[k] for k in ("id","next_due","interval_seconds","enabled","last_job","error")}
+                info["spec"]=json.loads(row["spec"])
+                if "watch" in info["spec"]:
+                    info["watch"]=remote_watches.status(self.db,owner,row["id"])
+                result.append(info)
+            return result
 
     def change_schedule(self,owner,ident,enabled):
         if type(enabled) is not bool:raise RemoteError("Schedule enabled state must be a Boolean.")
         with self.lock,self.db:
             row=self.db.execute("SELECT id FROM schedules WHERE owner=? AND id=?",(owner,ident)).fetchone()
             if row is None:raise RemoteError("Schedule not found.",404)
+            watch=remote_watches.status(self.db,owner,ident)
+            if enabled and watch and watch["finished"]:
+                raise RemoteError("This watch ended. Review a new schedule to continue.",409)
             self.db.execute("UPDATE schedules SET enabled=?,error='' WHERE owner=? AND id=?",(int(enabled),owner,ident))
         return {"id":ident,"enabled":enabled}
 
@@ -353,6 +409,13 @@ class Worker:
                 self.db.execute("UPDATE jobs SET state='cancelling' WHERE owner=? AND id=?",(owner,ident))
                 if self.active and self.active[0]==ident:
                     self.active[1].call_soon_threadsafe(self.active[2].cancel)
+            if row["state"]=="queued":
+                job=self.db.execute("SELECT * FROM jobs WHERE owner=? AND id=?",(owner,ident)).fetchone()
+                watch=json.loads(job["spec"]).get("watch")
+                if watch:
+                    remote_watches.finish(self.db,job,watch,"cancelled",[],0)
+                    self.db.execute("UPDATE schedules SET enabled=0,error='Check cancelled.' WHERE owner=? AND id=?",
+                                    (owner,job["schedule_id"]))
             return self.detail(owner,ident)
 
     def remove_schedule(self,owner,ident):
@@ -410,7 +473,15 @@ class Worker:
                     previous=self.db.execute("SELECT state FROM jobs WHERE id=?",(row["last_job"],)).fetchone()
                     if previous and previous[0] in {"queued","running","cancelling"}:continue
                 try:
-                    job=self.submit(row["owner"],json.loads(row["spec"]),"schedule:"+row["id"]+":"+str(int(row["next_due"])),"schedule",row["id"])
+                    spec=json.loads(row["spec"])
+                    if "watch" in spec:
+                        previous_watch=remote_watches.status(self.db,row["owner"],row["id"])
+                        if (not previous_watch or previous_watch["finished"]
+                                or previous_watch["attempts"]>=spec["watch"]["limit"]):
+                            self.db.execute("UPDATE schedules SET enabled=0 WHERE id=?",(row["id"],))
+                            self.db.execute("UPDATE hosted_watches SET finished=1 WHERE schedule=?",(row["id"],))
+                            continue
+                    job=self.submit(row["owner"],spec,"schedule:"+row["id"]+":"+str(int(row["next_due"])),"schedule",row["id"],commit=False)
                     if job["state"] in {"failed","interrupted","cancelled","paused"}:
                         self.db.execute("UPDATE schedules SET enabled=0,last_job=?,error='A previous attempt did not complete. Review it before enabling again.' WHERE id=?",(job["id"],row["id"]))
                         continue
@@ -430,6 +501,9 @@ class Worker:
                 state="cancelled" if current and current[0] in {"cancelled","cancelling"} else "failed"
                 error=str(exc) if isinstance(exc,CredentialExpired) else "The saved job no longer matches the current server account model, web or provider permissions. Review its scope before submitting again."
                 self.db.execute("UPDATE jobs SET state=?,finished=?,error=? WHERE id=? AND owner=?",(state,self.clock(),error,row["id"],owner))
+                watch=json.loads(row["spec"]).get("watch")
+                if watch:
+                    remote_watches.finish(self.db,row,watch,state,[],0)
                 if row["schedule_id"]:self.db.execute("UPDATE schedules SET enabled=0,error='The saved job permissions were revoked. Review configuration before enabling again.' WHERE owner=? AND id=?",(owner,row["schedule_id"]))
             return
         providers=tuple(spec["providers"]);chunks=[];evidence=[];length=0;checkpoint={};segment=0;evidence_omitted=0
@@ -443,7 +517,11 @@ class Worker:
                 return account["chatgpt_access_token"]
         def delta(value):
             nonlocal length
-            value=_redact_text(value,secrets_to_hide);length+=len(value)
+            safe=_redact_text(value,secrets_to_hide)
+            if "code" in spec and safe!=value:
+                raise remote_coding.ProposalError("The draft requires redaction. Review the selected inputs.")
+            value=safe
+            length+=len(value)
             if length>MAX_RESULT:raise RemoteError("The job exceeded its output limit.")
             chunks.append(value)
         async def token(provider):
@@ -491,7 +569,13 @@ class Worker:
                 current=self.db.execute("SELECT state FROM jobs WHERE owner=? AND id=?",(owner,row["id"])).fetchone()
                 if current is None or current[0] in {"cancelled","cancelling"}:raise asyncio.CancelledError()
             initial_content=self.email.prompt(row,spec["prompt"])
-            prompt=[{"role":"user","content":initial_content}]
+            prompt=[]
+            if spec.get("watch",{}).get("carry"):
+                with self.lock:
+                    previous=remote_watches.context(self.db,row)
+                if previous:
+                    prompt.append({"role":"user","content":_redact_text(previous,secrets_to_hide)})
+            prompt.append({"role":"user","content":initial_content})
             recovery=json.loads(row["recovery"])
             if recovery:
                 prompt.append({"role":"user","content":continuation_message(recovery)})
@@ -499,6 +583,23 @@ class Worker:
                     fingerprint=evidence_fingerprint(receipt)
                     if fingerprint:seen_evidence.add(fingerprint)
             deadline=asyncio.get_running_loop().time()+limits["max_minutes"]*60
+            if "code" in spec:
+                segment=1
+                target=spec["code"]
+                async with asyncio.timeout_at(deadline):
+                    inputs,receipt=await remote_coding.read_sources(target,await token("github"),secrets_to_hide)
+                    result({"namespace":"connected_github","name":"pinned_source"},
+                           {"repository":target["repository"],"commit":target["base_sha"],"files":receipt})
+                    await self.coding_inference(Account(),spec["model"],
+                        remote_coding.coding_prompt(spec["prompt"],inputs),delta,options={"web":False})
+                    draft="".join(chunks)
+                    if _redact_text(draft,secrets_to_hide)!=draft:
+                        raise remote_coding.ProposalError("The draft requires redaction. Review the selected inputs.")
+                    text,checks=remote_coding.proposal(target,inputs,draft,secrets=secrets_to_hide)
+                    if _redact_text(text,secrets_to_hide)!=text:
+                        raise remote_coding.ProposalError("The proposed files require redaction.")
+                    result({"namespace":"worker","name":"validate_proposal"},{"files":checks,"executed":False})
+                    chunks[:]=[text]
             while segment<limits["max_segments"]:
                 # Configuration changes/revocation also apply at each segment.
                 account=self.account(owner)
@@ -522,7 +623,7 @@ class Worker:
                             {"role":"user","content":continuation_message(resume_context({"id":row["id"],"state":"paused","checkpoint":checkpoint,"evidence":evidence,"evidence_omitted":evidence_omitted},recovery))}]
                     chunks.clear()
             if state=="completed" and not "".join(chunks).strip():raise RemoteError("The job completed without a result.")
-        except CredentialExpired as exc:state,error="failed",str(exc)
+        except (CredentialExpired,remote_coding.ProposalError) as exc:state,error="failed",str(exc)
         except asyncio.CancelledError:state,error="cancelled","The job was cancelled. Partial text is incomplete."
         except asyncio.TimeoutError:state,error="failed","The job reached its reviewed time limit. Review saved evidence and partial results before continuing."
         except Exception:
@@ -534,6 +635,10 @@ class Worker:
                 state,error="cancelled","The job was cancelled. Partial text is incomplete."
             # A token can span several streaming deltas; redact after joining as
             # well as at the individual-delta boundary.
+            if "code" in spec and state!="completed":
+                chunks.clear()
+            if "watch" in spec:
+                remote_watches.finish(self.db,row,spec["watch"],state,evidence,evidence_omitted)
             output=_redact_text("".join(chunks),secrets_to_hide)
             self.db.execute("UPDATE jobs SET state=?,finished=?,result=?,evidence=?,evidence_omitted=?,error=? WHERE id=? AND owner=?",(state,self.clock(),output,json.dumps(evidence,ensure_ascii=False),evidence_omitted,error,row["id"],owner))
             if state!="completed" and row["schedule_id"]:
@@ -572,7 +677,8 @@ class Worker:
         if method=="GET" and parts==["v1","status"]:
             return {"version":VERSION,"owner_namespace":owner,"models":account["models"],"providers":list(account["providers"]),"allow_web":account["allow_web"],"read_only":True,"max_run_seconds":MAX_RUN_SECONDS,"hosted_by_openai":False,
                     "recovery_supported":True,"max_total_seconds":MAX_MINUTES*60,"max_segments":MAX_SEGMENTS,
-                    "health_supported":True,"email_supported":True}
+                    "health_supported":True,"email_supported":True,"watch_supported":True,
+                    "proposals_supported":"github" in account["providers"]}
         if method=="GET" and parts==["v1","health"]:
             with self.lock:
                 counts={row[0]:row[1] for row in self.db.execute("SELECT state,count(*) FROM jobs WHERE owner=? GROUP BY state",(owner,))}

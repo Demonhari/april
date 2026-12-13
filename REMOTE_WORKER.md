@@ -5,6 +5,14 @@ app reads while your Mac is asleep. This repository does not deploy or subscribe
 to a service. The worker runs only after you provision a server, credentials and
 persistent storage and then connect it in APRIL's **Hosted read-only work** panel.
 
+See [Hosted workflows](docs/HOSTED_WORKFLOWS.md) for one-time GitHub proposals
+and finite watches. Reconnect after upgrading to discover these controls.
+Proposal jobs use one plain text model request with selected GitHub source.
+The ordinary read and recovery flow below applies to general tasks. For an
+incomplete proposal, review a fresh task. For an interrupted watch, inspect
+the original schedule and its remaining attempts. Neither special job accepts
+a continuation, inbound email or event trigger.
+
 ## What it runs
 
 The server uses the same bounded `chat_with_tools` inference path and fixed

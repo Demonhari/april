@@ -76,12 +76,12 @@ Encrypted project exchange remains available. For an expiring browser link, firs
 
 1. Open project sharing and select **Save chat sharing copy** for an ordinary idle conversation, or open a saved Space revision and choose **Save sharing copy** in the discussions panel. The native dialog warns that the resulting text file is plaintext. It can include private content. Completed message text is copied without binary attachments. Space items with embedded image copies are excluded.
 2. Inspect the file and remove private data. On your own sharing host, enter the publisher key, load the file, set an expiry and choose whether to create a second, editable link. Review the text and confirm publication. Never distribute the publisher key.
-3. Send the appropriate link yourself. Anyone with it can copy the content. Editors can save revisions. Other open pages check for saved changes every five seconds. Concurrent edits prompt a manual comparison. Review a collaborator's changes before accepting them.
+3. Send the appropriate link yourself. Anyone with it can copy the content. Editors can save revisions or choose **Share my edits as I type**. Visible viewers and live editors refresh about once a second. Separate live edits merge automatically. Overlaps require comparison. Review a collaborator's changes before accepting them.
 4. Download the displayed text. For an eligible Space item, **Load shared edits** opens a validated, unsaved draft. Inspect it and save a new revision or discard it. An exported conversation is a snapshot and does not synchronize chat history.
 5. Use **Manage existing links → Revoke** to invalidate both links. Revocation cannot recover downloaded copies.
 
 ## What remains separate
 
-This release includes desktop workflows and an optional single-owner sharing host. It does not provision hosted coding machines, an always-on assistant, an identity service, a public plugin marketplace or live character-by-character co-editing. Optional provider features, enterprise permissions and billing require the owner's accounts. Restricted local execution and separate hosted read-only workers keep their existing boundaries. The desktop app remains macOS-only.
+Follow the [hosted workflow guide](HOSTED_WORKFLOWS.md) for worker proposals, recurring watches, live text copies and public workflow catalogs. The owner must provision each service. Managed coding machines and a shared identity service remain outside this release. Optional provider features, enterprise permissions and billing require the owner's accounts. Restricted local execution and separate hosted read-only workers keep their existing boundaries. The desktop app remains macOS-only.
 
 Use [the acceptance checklist](../ON_MAC_ACCEPTANCE.md) to verify actual Mac permissions, browser registration and live services. Offline fixtures cannot establish model quality, latency or subscription parity.

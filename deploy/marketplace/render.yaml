@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: april-workflow-marketplace
+    runtime: docker
+    dockerfilePath: ./deploy/marketplace/Dockerfile
+    healthCheckPath: /healthz
+    plan: starter
+    numInstances: 1
+    envVars:
+      - key: APRIL_CATALOG_KEY
+        generateValue: true
+    disk:
+      name: april-workflow-marketplace
+      mountPath: /data
+      sizeGB: 1

@@ -26,6 +26,9 @@ For optional Render hosting, inspect [render.yaml](render.yaml). The blueprint r
 ## Limits and housekeeping
 
 - Up to 100 active copies. A single title is limited to 180 characters. A body holds up to 120,000 characters subject to the encoded request limit. Links last from one hour to 30 days.
-- Only the latest saved version is kept in the active table. Download an independent copy if you need earlier revisions. Viewers poll every five seconds while the page is visible. Unsaved edits stay in the browser.
+- Only the latest saved body is kept. Download an independent copy if you need earlier revisions. Visible viewers and live editors check about once a second. Manual editors check about every five seconds.
+- Each editing tab can opt into **Share my edits as I type**. After a short typing pause the browser sends a changed span, its base revision and random identifiers for the tab and request. An active count represents recently seen tabs, capped at 64, and expires after 12 seconds without a heartbeat. It conveys no identity.
+- The server keeps offsets and lengths for up to 100 live revisions. It merges nonoverlapping spans in arrival order. Repeated requests, overlaps, stale history and intervening full saves require comparison. A manual save resets merge history. Conflict and network errors pause live edits. Download your draft before leaving a tab with unsaved changes.
+- Run two editor tabs against a sample copy and enable live editing in each. Confirm a new sentence reaches the second tab, then change it there. Test a conflicting manual edit and check both versions are available for review. A Mac Space receives only an explicitly imported draft.
 - Revoking a copy deletes its active row and invalidates both tokens. Expired copies are refused and cleared during subsequent data requests. Removing rows does not securely erase disk blocks, backups or previously downloaded content.
 - Rotating the publisher key does not invalidate individual links. Revoke the affected entries under **Manage existing links** when needed. An owner who loses a URL must revoke and republish the text.

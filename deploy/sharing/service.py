@@ -9,6 +9,11 @@ import secrets
 import sqlite3
 import time
 
+if __package__:
+    from . import live
+else:
+    import live
+
 ROOT = Path(__file__).resolve().parent
 LIMIT = 500_000
 
@@ -39,6 +44,7 @@ def execute(db, op, data, token, admin, now):
         id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
         view_hash TEXT NOT NULL UNIQUE, edit_hash TEXT UNIQUE,
         expires INTEGER NOT NULL, version INTEGER NOT NULL)""")
+    live.setup(db,now)
     db.execute("DELETE FROM documents WHERE expires<=?", (now,))
     if op in {"create","list","revoke"}:
         if not isinstance(token,str) or not hmac.compare_digest(token.encode(),admin.encode()):
@@ -66,6 +72,10 @@ def execute(db, op, data, token, admin, now):
     if not row:
         return 404, {"error":"Invalid, expired or revoked link."}
     editable = row["edit_hash"] == key
+    if op=="splice":
+        if not editable:
+            return 403, {"error":"Read-only link."}
+        return live.splice(db,row,data,now)
     if op=="update":
         if not editable:
             return 403, {"error":"Read-only link."}
@@ -76,10 +86,15 @@ def execute(db, op, data, token, admin, now):
         if not db.execute("UPDATE documents SET body=?,version=version+1 WHERE id=? AND version=?",
                           (body,row["id"],version)).rowcount:
             return 409, {"error":"Reload and compare revisions."}
+        db.execute("DELETE FROM edits WHERE doc=?",(row["id"],))
         return 200, {"version":version+1}
     if op!="read":
         raise Invalid()
     result = {name:row[name] for name in ("title","version","expires")}
+    if "session" in data:
+        if not editable:
+            return 403, {"error":"Read-only link."}
+        result["editors"]=live.presence(db,row["id"],data["session"],now)
     if data.get("version")!=row["version"]:
         result["body"]=row["body"]
     return 200, {**result,"editable":editable}
@@ -117,7 +132,7 @@ def application(environ, start_response):
         if path in assets:
             filename,mime=assets[path]
             return send(200,(ROOT/filename).read_bytes(),mime)
-    if environ["REQUEST_METHOD"]!="POST" or path not in {"/create","/list","/read","/update","/revoke"}:
+    if environ["REQUEST_METHOD"]!="POST" or path not in {"/create","/list","/read","/update","/revoke","/splice"}:
         return send(404,{})
     try:
         key = os.environ["APRIL_PUBLISH_KEY"]
@@ -134,6 +149,7 @@ def application(environ, start_response):
         data = json.loads(raw.decode("utf-8"))
         db = sqlite3.connect(db_path,timeout=5)
         try:
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 result = execute(db,path[1:],data,environ["HTTP_AUTHORIZATION"][7:],key,int(time.time()))

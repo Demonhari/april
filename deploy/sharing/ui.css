@@ -6,3 +6,8 @@ input:not([type=checkbox]),textarea{width:100%;margin-top:6px}button{cursor:poin
 button:disabled{opacity:.5}#create,#save{background:#2866bd;color:white}
 textarea{min-height:40vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 #status,#conflict{border-left:3px solid #678ccc;padding-left:14px}#links{overflow-wrap:anywhere}
+#live-controls{border-block:1px solid #8885;padding:6px 0;margin:10px 0}
+#live-controls label{font-weight:600;margin:6px 0}
+#activity,.hint{font-size:.9rem;margin:.35rem 0}
+#activity:not(:empty){color:light-dark(#03674d,#8ee2b9)}
+#latest{max-height:20rem;overflow:auto}

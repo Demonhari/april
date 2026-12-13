@@ -84,4 +84,4 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
             "extensions", "Tool discovery, allowlisting, per-turn selection and native call review remain required.")
     return {"items": rows, "network_checked": False,
             "note": "Local readiness only. Opening this directory does not connect, install, grant access or test a provider.",
-            "extension_note": "Connect a compatible HTTP MCP endpoint in Capabilities, then select its allowed tools. There is no hosted marketplace."}
+            "extension_note": "Connect a compatible HTTP MCP endpoint in Capabilities, then select its allowed tools. Optional marketplace packages are reviewed in Manage plugin packages."}

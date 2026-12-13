@@ -129,7 +129,13 @@ class RemoteWorkCapabilitiesMixin:
     def submit_remote_job(self,spec):
         def action():
             owner=self._require();checked=validate_job(spec);endpoint=self.remote_work.config(owner)["endpoint"]
-            if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\nThe server runs with its configured credentials and plan allowance even when this Mac is asleep."):return False
+            connection=self.remote_work.connection_identity(owner)
+            notice=("The server reads the selected GitHub paths at the pinned commit and sends their text "
+                    "to the selected model using plan allowance. Only a draft returns. No command or write runs."
+                    if "code" in checked else "The server runs with its configured credentials and plan allowance even when this Mac is asleep.")
+            if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice):return False
+            if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
+                raise ChatError("The account or worker changed. Review the task again.")
             return asyncio.run(self.remote_work.submit(owner,checked))
         return self._remote_action(action)
 
@@ -137,7 +143,14 @@ class RemoteWorkCapabilitiesMixin:
         def action():
             owner=self._require();checked=validate_job(spec);schedule={"first_run":first_run,"interval_seconds":interval_seconds}
             endpoint=self.remote_work.config(owner)["endpoint"]
-            if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\nThis repeats on the server until paused. Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
+            connection=self.remote_work.connection_identity(owner)
+            watch=checked.get("watch")
+            notice=("Stop after "+str(watch["limit"])+" attempts or the reviewed condition. "+
+                    ("Include up to 4,000 characters of the previous completed result on each check. " if watch["carry"] else "")
+                    if watch else "This repeats on the server until paused. ")
+            if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\n"+notice+"Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
+            if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
+                raise ChatError("The account or worker changed. Review the schedule again.")
             return asyncio.run(self.remote_work.submit(owner,checked,schedule=schedule))
         return self._remote_action(action)
 
