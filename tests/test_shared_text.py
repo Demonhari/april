@@ -154,6 +154,7 @@ class ExternalInterfaceTests(BrowserHarness):
     """Run the actual host page in Chromium against an in-process WSGI transport."""
 
     def test_view_editor_and_publisher(self):
+        from playwright.sync_api import expect
         key = "publisher_key" * 4
         def respond(route):
             request = route.request
@@ -187,22 +188,22 @@ class ExternalInterfaceTests(BrowserHarness):
             links.first.wait_for()
             view = open_page(links.first.get_attribute("href"))
             self.assertEqual(view.url,"https://sharing.invalid/")
-            view.wait_for_function("document.getElementById('status').textContent==='Up to date'")
+            expect(view.locator("#status")).to_have_text("Up to date")
             self.assertTrue(view.locator("#save").is_hidden())
             self.assertEqual(view.locator("#untrusted").count(),0)
             self.assertIn("<img",view.locator("#view").inner_text())
             edit = open_page(links.last.get_attribute("href"))
             edit.locator("#editor").fill("New safe draft")
             edit.locator("#save").click()
-            edit.wait_for_function("document.getElementById('status').textContent==='Saved'")
+            expect(edit.locator("#status")).to_have_text("Saved")
             view.bring_to_front()
-            view.evaluate("refresh()")
-            view.wait_for_function("document.getElementById('view').textContent==='New safe draft'")
+            # Observe ordinary five-second polling with the production CSP intact.
+            expect(view.locator("#view")).to_have_text("New safe draft",timeout=15000)
             publisher.locator("#list").click()
             publisher.locator("#pages button").click()
-            publisher.wait_for_function("document.getElementById('status').textContent==='0 active copies'")
-            view.evaluate("refresh()")
-            view.wait_for_function("document.getElementById('status').textContent.includes('revoked')")
+            expect(publisher.locator("#status")).to_have_text("0 active copies")
+            view.bring_to_front()
+            expect(view.locator("#status")).to_contain_text("revoked",timeout=15000)
 
     def test_browser_panel_selection_and_reply_are_data(self):
         panel = self.context.new_page()
