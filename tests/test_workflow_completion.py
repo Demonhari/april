@@ -30,8 +30,8 @@ from worker_ssh import WorkerSSH,arguments,read_reply
 
 TOKEN="sk-"+"x"*32
 SHA="a"*40
-FILES={"index.html":b'<body><script type="module" src="/src/main.js"></script>',
-       "src/main.js":b'import { label } from "./components/label.js";document.title=label;',
+FILES={"index.html":b'<title>Loading</title><body><output></output><script type="module" src="/src/main.js"></script>',
+       "src/main.js":b'import { label } from "./components/label.js";document.title=label;document.querySelector("output").textContent=label;',
        "src/components/label.js":b'export {label} from "../../constants.js";',
        "constants.js":b'export const label="nested-module-test"',
        "other.js":b'private'}
@@ -413,8 +413,12 @@ class BrowserTests(BrowserHarness):
         requested=[]
         page.on("request",lambda req:requested.append(req.url))
         load_preview_page(page,source)
+        # Top-level load can precede a sandboxed child navigation and its module graph.
+        # Wait for a visible value written only by the imported entry point.
+        output=page.frame_locator('iframe[sandbox="allow-scripts"]').locator("output")
+        output.wait_for(state="visible",timeout=5000)
+        self.assertEqual(output.text_content(),"nested-module-test")
         frame=page.frames[1]
-        page.wait_for_load_state("load",timeout=4000)
         self.assertEqual(frame.title(),"nested-module-test")
         self.assertFalse(any(url.endswith(".js") for url in requested))
         self.assertEqual(frame.evaluate("document.baseURI"),"https://april-preview.invalid/")
