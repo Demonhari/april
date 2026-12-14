@@ -34,6 +34,21 @@ class StudioMixin:
                 self._stop_reviews()
                 return True
             repo_name,_=repository_target(repo,"main")
+            if operation=="repository":
+                if (self._chat_store(owner,chat_id) is not self.store or model not in {m["slug"] for m in self.models}):
+                    raise ChatError("Choose a saved chat and model.")
+                key=self.connections.token(owner,"github")
+                if not self._confirm_native("Watch open pull requests?",
+                        f"{repo_name} · check up to 50 open requests every five minutes for one hour. "
+                        f"Send up to four new or existing non-draft diffs (80,000 characters each) to {model} in this chat. "
+                        "Uses plan allowance. No comments are posted. Replaces any active review watch.") or owner!=self.owner:
+                    return False
+                self._stop_reviews()
+                job=self._review_watch={"owner":owner,"chat":chat_id,"repo":repo_name,"number":0,
+                    "seen":{},"model":model,"stop":threading.Event(),"until":time.monotonic()+3600,
+                    "account":hashlib.sha256(key.encode()).digest()}
+                threading.Thread(target=self._review_loop,args=(job,),daemon=True).start()
+                return True
             automatic=operation=="watch"
             if (operation not in ("watch","once") or type(number) is not int or not 1<=number<10**9
                     or not isinstance(head,str) or not re.fullmatch(r"[a-f0-9]{40}",head)
@@ -85,20 +100,37 @@ class StudioMixin:
             token=self.connections.token(self.owner,"github")
             return token if job["account"]==hashlib.sha256(token.encode()).digest() else None
         try:
-            remaining=3
-            while remaining and not job["stop"].wait(300):
+            repository=not job["number"]
+            remaining=4 if repository else 3
+            delay=0 if repository else 300
+            while remaining and not job["stop"].wait(delay):
+                delay=300
                 with self.guard:
                     key=credential()
                     if not key:
                         return
-                data=asyncio.run(fetch(job["repo"],job["number"],"open",key))
+                number=job["number"]
+                if repository:
+                    inbox=asyncio.run(fetch(job["repo"],0,"open",key))
+                    number=next((r["number"] for r in inbox["items"] if not r["draft"] and r["head"]
+                                 and job["seen"].get(r["number"])!=r["head"]),0)
+                    if not number:
+                        continue
+                    with self.guard:
+                        if credential()!=key:
+                            return
+                data=asyncio.run(fetch(job["repo"],number,"open",key))
                 with self.guard:
                     if data["state"]!="open" or credential()!=key:
                         return
-                    if data["head"]==job["head"] or self._chat_busy(job["chat"]) or self._exclusive_busy():
+                    previous=job["seen"].get(number) if repository else job["head"]
+                    if (repository and data.get("draft")) or data["head"]==previous or self._chat_busy(job["chat"]) or self._exclusive_busy():
                         continue
                     self._send_pull_review(job["owner"],job["chat"],data,job["model"])
-                    job["head"]=data["head"]
+                    if repository:
+                        job["seen"][number]=data["head"]
+                    else:
+                        job["head"]=data["head"]
                     remaining-=1
         except Exception:
             with self.guard:
@@ -124,7 +156,7 @@ class StudioMixin:
             self._stop_studio()
             return {"value": True}
 
-    def repository_preview(self, chat_id, repository, branch, root, build, model):
+    def repository_preview(self, chat_id, repository, branch, root, build, model, backend=False):
         # Never hold the bridge lock over a download, build or startup probe.
         try:
             with self.guard:
@@ -166,6 +198,18 @@ class StudioMixin:
                 valid()
                 files, info = await checkout(repository, branch, key, root=root)
                 valid()
+                if backend is True:
+                    handler = files.get("april_api.py")
+                    if not handler or not handler[0].strip() or len(handler[0])>128000:
+                        raise ChatError("Choose a root with april_api.py (up to 128 KB).")
+                    with self.guard:
+                        valid()
+                        if not self._confirm_native("Run a disposable Python API?",
+                            f"{repository} · {info['commit']} · /{root}/april_api.py\n"
+                            "Run this handler in a second isolated container with no network or host files. "
+                            "The site can send 100 local JSON requests for up to 15 minutes. State is discarded on close."):
+                            raise ChatError("API preview cancelled.")
+                        job["handler"] = handler[0].decode()
                 if not build:
                     return {p:v[0] for p,v in files.items()}, info
                 from locked_packages import lock_plan
@@ -196,7 +240,7 @@ class StudioMixin:
 
             try:
                 assets, info = asyncio.run(prepare())
-                source, missing = bundle(assets)
+                source, missing = bundle(assets,job.get("handler"))
                 valid()
                 preview = InteractivePreview(owner,source)
                 try:
@@ -253,6 +297,15 @@ class StudioMixin:
         def action():
             from pull_desk import fetch
             owner = self._require()
+            if inbox=="gitlab":
+                from native_secrets import secret_prompt
+                from pull_desk import gitlab_project,merge_requests
+                name=gitlab_project(repository)
+                key=secret_prompt("Read GitLab.com merge requests",f"Enter a single-use read_api token for {name} "
+                    f"{'!'+str(number) if number else 'open requests'}. Sent only to gitlab.com and never saved.")
+                if not key or self.owner!=owner:
+                    return False
+                return asyncio.run(merge_requests(name,number,key))
             if not self.connection_state.get("github"):
                 raise ChatError("Connect GitHub first.")
             if not self._confirm_native("Read pull requests?", f"GitHub · {repository or inbox} " +
@@ -264,3 +317,109 @@ class StudioMixin:
                 raise ChatError("GitHub account changed.")
             return result
         return self._action(action)
+
+    def review_marks(self,repo="",number=0,head="",path="",enabled=None):
+        def action():
+            owner=self._require()
+            if (type(number) is not int or not 0<=number<10**9 or not isinstance(path,str)
+                    or len(path)>300 or not isinstance(head,str) or not isinstance(repo,str)
+                    or enabled is not None and type(enabled) is not bool):
+                raise ChatError("Choose a review mark.")
+            if number:
+                repository_target(repo,"main")
+                if not re.fullmatch("[a-f0-9]{40}",head):
+                    raise ChatError("Reload the review revision.")
+            with self.store.lock,self.store.db:
+                db=self.store.db
+                db.execute("""CREATE TABLE IF NOT EXISTS review_marks(owner TEXT,repo TEXT,
+                    number INTEGER,head TEXT,path TEXT,at REAL,PRIMARY KEY(owner,repo,number,head,path))""")
+                if number and enabled is not None:
+                    args=(owner,repo,number,head if path else "",path)
+                    if enabled:
+                        db.execute("INSERT OR REPLACE INTO review_marks VALUES(?,?,?,?,?,?)",(*args,time.time()))
+                        db.execute("""DELETE FROM review_marks WHERE owner=? AND rowid NOT IN
+                            (SELECT rowid FROM review_marks WHERE owner=? ORDER BY at DESC LIMIT 5000)""",(owner,owner))
+                    else:
+                        db.execute("DELETE FROM review_marks WHERE owner=? AND repo=? AND number=? AND head=? AND path=?",args)
+                pins=[dict(r) for r in db.execute("""SELECT repo AS repository,number,'Pinned' AS title
+                        FROM review_marks WHERE owner=? AND path='' ORDER BY at DESC""",(owner,))]
+                seen=[r[0] for r in db.execute("""SELECT path FROM review_marks WHERE owner=? AND repo=?
+                        AND number=? AND head=? AND path<>''""",(owner,repo,number,head))]
+                return {"items":pins,"viewed":seen}
+        return self._action(action,allow_during_work=True)
+
+    def local_site_preview(self,chat_id,session=""):
+        """Refresh an explicitly selected static directory without a live server."""
+        job=preview=None
+        try:
+            with self.guard:
+                owner=self._require()
+                if (not isinstance(session,str) or self._chat_store(owner,chat_id) is not self.store
+                        or getattr(self,"_studio_job",None)):
+                    raise ChatError("Use a saved chat and finish the current preview operation first.")
+                folder=self.code_workspace._require(owner)
+                grant=(owner,chat_id,folder,self.code_workspace.identity)
+                if session:
+                    existing=self._owned_interactive_preview(owner,session)
+                    watch=getattr(existing,"local_watch",None)
+                    if not watch or watch["grant"]!=grant or time.monotonic()>=watch["until"]:
+                        raise ChatError("Local preview approval expired. Select the folder again.")
+                    if time.monotonic()<watch["next"]:
+                        return {"value":{"unchanged":True}}
+                    watch["next"]=time.monotonic()+5
+                else:
+                    path=self._pick("FOLDER")
+                    if path is None or owner!=self.owner:
+                        return {"value":False}
+                    if not self._confirm_native("Watch and preview local output?",
+                            str(path)+"\nFor 15 minutes while Studio is open, read this static directory every five seconds. "
+                            "Changed HTML and local scripts will run in a fresh offline container. No server, uploads, "
+                            "dependency installs or build commands. Closing the panel ends the watch."):
+                        return {"value":False}
+                    watch={"grant":grant,"path":path,"until":time.monotonic()+900,"next":0}
+                if owner!=self.owner:
+                    return {"value":False}
+                job=self._studio_job={"owner":owner}
+
+            def valid():
+                if (self._studio_job is not job or self.owner!=owner or time.monotonic()>=watch["until"]
+                        or self._chat_store(owner,chat_id) is not self.store
+                        or (owner,chat_id,self.code_workspace._require(owner),self.code_workspace.identity)!=grant
+                        or session and self._owned_interactive_preview(owner,session) is not existing):
+                    raise ChatError("Preview cancelled or access changed.")
+
+            with self.guard:
+                valid()
+            snapshot=capture_static(self.code_workspace,owner,watch["path"])
+            if snapshot["bytes"]>12_000_000:
+                raise ChatError("Choose a static build under 12 MB for live reload.")
+            with self.guard:
+                valid()
+                if session and watch["identity"]!=snapshot["identity"]:
+                    raise ChatError("The directory was replaced. Choose the new folder explicitly.")
+                if snapshot["digest"]==watch.get("digest"):
+                    return {"value":{"unchanged":True}}
+            source,missing=bundle(snapshot["files"])
+            preview=InteractivePreview(owner,source)
+            with self.guard:
+                valid()
+                self._close_interactive_preview()
+                watch.update(identity=snapshot["identity"],digest=snapshot["digest"],next=time.monotonic()+5)
+                preview.local_watch=watch
+                self._interactive_preview=preview
+                self._interactive_preview_id=secrets.token_hex(24)
+                preview=None
+                return {"value":{"local":True,"repository":"Local build","branch":snapshot["publish_path"],
+                                 "root":snapshot["publish_path"],"commit":snapshot["digest"],
+                                 "count":len(snapshot["files"]),"missing":missing,"omitted":0,
+                                 "session_id":self._interactive_preview_id}}
+        except ChatError as exc:
+            return {"error":str(exc)}
+        except Exception:
+            return {"error":"Local preview failed. Check the build output and isolated preview runtime."}
+        finally:
+            if preview is not None:
+                preview.close()
+            with self.guard:
+                if job is not None and getattr(self,"_studio_job",None) is job:
+                    self._studio_job=None

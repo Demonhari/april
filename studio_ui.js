@@ -12,12 +12,15 @@
     '<label class="stack-field">Repository<input id="studio-repo" placeholder="owner/project" maxlength="201"></label>'+
     '<div class="field-grid"><label>Branch<input id="studio-branch" value="main"></label><label>Project folder<input id="studio-root" placeholder="Optional, e.g. web"></label></div>'+
     '<label>Website source<select id="studio-build"><option value="">Static index.html</option><option value="dist">npm run build → dist</option><option value="build">npm run build → build</option><option value="out">npm run build → out</option></select></label>'+
+    '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label>'+
     '<p class="caption">Loads a verified copy of the latest commit. Preview requires the isolated container. Builds require Local work and a compatible toolchain.</p>'+
-    '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-stop" hidden>Cancel</button></div>'+
+    '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-local">Watch local build</button><button id="studio-stop" hidden>Cancel</button></div>'+
     '<p id="studio-note" class="caption" role="status"></p><div id="studio-screen" hidden><div id="studio-revision" class="caption"></div><img alt="Offline website preview" id="studio-image">'+
     '<div class="section-row"><button id="studio-annotate" aria-pressed="false">Comment on a point</button><button id="studio-record">Record demo</button><button id="studio-up">Scroll up</button><button id="studio-down">Scroll down</button></div>'+
     '<label>Text for focused field<input id="studio-text" maxlength="2000"></label><button id="studio-type">Insert text</button></div>'+
     '<hr><h3>Pull requests</h3><div class="section-row"><button id="studio-open-prs">Repository</button><button id="studio-review">Requested from me</button><button id="studio-mine">Authored by me</button></div>'+
+    '<div class="section-row"><button id="studio-team">Team requests</button><button id="studio-pins">Pinned</button><button id="studio-gitlab">GitLab.com requests</button></div>'+
+    '<div class="section-row"><button id="studio-auto">Watch repository</button><button id="studio-end-auto">Stop reviews</button></div>'+
     '<p class="caption">First 50 results. Open a request to check for merge markers, focused tests and formatting issues. Select a right-side line for a reviewed comment.</p><div id="studio-prs"></div>';
   $("main").after(panel);
   const note=$("studio-note"), image=$("studio-image"), prs=$("studio-prs");
@@ -41,17 +44,20 @@
     }
     $("studio-repo").focus();};
   $("studio-close").onclick=close;$("studio-stop").onclick=reset;
-  $("studio-run").onclick=async()=>{
+  $("studio-run").onclick=()=>start(false);
+  $("studio-local").onclick=()=>start(true);
+  async function start(local){
     if(!current||state.temporary||state.private_chat||state.private){note.textContent="Open a saved conversation first.";return;}
     reset();const stamp=seq;running=true;$("studio-stop").hidden=false;$("studio-run").disabled=true;
-    note.textContent="Checking out and preparing the latest commit…";
+    note.textContent=local?"Choose the static output directory inside your coding workspace.":"Checking out and preparing the latest commit…";
     try{
-      const r=await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model());
+      const r=local?await api().local_site_preview(current):await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model(),$("studio-backend").checked);
       if(seq!==stamp){if(r.value?.session_id)api().close_interactive_preview(r.value.session_id);return;}
       if(!r.value?.session_id){note.textContent=r.error||"Preview cancelled.";return;}
       active=r.value;
       $("studio-revision").textContent=active.repository+" · "+active.branch+" · "+active.commit.slice(0,12)+" · "+active.count+" files · "+active.omitted+" excluded";
-      note.textContent=active.missing?active.missing+" resources unavailable in this offline preview.":"Offline preview. Click to interact or mark an edit.";
+      $("studio-run").textContent=active.local?"Preview latest commit":"Refresh from branch";
+      note.textContent=active.local?"Watching for local changes every five seconds. Closing Studio stops the watch.":active.missing?active.missing+" resources unavailable in this offline preview.":"Offline preview. Click to interact or mark an edit.";
       $("studio-screen").hidden=false;
     }catch{if(stamp===seq)note.textContent="Could not open this checkout.";}
     finally{if(stamp===seq){running=false;$("studio-stop").hidden=true;$("studio-run").disabled=false;}}
@@ -60,6 +66,21 @@
     if(!active||refresh||document.hidden)return;
     refresh=true;const a=active;
     try{
+      if(a.local&&!recording&&Date.now()>=(a.next||0)){
+        a.next=Date.now()+5000;
+        const change=await api().local_site_preview(current,a.session_id);
+        if(a!==active){
+          if(change.value?.session_id)api().close_interactive_preview(change.value.session_id).catch(()=>{});
+          return;
+        }
+        if(change.error){reset();note.textContent=change.error;return;}
+        if(change.value?.session_id){
+          active=change.value;active.next=Date.now()+5000;
+          $("studio-revision").textContent="Local build · "+active.branch+" · "+active.commit.slice(0,12)+" · "+active.count+" files";
+          note.textContent=active.missing?active.missing+" unavailable resources.":"Local build refreshed.";
+          image.removeAttribute("src");feedback(false);return;
+        }
+      }
       const r=await api().preview_frame(a.session_id);
       if(a!==active)return;
       if(!/^data:image\/(png|jpeg);base64,/.test(r.value?.data_url||"")){reset();note.textContent=r.error||"Preview expired.";return;}
@@ -104,12 +125,13 @@
   };
   async function inbox(repo,number=0,mode="open"){
     const stamp=seq;
-    const value=await action(()=>api().pull_requests(repo,number,mode));
+    const gitlab=mode==="gitlab";
+    const value=await action(()=>mode==="pins"?api().review_marks():api().pull_requests(repo,number,mode));
     if(!value||stamp!==seq)return;
     prs.replaceChildren();
     function link(row){
       const b=el("button","",row.repository+" #"+row.number+" · "+row.title);
-      b.onclick=()=>inbox(row.repository,row.number);prs.append(b);
+      b.onclick=()=>inbox(row.repository,row.number,gitlab?"gitlab":"open");prs.append(b);
     }
     if(value.items){value.items.forEach(link);if(!value.items.length)prs.textContent="No matching open requests.";return;}
     prs.append(el("h3","","#"+value.number+" · "+value.title),el("p","caption",value.head.slice(0,12)+" → "+value.base),
@@ -122,16 +144,34 @@
       note.textContent=result?(operation==="stop"?"Automatic reviews stopped.":operation==="watch"?"Reviewing this revision and checking for changes for an hour.":"Review started in chat."):uiError||"Review cancelled.";
     }
     review.onclick=()=>reviewPull("once");watch.onclick=()=>reviewPull("watch");end.onclick=()=>reviewPull("stop");
-    prs.append(review,watch,end);
+    let marks;
+    const mark=(path="",enabled=null)=>api().review_marks(value.repository,value.number,value.head,path,enabled);
+    if(!gitlab){
+      prs.append(review,watch,end);
+      marks=(await mark()).value;
+      if(stamp!==seq)return;
+      if(marks){
+        const pin=el("button");
+        let pinned=marks.items.some(x=>x.repository===value.repository&&x.number===value.number);
+        const render=()=>{pin.textContent=pinned?"Unpin":"Pin request";};
+        pin.onclick=async()=>{if((await mark("",!pinned)).value){pinned=!pinned;render();}};
+        render();prs.append(pin);
+      }
+    }
     if(value.related.length){prs.append(el("strong","","Related branches"));value.related.forEach(link);}
     if(!value.comments)prs.append(el("p","","Inline comments unavailable."));
     for(const file of value.files){
       const box=el("details");
       const issues=file.rows.filter(r=>r.finding).length;
       box.append(el("summary","",file.path+(file.partial?" · partial":"")+(issues?" · "+issues+" checks to review":"")));
+      if(marks){
+        const label=el("label"),seen=el("input");seen.type="checkbox";seen.checked=marks.viewed.includes(file.path);
+        seen.onchange=async()=>{if(!(await mark(file.path,seen.checked)).value)seen.checked=!seen.checked;};
+        label.append(seen,document.createTextNode(" Viewed at this revision"));box.append(label);
+      }
       for(const row of file.rows){
-        const line=el(row.line?"button":"div","diff-line "+(row.text[0]==="+"?"addition":row.text[0]==="-"?"removal":""),(row.line||"")+"  "+row.text);
-        if(row.line)line.onclick=async()=>{
+        const line=el(row.line&&!gitlab?"button":"div","diff-line "+(row.text[0]==="+"?"addition":row.text[0]==="-"?"removal":""),(row.line||"")+"  "+row.text);
+        if(row.line&&!gitlab)line.onclick=async()=>{
           const body=await dialog("Review line "+row.line,file.path+"\n"+row.text,"");
           if(!body||stamp!==seq)return;
           const spec={provider:"github",action:"line_review",arguments:{repository:value.repository,number:value.number,head_sha:value.head,path:file.path,line:row.line,body}};
@@ -146,11 +186,20 @@
       prs.append(box);
     }
   }
+  $("studio-team").onclick=async()=>{const team=await dialog("Review requests","GitHub organization/team-slug","");if(team)inbox(team.trim(),0,"team");};
+  $("studio-pins").onclick=()=>inbox("",0,"pins");
+  $("studio-gitlab").onclick=()=>inbox($("studio-repo").value.trim(),0,"gitlab");
+  for(const op of ["repository","stop"]){
+    $(op==="repository"?"studio-auto":"studio-end-auto").onclick=async()=>{
+      if(await action(()=>api().watch_pull(current,$("studio-repo").value.trim(),0,"",model(),op),true))
+        note.textContent=op==="stop"?"Automatic reviews stopped.":"Watching open requests for one hour. Up to four reviews.";
+    };
+  }
   $("studio-open-prs").onclick=()=>inbox($("studio-repo").value.trim());
   $("studio-mine").onclick=()=>inbox("",0,"authored");$("studio-review").onclick=()=>inbox("",0,"assigned");
   document.addEventListener("april:state",()=>{
     const key=JSON.stringify([accountGeneration,current,state.connected,!!state.private_chat,!!state.temporary]);
-    if(key!==scope){scope=key;close();$("studio-repo").value=$("studio-root").value="";$("studio-branch").value="main";}
+    if(key!==scope){scope=key;close();$("studio-backend").checked=false;$("studio-repo").value=$("studio-root").value="";$("studio-branch").value="main";}
     trigger.disabled=!state.connected||!!state.private_chat||!!state.temporary;
   });
 })();

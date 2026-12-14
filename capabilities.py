@@ -779,12 +779,13 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         with self.guard:
             self._stop_reviews()
             self._stop_table()
-            self._team_copy=None
+            self._team_copy=self._team_board=None
             self._end_pair()
             self._activity=None
             self._stop_studio()
             self._discard_capture()
             self._stop_build()
+            self._checkins={}
             self._follow_permissions={}
         self._close_private_chats()
         self._reset_recording_analysis()

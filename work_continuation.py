@@ -5,7 +5,7 @@ import json
 MAX_SEGMENTS = 12
 OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","browser","images",
                         "extensions","skills","desktop","parallel","research_domains","research_plan",
-                        "auto_continue","max_segments","max_minutes","datasets","assistant","study",
+                        "auto_continue","long_session","max_segments","max_minutes","datasets","assistant","study",
                         "semantic_planning","adaptive_effort","auto_route","code_projects","analytics"})
 _STATEFUL_READS = {
     # Context selection and handing control to the owner are repeatable; each
@@ -24,6 +24,15 @@ def tool_budget(mode="chat", child=False):
     rounds,calls = (6,12) if child else (20,48) if mode in {"work","code","research"} else (8,18)
     return {"round_limit":rounds,"call_limit":calls,"evidence_limit":300000,
             "max_segments":MAX_SEGMENTS,"automatic_continuation":False}
+
+
+def segment_limit(options):
+    """Extended approval is tied to the saved selection, never a resume request."""
+    if options.get("long_session") is True and options.get("auto_continue") is True:
+        segments=options.get("max_segments",4)
+        if type(segments) is int and 1<=segments<=96 and options.get("mode") in ("code","work","research"):
+            return segments
+    return MAX_SEGMENTS
 
 
 def safe_options(options):

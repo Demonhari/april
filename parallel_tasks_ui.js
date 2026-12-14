@@ -5,6 +5,8 @@
   const panel=el("details","section-card");
   panel.innerHTML=`<summary>Run parallel chats</summary>
     <p class="caption">Give each chat a separate request. Open a chat to steer it while the others keep working. Each uses the selected model and your plan.</p>
+    <label class="stack-field">Overall goal<textarea rows="2" maxlength="6000" id="parallel-goal"></textarea></label>
+    <button id="parallel-split">Draft independent tasks</button>
     <div id="parallel-prompts"></div>
     <label class="check-label"><input type="checkbox" id="parallel-web">Use web search with the domains from Turn options</label>
     <button id="parallel-start">Review and start</button> <button id="parallel-refresh">Show recent groups</button>
@@ -15,6 +17,13 @@
   });
   body.append(panel);
   const note=text=>{$("parallel-note").textContent=text;};
+  $("parallel-split").onclick=async()=>{
+    const stamp=accountGeneration,goal=$("parallel-goal").value,old=fields.map(f=>f.value);
+    if(old.some(Boolean)&&!confirm("Replace the draft requests?"))return;
+    const rows=await action(()=>api().draft_research_plan(goal,model(),true));
+    if(stamp!==accountGeneration||!rows||goal!==$("parallel-goal").value||fields.some((f,i)=>f.value!==old[i]))return;
+    fields.forEach((f,i)=>f.value=rows[i]||"");note("Review each request before starting the group.");
+  };
   let request=0;
   async function recent(){
     const before=accountGeneration, ticket=++request;
@@ -86,7 +95,7 @@
   let generation=-1, key="";
   document.addEventListener("april:state",()=>{
     if(generation!==accountGeneration){
-      generation=accountGeneration;fields.forEach(f=>f.value="");note("");status.textContent="";
+      generation=accountGeneration;$("parallel-goal").value="";fields.forEach(f=>f.value="");note("");status.textContent="";
       $("parallel-web").checked=false;$("parallel-results").replaceChildren();$("research-status").textContent="";
       key="";picker.replaceChildren();resetDomains();
     }

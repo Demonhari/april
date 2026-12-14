@@ -56,6 +56,22 @@ class CodingLifecycleMixin:
             return self._site_release_cache().add(owner, self.code_workspace, source, build, settings, evidence)
         return self._action(action)
 
+    def check_site_release(self,ident,host):
+        def action():
+            from site_host import configuration,live_digest
+            owner=self._require()
+            plan=self._site_release_cache().get(owner,self.code_workspace,ident)
+            configuration(host,"public")
+            host=host.lower().strip()
+            if not self._confirm_native("Check published build marker?",
+                    f"Read https://{host}/april-release.txt once without credentials. Compare the reported "
+                    "digest with the captured output. This does not check individual pages.") or owner!=self.owner:
+                return False
+            digest=asyncio.run(live_digest(host))
+            self._site_release_cache().get(owner,self.code_workspace,ident)
+            return {"digest":digest,"matched":digest==plan["build"]["digest"]}
+        return self._action(action)
+
     def export_site_release(self, ident, host=None, access='restricted', backend=False):
         def action():
             owner = self._require()

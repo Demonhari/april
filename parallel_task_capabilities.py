@@ -96,13 +96,13 @@ class ParallelTasksMixin:
             return groups.recent(owner) if batch is None else groups.draft(owner, batch)
         return self._action(action, allow_during_work=True)
 
-    def draft_research_plan(self, question, model):
+    def draft_research_plan(self, question, model, split=False):
         def action():
             owner = self._require()
             if (model not in {row["slug"] for row in self.models} or not isinstance(question, str)
                     or not 1 <= len(question.strip()) <= 6000):
                 raise ChatError("Choose a model and enter a question up to 6,000 characters.")
-            if not self._confirm_native("Draft a research plan?",
+            if not self._confirm_native("Split this goal into parallel tasks?" if split else "Draft a research plan?",
                     "One text request using your plan. No tools, files or search. Review the draft "
                     "before submitting your research.\n" + model + "\n" + question):
                 return False
@@ -114,9 +114,11 @@ class ParallelTasksMixin:
             async def generate():
                 async with asyncio.timeout(60):
                     await stream(self.account, model, [
-                        {"role":"developer", "content":"Draft only a short editable research plan in "
+                        {"role":"developer", "content":("Return a JSON array of two or three independent, self-contained task "
+                         "prompts in the user's language, each under 2000 characters. Include the goal and "
+                         "constraints in each. No Markdown, no execution." if split else "Draft only a short editable research plan in "
                          "the user's language. Include key questions, primary sources to seek, date "
-                         "limits, contrary evidence and a completion test. Do not invent research."},
+                         "limits, contrary evidence and a completion test. Do not invent research.")},
                         {"role":"user", "content":question}], receive, options={"web":False})
             try:
                 asyncio.run(generate())
@@ -124,7 +126,17 @@ class ParallelTasksMixin:
                 raise ChatError("The research plan request timed out.") from None
             if owner != self.owner:
                 raise ChatError("Account changed.")
-            return "".join(parts).strip()
+            raw="".join(parts).strip()
+            if split:
+                try:
+                    rows=json.loads(raw)
+                    if (isinstance(rows,list) and 2<=len(rows)<=3 and all(isinstance(t,str)
+                            and 1<=len(t.strip())<=2000 and "\0" not in t for t in rows) and len(set(rows))==len(rows)):
+                        return rows
+                except (ValueError,RecursionError):
+                    pass
+                raise ChatError("The plan was not a set of independent tasks. Edit the requests manually.")
+            return raw
         return self._action(action)
 
     def revise_research(self, chat_id, task_id, domains, focus):

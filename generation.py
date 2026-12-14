@@ -9,11 +9,11 @@ def generation_options(value, model=None):
         value = {}
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
                "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
-               "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study",
+               "auto_continue", "long_session", "max_segments", "max_minutes", "datasets", "assistant", "study",
                "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "route_skills", "repair_attempts", "code_projects", "analytics"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study", "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "route_skills"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "long_session", "study", "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "route_skills"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")
@@ -58,7 +58,8 @@ def generation_options(value, model=None):
     plan = value.get("research_plan", "")
     if not isinstance(plan, str) or len(plan) > 8000:
         raise ChatError("Keep the research plan under 8,000 characters.")
-    for name, default, minimum, maximum in (("repair_attempts", 0, 0, 5), ("max_segments", 4, 1, 12), ("max_minutes", 20, 1, 120)):
+    extended = value.get("long_session") and value.get("auto_continue") and value.get("mode") in ("work","code","research")
+    for name, default, minimum, maximum in (("repair_attempts", 0, 0, 5), ("max_segments", 4, 1, 96 if extended else 12), ("max_minutes", 20, 1, 1440 if extended else 120)):
         selected = value.get(name, default)
         if type(selected) is not int or not minimum <= selected <= maximum:
             raise ChatError("Choose " + name.replace("_", " ") + " between " + str(minimum) + " and " + str(maximum) + ".")

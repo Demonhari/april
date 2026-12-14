@@ -386,7 +386,7 @@ class InteractivePreview:
             page.keyboard.insert_text(action["value"])
 
     def _run(self, source):
-        browser = context = None
+        browser = context = api = None
         try:
             container_policy_probe(self._runtime_config)
             if self._stop.is_set():
@@ -403,6 +403,10 @@ class InteractivePreview:
                     if self._stop.is_set():
                         return
                     context = configure_context(browser)
+                    if getattr(source,"handler",None):
+                        from preview_api import PreviewAPI
+                        api = PreviewAPI(self._runtime_config,directory,source.handler)
+                        context._april_api = api
                     context.set_default_timeout(2500)
                     page = context.new_page()
                     load_preview_page(page, source)
@@ -460,6 +464,8 @@ class InteractivePreview:
                     break
                 command["error"] = "The preview is closed."; command["event"].set()
             _remove_container(self._runtime_config, self._container_name)
+            if api:
+                api.close()
 
     def status(self):
         with self._lock:

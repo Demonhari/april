@@ -1,5 +1,6 @@
 """Generate a self-contained static host from a reviewed site release."""
 import re
+from pathlib import Path
 
 from chat import ChatError
 
@@ -33,9 +34,32 @@ def configuration(host, access, backend=False):
             "Keep the password and hash outside the site folder.\n\n")
     instructions+=("From the unpacked directory run `docker compose up -d`. Verify the HTTPS page and access settings. "
                    "Run `docker compose down` to stop serving it. Keep certificate volumes across updates.\n")
+    instructions+="""
+## Managed releases and rollback
+
+Keep the original hosting directory private and use it for every deployment.
+Only the static site changes. The hosting configuration and accounts stay in place.
+Use Python 3.11 or later on Linux. Inspect the whole export before staging.
+
+1. Run python3 releases.py stage . in the original hosting directory.
+2. Compare the staged digest with the reviewed build digest in APRIL.
+3. Run python3 releases.py use DIGEST --current none and confirm the switch.
+4. Start the managed configuration with docker compose -f compose.yaml -f compose.releases.yaml up -d --build.
+5. Check https://your-domain/april-release.txt against the selected digest. Existing access rules still apply.
+
+For later deployments unpack new exports outside this directory and run python3 releases.py stage /path/to/export.
+Use python3 releases.py status to list releases. To deploy or roll back, run
+python3 releases.py use TARGET_DIGEST --current ACTIVE_DIGEST. The site changes
+as one operation. Keep the staged directories private and unchanged. The status
+command reports the selected files on disk. Check HTTPS separately after switching.
+"""
+    def managed():
+        return {"releases.py":Path(__file__).with_name("site_releases.py").read_text(encoding="utf-8"),
+                "Caddyfile.releases":server.replace("root * /srv\n","root * /srv/live\n"),
+                "compose.releases.yaml":("services:\n  site:\n    volumes:\n"
+                    "      - ./published:/srv:ro\n      - ./Caddyfile.releases:/etc/caddy/Caddyfile:ro\n")}
     if not backend:
-        return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions}
-    from pathlib import Path
+        return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions,**managed()}
     server=server.replace("    file_server\n", """    handle /_april/* {
         reverse_proxy storage:8080 {
             header_up -Authorization
@@ -85,7 +109,34 @@ Sign in at /_april/ for per-member text records and file uploads. The site can a
 
 To switch versions, copy only the new exported site folder into a new directory such as releases/v2 alongside compose.yaml. Set SITE_RELEASE=releases/v2 and run docker compose up -d --force-recreate site. Keep earlier release folders and their manifests. To roll back set SITE_RELEASE=site or a previous release directory and recreate site. Use only trusted public build directories. Application data persists across static releases.
 """
-    return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions,
+    return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions,**managed(),
             "april-service/runtime.py":Path(__file__).with_name("site_runtime.py").read_text(encoding="utf-8"),
             "april-service/Dockerfile":("FROM python:3.12-alpine\nRUN mkdir /data && chown 65534:65534 /data\n"
                      "COPY runtime.py /runtime.py\nUSER 65534:65534\nCMD [\"python\",\"-B\",\"/runtime.py\"]\n")}
+
+
+async def live_digest(host,transport=None):
+    import httpx
+    from remote_client import public_host
+    configuration(host,"public")
+    host=host.strip().lower()
+    if transport is None:
+        await public_host(host)
+    try:
+        async with httpx.AsyncClient(transport=transport,timeout=10,trust_env=False,follow_redirects=False) as client:
+            async with client.stream("GET","https://"+host+"/april-release.txt",
+                                     headers={"Accept-Encoding":"identity","Cache-Control":"no-cache"}) as res:
+                if res.status_code==401:
+                    raise ChatError("This site requires authentication. Check the marker in your browser.")
+                if res.status_code!=200 or res.headers.get("content-encoding","identity")!="identity":
+                    raise ValueError()
+                data=bytearray()
+                async for part in res.aiter_bytes(256):
+                    data.extend(part)
+                    if len(data)>65:
+                        raise ValueError()
+                if not re.fullmatch(rb"[a-f0-9]{64}\n?",data):
+                    raise ValueError()
+                return data.decode().strip()
+    except (httpx.HTTPError,ValueError):
+        raise ChatError("No valid managed release marker was found at that HTTPS domain.") from None

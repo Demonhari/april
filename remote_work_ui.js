@@ -6,7 +6,7 @@
   const panel = el("dialog", "workspace-dialog"); panel.id = "remote-work-dialog";
   panel.innerHTML = `<div class="dialog-head"><h2>Hosted read-only work</h2><button id="remote-work-close">Close</button></div><div class="dialog-body">
     <p class="caption">Connect a worker you have provisioned. It can run reviewed research and app-read tasks while this Mac is asleep. Server hosting, plan authorization and provider credentials require separate setup.</p>
-    <section class="section-card"><h3>Worker connection</h3><p id="remote-work-state" class="note"></p><label class="stack-field">HTTPS worker origin<input id="remote-work-endpoint" placeholder="https://your-worker.example.com" maxlength="2000"></label><div class="section-row"><button id="remote-work-connect" class="primary">Connect with native API key</button><button id="remote-work-disconnect">Disconnect</button></div><p class="caption">Provision this owner namespace on the server:</p><pre id="remote-work-owner" class="evidence-json"></pre><button id="remote-work-copy-owner">Copy owner namespace</button></section>
+    <section class="section-card"><h3>Worker connection</h3><p id="remote-work-state" class="note"></p><label class="stack-field">HTTPS origin or ssh://user@hostname (known SSH key, worker on loopback port 8769)<input id="remote-work-endpoint" placeholder="https://your-worker.example.com" maxlength="2000"></label><div class="section-row"><button id="remote-work-connect" class="primary">Connect with native API key</button><button id="remote-work-disconnect">Disconnect</button></div><p class="caption">Provision this owner namespace on the server:</p><pre id="remote-work-owner" class="evidence-json"></pre><button id="remote-work-copy-owner">Copy owner namespace</button></section>
     <section class="section-card"><h3>Review a task</h3><label class="stack-field">Title<input id="remote-work-title" maxlength="160"></label><label class="stack-field">Instructions<textarea id="remote-work-prompt" maxlength="16000" rows="5"></textarea></label><label>Server-authorized model<select id="remote-work-model"></select></label><div id="remote-work-providers"></div><label class="check-label"><input id="remote-work-web" type="checkbox">Use web search for this task</label><button id="remote-work-submit" class="primary">Review and submit one job</button><details><summary>Recurring schedule</summary><div class="field-grid"><label>First run<input id="remote-work-first" type="datetime-local"></label><label>Repeat every minutes<input id="remote-work-interval" type="number" min="5" max="527040" value="60"></label></div><button id="remote-work-schedule">Review recurring schedule</button></details><p id="remote-work-result" class="note" role="status"></p></section>
     <section class="section-card"><div class="section-row"><h3 class="grow">Remote jobs and receipts</h3><button id="remote-work-refresh">Refresh</button></div><div id="remote-work-jobs"></div></section>
     <section class="section-card"><h3>Remote schedules</h3><div id="remote-work-schedules"></div></section></div>`;
@@ -31,6 +31,10 @@
     <label><input type="checkbox" id="remote-packages">Stage verified public npm lockfile dependencies</label>
     <label class="stack-field">Continue from completed project job ID<input id="remote-previous" maxlength="32"></label>
     <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
+    <label class="stack-field">Reusable setup<input id="environment-name" maxlength="60" placeholder="e.g. Frontend checks"></label>
+    <select aria-label="Saved worker environments" id="environment-list"></select>
+    <div class="section-row"><button id="environment-refresh">List</button><button id="environment-load">Load</button><button id="environment-save">Save setup</button><button id="environment-remove">Remove</button></div>
+    <p class="caption">Saves the pinned repository, check and dependency settings on this Mac. Load to pick up the last confirmed completed job. Every run uses a clean copy.</p>
     <p class="caption">Select an isolated check. Continue on the same pinned revision or schedule fresh copies. A proposal or unsuccessful check pauses recurring work.</p></fieldset>
     <button id="remote-code-go">Review source task</button>
     <div id="remote-build-schedule" hidden>
@@ -63,8 +67,9 @@
     $("remote-work-result").textContent="Draft only. Check sensitive details before you submit.";
   };
   const pairing=el("fieldset");
-  pairing.innerHTML='<legend>Pair with this Mac</legend><p class="caption">Open your selected saved conversations on another device for one hour using an SSH local forward. Keep APRIL awake. The code is only shown in the Mac confirmation. For builds, review a single run in Coding workspace.</p>'+
+  pairing.innerHTML='<legend>Pair with this Mac</legend><p class="caption">Open your selected saved conversations on another device for the selected duration using an SSH local forward. Keep APRIL awake. The code is only shown in the Mac confirmation. For builds, review a single run in Coding workspace.</p>'+
     '<label><input type="checkbox" id="pair-all">Include all currently listed saved chats (up to 1,000)</label>'+
+    '<label>Session hours<select id="pair-hours"><option>1</option><option>4</option><option>12</option><option>24</option></select></label>'+
     '<label>Messages allowed<input id="pair-turns" type="number" min="0" max="20" value="0"></label>'+
     '<button id="pair-begin">Review pairing</button> <button id="pair-check">Check</button> <button id="pair-end">Stop pairing</button><p class="note" role="status" id="pair-status"></p>';
   phone.after(pairing);
@@ -78,7 +83,7 @@
   $("pair-check").onclick=checkPair;
   $("pair-end").onclick=async()=>{await action(()=>api().pair_session("stop"),true);checkPair();};
   $("pair-begin").onclick=async()=>{
-    if(await action(()=>api().pair_session("start",current,model(),$("pair-all").checked,$("pair-turns").valueAsNumber)))checkPair();
+    if(await action(()=>api().pair_session("start",current,model(),$("pair-all").checked,$("pair-turns").valueAsNumber,Number($("pair-hours").value))))checkPair();
   };
   const watches=el("fieldset");watches.id="remote-watch";
   watches.innerHTML=`<legend>Limited watch</legend>
@@ -263,8 +268,7 @@
     if(result?.source?.head)$("remote-code-sha").value=result.source.head;
     $("remote-work-result").textContent=result?.source?.head?"Check the repository and branch against this commit before reviewing.":uiError||"Choose a Git checkout in Coding workspace first.";
   };
-  async function sourceTask(schedule){
-    const stamp=generation, {title,prompt,model}=spec();
+  function sourceSettings(){
     const code={repository:$("remote-code-repo").value.trim(),branch:$("remote-code-branch").value.trim(),
       base_sha:$("remote-code-sha").value.trim(),paths:$("remote-code-paths").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)};
     if(!$("remote-project").hidden&&$("remote-entire").checked){
@@ -272,6 +276,29 @@
         previous:$("remote-previous").value.trim(),track_branch:$("remote-track").checked};
     }
     if(!$("remote-check-row").hidden&&$("remote-check").value)code.check=$("remote-check").value;
+    return code;
+  }
+  for(const op of ["refresh","load","save","remove"]){
+    $("environment-"+op).onclick=async()=>{
+      const stamp=generation,select=$("environment-list"),name=$("environment-name");
+      const id=op==="save"?name.value.trim():select.value;
+      const value=await action(()=>api().worker_environment(op==="refresh"?"list":op,id,op==="save"?sourceSettings():null));
+      if(!same(stamp)||!value)return;
+      if(op==="load"){
+        const c=value.code;
+        name.value=id;$("remote-code-repo").value=c.repository;$("remote-code-branch").value=c.branch;
+        $("remote-code-sha").value=c.base_sha;$("remote-code-paths").value=c.paths.join("\n");
+        $("remote-check").value=c.check;$("remote-entire").checked=true;$("remote-root").value=c.project.root;
+        $("remote-packages").checked=c.project.packages;$("remote-previous").value=c.project.previous;$("remote-track").checked=false;
+        $("remote-work-result").textContent=value.pending?"Latest task was not confirmed complete. Check the prior job ID.":"Setup loaded. Review paths and previous job before submitting.";
+      }else{
+        select.replaceChildren();for(const item of value)select.add(new Option(item,item));
+        if(value.includes(id))select.value=id;
+      }
+    };
+  }
+  async function sourceTask(schedule){
+    const stamp=generation, {title,prompt,model}=spec(), code=sourceSettings();
     const value={title,prompt,model,web:false,providers:["github"],code};
     if(schedule){
       const first=new Date($("remote-work-first").value).getTime()/1000;
@@ -313,7 +340,8 @@
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       for(const id of ["remote-code-repo","remote-code-sha","remote-code-paths","remote-watch-match"])$(id).value="";
       for(const id of ["remote-entire","remote-packages","remote-track"])$(id).checked=false;
-      $("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
+      $("environment-list").replaceChildren();$("environment-name").value="";
+      $("pair-hours").value="1";$("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
       $("remote-root").value=$("remote-previous").value="";
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
       $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;
@@ -331,7 +359,7 @@
       const providers = $("remote-work-providers"); providers.replaceChildren();
       for (const provider of value.info?.providers || []) { const label = el("label", "check-label"), check = el("input"); check.type = "checkbox"; check.value = provider; label.append(check, document.createTextNode("Read " + provider)); providers.append(label); }
     }
-    phone.hidden=!value.connected||!value.info?.device_supported||!!state.private_chat||!!state.private||!!state.temporary;
+    phone.hidden=!value.connected||value.endpoint?.startsWith('ssh://')||!value.info?.device_supported||!!state.private_chat||!!state.private||!!state.temporary;
     phoneURL.textContent=phone.hidden?"":value.endpoint+"/phone/";
     draft.disabled=busy||!state.current_valid||!current;
     $("remote-project").hidden=!value.info?.project_supported;

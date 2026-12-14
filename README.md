@@ -1,5 +1,7 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [extended workflow guide](docs/EXTENDED_WORKFLOWS.md) covers live reload and isolated preview APIs, GitHub and GitLab review, SSH worker access, extended tasks, meeting and activity controls, team boards and managed site releases.
+
 The [GitHub studio and continuity guide](docs/STUDIO_AND_CONTINUITY.md) covers the latest repository preview, pull request reviews, resumable project jobs, work history, paired Mac sessions, team documents, meeting capture, SSH development folders and optional application hosting. It gives setup steps and limits for each workflow.
 
 The [desktop guide](docs/DECEMBER_14_DESKTOP.md) covers the original scheduled build, meeting, analysis and collaboration controls.

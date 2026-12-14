@@ -99,6 +99,7 @@
     <details><summary>Include an independent HTTPS host</summary>
     <p class="caption">Optional. The ZIP includes a Caddy configuration, Docker Compose and hosting instructions. DNS, a server and startup are separate. No upload occurs here.</p>
     <label>Site domain<input type="text" id="site-domain" maxlength="253" placeholder="demo.example.org"></label>
+    <button id="site-live-marker">Compare managed release</button>
     <label>Audience<select id="site-access"><option value="restricted">Password required</option><option value="public">Public</option></select></label>
     <label class="check-label"><input type="checkbox" id="site-backend">Include member sign-in, SQLite data, uploads, daily page counts and release switching</label>
     <p class="caption">Server configuration and account codes are required. Only use with trusted site scripts on a dedicated domain.</p></details>
@@ -131,6 +132,13 @@
     const detail = el("details"), list = el("pre", "evidence-json"); detail.append(el("summary", "", "Inspect captured file hashes"));
     list.textContent = value.files.map(file => `${file.path} · ${file.bytes} bytes · ${file.sha256}`).join("\n"); detail.append(list); $("coding-site-files").append(detail);
     paint();
+  };
+  $("site-live-marker").onclick=async()=>{
+    if(!release){$("coding-site-summary").textContent="Capture the build first.";return;}
+    const stamp=epoch,id=release.id,domain=$("site-domain").value.trim();
+    const v=await action(()=>api().check_site_release(id,domain));
+    if(v&&same(stamp)&&release?.id===id&&domain===$("site-domain").value.trim())
+      $("coding-site-summary").textContent=(v.matched?"Build marker matches · ":"Build marker differs · ")+v.digest;
   };
   $("coding-site-export").onclick = async () => {
     if (!release) return; const stamp = epoch, id = release.id;

@@ -70,7 +70,7 @@
     reader.readAsDataURL(file);
   });
   const section=el("section","section-card");
-  section.innerHTML='<h3>Automatic skills</h3><label class="check-label"><input type="checkbox" id="skill-match-enabled">Match my saved phrases for this session</label><p class="caption">Matches ordinary messages only. A changed skill needs a new approval. Connected apps and extensions still need your selection.</p><button id="manage-skill-rules">Manage matching phrases</button><div id="skill-rules"></div>';
+  section.innerHTML='<h3>Automatic skills</h3><label class="check-label"><input type="checkbox" id="skill-match-enabled">Match my saved phrases for this session</label><p class="caption">Separate alternatives with | and prefix a phrase with ~ to include similar meaning on supported Macs. Matches ordinary messages only. A changed skill needs a new approval. Connected apps and extensions still need your selection.</p><button id="manage-skill-rules">Manage matching phrases</button><div id="skill-rules"></div>';
   $("turn-skill-list").after(section);
   window.aprilUseSkillRules=()=>!!($("skill-match-enabled").checked&&!state.temporary&&!state.private_chat&&!state.private);
   $("manage-skill-rules").onclick=async()=>{

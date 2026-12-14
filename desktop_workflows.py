@@ -33,10 +33,10 @@ def set_rule(skills, owner, ident, revision, phrase, confirm):
     row = skills.get(owner, ident)
     if row["revision"] != revision:
         raise ChatError("Reload the changed skill first.")
-    phrase=" | ".join(words(part) for part in phrase.split("|"))
+    phrase=" | ".join(("~" if part.strip().startswith("~") else "")+words(part) for part in phrase.split("|"))
     if phrase and not confirm("Automatically use this skill?",
             f'When your submitted request contains any of these phrases “{phrase}”, use {row["title"]} revision {revision}.\n'
-            'Applies to ordinary chats while matching is enabled. App access stays separate.\n\n'+row["instructions"]):
+            'A ~ prefix permits similar meaning using on-device embeddings. Applies to ordinary chats while matching is enabled. App access stays separate.\n\n'+row["instructions"]):
         return False
     with skills.store.lock, skills.store.db:
         if skills.get(owner, ident) != row:
@@ -53,8 +53,21 @@ def route_skills(skills, owner, text, manual):
     if not isinstance(text,str) or len(text)>16000:
         return []
     query = " "+words(text)+" "
-    candidates = [s for s in rules(skills, owner) if s["approved"]==s["revision"]
-                  and s["id"] not in manual and any(" "+p.strip()+" " in query for p in s["phrase"].split("|"))]
+    candidates, meanings = [], []
+    for row in rules(skills,owner):
+        if row["approved"]!=row["revision"] or row["id"] in manual:
+            continue
+        phrases=[p.strip() for p in row["phrase"].split("|")]
+        if any(" "+p.lstrip("~")+" " in query for p in phrases):
+            candidates.append(row)
+        else:
+            meanings.extend((row,p[1:]) for p in phrases if p.startswith("~"))
+    if meanings and len(query.split())>=2:
+        from semantic_recall import score_candidates
+        scores=score_candidates(text,[p for _,p in meanings],enabled=True,threshold=.82)["scores"]
+        for index in sorted(scores,key=scores.get,reverse=True):
+            if meanings[index][0] not in candidates:
+                candidates.append(meanings[index][0])
     chosen = []
     for row in sorted(candidates, key=lambda item: -len(item["phrase"])):
         if len(chosen)+len(manual)>=6:

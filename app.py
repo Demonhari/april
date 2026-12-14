@@ -84,6 +84,7 @@ from build_capabilities import BuildMixin
 from team_capabilities import TeamMixin
 from pair_capabilities import PairMixin
 from activity_capabilities import ActivityMixin
+from persistent_capabilities import PersistentMixin
 from studio_capabilities import StudioMixin
 from capture_capabilities import CaptureMixin
 
@@ -142,7 +143,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -180,12 +181,13 @@ class Bridge(TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, Bui
     def _identity(self):
         self._stop_reviews()
         self._stop_table()
-        self._team_copy=None
+        self._team_copy=self._team_board=None
         self._end_pair()
         self._activity=None
         self._stop_studio()
         self._discard_capture()
         self._stop_build()
+        self._checkins={}
         self._follow_permissions={}
         self._lock_private_chats("account changed")
         self._message_render_cache.clear()
@@ -895,6 +897,12 @@ class Bridge(TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, Bui
                     raise ChatError("Choose an available model.")
                 selected_model=next(row for row in self.models if row["slug"]==model)
                 options=generation_options(options,model=selected_model)
+                if options.get("long_session") and _automation is None:
+                    if (not self._confirm_native("Allow an extended local task?",
+                            f"Use up to {options.get('max_segments',4)} segments over {options.get('max_minutes',20)} minutes. "
+                            "Each continuation can spend plan allowance. Keep APRIL open and the Mac awake. Existing action approvals still apply.")
+                            or owner!=self.owner):
+                        return {"error":"Extended task cancelled."}
                 options["_model_capabilities"]=selected_model
                 options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
                 options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))

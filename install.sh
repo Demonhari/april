@@ -21,7 +21,7 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
 .venv-chat/bin/python -m PyInstaller --noconfirm --clean --windowed --onedir \
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
-  --add-data "$PWD/site_runtime.py:." --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
+  --add-data "$PWD/site_runtime.py:." --add-data "$PWD/site_releases.py:." --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
   --add-data "$PWD/.april-build/build_identity.json:." \
   --add-data "$PWD/evals/response_cases.json:evals" \
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \

@@ -201,14 +201,15 @@ class WorkLedger:
 
     def pause(self, owner, run_id, payload, options):
         """Persist only bounded task evidence and selection metadata, never calls."""
-        from work_continuation import safe_options, MAX_SEGMENTS
+        from work_continuation import safe_options, segment_limit
         if not isinstance(payload,dict) or not isinstance(options,dict):
             raise ChatError("Invalid continuation checkpoint.")
+        limit = segment_limit(options)
         segment = options.get("_continuation_segment",1)
-        if type(segment) is not int or not 1 <= segment <= MAX_SEGMENTS:
+        if type(segment) is not int or not 1 <= segment <= limit:
             raise ChatError("Invalid work segment.")
         stateful = payload.get("stateful_calls",[])
-        if (not isinstance(stateful,list) or len(stateful)>48*MAX_SEGMENTS or any(
+        if (not isinstance(stateful,list) or len(stateful)>48*limit or any(
                 not isinstance(item,dict) or set(item)-{"key","tool","outcome"}
                 or not re.fullmatch(r"[a-f0-9]{64}",str(item.get("key","")))
                 or not re.fullmatch(r"[a-z_]{1,30}\.[A-Za-z_]{1,60}",str(item.get("tool","")))
@@ -237,7 +238,7 @@ class WorkLedger:
                 raise ChatError("Continuation checkpoint exceeds its safe storage limit.")
             clean["stateful_calls"] = stateful
             encoded = json.dumps(clean,ensure_ascii=False)
-            if len(encoded.encode("utf-8"))>160000:
+            if len(encoded.encode("utf-8"))>(160000 if limit<=12 else 45000+limit*48*240):
                 raise ChatError("Continuation checkpoint exceeds its safe storage limit.")
             scope = options.get("_resume_scope","")
             if not isinstance(scope,str) or len(scope)>200:
@@ -246,7 +247,7 @@ class WorkLedger:
                 (run_id,owner,run["chat_id"],chat.get("project",""),json.dumps(saved_options),scope,encoded,time.time()))
             self.store.db.execute("UPDATE work_runs SET checkpoint=?,status='paused',updated=? WHERE owner=? AND id=?",
                 (encoded,time.time(),owner,run_id))
-        return {"saved":True,"segment":segment,"can_continue":segment<MAX_SEGMENTS}
+        return {"saved":True,"segment":segment,"can_continue":segment<limit}
 
     def continuation(self, owner, chat_id, run_id=None):
         """Get only the latest unconsumed pause in the same account and project."""
@@ -266,12 +267,14 @@ class WorkLedger:
             return {**dict(row),"options":json.loads(row["options"]),"checkpoint":json.loads(row["checkpoint"])}
 
     def claim_continuation(self, owner, chat_id, run_id, options, scope):
-        from work_continuation import safe_options, MAX_SEGMENTS
+        from work_continuation import safe_options, segment_limit
         with self.store.lock,self.store.db:
             saved = self.continuation(owner,chat_id,run_id)
             checkpoint = saved["checkpoint"]
-            if checkpoint["segment"] >= MAX_SEGMENTS:
-                raise ChatError("This task reached twelve work segments. Review its checkpoint before starting a new task.")
+            limit=segment_limit(saved["options"])
+            if checkpoint["segment"] >= limit:
+                name="twelve" if limit==12 else str(limit)
+                raise ChatError(f"This task reached {name} work segments. Review its checkpoint before starting a new task.")
             if (saved["options"] != safe_options(options) or saved["scope"]!=scope
                     or set(checkpoint.get("providers",[]))!=set(options.get("providers",()))
                     or set(checkpoint.get("write_providers",[]))!=set(options.get("write_providers",()))):
@@ -398,11 +401,12 @@ class WorkLedger:
         successful = [{key: r[key] for key in ("provider", "action", "result")}
                       for r in details["receipts"] if r["status"] == "succeeded"]
         failed_steps = [s for s in latest["steps"] if s["status"] in {"failed", "blocked"}] if latest else []
-        from work_continuation import MAX_SEGMENTS
+        from work_continuation import segment_limit
         try:
             continuation = self.continuation(owner,chat_id)
         except ChatError:
             continuation = None
+        limit=segment_limit(continuation["options"] if continuation else {})
         return {"status": latest["status"] if latest else "not_started",
                 "plan": latest.get("plan") if latest else None,
                 "summary": checkpoint.get("summary", ""), "next_step": checkpoint.get("next_step", ""),
@@ -410,9 +414,9 @@ class WorkLedger:
                 "unresolved_action_count": unresolved["count"], "unresolved_actions_truncated": unresolved["truncated"],
                 "completed_actions": successful, "failed_steps": failed_steps[-10:],
                 "can_resume": not latest or latest["status"] != "running",
-                "can_continue":bool(continuation and continuation["checkpoint"].get("segment",1)<MAX_SEGMENTS),
+                "can_continue":bool(continuation and continuation["checkpoint"].get("segment",1)<limit),
                 "segment":checkpoint.get("segment"),"budget":checkpoint.get("budget"),
-                "max_segments":MAX_SEGMENTS,
+                "max_segments":limit,
                 "selection":continuation["options"] if continuation else None,
                 "guidance": "Check uncertain provider outcomes before any retry. Preserve successful actions; use new reviewed proposals for further writes."}
 

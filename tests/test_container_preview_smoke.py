@@ -85,6 +85,23 @@ class ContainerPreviewSmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr[-2000:])
         return json.loads(result.stdout)[0]
 
+    def test_isolated_project_api_and_nested_module(self):
+        from site_bundle import bundle
+        page,missing=bundle({
+            "index.html":b'<body style="background:red"><script type="module" src="/app/main.js"></script>',
+            "app/main.js":b'import {run} from "./run.js";run()',
+            "app/run.js":b"""export async function run(){
+                const r=await fetch('/api/test',{method:'POST',body:'{"test":42}'});
+                if((await r.json()).ok)document.body.style.background='lime';
+            }""",
+        },'def handle(method,path,body):\n    return {"ok": method=="POST" and path=="/api/test" and body=={"test":42}}')
+        self.assertEqual(missing,0)
+        session=self.module.InteractivePreview("offline-test-owner",page)
+        try:
+            self.wait_green(session,(60,100))
+        finally:
+            session.close()
+
     def test_real_network_denial_browser_sandbox_and_user_interaction(self):
         evidence=self.module.container_policy_probe(self.runtime)
         self.assertEqual(evidence["uid"],1000)

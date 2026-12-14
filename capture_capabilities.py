@@ -13,6 +13,8 @@ from media import visual_feedback
 
 class Capture:
     def __init__(self,owner,chat,mode,question,session=None,clock=time.monotonic,extended=False):
+        self.quiet_stop=False
+        self.last_speech=None
         self.extended=extended
         self.id=uuid.uuid4().hex
         self.owner,self.chat,self.mode,self.question,self.session=owner,chat,mode,question,session
@@ -30,6 +32,8 @@ class Capture:
         with self.lock:
             if not self.closed and not self.error:
                 key=(label,epoch)
+                if text.strip() and self.fragments.get(key,(0,None))[1]!=text[:6000]:
+                    self.last_speech=self.clock()
                 previous=self.fragments.get(key)
                 self.fragments[key]=(previous[0] if previous else int(self.clock()-self.started),text[:6000])
                 if sum(len(t) for _,t in self.fragments.values())>(360000 if self.extended else 64000):
@@ -45,6 +49,7 @@ class Capture:
 
     def expired(self):
         return (self.closed or self.error or self.clock()-self.last>8 or
+                (self.mode=="meeting" and self.quiet_stop and self.last_speech is not None and self.clock()-self.last_speech>=180) or
                 self.clock()-self.started>=(3600 if self.mode=="meeting" else 120)*(4 if self.extended and self.mode=="meeting" else 5 if self.extended else 1)
                 or self.sent>=(60 if self.extended else 12))
 
@@ -95,10 +100,10 @@ class CaptureMixin:
         if value:
             value.stop()
 
-    def begin_capture(self,chat_id,mode,locale,question="",extended=False):
+    def begin_capture(self,chat_id,mode,locale,question="",extended=False,quiet_stop=False):
         def action():
             owner=self._require()
-            if (type(extended) is not bool or mode not in ("screen","camera","meeting") or not isinstance(locale,str)
+            if (type(quiet_stop) is not bool or type(extended) is not bool or mode not in ("screen","camera","meeting") or not isinstance(locale,str)
                     or not re.fullmatch(r"[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,8}){0,3}",locale)
                     or self._chat_store(owner,chat_id) is not self.store):
                 raise ChatError("Choose a supported language and an ordinary saved conversation.")
@@ -124,11 +129,14 @@ class CaptureMixin:
                 notice=(f"Share your {source} with this billed voice session for up to {10 if extended else 2} minutes. "
                         f"Up to {60 if extended else 12} frames will be sent automatically, at least 10 seconds apart when listening. "
                         "Sensitive information may be visible. Close Voice or choose Stop to end sharing.\n\n"+question)
+            if quiet_stop and mode=="meeting":
+                notice+=" Stop after three minutes without new recognized speech after the first phrase."
             if not self._confirm_native("Start "+mode+" capture?",notice):
                 return False
             if self.owner!=owner or session and session is not self._realtime_voice:
                 raise ChatError("The audio session or account changed.")
             value=Capture(owner,chat_id,mode,question,session,extended=extended)
+            value.quiet_stop=quiet_stop
             value.source=MacCapture(mode,locale,value.phrase,value.sample,value.failed)
             try:
                 value.source.start()
@@ -144,7 +152,7 @@ class CaptureMixin:
             return value.poll()
         return self._action(action)
 
-    def meeting_events(self,chat_id):
+    def meeting_events(self,chat_id,provider="calendar"):
         def action():
             import asyncio
             from datetime import datetime,timezone,timedelta
@@ -152,13 +160,31 @@ class CaptureMixin:
             owner=self._require()
             if self._chat_store(owner,chat_id) is not self.store:
                 raise ChatError("Choose an ordinary conversation.")
-            if not self._confirm_native("Read Google Calendar?",
+            if provider not in ("calendar","microsoft"):
+                raise ChatError("Choose Google Calendar or Microsoft 365.")
+            microsoft=provider=="microsoft"
+            if not self._confirm_native("Read Outlook Calendar?" if microsoft else "Read Google Calendar?",
                     "List primary calendar events from four hours ago through the next day. Only a title you select is copied into notes."):
                 return False
             now=datetime.now(timezone.utc)
-            token=self.connections.token(owner,"calendar")
-            data=asyncio.run(read_connected("calendar","list_events",
-                {"start":(now-timedelta(hours=4)).isoformat(),"end":(now+timedelta(days=1)).isoformat()},token))
+            if owner!=self.owner:
+                return False
+            token=self.connections.token(owner,provider)
+            args={"start":(now-timedelta(hours=4)).isoformat(),"end":(now+timedelta(days=1)).isoformat()}
+            if microsoft:
+                from extra_connectors import read_extra
+                data=asyncio.run(read_extra(provider,"list_events",{**args,"page_token":""},token))
+                if self.owner!=owner:
+                    return False
+                def when(row):
+                    start=row.get("start") or {}
+                    raw=str(start.get("dateTime",""))[:40]
+                    if raw and start.get("timeZone")=="UTC" and not re.search(r"(?:Z|[+-]\d\d:\d\d)$",raw):
+                        raw+="Z"
+                    return raw
+                return [{"title":str(row["subject"])[:240],"when":when(row)}
+                        for row in data["events"] if row.get("subject") and not row.get("isCancelled")]
+            data=asyncio.run(read_connected("calendar","list_events",args,token))
             if self.owner!=owner:
                 return False
             return [{"title":str(row["summary"])[:240],"when":str(row.get("start",{}).get("dateTime",""))[:40]}

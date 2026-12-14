@@ -61,6 +61,22 @@ class ContinuationLedgerTests(unittest.TestCase):
         self.assertNotIn("_resume_scope",safe_options({**self.options,"access_token":"never-persist-me"}))
         self.assertNotIn("access_token",self.store.db.execute("SELECT options FROM work_continuations WHERE run_id=?",(run,)).fetchone()[0])
 
+    def test_extended_checkpoint_binds_original_segment_limit(self):
+        self.options.update(auto_continue=True,long_session=True,max_segments=24,max_minutes=240,
+                            _continuation_segment=12)
+        run=self.pause()
+        plan=self.ledger.resume_plan("a",self.chat)
+        self.assertEqual(plan["max_segments"],24)
+        self.assertTrue(plan["can_continue"])
+        with self.assertRaises(ChatError):
+            self.ledger.claim_continuation("a",self.chat,run,self.options|{"max_segments":96},"selected-resources")
+        self.assertEqual(self.ledger.claim_continuation("a",self.chat,run,self.options,"selected-resources")["segment"],13)
+        self.options["_continuation_segment"]=24
+        run=self.pause()
+        self.assertFalse(self.ledger.resume_plan("a",self.chat)["can_continue"])
+        with self.assertRaisesRegex(ChatError,"24"):
+            self.ledger.claim_continuation("a",self.chat,run,self.options,"selected-resources")
+
     def test_completed_and_uncertain_receipts_remain_visible_and_max_segments_stop(self):
         self.options["_continuation_segment"]=12
         run=self.pause()

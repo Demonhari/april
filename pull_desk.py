@@ -32,7 +32,7 @@ def annotate(patch):
 
 
 async def fetch(repository, number, inbox, token, transport=None):
-    if inbox not in ("open", "authored", "assigned") or type(number) is not int or not 0 <= number < 10**9:
+    if inbox not in ("open", "authored", "assigned","team") or type(number) is not int or not 0 <= number < 10**9:
         raise ChatError("Choose a pull request or inbox.")
     if number or inbox == "open":
         repository, _ = repository_target(repository,"main")
@@ -57,12 +57,17 @@ async def fetch(repository, number, inbox, token, transport=None):
         try:
             if inbox != "open" and not number:
                 role = "author" if inbox=="authored" else "review-requested"
-                result = await get("/search/issues?q=is:pr+is:open+"+role+":@me&per_page=50")
+                query=role+":@me"
+                if inbox=="team":
+                    if not isinstance(repository,str) or not re.fullmatch(r"[\w-]{1,80}/[\w-]{1,100}",repository,re.ASCII):
+                        raise ChatError("Enter organization/team-slug.")
+                    query="team-review-requested:"+repository
+                result = await get("/search/issues?q=is:pr+is:open+"+query+"&per_page=50")
                 return {"items":[card(row) for row in result["items"]]}
             root = "/repos/"+repository
             pulls = await get(root+"/pulls?state=open&per_page=50")
             if not number:
-                return {"items":[card(row) for row in pulls]}
+                return {"items":[card(row)|{"head":row.get("head",{}).get("sha","")} for row in pulls]}
             target = root+"/pulls/"+str(number)
             pr = await get(target)
             head = pr["head"]["sha"]
@@ -92,3 +97,52 @@ async def fetch(repository, number, inbox, token, transport=None):
                                  "author":safe(c["user"]["login"])} for c in comments] if isinstance(comments,list) else None}
         except (ValueError, KeyError, TypeError, httpx.HTTPError):
             raise ChatError("GitHub returned incomplete review data.") from None
+
+
+def gitlab_project(name):
+    if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_][\w.-]{0,80}(?:/[A-Za-z0-9_][\w.-]{0,80}){1,6}",name,re.ASCII):
+        raise ChatError("Enter a GitLab.com namespace/project.")
+    return name
+
+
+async def merge_requests(project,number,token,transport=None):
+    from urllib.parse import quote
+    path="https://gitlab.com/api/v4/projects/"+quote(gitlab_project(project),safe="")+"/merge_requests"
+    if (type(number) is not int or not 0<=number<10**9 or not isinstance(token,str)
+            or not re.fullmatch(r"[!-~]{10,512}",token)):
+        raise ChatError("Check the GitLab project, merge request and read-only token.")
+    async with httpx.AsyncClient(transport=transport,trust_env=False,follow_redirects=False,timeout=20) as client:
+        async def get(route):
+            async with client.stream("GET",path+route,headers={"PRIVATE-TOKEN":token}) as res:
+                res.raise_for_status()
+                raw=bytearray()
+                async for part in res.aiter_bytes(65536):
+                    raw.extend(part)
+                    if len(raw)>3_000_000:
+                        raise ValueError()
+                return json.loads(raw)
+        def safe(text,limit=500):
+            return _redact_text(str(text or ""),(token,))[:limit]
+        def card(row):
+            return {"repository":project,"number":int(row["iid"]),"title":safe(row["title"])}
+        try:
+            if not number:
+                return {"items":[card(r) for r in (await get("?state=opened&per_page=50"))[:50]]}
+            target="/"+str(number)
+            pr=await get(target)
+            diffs=await get(target+"/diffs?per_page=50")
+            check=await get(target)
+            if (pr["sha"]!=check["sha"] or pr.get("diff_refs")!=check.get("diff_refs")
+                    or not re.fullmatch("[a-f0-9]{40}",pr["sha"]) or pr["iid"]!=number):
+                raise ValueError()
+            files=[]
+            budget=240000
+            for item in diffs[:50]:
+                patch=safe(item.get("diff"),min(budget,48000))
+                budget-=len(patch)
+                files.append({"path":safe(item["new_path"],300),"rows":annotate(patch),
+                              "partial":not patch or len(patch)!=len(item["diff"]) or len(patch.splitlines())>1800})
+            return {**card(pr),"head":pr["sha"],"base":safe(pr["target_branch"]),"files":files,
+                    "checks":["GitLab · read-only diff"],"comments":None,"related":[]}
+        except (ValueError,KeyError,TypeError,httpx.HTTPError,AttributeError):
+            raise ChatError("GitLab could not confirm this diff. Check read_api access and reload.") from None

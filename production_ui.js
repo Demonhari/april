@@ -148,9 +148,9 @@
   $("maintenance-export").onclick = () => action(() => api().export_diagnostics());
 
   const sync = el("section", "section-card");
-  sync.innerHTML = `<h3>Automatic encrypted sync</h3><p class="caption">Sync selected projects every five minutes while APRIL is open and idle. Select several projects with Command-click. Enable again after restarting or reconnecting.</p><select id="auto-sync-projects" multiple aria-label="Projects for automatic sync"></select><div class="section-row"><button id="auto-sync-enable">Enable for this session</button><button id="auto-sync-disable">Stop automatic sync</button></div><p id="auto-sync-status" class="note"></p>`;
+  sync.innerHTML = `<h3>Automatic encrypted sync</h3><p class="caption">Sync selected projects while APRIL is open and idle. Select several projects with Command-click. Enable again after restarting or reconnecting.</p><label>Interval<select id="auto-sync-period"><option value="300">5 minutes</option><option value="60">1 minute</option><option value="900">15 minutes</option><option value="3600">1 hour</option></select></label><select id="auto-sync-projects" multiple aria-label="Projects for automatic sync"></select><div class="section-row"><button id="auto-sync-enable">Enable for this session</button><button id="auto-sync-disable">Stop automatic sync</button></div><p id="auto-sync-status" class="note"></p>`;
   $("project-sharing-dialog").querySelector(".dialog-body").append(sync);
-  $("auto-sync-enable").onclick = () => action(() => api().configure_auto_sync(Array.from($("auto-sync-projects").selectedOptions).map(option => option.value), 300));
+  $("auto-sync-enable").onclick = () => action(() => api().configure_auto_sync(Array.from($("auto-sync-projects").selectedOptions).map(option => option.value), Number($("auto-sync-period").value)));
   $("auto-sync-disable").onclick = () => action(() => api().configure_auto_sync([], 300));
 
   const docField = $("document-body"), previewGrid = el("div", "document-preview-grid"), preview = el("div", "document-rendered");

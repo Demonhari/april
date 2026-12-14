@@ -36,6 +36,13 @@ def endpoint_url(value):
     except ValueError:raise RemoteError("Use a public HTTPS worker origin on port 443, without a path or credentials.") from None
 
 
+def worker_endpoint(value):
+    if isinstance(value,str) and value.startswith("ssh://"):
+        from worker_ssh import destination
+        return "ssh://"+destination(value)
+    return endpoint_url(value)
+
+
 async def public_host(host):
     try:
         rows=await asyncio.to_thread(socket.getaddrinfo,host,443,type=socket.SOCK_STREAM)
@@ -70,7 +77,7 @@ class RemoteClient:
             try:
                 value=json.loads(raw) if raw else None
                 if value is not None and (not isinstance(value,dict) or set(value)-{"endpoint","api_key","info","connection_id"}
-                        or not {"endpoint","api_key","info"} <= set(value) or endpoint_url(value["endpoint"])!=value["endpoint"]):raise ValueError()
+                        or not {"endpoint","api_key","info"} <= set(value) or worker_endpoint(value["endpoint"])!=value["endpoint"]):raise ValueError()
                 if value is not None and "connection_id" in value and not re.fullmatch(r"[0-9a-f]{32}",str(value["connection_id"])):raise ValueError()
             except (ValueError,TypeError,KeyError):raise RemoteError("The saved worker connection needs reconnecting.") from None
             self.cache[key]=value
@@ -100,8 +107,12 @@ class RemoteClient:
 
     async def request(self,owner,method,path,payload=None,*,config=None,transport=None):
         config=config or self.config(owner)
-        endpoint=endpoint_url(config["endpoint"])
-        if transport is None:await public_host(urlsplit(endpoint).hostname)
+        endpoint=worker_endpoint(config["endpoint"])
+        if endpoint.startswith("ssh://"):
+            from worker_ssh import WorkerSSH
+            transport=transport or WorkerSSH(endpoint)
+            endpoint="https://worker.invalid"
+        elif transport is None:await public_host(urlsplit(endpoint).hostname)
         headers={"Authorization":"Bearer "+config["api_key"],"X-April-Owner":namespace(owner),"Accept":"application/json"}
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(30,connect=10),trust_env=False,follow_redirects=False,transport=transport) as client:
@@ -122,7 +133,7 @@ class RemoteClient:
             raise RemoteError("The worker request did not return a confirmed result. Refresh remote jobs before repeating a submission.",503) from None
 
     async def connect(self,owner,endpoint,api_key,transport=None):
-        endpoint=endpoint_url(endpoint)
+        endpoint=worker_endpoint(endpoint)
         if not isinstance(api_key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}",api_key):raise RemoteError("Enter the worker's random API key in the native secure field.")
         config={"endpoint":endpoint,"api_key":api_key,"info":{},"connection_id":uuid.uuid4().hex}
         info=await self.request(owner,"GET","/v1/status",config=config,transport=transport)

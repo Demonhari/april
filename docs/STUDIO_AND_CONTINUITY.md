@@ -1,6 +1,6 @@
 # GitHub studio, work history and devices
 
-Rebuild the Mac app to install the controls. Existing accounts keep their current chat, permissions and local storage. No hosted worker, SSH mount, recording, team account or web service starts on launch. When these instructions differ from earlier guides, use the limits here.
+For updated controls and limits, see [Extended work on Mac](EXTENDED_WORKFLOWS.md). Rebuild the Mac app to install the controls. Existing accounts keep their current chat, permissions and local storage. No hosted worker, SSH mount, recording, team account or web service starts on launch.
 
 ## Preview the latest GitHub revision
 
@@ -10,7 +10,7 @@ Rebuild the Mac app to install the controls. Existing accounts keep their curren
 4. Choose **Preview latest commit**. Review the archive read and any separate build request. Compare the displayed commit and omitted-file count with the source you intended. APRIL verifies the Git blob hashes and checks the branch again after download. Your local checkout stays untouched.
 5. Click the rendered page to interact. **Comment on a point** adds a reviewed screenshot copy and coordinates to a draft. **Record demo** captures up to 30 preview frames, then saves a GIF to your chosen destination.
 
-Only pixels reach the chat window. The preview inlines local scripts, styles and supported images into an offline entry page. External APIs, server rendering, arbitrary routes, dynamic imports and remote fonts can be unavailable. Missing resources can affect appearance. Use a single-page build with bundled assets. A changed input or an unconfirmed build blocks rendering of build output.
+Only pixels reach the chat window. The preview inlines supported assets and resolves literal local JavaScript module imports inside the offline sandbox. External APIs, server rendering, arbitrary routes, computed imports and remote fonts can be unavailable. Missing resources can affect appearance. Use a single-page build with bundled assets. A changed input or an unconfirmed build blocks rendering of build output.
 
 ## Review pull requests
 
@@ -34,9 +34,9 @@ In **Hosted read-only work**, select a model and isolated check. Enter the repos
 
 In **Responsibilities**, link work or schedules and enable automatic preparation. Review a limit of 1–20 automatic runs. Each approval covers that objective revision and model for the current app session. Up to two independent follow-ups may begin together, subject to task capacity. Each gets three segments or 15 minutes. Checks can move closer to linked scheduled or running work. Completed follow-ups alone never trigger another run. A failed or unresolved item needs attention.
 
-**Work history** records only the app names you select, coarse types of completed APRIL desktop actions and notes you add. It samples foreground app changes every five seconds while the original saved conversation remains active. A lost heartbeat, a chat change or eight hours ends collection. The local account retains up to 1,000 entries. **Clear history** removes these entries and stops recording. No window contents, typing or control values are captured. Review repeated steps, edit the demonstration and save a skill or draft a replay. Replays use fresh app grants and action reviews. Saved skills survive history clearing.
+By default **Work history** records the app names you select, coarse types of completed APRIL desktop actions and notes you add. It samples foreground app changes every five seconds while the original saved conversation remains active. A lost heartbeat, a chat change or eight hours ends collection. The local account retains up to 1,000 entries. **Clear history** removes these entries and stops recording. No window contents, typing or control values are captured. Review repeated steps, edit the demonstration and save a skill or draft a replay. Replays use fresh app grants and action reviews. Saved skills survive history clearing.
 
-A selected meeting app appearing in front can prompt a reminder. This detects the app, not whether a call has started. In **Voice**, read Google Calendar with a separate approval to select an event. Verify participant consent before recording. The default limits are one hour for meetings and two minutes for visuals. The extended option allows up to four hours or 360,000 transcript characters for meetings, and up to ten minutes or 60 visual frames for a linked billed voice session. Keep Voice open. Closing or hiding the app stops capture. For long transcripts, **Save page in Space** splits the text into pages. **Summarize and draft actions** sends the reviewed transcript, focus and notes to the chosen model. A large request can exceed the model's available context. Actions remain drafts.
+A selected meeting app appearing in front can prompt a reminder. An active input device can suggest a call, but cannot identify the source. In **Voice**, read Google Calendar or Outlook with a separate approval to select an event. Verify participant consent before recording. The default limits are one hour for meetings and two minutes for visuals. The extended option allows up to four hours or 360,000 transcript characters for meetings, and up to ten minutes or 60 visual frames for a linked billed voice session. Keep Voice open. Closing or hiding the app stops capture. For long transcripts, **Save page in Space** splits the text into pages. **Summarize and draft actions** sends the reviewed transcript, focus and notes to the chosen model. A large request can exceed the model's available context. Actions remain drafts.
 
 ## Paired device
 
@@ -48,7 +48,7 @@ Use your own authenticated SSH client to forward the displayed port from the oth
 ssh -N -T -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:51234:127.0.0.1:51234 my-mac
 ```
 
-On a phone use the equivalent local forwarding option. Open [the loopback page](http://127.0.0.1:51234) using the actual port, enter the code and connect. Do not publicly proxy the port. The Mac serves the selected chat text directly. No separate copy of attachments or account history is synchronized to a cloud account. Keep the Mac awake. The code expires after one hour, sign-out, app exit, replacement or **Stop pairing**. Disconnecting the page clears its local display. To revoke the session use **Stop pairing** on the Mac.
+On a phone use the equivalent local forwarding option. Open [the loopback page](http://127.0.0.1:51234) using the actual port, enter the code and connect. Do not publicly proxy the port. The Mac serves the selected chat text directly. No separate copy of attachments or account history is synchronized to a cloud account. Keep the Mac awake. The code expires after the selected 1, 4, 12 or 24 hours, sign-out, app exit, replacement or **Stop pairing**. Disconnecting the page clears its local display. To revoke the session use **Stop pairing** on the Mac.
 
 For coding approval choose **Review one run with paired device** in **Scheduled builds**. The Mac first reviews the exact task, path and source digest. The paired device can approve or decline once. Changed grants or source block execution. **Stop schedule** cancels a pending request. Review build outcomes on the Mac. Phone access to separately hosted read-only jobs remains independent.
 

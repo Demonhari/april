@@ -52,6 +52,10 @@ def team(db,token,data,now):
         file TEXT,version INTEGER,actor TEXT,kind TEXT,body TEXT,at INTEGER)""")
     op=data.get("action")
     base={"action","project"}
+    if op in ("board","post","context","schedule","claim","complete","retire"):
+        if token in str(data):
+            raise ValueError()
+        return board(db,actor,role,project,data,now)
     if op=="list" and set(data)==base:
         return 200,{"role":role,"files":[dict(r) for r in db.execute("""SELECT file,MAX(version) version
             FROM team_files WHERE project=? GROUP BY file ORDER BY MAX(at) DESC LIMIT 200""",(project,))]}
@@ -91,3 +95,59 @@ def team(db,token,data,now):
     else:
         db.execute("INSERT INTO team_thread VALUES(NULL,?,?,?,?,?,?,?)",(*args,version,actor,op,body,now))
     return 200,{"version":version,"actor":actor}
+
+
+def board(db,actor,role,project,request,now):
+    """One version across team context, discussion and human-claimed due work."""
+    db.execute("""CREATE TABLE IF NOT EXISTS project_boards(
+        project TEXT PRIMARY KEY,version INTEGER NOT NULL,state TEXT NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO project_boards VALUES(?,1,?)",
+               (project,json.dumps({"context":"","thread":[],"tasks":[]})))
+    revision,raw=db.execute("SELECT version,state FROM project_boards WHERE project=?",(project,)).fetchone()
+    state=json.loads(raw)
+    op=request["action"]
+    if op=="board":
+        if set(request)!={"action","project"}:
+            raise ValueError()
+    else:
+        if role=="viewer" or (op!="post" and role not in ("editor","owner")):
+            return 403,{"error":"Your role cannot change this board."}
+        if type(request.get("version")) is not int or request["version"]!=revision:
+            return 409,{"error":"Refresh the project board."}
+        base={"project","version","action"}
+        if op in ("post","context","schedule"):
+            if set(request)!=base|{"body"} or not isinstance(request["body"],str):
+                raise ValueError()
+            body=request["body"].strip()
+            if not 1<=len(body)<=2000 or "\0" in body:
+                raise ValueError()
+            if op=="post":
+                state["thread"]=(state["thread"]+[{"body":body,"actor":actor,"at":now}])[-100:]
+            elif op=="context":
+                state["context"]=body
+            else:
+                if len(state["tasks"])>=50:
+                    raise ValueError()
+                state["tasks"].append({"id":revision,"body":body,"due":int(now),"claimed":"","last":None})
+        elif op in ("claim","complete","retire"):
+            if set(request)!=base|{"id"} or type(request["id"]) is not int:
+                raise ValueError()
+            row=next((r for r in state["tasks"] if r["id"]==request["id"]),None)
+            if not row:
+                raise ValueError()
+            if op=="retire" and role=="owner":
+                state["tasks"].remove(row)
+            elif op=="claim" and not row["claimed"] and row["due"]<=now:
+                row["claimed"]=actor
+            elif op=="complete" and row["claimed"]==actor:
+                row.update(claimed="",last={"actor":actor,"at":now},due=int(now)+86400)
+            else:
+                return 409,{"error":"Check task ownership or due time."}
+        else:
+            raise ValueError()
+        changed=db.execute("UPDATE project_boards SET state=?,version=version+1 WHERE project=? AND version=?",
+                           (json.dumps(state),project,revision))
+        if changed.rowcount!=1:
+            return 409,{"error":"Refresh the board."}
+        revision+=1
+    return 200,dict(state,version=revision,project=project,account=actor,role=role)

@@ -265,6 +265,9 @@ def tick(bridge, immediate=False):
             except Exception:
                 bridge.error = "Could not prepare a local follow-up. Review your responsibilities; no follow-up was started."
         try:
+            if (getattr(bridge,"_checkins",None) and not getattr(bridge,"_private_view_chat",None)
+                    and bridge._tick_checkins()):
+                return True
             job = bridge.schedules.claim(bridge.owner)
         except Exception:
             bridge.error = "Could not read scheduled work. No scheduled request was started."

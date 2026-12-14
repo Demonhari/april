@@ -5,12 +5,15 @@
   dialog.innerHTML='<div class="dialog-body"><div class="section-row"><h2 class="grow">Work history</h2><button id="demonstration-close">Close</button></div>'+
     '<p class="caption">Opt in to record selected app switches, completed desktop action types and your notes in this conversation for up to eight hours. Keep APRIL running. No screen contents or keystrokes.</p>'+
     '<label class="stack-field">App names<input id="demonstration-apps" maxlength="500" value="Xcode, Terminal, Safari, zoom.us, Microsoft Teams, FaceTime"></label>'+
-    '<div class="section-row"><button id="demonstration-start">Start demonstration</button><button id="demonstration-stop">Stop</button><button id="demonstration-refresh">Refresh</button><button id="demonstration-clear">Clear history</button></div>'+
+    '<label><input id="demonstration-clicks" type="checkbox"> Estimate button clicks in supported Mac editors (Accessibility)</label>'+
+    '<label><input id="demonstration-memory" type="checkbox"> Remember app sequence for seven days when I press Stop</label>'+
+    '<div class="section-row"><button id="demonstration-start" >Start demonstration</button><button id="demonstration-stop">Stop</button><button id="demonstration-refresh">Refresh</button><button id="demonstration-clear">Clear history</button></div>'+
     '<div class="section-row"><input id="demonstration-note" class="grow" placeholder="Describe a step or decision" maxlength="300"><button id="demonstration-add">Add step</button></div>'+
     '<p class="note" id="demonstration-result" role="status"></p><p class="caption" id="demonstration-suggestions"></p>'+
     '<label class="stack-field">Recorded workflow<select id="demonstration-session"></select></label>'+
     '<label class="stack-field">Review and refine the steps<textarea id="demonstration-steps" rows="9" maxlength="20000"></textarea></label>'+
-    '<input id="demonstration-title" placeholder="Skill name" maxlength="100"><div class="section-row"><button id="demonstration-save">Save as skill</button><button id="demonstration-use">Draft replay in chat</button></div></div>';
+    '<input id="demonstration-title" placeholder="Skill name" maxlength="100"><div class="section-row"><button id="demonstration-save">Save as skill</button><button id="demonstration-use">Draft replay in chat</button><button id="demo-guide">Guide step by step</button></div>'+
+    '<section id="demo-replay" class="section-card" hidden><p class="note" id="demo-progress" role="status"></p><p id="demo-current"></p><button id="demo-draft">Draft this step in chat</button> <button id="demo-done">Mark complete</button> <button id="demo-cancel">End guide</button></section></div>';
   document.body.append(dialog);
   const status=$("demonstration-result"),sessions=$("demonstration-session"),steps=$("demonstration-steps");
   let active=false,rows=[],scope="",seq=0;
@@ -20,26 +23,51 @@
     $("demonstration-stop").disabled=$("demonstration-add").disabled=!active;
     $("demonstration-start").disabled=active;
   };
+  let guide=[],index=0;
+  function guideEnd(){
+    guide=[];index=0;$("demo-replay").hidden=true;$("demo-current").textContent=$("demo-progress").textContent="";
+  }
+  function guidePaint(){
+    if(index>=guide.length){guideEnd();status.textContent="All steps marked complete.";return;}
+    $("demo-replay").hidden=false;$("demo-current").textContent=guide[index];
+    $("demo-progress").textContent="Step "+(index+1)+" of "+guide.length+" · Check the current target and result before continuing.";
+  }
+  $("demo-guide").onclick=()=>{
+    if(active){status.textContent="Stop recording before starting the guide.";return;}
+    guide=steps.value.split("\n").map(t=>t.trim()).filter(Boolean);index=0;
+    if(guide.length)guidePaint();else status.textContent="Choose or enter a workflow first.";
+  };
+  $("demo-cancel").onclick=guideEnd;
+  $("demo-done").onclick=()=>{if(guide.length){index++;guidePaint();}};
+  $("demo-draft").onclick=()=>{
+    if(!guide.length||$("input").value.trim()){status.textContent="Use a blank chat draft.";return;}
+    $("input").value="Help with this demonstrated step. Check the live target and ask for approval before acting.\n\n"+guide[index];
+    $("input").dispatchEvent(new Event("input"));dialog.close();
+  };
+  steps.oninput=guideEnd;
   sessions.onchange=()=>{
+    guideEnd();
     steps.value=rows.filter(row=>row.session===sessions.value).map(row=>
       new Date(row.at*1000).toLocaleTimeString()+" · "+row.step).join("\n");
   };
   async function run(op,value=""){
     const stamp=seq;
-    const r=await action(()=>api().activity_log(current,op,value),true);
+    const r=await action(()=>api().activity_log(current,op,value,$("demonstration-clicks").checked,$("demonstration-memory").checked),true);
     if(!r||stamp!==seq)return;
     if(op==="stop"){paint(false);return run("list");}
     if(op==="note")$("demonstration-note").value="";
     paint(r.active);rows=r.steps;
     status.textContent=active?"Recording selected app changes. Refresh to see new steps.":"Recording is off.";
     $("demonstration-suggestions").textContent=r.patterns.length?"Consider making a skill for repeated steps · "+r.patterns.join(", "):"";
+    if(r.summary)status.textContent+=" "+r.summary;
+    if(active&&$("demonstration-clicks").checked)status.textContent+=r.sampling?" Sampling clicks.":" Click sampling unavailable or starting.";
     sessions.replaceChildren();const seen=new Set();
     for(const row of rows)if(!seen.has(row.session)){
       seen.add(row.session);sessions.add(new Option(new Date(row.at*1000).toLocaleString(),row.session));
     }
     sessions.selectedIndex=sessions.length-1;sessions.onchange();
   }
-  open.onclick=()=>{dialog.showModal();run("list");};
+  open.onclick=()=>{dialog.showModal();if(!guide.length)run("list");};
   $("demonstration-close").onclick=()=>dialog.close();
   $("demonstration-start").onclick=()=>run("start",$("demonstration-apps").value);
   $("demonstration-stop").onclick=()=>run("stop");
@@ -64,7 +92,10 @@
       const r=await api().activity_log(current,"tick","");
       if(stamp!==seq||!r?.value)return;
       paint(r.value.active);
-      if(r.value.meeting){
+      if(r.value.call){
+        open.textContent="Possible call · Review meeting notes";
+        status.textContent="A meeting app is active and your microphone is in use. Open Voice to start notes with consent.";
+      }else if(r.value.meeting){
         status.textContent="A meeting app is active. Open Voice to review meeting capture.";
         open.textContent="Meeting app active · Work history";
       }
@@ -74,7 +105,8 @@
     const key=JSON.stringify([state.connected,capabilities().account_scope||state.email,current,!!ready()]);
     if(scope!==key){
       scope=key;seq++;if(active)api().activity_log(null,"stop","").catch(()=>{});
-      rows=[];paint(false);dialog.close();sessions.replaceChildren();
+      $("demonstration-memory").checked=$("demonstration-clicks").checked=false;
+      guideEnd();rows=[];paint(false);dialog.close();sessions.replaceChildren();
       for(const id of ["demonstration-title","demonstration-note","demonstration-steps"])$(id).value="";
       $("demonstration-suggestions").textContent=status.textContent="";
     }

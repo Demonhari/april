@@ -425,15 +425,15 @@ class ProductionCapabilitiesMixin:
                 self._auto_sync = None
                 self._sync_generation += 1
                 return True
-            if type(interval) is not int or not 300 <= interval <= 86400:
-                raise ChatError("Choose a sync interval between five minutes and one day.")
+            if type(interval) is not int or not 60 <= interval <= 86400:
+                raise ChatError("Choose a sync interval between one minute and one day.")
             if not self._sync_session:
                 raise ChatError("Connect an encrypted sync folder first.")
             names = {p["name"] for p in self.store.projects(owner)}
             if set(projects) - names:
                 raise ChatError("Select projects belonging to this account.")
             if not self._confirm_native("Enable automatic encrypted sync?",
-                "While APRIL is open and idle, synchronize these projects every "+str(interval//60)+" minutes:\n\n"+
+                "While APRIL is open and idle, synchronize these projects every "+str(interval)+" seconds:\n\n"+
                 "\n".join(projects)+"\n\nThis uses the selected sync folder and this session's passphrase. "
                 "Incoming changes are merged using the existing conflict-copy rules. Deletions are not propagated. Sign-out or disconnect stops automatic sync."):
                 return False

@@ -30,11 +30,69 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
             monitors = ResponsibilityMonitors(self.store)
             value = self._personal_agent_store().state(owner)
             for row in value["items"]:
+                timer=getattr(self,"_checkins",{}).get((owner,row["id"],row["revision"]))
+                row["timed_checks"]={k:timer[k] for k in ("remaining","due","last")} if timer else None
                 row["monitors"] = monitors.status(owner, row["id"])
                 row["runs_remaining"] = getattr(self,"_follow_permissions",{}).get((owner,row["id"],row["revision"]),(None,0))[1]
                 row["run_next"] = (owner,row["id"],row["revision"]) in getattr(self,"_follow_permissions",{})
             return value
         return self._action(action, allow_during_work=True)
+
+    def responsibility_timer(self,ident,revision,digest,model,minutes,count):
+        def action():
+            owner=self._require()
+            if type(revision) is not int or not isinstance(ident,str) or type(count) is not int:
+                raise ChatError("Review this responsibility first.")
+            key=(owner,ident,revision)
+            if not hasattr(self,"_checkins"):
+                self._checkins={}
+            if count==0:
+                self._checkins.pop(key,None)
+                return True
+            if (type(minutes) is not int or minutes not in (15,60,240,1440) or not 1<=count<=20
+                    or model not in {m["slug"] for m in self.models}):
+                raise ChatError("Choose a model and 1–20 check-ins.")
+            agent=self._personal_agent_store()
+            plan=agent.prepare(owner,ident,revision,digest)
+            if not self._confirm_native("Schedule proactive check-ins?",
+                    f"Start {count} independent Work chats with {model}, every {minutes} minutes, even without changes. "
+                    "Uses plan allowance, ordinary chat context and then-current linked evidence. No connected apps, "
+                    "execution or composer attachments. Requires this session and an awake Mac. Missed intervals "
+                    "are coalesced. Changing this objective ends permission.\n\n"+plan["prompt"]):
+                return False
+            if owner!=self.owner or agent.prepare(owner,ident,revision,digest)!=plan:
+                raise ChatError("Review the changed objective.")
+            self._checkins[key]={"remaining":count,"model":model,"interval":minutes*60,
+                                 "due":time.time()+minutes*60,"last":""}
+            return True
+        return self._action(action,allow_during_work=True)
+
+    def _tick_checkins(self):
+        now=time.time()
+        for key,timer in list(self._checkins.items()):
+            owner,ident,revision=key
+            if owner!=self.owner:
+                self._checkins.pop(key,None)
+                continue
+            if timer["due"]>now or not timer["remaining"]:
+                continue
+            if timer["last"] and self._chat_busy(timer["last"]):
+                continue
+            self._checkins.pop(key)
+            agent=self._personal_agent_store()
+            row=agent.detail(owner,ident)
+            if row["revision"]!=revision or row["state"]!="active" or timer["model"] not in {m["slug"] for m in self.models}:
+                continue
+            prompt=agent.prepare(owner,ident,revision,row["review_digest"])["prompt"]
+            chat=self.store.create(owner)
+            result=self._start(chat,prompt,timer["model"],{"mode":"work","auto_continue":False},
+                               _turn_materials=([],None))
+            if result.get("value") and self.owner==owner:
+                timer.update(last=chat,remaining=timer["remaining"]-1,due=now+timer["interval"])
+                self._checkins[key]=timer
+                return True
+            self.error="Check-in stopped. Review the latest saved work before scheduling again."
+        return False
 
     def set_responsibility_monitor(self, ident, control_digest, enabled):
         def action():

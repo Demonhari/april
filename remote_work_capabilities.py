@@ -6,7 +6,7 @@ import time
 
 from chat import ChatError
 from native_secrets import secret_prompt
-from remote_client import RemoteClient,endpoint_url
+from remote_client import RemoteClient,worker_endpoint
 from remote_worker import RemoteError,validate_job
 from remote_poll import RemoteResultImporter
 
@@ -46,11 +46,12 @@ class RemoteWorkCapabilitiesMixin:
 
     def connect_remote_worker(self,endpoint):
         def action():
-            owner=self._require();url=endpoint_url(endpoint)
+            owner=self._require();url=worker_endpoint(endpoint)
             if not self._confirm_native("Connect your hosted worker?",url+"\n\nThis independently hosted service will receive jobs you submit and store their results. Configure its ChatGPT-plan and read-only provider credentials separately on the server. Its API key stays in this Mac's Keychain. Hosting and plan usage may incur costs. Nothing is deployed by connecting."):
                 return False
+            if self.owner!=owner:return False
             token=secret_prompt("Worker API key","Enter the API key provisioned for this APRIL account's namespace on "+url)
-            if not token:return False
+            if not token or self.owner!=owner:return False
             result = asyncio.run(self.remote_work.connect(owner,url,token))
             self._remote_poll_generation += 1
             self._remote_poll_running = False
@@ -151,7 +152,15 @@ class RemoteWorkCapabilitiesMixin:
             if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the task again.")
-            return asyncio.run(self.remote_work.submit(owner,checked))
+            if "project" in checked.get("code",{}):
+                self._environment_table()
+            result=asyncio.run(self.remote_work.submit(owner,checked))
+            if "project" in checked.get("code",{}):
+                with self.store.lock,self.store.db:
+                    self.store.db.execute("""UPDATE worker_environments SET pending=?
+                        WHERE owner=? AND worker=? AND config=?""",
+                        (result["id"],owner,connection,json.dumps(self._environment_config(checked["code"]))))
+            return result
         return self._remote_action(action)
 
     def submit_remote_schedule(self,spec,first_run,interval_seconds):
@@ -281,3 +290,70 @@ class RemoteWorkCapabilitiesMixin:
                     self._remote_poll_running = False
             return False
         return True
+
+    def _environment_table(self):
+        with self.store.lock,self.store.db:
+            self.store.db.execute("""CREATE TABLE IF NOT EXISTS worker_environments(
+                owner TEXT,worker TEXT,name TEXT,config TEXT,pending TEXT,completed TEXT,
+                PRIMARY KEY(owner,worker,name))""")
+
+    def worker_environment(self,operation,name="",code=None):
+        def action():
+            import re
+            from remote_coding import validate_target
+            owner=self._require()
+            worker=self.remote_work.connection_identity(owner)
+            if operation!="list" and (not isinstance(name,str) or not re.fullmatch(r"[\w .-]{1,60}",name) or not name.strip()):
+                raise ChatError("Give this environment a short name.")
+            self._environment_table()
+            db=self.store.db
+            args=(owner,worker,name)
+            where=" WHERE owner=? AND worker=? AND name=?"
+            with self.store.lock:
+                row=db.execute("SELECT * FROM worker_environments"+where,args).fetchone()
+            if operation=="load" and row:
+                saved=json.loads(row["config"])
+                prior=row["completed"]
+                pending=row["pending"]
+                if pending:
+                    if not self._confirm_native("Check the previous worker job?",
+                            f"{name} · {pending}\nRead its job record to check whether it can be continued."):
+                        return False
+                    latest=asyncio.run(self.remote_work.request(owner,"GET","/v1/jobs/"+pending))
+                    target=latest.get("spec",{}).get("code",{})
+                    if (self.owner!=owner or worker!=self.remote_work.connection_identity(owner)
+                            or latest.get("id")!=pending or self._environment_config(target)!=saved):
+                        raise ChatError("Worker or job scope changed. Check the previous task.")
+                    if latest.get("state")=="completed":
+                        prior=pending
+                        with self.store.lock,db:
+                            db.execute("UPDATE worker_environments SET completed=?,pending=''"+where+" AND pending=?",
+                                       (prior,*args,pending))
+                        pending=""
+                saved["project"]["previous"]=prior
+                return {"code":saved,"pending":bool(pending)}
+            if operation=="save":
+                checked=validate_target(code)
+                if "project" not in checked or checked["project"]["track_branch"]:
+                    raise ChatError("Select a pinned project and an isolated check first.")
+                config=self._environment_config(checked)
+                if row and not self._confirm_native("Replace environment?",name+"\nThis resets the local continuation link."):
+                    return False
+                with self.store.lock,db:
+                    db.execute("INSERT OR REPLACE INTO worker_environments VALUES(?,?,?,?,?,?)",
+                               (*args,json.dumps(config),"",""))
+            elif operation=="remove" and row:
+                if not self._confirm_native("Remove local environment?",name+"\nRemote jobs stay on the worker."):
+                    return False
+                with self.store.lock,db:
+                    db.execute("DELETE FROM worker_environments"+where,args)
+            elif operation!="list":
+                raise ChatError("Refresh your saved environments.")
+            with self.store.lock:
+                return [r[0] for r in db.execute("SELECT name FROM worker_environments WHERE owner=? AND worker=? ORDER BY name",
+                                                (owner,worker))]
+        return self._remote_action(action)
+
+    @staticmethod
+    def _environment_config(code):
+        return {**code,"project":{**code["project"],"previous":""}}

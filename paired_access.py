@@ -19,11 +19,12 @@ section{border:1px solid #9996;padding:.8rem;border-radius:1rem}</style><h2>APRI
 <button id="approve">Run once</button> <button id="decline">Decline</button></section>
 <select id="chat" aria-label="Conversation"></select><main></main>
 <textarea id="draft" rows=4 maxlength=8000 placeholder="Message"></textarea><button id="send">Send on Mac</button>
-<script src="/client.js"></script></html>"""
+<button id="cancel" hidden>Stop my running task</button><script src="/client.js"></script></html>"""
 CLIENT=r"""'use strict';
 const $=id=>document.getElementById(id),status=$('status'),chat=$('chat'),log=document.querySelector('main');
-let request=null,busy=false,epoch=0;
+let task=null,request=null,busy=false,epoch=0;
 function lock(){
+  task=null;$('cancel').hidden=true;
   epoch++;request=null;log.replaceChildren();chat.replaceChildren();$('build').hidden=true;
   for(const id of ['draft','key'])$(id).value='';
   $('request').textContent='';status.textContent='Disconnected.';
@@ -33,6 +34,7 @@ async function run(op,chatId=chat.value){
   busy=true;const gen=epoch;
   try{
     const data={op,chat:chatId};
+    if(op==='stop')data.id=task.id;
     if(op==='send')data.text=$('draft').value;
     if(['approve','decline'].includes(op))data.id=request.id;
     const r=await fetch('/session',{method:'POST',credentials:'omit',redirect:'error',
@@ -46,13 +48,15 @@ async function run(op,chatId=chat.value){
       const item=document.createElement('pre');item.textContent=row.role+' · '+row.status+'\n'+row.body;log.append(item);
     }
     request=v.pending;$('build').hidden=!request;$('request').textContent=request?.note||'';
-    status.textContent=v.remaining+' turns left · '+v.status;
+    task=v.task;$('cancel').hidden=!task||task.stopping;
+    status.textContent=v.remaining+' turns left · '+Math.ceil(v.expires_in/60)+' min · '+(task?.activity||v.status);
     $('send').disabled=!v.remaining;
   }catch{status.textContent='Check the connection, chat and session. Refresh before retrying a request.';}
   finally{busy=false;}
 }
+$('cancel').onclick=()=>{if(task&&confirm('Stop this task on your Mac?'))run('stop');};
 $('refresh').onclick=()=>run('read');$('lock').onclick=lock;chat.onchange=()=>run('read');
-$('key').oninput=()=>{epoch++;log.replaceChildren();chat.replaceChildren();request=null;$('build').hidden=true;};
+$('key').oninput=()=>{epoch++;task=null;$('cancel').hidden=true;log.replaceChildren();chat.replaceChildren();request=null;$('build').hidden=true;};
 for(const op of ['send','approve','decline'])$(op).onclick=()=>run(op);
 addEventListener('pagehide',lock);
 setInterval(()=>{if(!document.hidden&&chat.value)run('read');},6000);
@@ -115,6 +119,7 @@ class Session(ThreadingHTTPServer):
         self.address="127.0.0.1:"+str(self.server_port)
         self.owner,self.ids,self.model,self.remaining=owner,tuple(ids),model,turns
         self.digest=hashlib.sha256(("Bearer "+key).encode()).digest()
+        self.started={}
         self.until=time.monotonic()+3600
         self.pending=None
         self.status="Ready"

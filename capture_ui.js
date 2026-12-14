@@ -5,10 +5,11 @@
     <label class="stack-field">Source<select id="capture-mode"><option value="meeting">Meeting · microphone and system audio</option><option value="screen">Share main screen</option><option value="camera">Share camera</option></select></label>
     <label id="capture-question-row" class="stack-field" hidden>Question for each sampled frame<input id="capture-question" maxlength="1000" placeholder="Tell me when the build completes"></label>
     <label class="check-label"><input type="checkbox" id="capture-long">Extend meeting to 4 hours or visuals to 10 minutes (up to 60 frames)</label>
+    <label><input type="checkbox" id="capture-quiet"> End meeting after three minutes without new speech once transcription starts</label>
     <div class="dialog-actions"><button id="capture-begin">Review and start</button><button id="capture-stop" disabled>Stop capture</button></div>
     <p role="status" class="note" id="capture-state"></p>
     <div id="meeting-review"><label class="stack-field">Transcript<textarea id="meeting-transcript" rows="6" maxlength="400000"></textarea></label>
-    <div class="section-row"><button id="meeting-events">Read Calendar</button><select aria-label="Calendar event" id="meeting-event"></select><button id="meeting-link">Add to notes</button></div>
+    <div class="section-row"><select id="meeting-provider" aria-label="Calendar account"><option value="calendar">Google Calendar</option><option value="microsoft">Outlook</option></select><button id="meeting-events">Read Calendar</button><select aria-label="Calendar event" id="meeting-event"></select><button id="meeting-link">Add to notes</button><button id="meeting-remind">Remind me 5 min before</button></div>
     <label class="stack-field">Summary focus<input id="meeting-focus" maxlength="400" placeholder="My action items and launch risks"></label>
     <label class="stack-field">My notes<textarea id="meeting-notes" rows="3" maxlength="12000"></textarea></label>
     <div class="dialog-actions"><button id="meeting-summary">Summarize and draft actions</button><button id="meeting-save">Save page in Space</button><button id="meeting-draft">Draft summary request</button><button id="meeting-clear">Discard</button></div></div>`;
@@ -46,7 +47,7 @@
     if(mode.value==="meeting"&&transcript.value){status.textContent="Save or discard the existing transcript first.";return;}
     const chat=current, stamp=++generation;
     busy=true;paint();
-    const r=await action(()=>api().begin_capture(chat,mode.value,$("voice-locale").value||"en-US",$("capture-question").value.trim(),$("capture-long").checked));
+    const r=await action(()=>api().begin_capture(chat,mode.value,$("voice-locale").value||"en-US",$("capture-question").value.trim(),$("capture-long").checked,$("capture-quiet").checked));
     busy=false;
     if(r?.id){
       if(stamp!==generation||current!==chat||!dialog.open){await api().capture_progress(chat,r.id,true);}
@@ -60,11 +61,24 @@
   const body=()=>"# Meeting notes\n\n"+notes.value.trim()+"\n\n## Transcript\n\n"+transcript.value.trim();
   $("meeting-events").onclick=async()=>{
     const stamp=generation;
-    const rows=await action(()=>api().meeting_events(current));
+    const rows=await action(()=>api().meeting_events(current,$("meeting-provider").value));
     if(!Array.isArray(rows)||stamp!==generation)return;
     const events=$("meeting-event");events.replaceChildren();
-    for(const row of rows)events.add(new Option(row.when+" "+row.title,row.title));
+    for(const row of rows){
+      const option=new Option(row.when+" "+row.title,row.title);
+      option.dataset.when=row.when;events.add(option);
+    }
     if(!rows.length)status.textContent="No events in this time window.";
+  };
+  $("meeting-remind").onclick=async()=>{
+    const option=$("meeting-event").selectedOptions[0],stamp=generation;
+    const when=option?.dataset.when||"";
+    const starts=/(?:Z|[+-]\d\d:\d\d)$/.test(when)?Date.parse(when):NaN;
+    if(!Number.isFinite(starts)||starts-300000<=Date.now()){
+      status.textContent="Select an upcoming timed event more than five minutes away.";return;
+    }
+    const r=await action(()=>api().add_reminder(("Meeting · "+option.value).slice(0,200),new Date(starts-300000).toISOString()));
+    if(stamp===generation&&r)status.textContent="Meeting reminder saved.";
   };
   $("meeting-link").onclick=()=>{if($("meeting-event").value)notes.value+="\n"+$("meeting-event").value;};
   $("meeting-summary").onclick=async()=>{

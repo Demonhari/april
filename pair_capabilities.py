@@ -14,7 +14,7 @@ class PairMixin:
         if session:
             session.end()
 
-    def pair_session(self,operation,chat_id=None,model="",all_chats=False,turns=0):
+    def pair_session(self,operation,chat_id=None,model="",all_chats=False,turns=0,hours=1):
         def action():
             owner=self._require()
             if operation=="stop":
@@ -25,7 +25,7 @@ class PairMixin:
                 if not current or current.until<=time.monotonic() or current.owner!=owner:
                     return {"active":False}
                 return {"active":True,"port":current.server_port,"status":current.status,"remaining":current.remaining}
-            if (operation!="start" or type(all_chats) is not bool or type(turns) is not int
+            if (type(hours) is not int or hours not in (1,4,12,24) or operation!="start" or type(all_chats) is not bool or type(turns) is not int
                     or not 0<=turns<=20 or model not in {m["slug"] for m in self.models}
                     or self._chat_store(owner,chat_id) is not self.store):
                 raise ChatError("Choose a saved chat, model and 0–20 paired messages.")
@@ -35,10 +35,12 @@ class PairMixin:
             key=code()
             session=Session(self._pair_request,key,owner,ids,model,turns)
             try:
+                session.until=time.monotonic()+hours*3600
                 notice=(f"Allow your paired device to read the full text of {len(ids)} saved conversation(s) "
                         f"including previous replies, and send up to {turns} chat turns using {model} and ordinary chat context. "
                         "This can spend plan allowance. Any coding task requires separate Mac approval. "
-                        "Access ends after one hour, sign-out, app exit or Stop. Keep this code private.\n\n"
+                        "The device can stop tasks it started. "
+                        f"Access ends after {hours} hour(s), sign-out, app exit or Stop. Keep this code private.\n\n"
                         f"Use your own SSH tunnel with the same local and remote port {session.server_port}.\n"
                         f"Open http://{session.address} on the other device.\nSession code   {key}\n\n"
                         "Copy the code before continuing. Do not expose this service publicly.")
@@ -81,6 +83,15 @@ class PairMixin:
                 result=self._start(chat,body,session.model,{"mode":"chat","effort":"auto"},_turn_materials=([],None))
                 if result.get("error"):
                     raise ValueError()
+                tasks=self.tasks.active(owner,chat)
+                if tasks:
+                    session.started[chat]=tasks[0].id
+            elif op=="stop" and set(value)=={"op","chat","id"}:
+                active=self.tasks.active(owner,chat)
+                if not active or active[0].id!=value["id"] or session.started.get(chat)!=active[0].id:
+                    raise PermissionError()
+                session.started.pop(chat)
+                self.stop(chat)
             elif op in ("approve","decline") and set(value)=={"op","chat","id"}:
                 if not session.pending or value["id"]!=session.pending[0]["id"]:
                     raise ValueError()
@@ -100,6 +111,8 @@ class PairMixin:
                     session.status="Build approved. Check results on Mac."
             elif op!="read" or set(value)!={"op","chat"}:
                 raise ValueError()
-            return {"chats":[{"id":c["id"],"title":c["title"]} for c in chats],"chat":chat,
+            running=next((r for r in self.tasks.list(owner) if r["chat_id"]==chat
+                          and r["id"]==session.started.get(chat)),None)
+            return {"task":running,"expires_in":max(0,int(session.until-time.monotonic())),"chats":[{"id":c["id"],"title":c["title"]} for c in chats],"chat":chat,
                     "messages":self.store.messages(owner,chat),"remaining":session.remaining,
                     "pending":session.pending[0] if session.pending else None,"status":session.status}

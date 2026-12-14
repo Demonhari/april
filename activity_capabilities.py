@@ -3,6 +3,8 @@ from collections import Counter
 import re
 import time
 import uuid
+import threading
+from work_observation import microphone_in_use, remember_flow, sample_clicks, summary
 
 from chat import ChatError
 
@@ -54,11 +56,15 @@ class ActivityMixin:
             if verb:
                 self._activity_event(owner,chat,verb+" in "+app)
 
-    def activity_log(self,chat_id,op="list",value=""):
+    def activity_log(self,chat_id,op="list",value="",detailed=False,remember=False):
         def action():
             owner=self._require()
             if op=="stop":
+                previous=getattr(self,"_activity",None)
                 self._activity=None
+                if (previous and previous.get("remember") and (owner,chat_id)==(previous["owner"],previous["chat"])
+                        and self._chat_store(owner,chat_id) is self.store):
+                    remember_flow(self.store,owner,previous)
                 return True
             if self._chat_store(owner,chat_id) is not self.store:
                 raise ChatError("Choose an ordinary saved chat.")
@@ -71,30 +77,41 @@ class ActivityMixin:
                         or any(not re.fullmatch(r"[\w +.()\-]{1,65}",p.strip()) for p in value.split(","))):
                     raise ChatError("List exact app names separated by commas.")
                 apps=sorted(set(p.strip() for p in value.split(",")))
+                if type(detailed) is not bool or type(remember) is not bool:
+                    raise ChatError("Check the recording options.")
+                detail=("\nSample left-click counts and nearby button roles and common command labels in supported editor apps using Accessibility. Clicks are estimates." if detailed else "")
+                memory=("\nOn explicit Stop, remember the last 15 selected app switches (minimum 3) for seven days. Memory can be used in chats and is managed separately." if remember else "")
                 if not self._confirm_native("Record a local workflow?",
                         ", ".join(apps)+"\n\nFor up to eight hours in this conversation, check the frontmost app every five seconds. "
                         "Keep selected app switches, categories of completed APRIL desktop actions and your manual steps. "
-                        "No screen contents, typing, control labels or window titles. Keep up to 1,000 entries locally until cleared. "
-                        "Selecting another conversation stops collection.") or self.owner!=owner:
+                        "No screen contents, typing or window titles. Keep up to 1,000 entries locally until cleared. "
+                        "Selecting another conversation stops collection."+detail+memory) or self.owner!=owner:
                     return False
                 now=time.monotonic()
                 self._activity={"owner":owner,"chat":chat_id,"session":uuid.uuid4().hex,"apps":apps,
-                                "until":now+28800,"beat":now,"last":""}
+                                "until":now+28800,"beat":now,"last":"","remember":remember,"path":[],"call":False}
+                if detailed:
+                    threading.Thread(target=sample_clicks,args=(self,self._activity),daemon=True).start()
             state=getattr(self,"_activity",None)
             if state and ((owner,chat_id)!=(state["owner"],state["chat"]) or
                           time.monotonic()>=min(state["until"],state["beat"]+30)):
                 self._activity=state=None
-            meeting=False
+            meeting=call=False
             if op=="tick":
                 if state:
                     state["beat"]=time.monotonic()
                     visible=foreground()
                     app=visible if visible in state["apps"] else ""
+                    is_meeting=app.casefold() in {"zoom.us","zoom workplace","zoom","microsoft teams","facetime","webex"}
+                    running=is_meeting and microphone_in_use() is True
+                    call=running and not state["call"]
+                    state["call"]=running
                     if app and app!=state["last"]:
+                        state["path"]=(state["path"]+[app])[-15:]
                         self._activity_event(owner,chat_id,"Switch to "+app)
-                        meeting=app.casefold() in {"zoom.us","zoom workplace","zoom","microsoft teams","facetime","webex"}
+                        meeting=is_meeting
                     state["last"]=app
-                return {"active":bool(state),"meeting":meeting}
+                return {"active":bool(state),"meeting":meeting,"call":call}
             if op=="note":
                 if not state or not isinstance(value,str) or not 1<=len(value.strip())<=300 or not value.isprintable():
                     raise ChatError("Record an activity and enter one short step.")
@@ -111,7 +128,7 @@ class ActivityMixin:
             with self.store.lock:
                 steps=[dict(r) for r in self.store.db.execute("SELECT * FROM activity_events WHERE owner=? ORDER BY id",(owner,))]
             return {"active":bool(state),"steps":[{k:r[k] for k in ("at","step","session")} for r in steps],
-                    "patterns":patterns(steps)}
+                    "patterns":patterns(steps),"summary":summary(steps),"sampling":bool(state and state.get("sampling"))}
         return self._action(action,allow_during_work=True)
 
     def workflow_skill(self,chat_id,title,steps):

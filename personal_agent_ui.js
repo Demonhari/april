@@ -131,6 +131,19 @@
       else if (row.auto_queue?.needs_review) card.append(el("p", "caption", "Follow-up preparation paused after a responsibility change. Review and enable again if needed."));
       if (row.auto_queue?.blocked_by_unresolved_action) card.append(el("p", "note", "A previously prepared action is unresolved or removed. Finish it or record a new responsibility review before preparing another."));
       controls.append(next, autoQueue, monitor, review, timeline, edit, toggle, remove);
+      if(row.state==="active"){
+        const timer=row.timed_checks, cadence=el("select"), limit=el("input");
+        cadence.setAttribute("aria-label","Check-in frequency");
+        for(const minutes of [15,60,240,1440])cadence.add(new Option("Every "+minutes+" minutes",minutes));
+        limit.type="number";limit.min="1";limit.max="20";limit.value="1";limit.setAttribute("aria-label","Number of timed checks");
+        const button=el("button","",timer?.remaining?"Stop timed checks":"Review timed checks");
+        if(timer?.remaining)controls.append(el("span","caption",timer.remaining+" left · "+new Date(timer.due*1000).toLocaleString()));
+        else controls.append(cadence,limit);
+        button.onclick=async()=>{const stamp=generation;
+          if(await action(()=>api().responsibility_timer(row.id,row.revision,row.review_digest,model(),Number(cadence.value),timer?.remaining?0:limit.valueAsNumber),true)&&valid(stamp))await refresh();};
+        controls.append(button);
+        if(timer?.last){const see=el("button","","Open check-in");see.onclick=()=>{dialog.close();select(timer.last);};controls.append(see);}
+      }
       if(row.auto_queue?.enabled){
         const count=el("input");count.type="number";count.min="1";count.max="20";count.value=String(row.runs_remaining||1);
         count.disabled=row.run_next;count.setAttribute("aria-label","Maximum automatic follow-ups");
