@@ -70,8 +70,16 @@ Keep the releases volume backed up. Up to 32 distinct builds are retained.
 Switching a version only changes static content. The gateway never runs uploaded
 code. Keep its dedicated host and credential separate from the site and member logins.
 """
+    instructions += """
+For guided publisher setup on a new Docker host run python3 start_host.py
+from the reviewed export in a private terminal. It creates a protected .env,
+issues independent codes and starts the publisher after confirmation. Do not
+put .env or member codes inside the site directory. For an existing deployment
+keep its settings and use the same compose files on every restart.
+"""
     def managed():
-        return {**publisher_files(host,access,server),"releases.py":Path(__file__).with_name("site_releases.py").read_text(encoding="utf-8"),
+        return {**publisher_files(host,access,server),
+                "start_host.py":Path(__file__).with_name("site_start.py").read_text(encoding="utf-8"),"releases.py":Path(__file__).with_name("site_releases.py").read_text(encoding="utf-8"),
                 "Caddyfile.releases":server.replace("root * /srv\n","root * /srv/live\n"),
                 "compose.releases.yaml":("services:\n  site:\n    volumes:\n"
                     "      - ./published:/srv:ro\n      - ./Caddyfile.releases:/etc/caddy/Caddyfile:ro\n")}
@@ -109,6 +117,7 @@ code. Keep its dedicated host and credential separate from the site and member l
       SITE_ORIGIN: "https://"""+host+""""
       SITE_ACCOUNTS: "${SITE_ACCOUNTS:?Set the member digest mapping}"
       SITE_ADMIN: "${SITE_ADMIN:-}"
+      SITE_CONNECTIONS_JSON: "${SITE_CONNECTIONS_JSON:-}"
     volumes:
       - records:/data
 volumes:
@@ -123,6 +132,16 @@ Before starting, generate an independent code for each member on your server. Ru
 Set SITE_ACCOUNTS to a JSON object mapping each unique username to the corresponding SHA-256 hex digest. Set SITE_ADMIN to one username to see daily page request counts. Restart with docker compose up -d --build --force-recreate after changes. Keep the Compose project name and records volume stable.
 
 Sign in at /_april/ for per-member text records and file uploads. The site can also POST application/json to /_april/data on its own origin with X-April-Key supplied by the member. Use op list, save (content), upload (name and base64 data), get (id), or delete (id). Never bundle account codes into the website. A member has up to 100 items, 20 MB total, and 2 MB per upload. Store only material appropriate for this host. The operator controls backups and deletion. Rotate the digest to revoke a code and avoid reusing usernames. The counter includes requests to / and HTML pages, including automated requests. It does not track individual visitors.
+
+Optional member tools are read-only. Set SITE_CONNECTIONS_JSON in the private
+host environment to a JSON object keyed by member name. Each entry can map
+github to an independent read-only GitHub token for assigned issues and
+calendar to a Google Calendar read-only access token for forthcoming events.
+Obtain the member's consent and provision separate credentials for each user.
+Never reuse APRIL credentials. The host operator controls these credentials.
+Rotate expired tokens or remove entries and recreate storage to revoke access.
+Members choose a source at /_april/ to fetch up to ten titles. Only serve trusted
+site code because all pages on this origin can access the member API.
 
 To switch versions, copy only the new exported site folder into a new directory such as releases/v2 alongside compose.yaml. Set SITE_RELEASE=releases/v2 and run docker compose up -d --force-recreate site. Keep earlier release folders and their manifests. To roll back set SITE_RELEASE=site or a previous release directory and recreate site. Use only trusted public build directories. Application data persists across static releases.
 """

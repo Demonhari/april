@@ -1,11 +1,17 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>APRIL for Office</title>
 <link rel="stylesheet" href="/office/style.css">
 <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script src="/office/excel.js" defer></script>
 <script src="/office/office.js" defer></script></head>
 <body><main><h1>APRIL</h1>
 <p>Choose text in Word or PowerPoint, or one plain cell in Excel. Review the selection before sending it to your worker and chat model. The worker keeps the job.</p>
 <label>Office key<input id="key" type="password" autocomplete="off"></label>
 <button id="read" disabled>Read selection</button>
+<section id="workbook" hidden><h2>Workbook edits</h2>
+<p>Select a rectangle and add it below. Repeat on up to six worksheets. Only values, formulas and addresses shown below go to the worker. Check sensitive data first.</p>
+<button id="addRange">Add selected range</button><button id="resetRanges">Clear ranges</button>
+<p>Describe your changes or supply a JSON array in the draft. Range, row and column numbers start at zero.</p>
+<code>[{"range":0,"cell":[2,0],"aggregate":"SUM","from":[0,0],"to":[1,0]}]</code></section>
 <label>Selection<textarea readonly id="selection" rows="5"></textarea></label>
 <label>Instructions<textarea maxlength="1500" id="prompt" rows="3">Make this clearer and shorter.</textarea></label>
 <button id="send" disabled>Send reviewed text</button><button id="poll" disabled>Check draft</button>

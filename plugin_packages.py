@@ -38,8 +38,16 @@ def decode_manifest(raw):
     return validate_manifest(value)
 
 
+def integrations(value):
+    allowed = ("require_connections", "count_links", "browser_panel")
+    if (not isinstance(value, list) or len(value) > len(allowed)
+            or any(x not in allowed for x in value) or len(set(value)) != len(value)):
+        raise ChatError("Choose distinct built-in plugin integrations only.")
+    return value[:]
+
+
 def validate_manifest(value):
-    allowed = {"schema_version", "id", "version", "name", "description", "instructions", "extensions", "providers"}
+    allowed = {"schema_version", "id", "version", "name", "description", "instructions", "extensions", "providers", "integrations"}
     required = {"schema_version", "id", "version", "name", "instructions"}
     if not isinstance(value, dict) or set(value) - allowed or not required <= set(value):
         raise ChatError("Use the documented data-only plugin schema. Scripts, hooks, credentials and extra fields are not supported.")
@@ -84,6 +92,8 @@ def validate_manifest(value):
             or len(set(providers)) != len(providers)):
         raise ChatError("Recommend only supported APRIL provider IDs, without credentials.")
     result["providers"] = providers[:]
+    if "integrations" in value:
+        result["integrations"] = integrations(value["integrations"])
     if len(_canonical(result).encode("utf-8")) > MAX_BYTES:
         raise ChatError("The package exceeds the 128 KB limit.")
     return result
@@ -150,14 +160,14 @@ class PluginPackages:
             row = self._row(owner, manifest["id"])
             previous = self._public(row) if row else None
         old = previous["manifest"] if previous else {}
-        changed = [key for key in manifest if old.get(key) != manifest[key]]
+        changed = [key for key in dict.fromkeys([*manifest, *old]) if old.get(key) != manifest.get(key)]
         if previous and changed and not restoring and tuple(map(int, manifest["version"].split("."))) < tuple(map(int, old["version"].split("."))):
             raise ChatError("Use a newer version for an update. Use Version history to explicitly review a restore.")
         return {"_owner": owner, "manifest": manifest, "digest": manifest_digest(manifest),
             "expected_revision": previous["revision"] if previous else 0,
             "expected_digest": previous["digest"] if previous else None,
             "previous_version": old.get("version"), "changed_fields": changed,
-            "field_changes": [{"field": key, "before": old.get(key), "after": manifest[key]} for key in changed],
+            "field_changes": [{"field": key, "before": old.get(key), "after": manifest.get(key)} for key in changed],
             "skill_status": previous["skill_status"] if previous else "new",
             "notice": "Installs a local instruction skill. Connections, tools and providers require separate setup and selection for each turn."}
 

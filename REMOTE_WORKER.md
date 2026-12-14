@@ -5,6 +5,8 @@ app reads while your Mac is asleep. This repository does not deploy or subscribe
 to a service. The worker runs only after you provision a server, credentials and
 persistent storage and then connect it in APRIL's **Hosted read-only work** panel.
 
+See [review and continuity](docs/REVIEW_AND_CONTINUITY.md) for optional EC2 provisioning, signed PR drafts, paired device conversations and workbook edits.
+
 See [workspace delivery](docs/WORKSPACE_DELIVERY.md#keep-work-running-on-a-separate-machine) for the optional Linux setup wizard, SSH connection and reusable worker setups.
 
 See [the desktop and worker guide](docs/DECEMBER_14_DESKTOP.md) to opt into scheduled checks of pinned GitHub paths, separate device credentials and the mobile jobs page. The server operator must configure these features. Leave both off to keep the original read-only behavior.
@@ -234,6 +236,11 @@ of 32–256 characters. Include the same secret in the private trigger entry.
 A verified ping does not queue a job. The worker checks the SHA-256 signature
 and repository, filters branch pushes or selected issue/PR actions, and deduplicates
 the signed body. Enable only the selected event on that webhook.
+
+For a revision-specific review, set `"review": true` on a GitHub `pull_request`
+source and select only GitHub in the job, with web disabled. This mode deduplicates
+by repository, PR and head commit. See [reviewing pull requests](docs/REVIEW_AND_CONTINUITY.md#review-pull-requests)
+for revision checks, rate limits and the separate local approval to post.
 
 ```json
 {"provider":"slack","team":"T123456","channel":"C123456","app":"A123456"}

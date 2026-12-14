@@ -116,9 +116,11 @@ class MemoryWorkCapabilitiesMixin:
         def action():
             owner = self._require()
             from memory_overview import memory_overview
+            from context_sources import enabled
             records = self.store.memory_list(owner)
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "auto_save_preferences": self.store.memory_autosave_enabled(owner),
+                    "combined_context": enabled(self.store,owner),
                     "records": records, "summary": memory_overview(records), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
                     "review_groups": self.store.memory_review_groups(owner),
@@ -127,6 +129,24 @@ class MemoryWorkCapabilitiesMixin:
                     "semantic_recall": self.store.settings(owner).get("semantic_recall", False),
                     "response_preferences":self.store.settings(owner)["response_preferences"],
                     "method": "Exact user statements retain provenance. Only separately enabled, conflict-free language, style, units and timezone preferences can save automatically; other suggestions require review. Context applies relevance, project scope and expiration."}
+        return self._action(action)
+
+    def set_context_sources(self, enabled):
+        def action():
+            from context_sources import configure
+            owner=self._require()
+            if type(enabled) is not bool:
+                raise ChatError("Review the context setting.")
+            if enabled and not self._confirm_native("Combine relevant project context?",
+                    "With conversation recall enabled, use excerpts from prior user messages, linked files with retrieval enabled, "
+                    "and up to 30 days of successful app reads recorded after this opt-in. Only selected, unchanged connected accounts "
+                    "are eligible per message. Ordinary saved chats in the same project only, including unfiled chats together. "
+                    "Turning this off clears the app index. Original work history stays local."):
+                return False
+            if self._require()!=owner:
+                return False
+            configure(self.store,owner,enabled)
+            return True
         return self._action(action)
 
     def set_auto_memory(self, enabled):

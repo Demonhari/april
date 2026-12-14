@@ -95,6 +95,8 @@ class WorkLedger:
                     checkpoint TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
                     created REAL NOT NULL);
             """)
+            from context_sources import read_schema
+            read_schema(store.db)
         from work_plans import WorkPlans
         self.plans = WorkPlans(self)
         self.recover()

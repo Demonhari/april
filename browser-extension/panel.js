@@ -3,13 +3,13 @@ const by=id=>document.getElementById(id);
 let origin="", thread="", ticket="", busy=false;
 function lock(value){
   busy=value;
-  for(const id of ["clear","mark","read","question","excerpt","ask","fetch"])by(id).disabled=value;
+  for(const id of ["plugin","clear","mark","read","question","excerpt","ask","fetch"])by(id).disabled=value;
   by("fetch").hidden=!ticket;
   by("ask").disabled=value||!!ticket;
 }
 function reset(){
   origin="";by("source").hidden=true;
-  by("excerpt").value="";by("question").value="";
+  by("plugin").value="";by("excerpt").value="";by("question").value="";
 }
 function append(label,text){
   const line=document.createElement("article"), head=document.createElement("strong");
@@ -85,7 +85,7 @@ async function exchange(){
   try{
     by("notice").textContent="Check APRIL on your Mac.";
     const result=await chrome.runtime.sendNativeMessage("local.april.sidechat",
-      ticket?{op:"reply",ticket}:{op:"ask",thread,prompt,excerpt,origin:excerpt?origin:""});
+      ticket?{op:"reply",ticket}:{op:"ask",thread,prompt,excerpt,...(by("plugin").value.trim()?{plugin:by("plugin").value.trim()}:{}),origin:excerpt?origin:""});
     if(result.error){by("notice").textContent=result.error;return;}
     if(result.ticket){
       thread=result.thread;ticket=result.ticket;append("You",prompt+(excerpt?"\n"+origin+"\n"+excerpt:""));reset();

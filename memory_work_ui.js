@@ -39,6 +39,11 @@
   responsePanel.append(field("Detail", responseDetail), field("Default reply language", responseLanguage), field("Tone", responseTone),
     el("p", "caption", "An explicit language, length or format request in your message takes precedence. Matching the current message also prevents an old language memory from switching English or Malayalam into another language."), responseSave);
   memory.body.append(responsePanel);
+  const combined=input("memory-combined");combined.type="checkbox";
+  const scopeLabel=el("label","check-label");
+  scopeLabel.append(combined,document.createTextNode(" Refresh context from relevant chats, linked project files and previously read app data"));
+  memory.body.append(scopeLabel,el("p","caption","Requires conversation recall. Choose the same connected app again to include matching reads from the last 30 days."));
+  combined.onchange=async()=>{await action(()=>api().set_context_sources(combined.checked));await loadMemories();};
   const auto = input("memory-auto"); auto.type = "checkbox";
   const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my preferences and project goals, deadlines and tools"));
   const autoSave = input("memory-autosave"); autoSave.type = "checkbox";
@@ -190,6 +195,7 @@
     const result = await action(() => api().memory_state());
     if (scope !== accountScope()) return;
     if (result && Array.isArray(result.records)) {
+      combined.checked=!!result.combined_context;
       memoryData = result; auto.checked = !!result.auto; autoSave.checked = !!result.auto_save_preferences;
       const preferences = result.response_preferences || state.settings?.response_preferences || {};
       responseDetail.value = preferences.detail || "adaptive"; responseLanguage.value = preferences.language || "auto"; responseTone.value = preferences.tone || "natural";

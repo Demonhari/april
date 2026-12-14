@@ -1,6 +1,7 @@
 """Optional browser access with a separate revocable device credential."""
 import hashlib
 import hmac
+import json
 from pathlib import Path
 import re
 
@@ -20,6 +21,21 @@ def serve(handler):
     handler.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     handler.end_headers()
     handler.wfile.write(data)
+
+
+def dialogue(row):
+    """Only prompts specifically shared for devices and completed mobile exchanges."""
+    spec=row["spec"]
+    if (row["state"]!="completed" or not row["result"].strip() or
+            ("dialogue" not in spec and row["source"]!="mobile")):
+        return {}
+    def excerpt(text):
+        return text if len(text)<=6000 else text[:5980]+" [excerpt]"
+    pairs=[*spec.get("dialogue",[]),{"question":excerpt(spec["prompt"]),"answer":excerpt(row["result"])}]
+    while len(pairs)>6 or sum(len(x) for pair in pairs for x in pair.values())>18000:
+        pairs.pop(0)
+    digest=hashlib.sha256(json.dumps([row["id"],pairs],sort_keys=True).encode()).hexdigest()
+    return {"dialogue":pairs,"revision":digest}
 
 
 def request(worker,method,parts,headers,payload,error):
@@ -44,7 +60,19 @@ def request(worker,method,parts,headers,payload,error):
     if len(parts) in (2,3) and parts[0]=="jobs" and re.fullmatch("[a-f0-9]{32}",parts[1]):
         if method=="GET" and len(parts)==2:
             row=worker.detail(owner,parts[1])
-            return {key:row[key] for key in ("id","state","result","error")}|{"title":row["spec"]["title"]}
+            return {key:row[key] for key in ("id","state","result","error")}|{"title":row["spec"]["title"]}|dialogue(row)
+        if (method=="POST" and parts[2:]==["reply"] and isinstance(payload,dict) and
+                set(payload)=={"prompt","model","revision","request_key"}):
+            with worker.lock:
+                previous=dialogue(worker.detail(owner,parts[1]))
+                if not previous or previous["revision"]!=payload["revision"]:
+                    raise error("Refresh this shared conversation before continuing.",409)
+                prompt=payload["prompt"]
+                if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=8000:
+                    raise error("Enter a follow-up question.")
+                return worker.submit(owner,{"model":payload["model"],"providers":[],"web":False,
+                    "title":"Conversation · "+prompt.strip()[:90],"prompt":prompt,"dialogue":previous["dialogue"]},
+                    payload["request_key"],source="mobile",parent_id=parts[1])
         if method=="POST" and parts[2:]==["cancel"] and payload=={}:
             return worker.cancel(owner,parts[1])
     raise error("Unsupported device operation.",404)

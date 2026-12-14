@@ -82,3 +82,25 @@ can distribute reviewed instructions and suggested built-in provider IDs.
 Use **Discover workflows → Community marketplace** to open an operator's
 HTTPS origin in your browser. Loading a downloaded file and installing a
 reviewed skill remain separate steps.
+
+## In-app discovery and built-in integrations
+
+Set `APRIL_MARKETPLACE_ORIGIN` in the desktop app's environment to a trusted
+public HTTPS origin with no path. Restart APRIL. Choose **Browse configured
+marketplace in APRIL** to review the exact URL and fetch its public
+`/catalog.json` snapshot. The request sends no account credentials and
+does not follow redirects. A signing fingerprint requires a signed catalog.
+The bundled marketplace service serves unsigned snapshots. Review every package
+and provider recommendation separately. An operator can allow specific public
+MCP endpoints with `APRIL_CATALOG_MCP_ENDPOINTS`.
+
+A version 1 package may include an optional array of distinct built-in
+`integrations`. Use the editor checkboxes or select from these values.
+
+- `require_connections` checks whether the recommended providers and configured tools are selected for the turn. Missing requirements stop submission.
+- `count_links` records the count of distinct HTTPS links in a finished answer in Activity. It neither visits links nor saves their addresses in this step.
+- `browser_panel` allows the owner to enter the installed package ID in the updated browser side panel. The native confirmation identifies the skill and digest. Browser side chat has no app grants.
+
+These rules apply to the managed skill at its installed revision. Resolve any
+local skill edits before using them. Use a new package version to change or
+remove integrations. Arbitrary scripts and executable hooks remain unsupported.

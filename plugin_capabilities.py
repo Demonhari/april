@@ -48,6 +48,25 @@ class PluginCapabilitiesMixin:
             self._plugin_store = PluginPackages(self.store)
         return self._plugin_store
 
+    def _turn_integrations(self, owner, options):
+        selected = options.get("skills", [])
+        hooks = set()
+        if selected:
+            for row in self._packages().list(owner):
+                if row["skill_status"] != "managed" or row["skill_id"] not in selected:
+                    continue
+                manifest = row["manifest"]
+                declared = manifest.get("integrations", [])
+                if "require_connections" in declared:
+                    extensions = [x for x in self.extensions.list(owner) if x["id"] in options.get("extensions", [])]
+                    catalogs = {x["id"]: self.extensions.catalog(owner, x["id"]) for x in extensions}
+                    ready = connection_readiness(manifest, extensions, catalogs, options.get("providers", ()))
+                    if (any(x["state"] != "configured" for x in ready["extensions"]) or
+                            any(not p["connected"] for p in ready["providers"])):
+                        raise ChatError("Select the required connections for "+manifest["name"]+" or deselect this skill.")
+                hooks.update(declared)
+        return hooks
+
     def plugin_packages_list(self):
         def action():
             owner = self._require()
@@ -122,6 +141,23 @@ class PluginCapabilitiesMixin:
             current()
             catalog = asyncio.run(fetch_catalog(checked, request_guard=current, **({"pin":fingerprint} if fingerprint else {})))
             return self._set_catalog_snapshot(owner, catalog, checked,fingerprint)
+        return self._action(action)
+
+    def plugin_marketplace(self, pin=None):
+        def action():
+            from plugin_catalog_sources import read_marketplace, marketplace_url
+            owner = self._require()
+            url = marketplace_url()
+            if not self._confirm_native("Browse the configured marketplace?",
+                    url+"\n\nDownload a catalog of up to 512 KB without credentials. "
+                    "Review publishers and instructions before installing any packages."):
+                return None
+            def current():
+                if self._require() != owner or marketplace_url() != url:
+                    raise ChatError("The account or marketplace changed.")
+            result = asyncio.run(read_marketplace(url, current, pin))
+            current()
+            return self._set_catalog_snapshot(owner, result, url, pin)
         return self._action(action)
 
     def plugin_catalog_clear(self):
@@ -234,6 +270,8 @@ class PluginCapabilitiesMixin:
                 + "\nSHA-256: " + prepared["digest"] + "\nChanged fields: " + ", ".join(prepared["changed_fields"])
                 + "\n\nInstall the exact instructions shown in the package review as a local skill. "
                 "It runs only when selected for a turn. This does not connect services or grant tools.")
+            if manifest.get("integrations"):
+                prompt += "\nBuilt-in integrations: "+", ".join(manifest["integrations"])
             if prepared.get("catalog_source"):
                 origin = prepared["catalog_source"]
                 prompt += "\n\nCatalog: " + origin["title"] + "\nSource: " + origin["source"] + "\nCatalog SHA-256: " + origin["digest"] + ("\nMatched signing key "+origin["publisher"] if origin.get("publisher") else "\nCatalog contents and publisher identity are unverified.")

@@ -191,13 +191,23 @@ class DesktopCapabilitiesMixin:
             return True
         return self._action(action)
 
-    def enable_hosted_browser(self):
+    def enable_hosted_browser(self, interactive=False, remember=False, host=""):
         def action():
             from native_secrets import secret_prompt
             owner=self._require()
             if not BrowserSession.available():
                 raise ChatError("Install Playwright first.")
-            if not self._confirm_native("Connect to your hosted browser?",
+            from browser_tools import HostedProfile
+            if (type(interactive) is not bool or type(remember) is not bool or not isinstance(host, str)
+                    or remember and not interactive):
+                raise ChatError("Choose the hosted browser mode.")
+            profile=HostedProfile(self.directory,owner,self.connections.backend,host) if remember else None
+            notice=("Interactive mode requires a private graphical desktop on the host. Use that desktop for manual takeover. "
+                    "The host sees sign-ins, page data, forms and approved files. No Mac browser profile is shared. "
+                    "Use only your own verified SSH tunnel to 127.0.0.1 port 18768. "
+                    + ("Save this remote site's sign-ins encrypted on this Mac and restore them through this tunnel? "
+                       "Check the tunnel really connects to "+host+". APRIL cannot verify the tunnel destination." if remember else "Discard sign-ins at disconnect."))
+            if not self._confirm_native("Connect to your hosted browser?", notice if interactive else
                     "Use only your own isolated Chromium host over a verified SSH tunnel to 127.0.0.1 port 18768. "
                     "The host sees the pages you open. Page content and images can be shared with your selected model. "
                     "Use public pages only. The session is temporary. Local sites, typing, uploads and downloads are disabled. "
@@ -208,7 +218,9 @@ class DesktopCapabilitiesMixin:
                 return False
             if owner!=self.owner:
                 raise ChatError("Account changed. Review the browser connection again.")
-            session=BrowserSession(owner,self._confirm_native,host_key=key)
+            session=BrowserSession(owner,self._confirm_native,host_key=key,interactive=interactive,profile=profile,
+                pick_upload=(lambda: self._pick("OPEN")) if interactive else None,
+                pick_download=(lambda filename: self._pick("SAVE",save_filename=filename)) if interactive else None)
             if self.browser:
                 self.browser.close()
             self.browser=session
@@ -220,12 +232,30 @@ class DesktopCapabilitiesMixin:
             import asyncio
             owner=self._require()
             session=self.browser
-            if not session or session.owner!=owner or session.status().get("hosted") or not session.status().get("tabs"):
-                raise ChatError("Open a site in the local APRIL browser first.")
+            if not session or session.owner!=owner or (session.status().get("hosted") and not session.status().get("interactive")) or not session.status().get("tabs"):
+                raise ChatError("Open a site in a local or interactive hosted browser first.")
             result=asyncio.run(session.run(owner,{"name":"handoff","arguments":json.dumps({
                 "reason":"Check the site address and sign in manually using your password manager. Resume only after closing password prompts."})}))
             if result.get("error"):
                 raise ChatError(result["error"])
+            return True
+        return self._action(action)
+
+    def forget_hosted_profile(self, host):
+        def action():
+            from browser_tools import HostedProfile
+            owner=self._require()
+            if not isinstance(host,str):
+                raise ChatError("Enter the SSH hostname.")
+            profile=HostedProfile(self.directory,owner,self.connections.backend,host)
+            if not self._confirm_native("Remove remote browser sign-ins?",host+" · close the active hosted browser and remove this saved profile from this Mac.") or self._require()!=owner:
+                return False
+            if self.browser and self.browser.status().get("hosted"):
+                if getattr(self.browser.profile,"host",None)==host:
+                    self.browser.profile.clear()
+                self.browser.close()
+                self.browser=None
+            profile.clear()
             return True
         return self._action(action)
 

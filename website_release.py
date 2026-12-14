@@ -58,7 +58,7 @@ def _directory_names(directory):
     return names
 
 
-def capture_static(workspace, owner, selected):
+def capture_static(workspace, owner, selected, *, preview_api=False):
     """Capture a native-selected ordinary directory within the workspace."""
     folder = workspace._require(owner)
     raw = Path(selected)
@@ -103,7 +103,7 @@ def capture_static(workspace, owner, selected):
                         visit(child, path + "/", depth+1)
                     finally:
                         os.close(child)
-                elif stat.S_ISREG(info.st_mode) and Path(name).suffix.lower() in EXTENSIONS:
+                elif stat.S_ISREG(info.st_mode) and (Path(name).suffix.lower() in EXTENSIONS or preview_api is True and path=="april_api.py"):
                     if len(files) >= MAX_FILES or info.st_size > MAX_FILE_BYTES:
                         raise ChatError("Static exports support at most 2,000 files, each no larger than 8 MiB.")
                     file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)

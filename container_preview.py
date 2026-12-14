@@ -360,6 +360,7 @@ class InteractivePreview:
         self._active = False; self._error = None; self._frame = None
         from preview_design import Design
         self._design=Design()
+        self._report={"metrics":{},"events":[]}
         self._sequence = 0; self._input_sequence = 0; self._sandbox_verified = False
         self._thread = threading.Thread(target=self._run, args=(source,), daemon=True)
         self._thread.start()
@@ -421,6 +422,16 @@ class InteractivePreview:
                             source=ProjectHTML(source.replace(slot,api.markup,1),source.modules,source.handler,source.viewport)
                     context.set_default_timeout(2500)
                     page = context.new_page()
+                    from dev_inspection import Inspector
+                    inspector = Inspector()
+                    inspector.attach(page)
+                    cdp = None
+                    try:
+                        cdp = context.new_cdp_session(page)
+                        cdp.send("Performance.enable")
+                    except Exception:
+                        cdp = None
+                    measured = 0
                     load_preview_page(page, source)
                     self._capture(page)
                     with self._lock:
@@ -454,7 +465,17 @@ class InteractivePreview:
                         page.wait_for_timeout(200)
                         if api is not None and not self._stop.is_set():
                             from interactive_preview import service_preview_api
-                            service_preview_api(page,api)
+                            before=time.monotonic()
+                            if service_preview_api(page,api):
+                                inspector.event("local API",f"{(time.monotonic()-before)*1000:.1f} ms")
+                        if time.monotonic()-measured >= 1:
+                            measured=time.monotonic()
+                            try:
+                                report=inspector.report(cdp.send("Performance.getMetrics") if cdp else {})
+                                with self._lock:
+                                    self._report=report
+                            except Exception:
+                                cdp=None
                         self._capture(page)
                 finally:
                     try:
@@ -489,6 +510,10 @@ class InteractivePreview:
                 "storage": False, "application_bridge": False, "runtime": "local-container",
                 "container_name": self._container_name, "sandbox_verified": self._sandbox_verified,
                 "sequence": self._sequence, "input_sequence": self._input_sequence}
+
+    def measurements(self):
+        with self._lock:
+            return dict(self._report)
 
     def frame(self):
         with self._lock:

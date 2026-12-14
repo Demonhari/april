@@ -26,7 +26,7 @@ class StudioMixin:
         if job:
             job["stop"].set()
 
-    def watch_pull(self,chat_id,repo,number,head,model,operation):
+    def watch_pull(self,chat_id,repo,number,head,model,operation,hours=1):
         def action():
             from pull_desk import fetch
             owner=self._require()
@@ -34,18 +34,20 @@ class StudioMixin:
                 self._stop_reviews()
                 return True
             repo_name,_=repository_target(repo,"main")
+            if type(hours) is not int or hours not in (1,8,24):
+                raise ChatError("Choose a 1, 8 or 24 hour watch.")
             if operation=="repository":
                 if (self._chat_store(owner,chat_id) is not self.store or model not in {m["slug"] for m in self.models}):
                     raise ChatError("Choose a saved chat and model.")
                 key=self.connections.token(owner,"github")
                 if not self._confirm_native("Watch open pull requests?",
-                        f"{repo_name} · check up to 50 open requests every five minutes for one hour. "
-                        f"Send up to four new or existing non-draft diffs (80,000 characters each) to {model} in this chat. "
+                        f"{repo_name} · check up to 50 open requests every five minutes for {hours} hour(s). "
+                        f"Send up to {4*hours} new or existing non-draft diffs (80,000 characters each) to {model} in this chat. "
                         "Uses plan allowance. No comments are posted. Replaces any active review watch.") or owner!=self.owner:
                     return False
                 self._stop_reviews()
                 job=self._review_watch={"owner":owner,"chat":chat_id,"repo":repo_name,"number":0,
-                    "seen":{},"model":model,"stop":threading.Event(),"until":time.monotonic()+3600,
+                    "seen":{},"model":model,"stop":threading.Event(),"until":time.monotonic()+3600*hours,"limit":4*hours,
                     "account":hashlib.sha256(key.encode()).digest()}
                 threading.Thread(target=self._review_loop,args=(job,),daemon=True).start()
                 return True
@@ -105,7 +107,7 @@ class StudioMixin:
             return token if job["account"]==hashlib.sha256(token.encode()).digest() else None
         try:
             repository=not job["number"]
-            remaining=4 if repository else 3
+            remaining=job.get("limit",4) if repository else 3
             delay=0 if repository else 300
             while remaining and not job["stop"].wait(delay):
                 delay=300
@@ -365,8 +367,21 @@ class StudioMixin:
                 return {"items":pins,"viewed":seen}
         return self._action(action,allow_during_work=True)
 
-    def local_site_preview(self,chat_id,session="",viewport="desktop"):
-        """Refresh an explicitly selected static directory without a live server."""
+    def development_report(self, session="", url=""):
+        def action():
+            owner=self._require()
+            if session:
+                return self._owned_interactive_preview(owner,session).measurements()
+            from dev_inspection import inspect_local
+            if not isinstance(url,str) or len(url)>2048:
+                raise ChatError("Choose a local development URL.")
+            if not self._confirm_native("Inspect local app?", "Read performance metrics, console message types and request statuses in the approved localhost tab. No request bodies, cookies, headers or console text."):
+                return False
+            return asyncio.run(inspect_local(self.browser,owner,url))
+        return self._action(action)
+
+    def local_site_preview(self,chat_id,session="",viewport="desktop",backend=False):
+        """Refresh a selected build and optional isolated local API."""
         job=preview=None
         try:
             with self.guard:
@@ -390,10 +405,13 @@ class StudioMixin:
                         return {"value":False}
                     if not self._confirm_native("Watch and preview local output?",
                             str(path)+"\nFor 15 minutes while Studio is open, read this static directory every five seconds. "
-                            "Changed HTML and local scripts will run in a fresh offline container. No server, uploads, "
+                            "Changed HTML and local scripts will run in a fresh offline container. No public port, uploads, "
                             "dependency installs or build commands. Closing the panel ends the watch."):
                         return {"value":False}
-                    watch={"viewport":viewport,"grant":grant,"path":path,"until":time.monotonic()+900,"next":0}
+                    if backend is True and not self._confirm_native("Watch the local API too?",
+                            "Run april_api.py from this build and each refreshed build for 15 minutes in a second isolated, offline container. Each reload resets the disposable SQLite database."):
+                        return {"value":False}
+                    watch={"backend":backend is True,"viewport":viewport,"grant":grant,"path":path,"until":time.monotonic()+900,"next":0}
                 if owner!=self.owner:
                     return {"value":False}
                 job=self._studio_job={"owner":owner}
@@ -407,7 +425,7 @@ class StudioMixin:
 
             with self.guard:
                 valid()
-            snapshot=capture_static(self.code_workspace,owner,watch["path"])
+            snapshot=capture_static(self.code_workspace,owner,watch["path"], **({"preview_api":True} if watch.get("backend") else {}))
             if snapshot["bytes"]>12_000_000:
                 raise ChatError("Choose a static build under 12 MB for live reload.")
             with self.guard:
@@ -416,7 +434,13 @@ class StudioMixin:
                     raise ChatError("The directory was replaced. Choose the new folder explicitly.")
                 if snapshot["digest"]==watch.get("digest"):
                     return {"value":{"unchanged":True}}
-            source,missing=bundle(snapshot["files"],viewport=watch["viewport"])
+            handler=None
+            if watch.get("backend"):
+                raw=snapshot["files"].pop("april_api.py",b"")
+                if not raw.strip() or len(raw)>128000:
+                    raise ChatError("Select a build containing april_api.py up to 128 KB.")
+                handler=raw.decode("utf-8")
+            source,missing=bundle(snapshot["files"],handler,viewport=watch["viewport"])
             preview=InteractivePreview(owner,source)
             with self.guard:
                 valid()

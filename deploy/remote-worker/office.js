@@ -4,7 +4,9 @@ let selected=null, job="", busy=false, excel=false;
 const status=text=>by("status").textContent=text;
 function controls(){
   by("key").disabled=busy;
-  by("read").disabled=busy;
+  by("read").disabled=busy||!!job;
+  by("addRange").disabled=busy||!!job;
+  by("resetRanges").disabled=busy;
   by("send").disabled=busy||!selected||!!job;
   by("poll").disabled=busy||!job;
   by("apply").disabled=busy||!!job||!selected||!by("draft").value.trim();
@@ -53,11 +55,21 @@ async function call(path,body){
   if(!res.ok)throw Error("Request unconfirmed. Check access and the worker queue before retrying.");
   return res.json();
 }
-function clear(){selected=null;job="";by("draft").value=by("selection").value="";controls();}
+function clear(){window.aprilWorkbook?.reset();selected=null;job="";by("draft").value=by("selection").value="";controls();}
 Office.onReady(info=>{
   excel=info.host===Office.HostType.Excel;
   if(![Office.HostType.Excel,Office.HostType.Word,Office.HostType.PowerPoint].includes(info.host))return;
   controls();
+  by("workbook").hidden=!excel||!window.aprilWorkbook;
+  click("resetRanges",async()=>{clear();status("Cleared.");});
+  click("addRange",async()=>{
+    if(!excel||!window.aprilWorkbook)return;
+    if(!selected?.workbook)clear();
+    selected=await window.aprilWorkbook.capture();
+    by("selection").value=selected.text;
+    by("draft").value="";
+    status("Add another range or describe the edits.");
+  });
   by("draft").oninput=controls;
   by("key").oninput=()=>{if(!busy)clear();};
   click("read",async()=>{
@@ -67,7 +79,7 @@ Office.onReady(info=>{
     selected=item;by("selection").value=item.text;status("Review the selection and instructions.");
   });
   click("send",async()=>{
-    const res=await call("",{selection:selected.text,prompt:by("prompt").value,id:crypto.randomUUID().replaceAll("-","")});
+    const res=await call("",{...(selected.workbook?{workbook:true}:{}),selection:selected.text,prompt:by("prompt").value,id:crypto.randomUUID().replaceAll("-","")});
     job=res.id;status("Submitted. Check the draft when ready.");
   });
   click("poll",async()=>{
@@ -78,7 +90,10 @@ Office.onReady(info=>{
   click("apply",async()=>{
     const value=by("draft").value;
     if(value.length>6000)throw Error("Shorten the replacement before applying.");
-    await selection(value);
+    if(selected.workbook){
+      try{if(!await window.aprilWorkbook.apply(value))return;}
+      catch(error){if(error.message.startsWith("Outcome uncertain"))clear();throw error;}
+    }else await selection(value);
     clear();status("Applied. Check formatting in the document.");
   });
 });

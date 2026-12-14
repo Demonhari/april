@@ -66,15 +66,20 @@
   manual.id="browser-manual";
   const hostNote=node("p","caption","");
   browserCard.append(forget,manual,host,hostNote);
-  host.onclick=()=>action(()=>api().enable_hosted_browser());
+  const modes=node("details");
+  modes.innerHTML='<summary>Interactive hosting</summary><p class="caption">Requires --interactive on your dedicated graphical browser host. Take over in its private desktop. Forms and files require review.</p><label><input id="host-interact" type="checkbox"> Allow interactive hosting</label><label><input id="host-remember" type="checkbox"> Remember remote sign-ins for this host</label><input id="host-name" placeholder="Verified SSH hostname"><button id="host-forget">Forget remote sign-ins</button>';
+  browserCard.insertBefore(modes,host);
+  const hostName=()=>$("host-name").value.trim().toLowerCase();
+  $("host-forget").onclick=()=>action(()=>api().forget_hosted_profile(hostName()));
+  host.onclick=()=>action(()=>api().enable_hosted_browser($("host-interact").checked,$("host-remember").checked,hostName()));
   manual.onclick=async()=>{
     if(await action(()=>api().manual_browser_signin()))$("capabilities-dialog").close();
   };
   const renderBrowserMode=()=>{
     const session=capabilities().browser_session;
     host.disabled=!!capabilities().browser||!state.connected||localBusy||state.busy;
-    manual.disabled=!session?.tabs||session.hosted||!!session.handoff;
-    hostNote.textContent=session?.hosted?"Hosted session · public pages only. Disable Browser to disconnect.":"Hosted browsing requires your own isolated Chromium server and private SSH tunnel.";
+    manual.disabled=!session?.tabs||(session.hosted&&!session.interactive)||!!session.handoff;
+    hostNote.textContent=session?.interactive?"Interactive hosting · take over in the host desktop during a pause.":session?.hosted?"Hosted session · public pages only. Disable Browser to disconnect.":"Hosted browsing requires your own isolated Chromium server and private SSH tunnel.";
   };
   $("browser-toggle").onclick = () => action(() => capabilities().browser ? api().disable_browser() :
     api().enable_browser($("browser-local").checked, remember.checked, live.checked));

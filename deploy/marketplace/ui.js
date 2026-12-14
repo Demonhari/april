@@ -30,6 +30,8 @@ function card(entry,publicListing){
   article.append(element("small",source+" · "+entry.category),
     element("h3",m.name),element("p",m.id+" · "+m.version),
     element("p",m.description),element("p","Suggested providers · "+(m.providers.join(", ")||"None")));
+  if(m.integrations?.length)article.append(element("p","Integrations · "+m.integrations.join(", ")));
+  for(const x of m.extensions||[])article.append(element("pre",JSON.stringify(x,null,2)));
   const text=element("pre",m.instructions);text.dir="auto";
   if(publicListing){
     info.append(element("summary","Inspect instructions"),text);
@@ -48,7 +50,7 @@ function render(){
   const terms=by("search").value.toLowerCase().trim().split(/\s+/);
   const group=by("category").value;
   const matches=packages.filter(({manifest:m,category})=>{
-    const text=[category,m.id,m.name,m.description,...m.providers].join(" ").toLowerCase();
+    const text=[category,m.id,m.name,m.description,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLowerCase();
     return (!group||category===group)&&terms.every(t=>text.includes(t));
   });
   by("cards").replaceChildren(...matches.map(entry=>card(entry,true)));

@@ -20,6 +20,9 @@ function on(id,fn){
 }
 async function load(id){
   const item=await query("jobs/"+id);
+  if(current?.id!==item.id)$("followup").value="";
+  $("thread").hidden=!item.dialogue;
+  $("transcript").textContent=(item.dialogue||[]).map(pair=>"You\n"+pair.question+"\n\nAPRIL\n"+pair.answer).join("\n\n");
   current=item;$("detail").hidden=false;$("title").textContent=item.title;
   $("phase").textContent=item.state;$("result").textContent=item.result||item.error||"No result yet.";
   $("cancel").hidden=!["queued","running"].includes(item.state);
@@ -48,6 +51,13 @@ on("start",async()=>{
   if(!prompt||!confirm("Use worker plan allowance for this task with "+model+"? No private apps or web.\n\n"+prompt))return;
   const job=await query("jobs",{prompt,model,request_key:crypto.randomUUID()});
   $("prompt").value="";await load(job.id);await refresh();
+});
+on("reply",async()=>{
+  const target=current,prompt=$("followup").value.trim(),model=$("model").value;
+  if(!target?.dialogue||!prompt||!confirm("Use worker allowance with "+model+" and the displayed conversation? No tools. Each reply keeps a separate copy of recent context.\n\n"+$("transcript").textContent+"\n\n"+prompt))return;
+  const job=await query("jobs/"+target.id+"/reply",{prompt,model,revision:target.revision,request_key:crypto.randomUUID()});
+  if(target===current){$("followup").value="";await load(job.id);}
+  await refresh();
 });
 on("cancel",async()=>{
   if(!current||!confirm("Stop "+current.title+"?"))return;

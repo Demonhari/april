@@ -70,7 +70,9 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             if any(item["origin"]=="bundled" and item["manifest"]==manifest and
                    item["category"]==row["category"] for item in items):
                 continue
-            haystack = " ".join((manifest["name"], manifest["description"], row["category"], *manifest["providers"])).casefold()
+            haystack = " ".join((manifest["name"], manifest["description"], row["category"], *manifest["providers"],
+                                *manifest.get("integrations",[]),
+                                *(tool for ext in manifest["extensions"] for tool in [ext["name"],*ext["tools"]]))).casefold()
             if category != "all" and category != row["category"] or not all(term in haystack for term in terms):
                 continue
             existing = installed_by_id.get(manifest["id"])
@@ -92,4 +94,4 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             item["added_providers"] = sorted(set(manifest["providers"])-set(old.get("providers",[])))
             item["instructions_changed"] = old.get("instructions") != manifest["instructions"]
     return {"items": items, "categories": categories, "local_only": True, "external_loaded": bool(external),
-            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace connected by default. Import a downloaded marketplace snapshot to browse community workflows. Check the signing fingerprint for external catalogs. Unsigned catalogs are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}
+            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace connected by default. Browse a configured marketplace or import a downloaded snapshot. Check the signing fingerprint for external catalogs. Unsigned catalogs are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}

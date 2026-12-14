@@ -16,10 +16,13 @@
   isolation.innerHTML = `<h3>Isolated Git worktree</h3><p class="caption">Prepare a separate checkout of the reviewed commit. Create up to three independent worktrees for parallel tasks. Each runtime needs its own approval. Uncommitted changes stay in the original checkout.</p>
     <div class="section-row"><label class="stack-field grow">New folder name<input id="coding-worktree-name" maxlength="80" placeholder="april-fix"></label><button id="coding-worktree-export">Choose destination and export setup</button></div>
     <div class="section-row"><label>Copies<select id="tree-count"><option>1</option><option>2</option><option>3</option></select></label><button id="tree-create">Create and connect worktrees</button></div>
-    <details><summary>Transfer a text edit</summary><label>Connected repository<select id="tree-repo"></select></label>
+    <details><summary>Transfer a text edit or change set</summary><label>Connected repository<select id="tree-repo"></select></label>
     <label>Existing file in both folders<input id="tree-file" placeholder="src/app.js"></label>
     <label>Copy direction<select id="tree-direction"><option value="back">To primary workspace</option><option value="out">From primary workspace</option></select></label>
-    <button id="tree-copy">Review replacement</button></details>
+    <button id="tree-copy">Review replacement</button>
+    <hr><button id="tree-scan">Compare all changes</button>
+    <p class="caption">Select both paths for a rename. Conflicts default to keeping the destination. Select a conflict to take the source instead. Archived files are kept in hidden sibling backups.</p>
+    <div id="tree-list"></div><button id="tree-apply" hidden>Review selected changes</button></details>
     <p id="coding-worktree-result" class="note" role="status"></p>`;
   body.append(isolation);
   const review = el("dialog", "workspace-dialog"); review.id = "coding-repair-dialog";
@@ -31,17 +34,47 @@
   let identity = null, folder = null, generation = 0, pending = null;
   const valid = token => token === generation && state.connected;
   $("coding-repair-close").onclick = () => review.close();
+  let comparison;
+  function resetComparison(){
+    comparison=null;$("tree-list").replaceChildren();$("tree-apply").hidden=true;
+  }
+  for(const id of ["tree-repo","tree-direction"])$(id).onchange=resetComparison;
+  $("tree-scan").onclick=async()=>{
+    resetComparison();
+    const token=generation, id=$("tree-repo").value, dir=$("tree-direction").value;
+    const data=await action(()=>api().worktree_changes(id,dir));
+    if(!data||!valid(token)||id!==$("tree-repo").value||dir!==$("tree-direction").value)return;
+    comparison={id,dir,source:data.source,destination:data.destination};
+    for(const item of data.changes){
+      const row=el("label","stack-field"), box=el("input");box.type="checkbox";box.value=item.path;
+      box.checked=!item.conflict&&!item.blocked;box.disabled=item.blocked;
+      row.append(box,document.createTextNode((item.blocked?"Use Git · ":item.conflict?"Conflict · ":"")+item.operation+" "+item.path));
+      $("tree-list").append(row);
+    }
+    $("tree-apply").hidden=!data.changes.length;
+    $("coding-worktree-result").textContent=data.changes.length+" differences from "+data.base.slice(0,10);
+  };
+  $("tree-apply").onclick=async()=>{
+    const token=generation, c=comparison;
+    if(!c||c.id!==$("tree-repo").value||c.dir!==$("tree-direction").value)return;
+    const paths=[...$("tree-list").querySelectorAll("input:checked")].map(i=>i.value);
+    const result=await action(()=>api().worktree_changes(c.id,c.dir,{source:c.source,destination:c.destination,paths}));
+    if(valid(token)&&result){
+      resetComparison();
+      $("coding-worktree-result").textContent="Applied "+result.count+" changes. Checkpoint "+result.checkpoint+" "+result.backups.join(" ");
+    }
+  };
   function paint() {
     const cap = capabilities(), code = cap.coding || {}, who = state.connected ? cap.account_scope || state.email : null;
     if (who !== identity || code.folder !== folder) {
-      $("tree-repo").replaceChildren();$("tree-file").value="";$("tree-direction").value="back";$("tree-count").value="1";
+      resetComparison();$("tree-repo").replaceChildren();$("tree-file").value="";$("tree-direction").value="back";$("tree-count").value="1";
       generation++; identity = who; folder = code.folder; pending = null; review.close();
       for (const id of ["coding-source-note", "coding-failures-note", "coding-worktree-result", "coding-repair-note", "coding-repair-prompt"]) $(id).textContent = "";
       $("coding-source-matches").replaceChildren(); $("coding-failures-list").replaceChildren(); $("coding-repair-history").replaceChildren();
       $("coding-source-query").value = $("coding-worktree-name").value = ""; $("coding-source-semantic").checked = false;
     }
     const busy = localBusy || state.busy || !state.connected || !code.enabled;
-    for (const id of ["coding-source-search", "coding-failures-refresh", "coding-worktree-export","tree-create","tree-copy"]) $(id).disabled = busy;
+    for (const id of ["coding-source-search", "coding-failures-refresh", "coding-worktree-export","tree-create","tree-copy","tree-scan","tree-apply"]) $(id).disabled = busy;
     for (const button of [...$("coding-source-matches").querySelectorAll("button"), ...$("coding-failures-list").querySelectorAll("button")]) button.disabled = busy || button.dataset.blocked === "true";
     $("coding-repair-run").disabled = busy || !pending || state.temporary || !cap.execution?.enabled || cap.execution.workspace !== folder || !state.models?.length;
     if(pending)$("coding-repair-note").textContent=pending.note+(state.temporary?" Choose a saved conversation to keep repair attempts reviewable.":"");

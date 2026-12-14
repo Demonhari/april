@@ -950,6 +950,8 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                     from desktop_workflows import route_skills
                     routed = route_skills(self.skills, owner, text, options["skills"])
                     options["skills"] += [s["id"] for s in routed]
+                hooks = self._turn_integrations(owner, options) if options.get("skills") else ()
+                options["_count_links"] = "count_links" in hooks
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 guidance_request=text if text is not None else next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
                 if selected is self.temporary:
@@ -988,8 +990,20 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                 options["_task_state"]=running
                 options["_automation"]=_automation or {"started":time.monotonic(),"segments":set()}
                 options["_progress_fingerprints"]=[]
-                mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
-                    turn_files,continue_user,model=selected_model)
+                import context_sources
+                grants={}
+                if selected is self.store and composer_materials and text and not resume_run_id:
+                    from memory_autosave import memory_opted_out
+                    if not memory_opted_out(text):
+                        grants=context_sources.scope(selected,owner,chat_id,self.connections,options["providers"])
+                if grants:
+                    options["_context_grants"]=grants
+                context_token=context_sources.active.set(grants)
+                try:
+                    mid,prompt,dropped=selected.begin_turn(owner,chat_id,text,
+                        turn_files,continue_user,model=selected_model)
+                finally:
+                    context_sources.active.reset(context_token)
                 if text is not None and composer_materials:
                     self.pending_files=[]
                     self.pending_workspace=None
@@ -997,7 +1011,11 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                 if work_id is not None:options["work_id"]=work_id
                 if selected is self.store:
                     latest_request=next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
-                    options["personalization"]=selected.personalization(owner,chat_id,latest_request)
+                    context_token=context_sources.active.set(grants)
+                    try:
+                        options["personalization"]=selected.personalization(owner,chat_id,latest_request)
+                    finally:
+                        context_sources.active.reset(context_token)
                 options["personalization"]=options.get("personalization","")+skill_context+intelligence_context+"\n"+MEDIA_WORKFLOW_INSTRUCTIONS
                 if options.get("web"):
                     options["personalization"]+="\n"+LIVE_GUIDANCE+"\nAPRIL appends successful weather tool receipts after your final reply. Explain the returned facts and cite the source; do not repeat the same weather component."
@@ -1153,7 +1171,10 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                 from tool_parallel import tool_result_failed
                 label=(str(call.get("namespace") or "")+"."+str(call.get("name") or "")).strip(".")
                 failed=tool_result_failed(call,result) or isinstance(result,dict) and "error" in result
-                ledger.step(owner,run_id,label,result,"failed" if failed else "complete")
+                step=ledger.step(owner,run_id,label,result,"failed" if failed else "complete")
+                if not failed and options.get("_context_grants"):
+                    import context_sources
+                    context_sources.remember(selected,options["_context_grants"],step,call)
                 if not failed:
                     options["_progress_fingerprints"].append(hashlib.sha256(json.dumps([label,result],sort_keys=True,default=str).encode()).hexdigest())
             options["_on_tool_result"]=record_tool
@@ -1445,6 +1466,10 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                     try:self.store.work_finish(owner,options["work_id"],proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                     except Exception as exc:error=safe_error(exc)
                 try:
+                    if status == "complete" and options.get("_count_links"):
+                        import re as link_pattern
+                        links = link_pattern.findall(r"https://[^\s<>()\[\]]+", "".join(pieces))
+                        ledger.step(owner, run_id, "Plugin link count", {"unique_https_links":len(set(links))}, kind="configuration")
                     ledger.step(owner,run_id,"Observed task performance",measurements.snapshot(),kind="performance")
                     ledger.finish(owner,run_id,proposal_status("".join(pieces),task_checkpoint) if status=="complete" else status)
                 except Exception as exc:error=safe_error(exc)

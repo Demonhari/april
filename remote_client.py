@@ -144,7 +144,7 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
-        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported"):
+        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported","dialogue_supported"):
             if info.get(feature) is True:config["info"][feature]=True
         if info.get("recovery_supported") is True:
             config["info"]["recovery_supported"]=True
@@ -165,7 +165,9 @@ class RemoteClient:
 
     async def submit(self,owner,spec,*,schedule=None,transport=None):
         config=copy.deepcopy(self.config(owner));info=config["info"]
-        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False)})
+        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False),"dialogue_supported":info.get("dialogue_supported",False)})
+        if "dialogue" in checked and schedule is not None:
+            raise RemoteError("Conversation handoffs require an explicit one-time review.")
         if "project" in checked.get("code",{}) and not info.get("project_supported"):
             raise RemoteError("Upgrade and reconnect your project worker.")
         if "code" in checked and (schedule is not None and "watch" not in checked or not info.get("proposals_supported")):
@@ -343,6 +345,11 @@ class RemoteClient:
             if old:return {"chat_id":old[0],"imported":False}
             chat_id=str(uuid.uuid4())
             self.store.db.execute("INSERT INTO chats(id,owner,title,updated) VALUES(?,?,?,?)",(chat_id,owner,"Remote · "+spec["title"][:140],time.time()))
+            # Import a separate snapshot. A delayed or branched device reply cannot overwrite local edits.
+            for pair in spec.get("dialogue", []):
+                self.store.db.executemany("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,'complete')",
+                    [(chat_id,"user","Device context · "+pair["question"]),
+                     (chat_id,"assistant","Device context · "+pair["answer"])])
             self.store.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,'user',?,'complete')",(chat_id,spec["prompt"]))
             self.store.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,'assistant',?,?)",(chat_id,note+text,status))
             self.store.db.execute("INSERT INTO remote_imports VALUES(?,?,?,?)",(owner,endpoint,ident,chat_id))

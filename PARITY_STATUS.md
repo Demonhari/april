@@ -1,5 +1,7 @@
 # APRIL 2.8 capability comparison
 
+The [review and continuity guide](docs/REVIEW_AND_CONTINUITY.md) covers batch worktree transfers, signed PR reviews, preview diagnostics, hosted browser sign-in, adaptive follow-ups, project recall, worker provisioning, device handoff, Excel, site publishing and plugin integrations. These are owner-controlled desktop and self-hosted workflows. Hosted features need independent setup. The guide updates the earlier capability notes below.
+
 The [connected workspace guide](docs/CONNECTED_WORKSPACE.md) covers visual preview edits, SQLite, private links, parallel worktrees, Python dependencies, recurring briefings, encrypted worker sync, collaboration, Office, hosted browsing, signed catalogs and mailbox setup.
 
 The [workspace delivery guide](docs/WORKSPACE_DELIVERY.md) covers direct GitHub commits, responsive previews with saved API data, GitLab reviews, remote setups, email replies, Mac demonstrations, recording analysis in chat, account sync, team sources and live site publication. Use it for the current controls and setup requirements.

@@ -2,6 +2,8 @@
 import base64
 import hashlib
 import hmac
+import http.client
+from urllib.parse import quote
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -19,7 +21,7 @@ textarea{display:block;width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere
 <button id=login>Sign in</button><button id=out>Sign out</button>
 <section hidden id=storage><textarea rows=4 id=record maxlength=10000 placeholder="New record"></textarea>
 <button id=save>Save record</button><input id=file type=file><button id=upload>Upload</button>
-<div id=rows></div></section><pre id=result role=status></pre><script src="/_april/client.js"></script></html>"""
+<div id=connections></div><div id=rows></div></section><pre id=result role=status></pre><script src="/_april/client.js"></script></html>"""
 
 JS=r"""'use strict';
 const $=id=>document.getElementById(id);
@@ -38,6 +40,17 @@ async function call(op,data={}){
 async function refresh(){
   const v=await call('list');$('rows').replaceChildren();$('storage').hidden=false;
   $('result').textContent='Signed in as '+v.user+(v.visits?' · Page requests per day '+JSON.stringify(v.visits):'');
+  $('connections').replaceChildren();
+  for(const app of v.connections||[]){
+    const button=document.createElement('button');
+    button.textContent=app==='calendar'?'Read upcoming calendar events':'Read assigned GitHub issues';
+    button.onclick=guard(async()=>{
+      if(!confirm("Fetch up to ten titles from your "+app+" account through this site?"))return;
+      const result=await call('read',{app});
+      $('result').textContent=result.titles.join('\n')||'No matches.';
+    });
+    $('connections').append(button);
+  }
   for(const item of v.items){
     const box=document.createElement('article'),text=document.createElement('pre');
     text.textContent=item.content||item.name+' · '+item.size+' bytes';box.append(text);
@@ -84,13 +97,60 @@ def setup(db):
                   content TEXT,name TEXT,data BLOB,size INTEGER,created INTEGER)""")
 
 
+def connections(user):
+    configured = json.loads(os.environ.get("SITE_CONNECTIONS_JSON") or "{}")
+    if not isinstance(configured,dict) or not isinstance(configured.get(user, {}),dict):
+        raise ValueError()
+    return {app:key for app,key in configured.get(user,{}).items()
+            if app in ("github","calendar") and isinstance(key,str) and re.fullmatch(r"[!-~]{10,4096}",key)}
+
+
+def member_read(user, app):
+    token = connections(user).get(app)
+    if not token:
+        raise PermissionError()
+    if app=="github":
+        host, path = "api.github.com", "/issues?filter=assigned&state=open&per_page=10"
+    else:
+        start = quote(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        host = "www.googleapis.com"
+        path = "/calendar/v3/calendars/primary/events?maxResults=10&singleEvents=true&orderBy=startTime&fields=items(summary)&timeMin="+start
+    conn = http.client.HTTPSConnection(host,timeout=8)
+    try:
+        conn.request("GET",path, headers={"User-Agent":"APRIL member site","Accept":"application/json",
+                                         "Authorization":"Bearer "+token})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise ValueError()
+        raw = reply.read(512001)
+        if len(raw)>512000:
+            raise ValueError()
+        items = json.loads(raw)
+        if app=="calendar" and isinstance(items,dict):
+            items = items.get("items",[])
+        if not isinstance(items,list):
+            raise ValueError()
+        field = "title" if app=="github" else "summary"
+        return {"titles":[row[field][:300] for row in items[:10] if isinstance(row,dict)
+                          and isinstance(row.get(field),str) and token not in row[field]]}
+    except http.client.HTTPException:
+        raise ValueError() from None
+    finally:
+        conn.close()
+
+
 def process(db,user,request,admin):
     if not isinstance(request,dict):
         raise ValueError()
     op=request.get("op")
+    if op=="read" and set(request)=={"op","app"}:
+        return member_read(user,request["app"])
     if op=="list":
         items=db.execute("SELECT id,content,name,size,created FROM entries WHERE user=? ORDER BY created DESC",(user,))
         result={"user":user,"items":[dict(row) for row in items]}
+        available=connections(user)
+        if available:
+            result["connections"]=sorted(available)
         if user==admin:
             result["visits"]=dict(db.execute("SELECT day,count FROM visits ORDER BY day DESC LIMIT 30"))
         return result

@@ -146,6 +146,9 @@ class RemoteWorkCapabilitiesMixin:
             notice=("The server reads the selected GitHub paths at the pinned commit and sends their text "
                     "to the selected model using plan allowance. Only a draft returns. No command or write runs."
                     if "code" in checked else "The server runs with its configured credentials and plan allowance even when this Mac is asleep.")
+            if "dialogue" in checked:
+                notice=("Send these exact plain-text exchanges and the new request to your worker and paired devices. "
+                        "They remain in hosted job receipts. No files or app permissions transfer. Uses worker plan allowance.")
             if "check" in checked.get("code",{}):
                 notice=("Use server plan allowance for up to two restricted Codex turns on a disposable copy of these GitHub paths. "
                         "Builds and tests may run in that copy. No external writes, network from commands, publication or extra approvals. "
@@ -212,6 +215,24 @@ class RemoteWorkCapabilitiesMixin:
             owner=self._require()
             if not self._confirm_native("Remove remote schedule?","Remove schedule "+str(ident)+" and stop future runs? Jobs already queued or running keep their separate cancellation controls."):return False
             return asyncio.run(self.remote_work.remove_schedule(owner,ident))
+        return self._remote_action(action)
+
+    def remote_pull_draft(self, ident):
+        def action():
+            import re
+            if not isinstance(ident,str) or not re.fullmatch("[a-f0-9]{32}",ident):
+                raise RemoteError("Select a review job.")
+            owner=self._require()
+            generation=self._remote_poll_generation
+            job=asyncio.run(self.remote_work.request(owner,"GET","/v1/jobs/"+ident))
+            target=job.get("review_target")
+            if (job.get("source")!="event" or job.get("state")!="completed" or job.get("id")!=ident
+                or not isinstance(target,dict) or set(target)!={"repository","number","head_sha"}
+                or not isinstance(job.get("result"),str) or self._require()!=owner or generation!=self._remote_poll_generation):
+                raise RemoteError("This job has no completed review for the current worker.")
+            from reviewed_actions import validate_action
+            return validate_action({"provider":"github","action":"submit_review","arguments":{
+                **target,"event":"COMMENT","body":job["result"][:12000]}})
         return self._remote_action(action)
 
     def import_remote_result(self,ident):

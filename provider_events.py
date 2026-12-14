@@ -14,7 +14,9 @@ class EventError(ValueError):
 def validate_source(source):
     if not isinstance(source, dict):
         raise EventError("Choose a scoped GitHub or Slack event.")
-    if source.get("provider") == "github" and set(source) == {"provider", "repository", "event"}:
+    if source.get("provider") == "github" and set(source) in ({"provider", "repository", "event"}, {"provider", "repository", "event", "review"}):
+        if "review" in source and (source["review"] is not True or source["event"] != "pull_request"):
+            raise EventError("Review triggers require pull_request events.")
         if (source["event"] in ("pull_request", "push", "issues")
                 and isinstance(source["repository"], str)
                 and re.fullmatch(r"[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_.-]{1,100}", source["repository"])):
@@ -67,6 +69,17 @@ def verify_event(trigger, headers, raw, now):
             if (not isinstance(item, dict) or type(item.get("number")) is not int
                     or body.get("action") not in ("opened", "reopened", "synchronize", "closed")):
                 return {"ignored": True}
+            if source.get("review"):
+                number = item["number"]
+                head = item.get("head")
+                sha = head.get("sha") if isinstance(head, dict) else None
+                if (item.get("draft") is not False or item.get("state") != "open"
+                        or not 1 <= number < 10**9 or body["action"] == "closed"
+                        or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha)):
+                    return {"ignored": True}
+                target = {"repository":source["repository"], "number":number, "head_sha":sha}
+                digest = hashlib.sha256(json.dumps(target, sort_keys=True).encode()).hexdigest()
+                return {"event_id":digest[:48], "target":target}
         data = raw
     else:
         if body.get("type") == "url_verification":

@@ -49,6 +49,8 @@
   phone.id="remote-phone";
   phone.append(el("h3","","Continue on your phone"),phoneURL,el("p","caption",
     "Your separate device key opens hosted jobs. To hand off an ordinary chat, review the last completed exchange below and add the next request. Attachments stay on the Mac. Anyone with that key can view hosted results, submit jobs and cancel them."),draft);
+  const handoff=el("button","","Share recent conversation and run next request");
+  phone.append(handoff,el("p","caption","Review up to six completed exchanges. Type a new request below first. Import the result as a separate conversation to preserve edits on this Mac."));
   $("remote-work-title").closest("label").before(phone);
   draft.onclick=()=>{
     const field=$("remote-work-prompt");
@@ -243,6 +245,25 @@
         const remove = el("button", "", "Remove remote receipt");
         remove.onclick = async () => { const saved = generation; if (await action(() => api().remove_remote_job(job.id)) && same(saved)) await refresh(); };
         card.append(importResult, remove);
+        if(job.pull_review&&job.state==="completed"){
+          const open=el("button","","Review GitHub comment");
+          card.append(open);
+          open.onclick=async()=>{
+            const spec=await action(()=>api().remote_pull_draft(job.id));
+            if(!spec||!same(saved))return;
+            const field=el("textarea"), send=el("button","","Review exact comment");
+            field.maxLength=12000;field.rows=8;field.value=spec.arguments.body;
+            open.remove();
+            card.append(el("p","caption",spec.arguments.repository+" #"+spec.arguments.number+" · "+spec.arguments.head_sha+" · first 12,000 characters"),field,send);
+            send.onclick=async()=>{
+              if(!same(saved))return;
+              const r=await action(()=>api().prepare_external_action({...spec,arguments:{...spec.arguments,body:field.value}}));
+              if(!r||!same(saved))return;
+              panel.close();activeExternalReview=r.id;$("external-review-title").textContent=r.label;
+              $("external-review-payload").textContent=r.preview;$("external-review-dialog").showModal();
+            };
+          };
+        }
         if (job.state !== "completed" && !job.requires_new_review && cap().info?.recovery_supported) {
           const resume = el("button", "", "Review and continue");
           resume.onclick = async () => { const saved = generation; const value = await action(() => api().resume_remote_job(job.id)); if (value?.id && same(saved)) await refresh(); };
@@ -274,6 +295,31 @@
     if (!(schedules.schedules || []).length) scheduleRoot.append(el("p", "caption", "No remote recurring schedules."));
   }
   $("remote-work-refresh").onclick = refresh;
+  handoff.onclick=async()=>{
+    const saved=generation,value=spec(),rows=state.messages||[],dialogue=[];
+    if(phone.hidden||!current||!state.current_valid||!cap().info?.dialogue_supported)return;
+    if(!value.prompt||!value.model||value.providers.length||value.web){
+      $("remote-work-result").textContent="Enter a new request, choose a model and turn off web and apps.";return;
+    }
+    const excerpt=x=>x.length<=6000?x:x.slice(0,5980)+" [excerpt]";
+    let remaining=18000;
+    for(let n=rows.length-1;n>=1&&dialogue.length<6;n-=2){
+      const a=rows[n],q=rows[n-1];
+      if(a.role!=="assistant"||q.role!=="user"||a.status!=="complete"||q.status!=="complete"||!q.body?.trim()||!a.body?.trim())break;
+      const pair={question:excerpt(q.body),answer:excerpt(a.body)};
+      remaining-=pair.question.length+pair.answer.length;
+      if(remaining<0)break;
+      dialogue.unshift(pair);
+    }
+    if(!dialogue.length){$("remote-work-result").textContent="Choose a saved conversation ending in a completed exchange.";return;}
+    delete value.limits;
+    value.title=value.title||"Continue from my Mac";
+    const job=await action(()=>api().submit_remote_job({...value,dialogue}));
+    if(same(saved)&&job?.id){
+      $("remote-work-result").textContent="Conversation queued. Open its completed result on a paired device to reply.";
+      await refresh();
+    }
+  };
   $("remote-work-submit").onclick = async () => {
     const saved = generation, value = spec();
     if (!value.title || !value.prompt || !value.model) { $("remote-work-result").textContent = "Enter a title, instructions and configured model."; return; }
@@ -386,6 +432,7 @@
     phone.hidden=!value.connected||value.endpoint?.startsWith('ssh://')||!value.info?.device_supported||!!state.private_chat||!!state.private||!!state.temporary;
     phoneURL.textContent=phone.hidden?"":value.endpoint+"/phone/";
     draft.disabled=busy||!state.current_valid||!current;
+    handoff.disabled=draft.disabled;handoff.hidden=!value.info?.dialogue_supported;
     $("remote-project").hidden=!value.info?.project_supported;
     $("pair-begin").disabled=busy||!current||!!state.private_chat||!!state.private||!!state.temporary;
     $("remote-check-row").hidden=!value.info?.checks_supported;

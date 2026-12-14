@@ -2,6 +2,8 @@
 
 Rebuild APRIL with `./install.sh` on your Mac. Update any optional worker or sharing server from the same revision. Account and browser connections stay opt-in. No cloud account, mailbox, server or subscription is created when you install APRIL.
 
+See the [review and continuity guide](REVIEW_AND_CONTINUITY.md) for the new options and setup requirements.
+
 ## Preview and edit a design
 
 1. Open **GitHub studio** in a saved chat. Choose a branch, folder and width. Use a compiled build if your site needs a bundler. Local stylesheets can import other stylesheets. Local deferred scripts, responsive images, picture sources and media conditions work offline. External resources and arbitrary development servers stay unavailable.
@@ -75,7 +77,7 @@ Use your own trusted HTTPS worker. Create an independent Office key with `python
 
 Generate the manifest with `python3 office_pane.py https://worker.example.org APRIL.xml`, substituting your own origin. [Sideload the manifest](https://learn.microsoft.com/office/dev/add-ins/testing/sideload-office-add-ins-for-testing) where supported. The pane needs Microsoft's Office.js service. Enter the separate Office key, read the current selection, review the text, submit, check the draft, edit and choose **Replace selection**. The job is retained on the worker. It runs without connected apps or web search.
 
-Word and PowerPoint use the host's plain text selection APIs. Formatting can change. Excel supports a single plain text cell and rejects formula-like replacements. Only the Office draft API accepts this key. Remove the digest and restart the worker to revoke access.
+Word and PowerPoint use the host's plain text selection APIs. Formatting can change. The single-cell Excel editor rejects formula-like replacements. The separate [workbook editor](REVIEW_AND_CONTINUITY.md#edit-an-excel-workbook) supports multiple sheets and typed operations. Only the Office draft API accepts this key. Remove the digest and restart the worker to revoke access.
 
 ## Signed catalogs and email
 

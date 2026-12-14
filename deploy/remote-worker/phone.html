@@ -9,5 +9,5 @@
 <label>Model<select id="model"></select></label>
 <button class="primary" id="start">Review and run</button>
 <h2>Recent jobs</h2><button id="refresh">Refresh</button><div id="list"></div>
-<article hidden id="detail"><h2 id="title"></h2><p id="phase"></p><pre id="result"></pre><button hidden id="cancel">Stop job</button><button hidden id="continue">Use result in a follow-up</button></article>
+<article hidden id="detail"><h2 id="title"></h2><p id="phase"></p><pre id="result"></pre><details hidden id="thread"><summary>Shared conversation</summary><pre id="transcript"></pre><label>Continue this conversation<textarea id="followup" rows="4" maxlength="8000"></textarea></label><button id="reply">Review and reply</button></details><button hidden id="cancel">Stop job</button><button hidden id="continue">Use result in a follow-up</button></article>
 </section><p role="status" id="status"></p></main><script src="/phone/app.js"></script></html>

@@ -38,21 +38,25 @@ def init(db, now):
 
 def catalog(db):
     rows = db.execute("SELECT entry FROM listings WHERE entry IS NOT NULL ORDER BY package")
+    entries = (json.loads(row[0]) for row in rows)
     return validate_catalog({"schema_version":1, "title":TITLE,
-                             "packages":BUNDLED+[json.loads(r[0]) for r in rows]})
+                             "packages":BUNDLED+[entry for entry in entries if allowed(entry["manifest"])]})
 
 
 def version(text):
     return tuple(map(int,text.split(".")))
 
 
+def allowed(manifest):
+    approved = {url.strip() for url in os.environ.get("APRIL_CATALOG_MCP_ENDPOINTS", "").split(",") if url.strip()}
+    return all(item["endpoint"] in approved for item in manifest["extensions"])
+
+
 def submit(db, payload, revision, now):
-    if isinstance(payload.get("manifest"),dict) and payload["manifest"].get("extensions"):
-        raise ValueError()
     entry = validate_catalog({"schema_version":1,"title":TITLE,"packages":[payload]})["packages"][0]
     manifest = entry["manifest"]
     package = manifest["id"]
-    if package.split(".")[0]=="april" or manifest["extensions"]:
+    if package.split(".")[0]=="april" or not allowed(manifest):
         raise ValueError()
     for field in ("name","instructions","description"):
         value = manifest[field]
@@ -111,6 +115,8 @@ def execute(db, path, data, now):
         return stale
     if path=="/approve":
         manifest = json.loads(row["entry"])["manifest"]
+        if not allowed(manifest):
+            raise ValueError()
         db.execute("INSERT OR REPLACE INTO listings VALUES(?,?,?,?,?)",
                    (row["package"],manifest["version"],row["id"],row["entry"],row["digest"]))
         # A listing that exceeds the native import budget must roll back with the review intact.

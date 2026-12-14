@@ -1,7 +1,7 @@
 """Bounded data-only catalog exchange; no execution, grants or background fetches.
 
-Remote sources are owner-selected raw GitHub/Gist HTTPS files at fixed public
-origins. No account credentials, arbitrary hosts, query strings or redirects.
+Remote sources use GitHub/Gist HTTPS files or the explicitly configured
+marketplace origin. No account credentials, query strings or redirects.
 Catalogs are snapshots; each package needs a separate native installation review.
 """
 import hashlib
@@ -85,7 +85,28 @@ def decode_catalog(raw,pin=None):
 
 
 async def fetch_catalog(url, *, transport=None, request_guard=None, pin=None):
-    url = catalog_url(url)
+    return await _download(catalog_url(url), transport, request_guard, pin)
+
+
+def marketplace_url():
+    import os
+    from remote_client import endpoint_url
+    origin = os.environ.get("APRIL_MARKETPLACE_ORIGIN", "")
+    if not origin:
+        raise ChatError("Set APRIL_MARKETPLACE_ORIGIN to your trusted public HTTPS origin first.")
+    return endpoint_url(origin)+"/catalog.json"
+
+
+async def read_marketplace(url, request_guard, pin=None, transport=None):
+    from remote_client import public_host
+    if url != marketplace_url():
+        raise ChatError("The marketplace origin changed.")
+    request_guard()
+    await public_host(urlsplit(url).hostname)
+    return await _download(url, transport, request_guard, pin)
+
+
+async def _download(url, transport, request_guard, pin):
     if request_guard:
         request_guard()
     try:

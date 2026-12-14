@@ -77,6 +77,18 @@ class SideChat:
                     raise ChatError("The answer changed during review.")
                 del self.pending[key]
                 return {"text":text}
+            payload = dict(payload)
+            package = payload.pop("plugin", "")
+            settings = {"mode":"chat"}
+            notice = ""
+            if package:
+                if not isinstance(package, str) or len(package)>80:
+                    raise ChatError("Choose an installed panel plugin.")
+                row = app._packages().get(self.owner, package)
+                if row["skill_status"]!="managed" or "browser_panel" not in row["manifest"].get("integrations", []):
+                    raise ChatError("The installed plugin must explicitly support the browser panel.")
+                notice = "\nSkill "+row["manifest"]["name"]+" ("+package+") SHA-256 "+row["digest"]+"\n"
+                settings["skills"] = [row["skill_id"]]
             prompt = question(payload)
             token = payload["thread"]
             if token and token not in self.threads:
@@ -89,14 +101,16 @@ class SideChat:
             if not app._confirm_native("Send browser question to APRIL?",
                     ("Continue "+app.store._require(self.owner,chat)["title"] if chat else "New saved side chat")+
                     "\nModel "+self.model+". Uses your account preferences and plan. No pending attachments, "
-                    "browser control, private app grants or execution.\n\n"+prompt):
+                    "browser control, private app grants or execution.\n\n"+notice+prompt):
                 raise ChatError("Question cancelled.")
             self._current()
+            if package and app._packages().get(self.owner, package) != row:
+                raise ChatError("The plugin changed during review.")
             if not chat:
                 token = secrets.token_hex(24)
                 chat = app.store.create(self.owner)
                 self.threads[token] = chat
-            result = app._start(chat,prompt,self.model,{"mode":"chat"},_turn_materials=([],None))
+            result = app._start(chat,prompt,self.model,settings,_turn_materials=([],None))
             if not result.get("value"):
                 raise ChatError("Start failed. Inspect the saved chat before trying again.")
             ticket = secrets.token_hex(24)

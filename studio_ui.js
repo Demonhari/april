@@ -16,6 +16,8 @@
     '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label><label><input type="checkbox" id="studio-keep"> Save API and SQLite data for this revision on this Mac</label><button id="studio-forget">Clear this chat’s saved API data</button>'+
     '<p class="caption">Loads a verified copy of the latest commit. Preview requires the isolated container. Builds require Local work and a compatible toolchain.</p>'+
     '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-local">Watch local build</button><button id="studio-stop" hidden>Cancel</button></div>'+
+    '<details><summary>Developer tools</summary><button id="dev-report">Inspect preview</button><p class="caption">For an already running development server, enable localhost in Browser. Open its URL and interact with the page, then refresh measurements.</p>'+
+    '<input id="dev-url" placeholder="http://localhost:5173"><button id="dev-open">Open local app</button><button id="dev-refresh">Inspect local tab</button><pre id="dev-output" style="white-space:pre-wrap"></pre></details>'+
     '<p id="studio-note" class="caption" role="status"></p><div id="studio-screen" hidden><div id="studio-revision" class="caption"></div><img alt="Offline website preview" id="studio-image">'+
     '<div class="section-row"><button id="studio-annotate" aria-pressed="false">Comment on a point</button><button id="studio-record">Record demo</button><button id="studio-up">Scroll up</button><button id="studio-down">Scroll down</button></div>'+
     '<details id="studio-design"><summary>Design and annotate</summary><p class="caption">Select an element, adjust its appearance and send the CSS to chat. Edits last until the preview reloads. To mark a region, drag across the preview.</p>'+
@@ -26,7 +28,7 @@
     '<label>Text for focused field<input id="studio-text" maxlength="2000"></label><button id="studio-type">Insert text</button></div>'+
     '<hr><h3>Pull requests</h3><div class="section-row"><button id="studio-open-prs">Repository</button><button id="studio-review">Requested from me</button><button id="studio-mine">Authored by me</button></div>'+
     '<div class="section-row"><button id="studio-team">Team requests</button><button id="studio-pins">Pinned</button><button id="studio-gitlab">GitLab requests</button></div>'+
-    '<div class="section-row"><button id="studio-auto">Watch repository</button><button id="studio-end-auto">Stop reviews</button></div>'+
+    '<div class="section-row"><select id="studio-watch-hours" aria-label="Repository watch duration"><option value="1">1 hour</option><option value="8">8 hours</option><option value="24">24 hours</option></select><button id="studio-auto">Watch repository</button><button id="studio-end-auto">Stop reviews</button></div>'+
     '<p class="caption">First 50 results. Open a request to check for merge markers, focused tests and formatting issues. Select a right-side line for a reviewed comment.</p><div id="studio-prs"></div>';
   $("main").after(panel);
   const note=$("studio-note"), image=$("studio-image"), prs=$("studio-prs");
@@ -85,7 +87,7 @@
       addDesign("In "+d.a.repository+" at "+d.a.commit+", region "+d.from+" to "+end+" of 1100 × 760. "+comment);
   };
   function reset(){
-    clearDesign();band.hidden=true;
+    clearDesign();band.hidden=true;$("dev-output").textContent=$("dev-url").value="";
     seq++;
     if(running)api().cancel_repository_preview().catch(()=>{});
     if(active)api().close_interactive_preview(active.session_id).catch(()=>{});
@@ -103,6 +105,14 @@
     }
     $("studio-repo").focus();};
   $("studio-close").onclick=close;$("studio-stop").onclick=reset;
+  for(const id of ["dev-open","dev-refresh","dev-report"]){
+    $(id).onclick=async()=>{
+      const token=seq;
+      if(id==="dev-report"&&!active){note.textContent="Open a preview first.";return;}
+      const r=await action(()=>api().development_report(id==="dev-report"?active.session_id:"",id==="dev-open"?$("dev-url").value.trim():""));
+      if(r&&token===seq)$("dev-output").textContent=[...Object.entries(r.metrics).map(([k,v])=>k+" "+v),...r.events.map(e=>e.ms+"ms · "+e.kind+" · "+e.detail)].join("\n")||"No measurements yet.";
+    };
+  }
   $("studio-forget").onclick=async()=>{
     if(active||running){note.textContent="Close the active preview before clearing saved API data.";return;}
     if(await action(()=>api().forget_preview_data(current)))note.textContent="Saved API data cleared for this chat.";
@@ -116,7 +126,7 @@
     reset();const stamp=seq;running=true;$("studio-stop").hidden=false;$("studio-run").disabled=true;
     note.textContent=local?"Choose the static output directory inside your coding workspace.":"Checking out and preparing the latest commit…";
     try{
-      const r=local?await api().local_site_preview(current,"",$("studio-width").value):await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model(),$("studio-backend").checked,$("studio-width").value,$("studio-keep").checked);
+      const r=local?await api().local_site_preview(current,"",$("studio-width").value,$("studio-backend").checked):await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model(),$("studio-backend").checked,$("studio-width").value,$("studio-keep").checked);
       if(seq!==stamp){if(r.value?.session_id)api().close_interactive_preview(r.value.session_id);return;}
       if(!r.value?.session_id){note.textContent=r.error||"Preview cancelled.";return;}
       active=r.value;
@@ -269,8 +279,8 @@
   $("studio-gitlab").onclick=()=>inbox($("studio-repo").value.trim(),0,"gitlab");
   for(const op of ["repository","stop"]){
     $(op==="repository"?"studio-auto":"studio-end-auto").onclick=async()=>{
-      if(await action(()=>api().watch_pull(current,$("studio-repo").value.trim(),0,"",model(),op),true))
-        note.textContent=op==="stop"?"Automatic reviews stopped.":"Watching open requests for one hour. Up to four reviews.";
+      if(await action(()=>api().watch_pull(current,$("studio-repo").value.trim(),0,"",model(),op,Number($("studio-watch-hours").value)),true))
+        note.textContent=op==="stop"?"Automatic reviews stopped.":"Watching open requests for "+$("studio-watch-hours").value+" hour(s), up to "+4*Number($("studio-watch-hours").value)+" reviews.";
     };
   }
   $("studio-open-prs").onclick=()=>inbox($("studio-repo").value.trim());

@@ -135,6 +135,7 @@
         const timer=row.timed_checks, cadence=el("select"), limit=el("input");
         cadence.setAttribute("aria-label","Check-in frequency");
         for(const minutes of [15,60,240,1440])cadence.add(new Option("Every "+minutes+" minutes",minutes));
+        cadence.add(new Option("Adaptive · parallel analysis and synthesis","0"));
         limit.type="number";limit.min="1";limit.max="20";limit.value="1";limit.setAttribute("aria-label","Number of timed checks");
         const button=el("button","",timer?.remaining?"Stop timed checks":"Review timed checks");
         if(timer?.remaining)controls.append(el("span","caption",timer.remaining+" left · "+new Date(timer.due*1000).toLocaleString()));
@@ -142,6 +143,10 @@
         button.onclick=async()=>{const stamp=generation;
           if(await action(()=>api().responsibility_timer(row.id,row.revision,row.review_digest,model(),Number(cadence.value),timer?.remaining?0:limit.valueAsNumber),true)&&valid(stamp))await refresh();};
         controls.append(button);
+        if(timer?.phase)controls.append(el("span","caption","Adaptive · "+timer.phase));
+        if(timer?.team?.length===2)for(const [i,id] of timer.team.entries()){
+          const open=el("button","","Perspective "+(i+1));open.onclick=()=>{dialog.close();select(id);};controls.append(open);
+        }
         if(timer?.last){const see=el("button","","Open check-in");see.onclick=()=>{dialog.close();select(timer.last);};controls.append(see);}
       }
       if(row.auto_queue?.enabled){

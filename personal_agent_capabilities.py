@@ -31,7 +31,7 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
             value = self._personal_agent_store().state(owner)
             for row in value["items"]:
                 timer=getattr(self,"_checkins",{}).get((owner,row["id"],row["revision"]))
-                row["timed_checks"]={k:timer[k] for k in ("remaining","due","last")} if timer else None
+                row["timed_checks"]={k:timer[k] for k in ("remaining","due","last","phase","team") if k in timer} if timer else None
                 row["monitors"] = monitors.status(owner, row["id"])
                 row["runs_remaining"] = getattr(self,"_follow_permissions",{}).get((owner,row["id"],row["revision"]),(None,0))[1]
                 row["run_next"] = (owner,row["id"],row["revision"]) in getattr(self,"_follow_permissions",{})
@@ -49,13 +49,15 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
             if count==0:
                 self._checkins.pop(key,None)
                 return True
-            if (type(minutes) is not int or minutes not in (15,60,240,1440) or not 1<=count<=20
+            if (type(minutes) is not int or minutes not in (0,15,60,240,1440) or not 1<=count<=20
                     or model not in {m["slug"] for m in self.models}):
                 raise ChatError("Choose a model and 1–20 check-ins.")
             agent=self._personal_agent_store()
             plan=agent.prepare(owner,ident,revision,digest)
-            if not self._confirm_native("Schedule proactive check-ins?",
-                    f"Start {count} independent Work chats with {model}, every {minutes} minutes, even without changes. "
+            notice=(f"Run up to {count} adaptive cycles with {model}. Each uses 2 parallel analysis chats and one synthesis, "
+                    f"up to {count*3} chats. Begin at the next check. A completed synthesis can stop or choose 15 minutes to 24 hours until the next cycle. "
+                    if not minutes else f"Start {count} independent Work chats with {model}, every {minutes} minutes, even without changes. ")
+            if not self._confirm_native("Schedule proactive check-ins?", notice+
                     "Uses plan allowance, ordinary chat context and then-current linked evidence. No connected apps, "
                     "execution or composer attachments. Requires this session and an awake Mac. Missed intervals "
                     "are coalesced. Changing this objective ends permission.\n\n"+plan["prompt"]):
@@ -78,12 +80,23 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
                 continue
             if timer["last"] and self._chat_busy(timer["last"]):
                 continue
-            self._checkins.pop(key)
+            if timer["interval"]:
+                self._checkins.pop(key)
             agent=self._personal_agent_store()
             row=agent.detail(owner,ident)
             if row["revision"]!=revision or row["state"]!="active" or timer["model"] not in {m["slug"] for m in self.models}:
+                self._checkins.pop(key,None)
                 continue
             prompt=agent.prepare(owner,ident,revision,row["review_digest"])["prompt"]
+            if not timer["interval"]:
+                from adaptive_checks import advance
+                try:
+                    if advance(self,key,timer,row,prompt):
+                        return True
+                except Exception:
+                    self._checkins.pop(key,None)
+                    self.error="Adaptive checks stopped. Review incomplete or changed work."
+                continue
             chat=self.store.create(owner)
             result=self._start(chat,prompt,timer["model"],{"mode":"work","auto_continue":False},
                                _turn_materials=([],None))

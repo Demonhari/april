@@ -24,7 +24,17 @@
   label.append(marketURL);marketOpen.id="plugin-market-open";
   marketplace.append(el("summary","","Community marketplace"),el("p","caption",
     "Use an independently hosted marketplace you trust. Download a package for Import package, or a complete snapshot for Load catalog file. No account information is forwarded."),label,marketOpen);
+  const marketLoad=el("button","","Browse configured marketplace in APRIL");
+  marketLoad.onclick=()=>loadCatalog(()=>api().plugin_marketplace(publisher()||null));
+  marketplace.append(marketLoad,el("p","caption","Uses APRIL_MARKETPLACE_ORIGIN. The URL field above only opens your browser."));
   discovery.querySelector("h3").after(marketplace,catalogControls);
+  const hookFields=new Map();
+  for(const [name,description] of [["require_connections","Before sending, require the recommended connections"],["count_links","After completion, record the number of unique HTTPS links"],["browser_panel","Make this skill available by ID in the browser panel"]]){
+    const field=el("input"),label=el("label","check-row");
+    field.type="checkbox";field.onchange=changedDraft;
+    label.append(field,document.createTextNode(description));hookFields.set(name,field);
+    $("plugin-draft-extensions").before(label);
+  }
   const discoverButton=el("button","","Discover workflows");discoverButton.id="plugin-package-discover";$("plugin-package-create").before(discoverButton);
   let discoveryRows=[],discoveryRequest=0;
   let identity=null,generation=0,pending=null,draftRequest=0,draftBusy=false,draftId=null,draftRevision=0,draftDirty=false,draftsRequest=0;
@@ -38,7 +48,7 @@
     const root=$("plugin-discovery-list"),terms=$("plugin-discovery-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),category=$("plugin-discovery-category").value;
     root.replaceChildren();
     const matching=discoveryRows.filter(row=>{
-      const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers].join(" ").toLocaleLowerCase();
+      const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLocaleLowerCase();
       return (category==="all"||row.category===category)&&terms.every(term=>haystack.includes(term));
     });
     $("plugin-discovery-count").textContent=matching.length+" of "+discoveryRows.length+" available workflows";
@@ -66,6 +76,7 @@
         };
         card.append(install);
       }
+      if(m.integrations?.length)card.append(el("p","caption","Integrations · "+m.integrations.join(", ")));
       for(const provider of row.readiness.providers||[])card.append(el("p","caption",provider.id+" · "+(provider.connected?"credential configured locally; live access unverified":"separate setup required")));
       if(!m.providers.length&&!m.extensions.length)card.append(el("p","caption","Can use supplied content without a connected provider. Available model and tools still depend on your setup."));
       use.onclick=()=>{if(!account()||localBusy||state.busy||draftBusy)return;openDraft(m);$("plugin-draft").scrollIntoView({block:"nearest"});};card.append(use);root.append(card);
@@ -102,7 +113,7 @@
   $("plugin-catalog-fetch").onclick=()=>{const input=$("plugin-catalog-url");if(!input.value.trim()||!input.reportValidity()){status("Enter a complete public raw GitHub or Gist catalog URL.");return;}const url=input.value.trim();return loadCatalog(()=>publisher()?api().plugin_catalog_fetch(url,publisher()):api().plugin_catalog_fetch(url));};
   $("plugin-catalog-clear").onclick=()=>loadCatalog(()=>api().plugin_catalog_clear());
   $("plugin-catalog-export").onclick=()=>action(()=>api().plugin_catalog_export());
-  function clearDraft(){draftRequest++;draftBusy=false;draftId=null;draftRevision=0;draftDirty=false;$("plugin-draft").hidden=true;for(const key of draftFields)$("plugin-draft-"+key).value="";$("plugin-draft-extensions").replaceChildren();noteDraft();}
+  function clearDraft(){for(const field of hookFields.values())field.checked=false;draftRequest++;draftBusy=false;draftId=null;draftRevision=0;draftDirty=false;$("plugin-draft").hidden=true;for(const key of draftFields)$("plugin-draft-"+key).value="";$("plugin-draft-extensions").replaceChildren();noteDraft();}
   function addConnection(value={}){
     const root=$("plugin-draft-extensions");if(root.children.length>=6)return;
     const card=el("section","section-card");
@@ -123,6 +134,7 @@
     clearDraft();review(null);status("");
     $("plugin-draft").hidden=false;
     for(const key of draftFields)$("plugin-draft-"+key).value=key==="providers"?(manifest.providers||[]).join(", "):key==="version"?(manifest.version||"1.0.0"):(manifest[key]||"");
+    for(const [key,field] of hookFields)field.checked=(manifest.integrations||[]).includes(key);
     for(const connection of manifest.extensions||[])addConnection(connection);
     if(savedDraft){draftId=savedDraft.id;draftRevision=savedDraft.revision;draftDirty=false;}
     noteDraft();$("plugin-draft-id").focus();paint();
@@ -130,6 +142,8 @@
   function draftManifest(){
     const result={schema_version:1};
     for(const key of draftFields)result[key]=key==="providers"?commaList($("plugin-draft-"+key).value):$("plugin-draft-"+key).value;
+    const hooks=[...hookFields].filter(([,field])=>field.checked).map(([key])=>key);
+    if(hooks.length)result.integrations=hooks;
     result.extensions=[...$("plugin-draft-extensions").children].map(card=>Object.fromEntries([...card.querySelectorAll("[data-draft-field]")].map(input=>[input.dataset.draftField,input.dataset.draftField==="tools"?commaList(input.value):input.value])));
     return result;
   }
@@ -179,6 +193,7 @@
       for(const change of value.field_changes){const group=el("section","section-card");group.append(el("strong","",change.field));for(const [label,item] of [["Before",change.before],["After",change.after]]){const block=el("pre","artifact-prose",typeof item==="string"?item:JSON.stringify(item,null,2));block.style.maxHeight="220px";block.style.overflow="auto";group.append(el("p","caption",label),block);}changes.append(group);}card.append(changes);
     }
     for(const ext of m.extensions)card.append(el("p","caption",ext.name+" · "+ext.endpoint+" · "+ext.authentication+" · Suggested tools: "+(ext.tools.join(", ")||"none")));
+    if(m.integrations?.length)card.append(el("p","caption","Integrations · "+m.integrations.join(", ")));
     if(m.providers.length)card.append(el("p","caption","Suggested providers: "+m.providers.join(", ")));
     card.append(el("p","note",value.notice));
     if(value.catalog_source)card.append(el("p","caption",(value.catalog_source.publisher?"Signed catalog · ":"Unverified catalog: ")+value.catalog_source.title+" · "+value.catalog_source.source),el("p","caption","Catalog SHA-256: "+value.catalog_source.digest));
@@ -203,6 +218,7 @@
         setup.onclick=()=>{if(localBusy||state.busy||draftBusy||!canLeaveDraft())return;dialog.close();showDialog("capabilities-dialog");if(ext.connection_id){$("extension-manage-choice").value=ext.connection_id;$("extension-manage-open").click();}else{$("extension-name").value=ext.name;$("extension-endpoint").value=ext.endpoint;$("extension-token").checked=ext.authentication==="bearer";$("extension-name").closest("details").open=true;$("extension-name").focus();status("");}};
         line.append(setup);if(ext.authentication==="oauth")line.append(el("p","caption","Use Connect with OAuth in Capabilities after registering the service's public client."));card.append(line);
       }
+      if(m.integrations?.length)card.append(el("p","caption","Integrations · "+m.integrations.join(", ")));
       for(const provider of row.readiness.providers){const line=el("p","caption",provider.id+" · "+(provider.connected?"connected":"setup needed"));card.append(line);}
       if(m.providers.length){const setup=el("button","","Open provider setup");setup.onclick=()=>{if(localBusy||state.busy||draftBusy||!canLeaveDraft())return;dialog.close();$("capabilities-dialog").close();$("setup-open").click();};buttons.append(setup);}
       const history=el("button","","Version history"),exporter=el("button","","Export package"),remove=el("button","","Remove"),historyRoot=el("div");

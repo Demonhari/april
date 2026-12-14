@@ -262,10 +262,26 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
 ]}]
 
 
+class HostedProfile(BrowserProfile):
+    """Never mix the local Chromium profile with a separately approved host."""
+    SERVICE = "local.april.chat.remote-browser-profile"
+
+    def __init__(self, directory, owner, backend, host):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,127}", host):
+            raise BrowserError("Enter the verified SSH hostname, without a port.")
+        super().__init__(directory, owner + "\0hosted\0" + host, backend)
+        self.host = host
+
+
 class BrowserSession:
-    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False, host_key=None):
+    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False, host_key=None, interactive=False):
+        if type(interactive) is not bool or interactive and host_key is None:
+            raise BrowserError("Interactive hosting requires an explicit private connection.")
+        if interactive and profile is not None and not isinstance(profile, HostedProfile):
+            raise BrowserError("Choose a separate profile for this hosted browser.")
+        self.interactive = interactive
         if host_key is not None and (not isinstance(host_key,str) or not re.fullmatch("[a-f0-9]{64}",host_key)
-                or allow_local or profile or pick_upload or pick_download or allow_websockets):
+                or allow_local or allow_websockets or not interactive and (profile or pick_upload or pick_download)):
             raise BrowserError("Hosted browsing requires a fresh session without local access, files or sign-ins.")
         self._host_key=host_key
         self.owner, self.approve, self.allow_local = owner, approve, allow_local
@@ -315,7 +331,7 @@ class BrowserSession:
         from browser_handoff import handoff_status
         from browser_recovery import recovery_status
         from browser_dialogs import dialog_status
-        return {"enabled": not self._closed, "hosted":bool(getattr(self,"_host_key",None)), "remember_signins": self.profile is not None,
+        return {"enabled": not self._closed, "hosted":bool(getattr(self,"_host_key",None)), "interactive":getattr(self,"interactive",False), "remember_signins": self.profile is not None,
             "tabs": len(self._tabs), "downloads": len(self._downloads),
             "live_websites": self.allow_websockets,
             "persistence_error": self._persistence_error, "handoff": handoff_status(self),
@@ -334,11 +350,11 @@ class BrowserSession:
                 if self._host_key:
                     # Only an owner-established loopback tunnel. Never expose the Mac network to the server.
                     self._browser=await self._driver.chromium.connect(
-                        "ws://127.0.0.1:18768/"+self._host_key, timeout=12000)
+                        "ws://127.0.0.1:18768/"+("interactive/" if self.interactive else "")+self._host_key, timeout=12000)
                 else:
                     self._browser = await self._driver.chromium.launch(headless=False)
                 storage = await asyncio.to_thread(self.profile.load) if self.profile else None
-                self._context = await self._browser.new_context(accept_downloads=not self._host_key,
+                self._context = await self._browser.new_context(accept_downloads=not self._host_key or self.interactive,
                     service_workers="block", viewport={"width": 1280, "height": 840}, storage_state=storage)
                 # Install before creating/navigating any page. Service workers
                 # must be blocked, otherwise they can bypass route interception.
@@ -402,8 +418,31 @@ class BrowserSession:
             await self._confirm("Accept browser download?", page.url + "\nFile: " + name + "\nThe file remains in this temporary browser session until you choose Save download. It will not be opened or executed.")
             if getattr(self, "_handoff", None):
                 raise BrowserError("Browser downloads are paused during a manual step.")
-            path = await download.path()
-            size = Path(path).stat().st_size if path else 0
+            if getattr(self, "interactive", False):
+                # Remote Playwright downloads cannot expose a path on the Mac.
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="april-download-") as directory:
+                    path = Path(directory) / "transfer"
+                    task = asyncio.create_task(download.save_as(path))
+                    try:
+                        async with asyncio.timeout(90):
+                            while not task.done():
+                                await asyncio.wait({task}, timeout=0.1)
+                                if path.exists() and path.stat().st_size > 64000000:
+                                    raise BrowserError("The download is too large.")
+                            await task
+                        payload = await asyncio.to_thread(_upload_bytes, path, 64000000)
+                        if self._closed or self._handoff or any(r.get("buffer") is not None for r in self._downloads.values()):
+                            raise BrowserError("Save the previous hosted download first.")
+                        row["buffer"] = payload["buffer"]
+                        size = len(row["buffer"])
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task,return_exceptions=True)
+            else:
+                path = await download.path()
+                size = Path(path).stat().st_size if path else 0
             if not path or size > 64 * 1024 * 1024:
                 raise BrowserError("The download exceeds the 64 MB save limit.")
             row.update(status="ready", bytes=size)
@@ -429,9 +468,13 @@ class BrowserSession:
         destination = Path(destination)
         await self._confirm("Save browser download?", row["url"] + "\nFile: " + row["name"] + "\nBytes: " + str(row["bytes"]) +
             "\nSave to: " + str(destination) + ("\nThe existing file will be replaced." if destination.exists() else ""))
-        path = await row["download"].path()
-        payload = await asyncio.to_thread(_upload_bytes, path, 64 * 1024 * 1024)
+        if getattr(self, "interactive", False):
+            payload = {"buffer": row["buffer"]}
+        else:
+            path = await row["download"].path()
+            payload = await asyncio.to_thread(_upload_bytes, path, 64 * 1024 * 1024)
         await asyncio.to_thread(_save_download_bytes, destination, payload["buffer"])
+        row.pop("buffer", None)
         row["status"] = "saved"
         return {"status": "saved", "name": destination.name, "bytes": len(payload["buffer"])}
 
@@ -483,7 +526,9 @@ class BrowserSession:
         request = route.request
         try:
             if getattr(self,"_host_key",None) and request.method not in ("GET","HEAD"):
-                raise BrowserError("Hosted browsing allows only public page reads.")
+                if (not getattr(self,"interactive",False) or request.method not in ("POST","PUT","PATCH","DELETE","OPTIONS")
+                        or _origin(request.url) not in self._domains):
+                    raise BrowserError("Hosted browsing allows only public page reads on unapproved origins.")
             browser_url(request.url, self.allow_local)
             origin = _origin(request.url)
             local = origin[1] in {"localhost", "127.0.0.1", "::1"}
@@ -605,7 +650,7 @@ class BrowserSession:
         return info
 
     async def _perform(self, name, args):
-        if getattr(self,"_host_key",None) and name in ("upload","handoff","downloads","save_download","type","fill_fields","fill_and_click"):
+        if getattr(self,"_host_key",None) and not getattr(self,"interactive",False) and name in ("upload","handoff","downloads","save_download","type","fill_fields","fill_and_click"):
             raise BrowserError("Switch to the local browser for sign-ins, typing, form filling and files.")
         if getattr(self, "_handoff", None):
             from browser_handoff import handoff_status
@@ -673,7 +718,7 @@ class BrowserSession:
                 await page.bring_to_front()
             self._elements = {}
         elif name == "downloads":
-            return {"downloads": [{**{key: value for key, value in row.items() if key not in {"download", "url"}}, "url": _public_url(row["url"])} for row in self._downloads.values()]}
+            return {"downloads": [{**{key: value for key, value in row.items() if key not in {"download", "url", "buffer"}}, "url": _public_url(row["url"])} for row in self._downloads.values()]}
         elif name == "save_download":
             return await self._save_download(args.get("download"))
         elif name in {"open", "new_tab"}:
@@ -688,6 +733,15 @@ class BrowserSession:
             if name == "new_tab":
                 self._page = await self._new_page()
                 await self._page.bring_to_front()
+                if (args.get("_inspect") is True and self.allow_local and not self._host_key
+                        and domain[1] in ("127.0.0.1","localhost","::1")):
+                    from dev_inspection import Inspector
+                    page = self._page
+                    inspector = page._april_inspector = Inspector()
+                    inspector.origin = domain
+                    inspector.attach(page, lambda: not self._closed and self._page is page
+                        and not self._handoff and not self._dialogs and domain in self._domains
+                        and _origin(page.url)==domain)
             self._elements = {}
             await self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
             browser_url(self._page.url, self.allow_local)
@@ -783,7 +837,7 @@ class BrowserSession:
 
     async def _perform_serial(self, name, args):
         async with self._operation_lock:
-            if getattr(self,"_host_key",None) and name not in {
+            if getattr(self,"_host_key",None) and not getattr(self,"interactive",False) and name not in {
                     "open","new_tab","back","reload","scroll","snapshot","screenshot","tabs","select_tab",
                     "close_tab","snapshot_more","find_controls","read_page","frames","select_frame","wait_for_text",
                     "click","recover","respond_to_dialog"}:
@@ -836,7 +890,9 @@ class BrowserSession:
         async def resume():
             from browser_handoff import resume_handoff
             async with self._operation_lock:
-                return await resume_handoff(self, owner, ident)
+                result = await resume_handoff(self, owner, ident)
+                await self._persist()
+                return result
         future = asyncio.run_coroutine_threadsafe(resume(), self.loop)
         return await asyncio.wrap_future(future)
 

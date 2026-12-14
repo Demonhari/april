@@ -181,3 +181,34 @@ class CodingAgentCapabilitiesMixin:
             saved=dest.save(owner,path,after["body"],before["sha256"])
             return {"path":path,"checkpoint":saved["checkpoint"]}
         return self._action(action)
+
+    def worktree_changes(self, ident, direction, selection=None):
+        def action():
+            from code_workspace import CodingWorkspace
+            import worktree_changes
+            owner = self._require()
+            if direction not in ("back", "out") or not isinstance(ident, str):
+                raise ChatError("Select the connection and direction.")
+            primary = self.code_workspace
+            root = primary._require(owner)
+            initial = primary.identity
+            project = self.code_projects.require(owner, ident)
+            folder = project.agent._require(owner).workspace
+            other = CodingWorkspace(self.store, primary.data_directory)
+            other.enable(owner, folder, lambda _: True)
+
+            def check():
+                if (self._require() != owner or self.code_workspace is not primary or
+                        primary._require(owner) != root or primary.identity != initial or
+                        self.code_projects.require(owner, ident) is not project or
+                        project.agent._require(owner).workspace != other._require(owner) or
+                        ident in self.code_projects.leases or project.agent.status()["running"]
+                        or self.execution.status().get("running")):
+                    raise ChatError("Workspace changed or busy. Refresh after all tasks finish.")
+            check()
+            source, target = (other, primary) if direction == "back" else (primary, other)
+            if selection is None:
+                return worktree_changes.compare(source, target, owner)
+            return worktree_changes.transfer(source, target, owner, selection,
+                lambda diff: self._confirm_native("Apply the selected worktree changes?", diff), check)
+        return self._action(action)
