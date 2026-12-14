@@ -179,7 +179,7 @@ class ProductionCapabilitiesMixin:
                 "note":"The protocol probe performs no inference or installation. Local tests run only when requested; remote publication requires a separate exact-diff review."}
         return self._action(action)
 
-    def prepare_code_publish(self,repository,branch,message,chat_id=None,staged_only=False):
+    def prepare_code_publish(self,repository,branch,message,chat_id=None,staged_only=False,direct=False):
         def action():
             owner=self._require()
             self.code_workspace._require(owner)
@@ -188,7 +188,7 @@ class ProductionCapabilitiesMixin:
             if not chat_id or self._chat_store(owner,chat_id) is self.temporary:
                 raise ChangeError("Open a saved conversation for publication receipts.")
             return asyncio.run(self.code_workflow.prepare(owner,self.code_workspace,repository,branch,message,
-                self.connections.token(owner,"github"),chat_id,staged_only=staged_only))
+                self.connections.token(owner,"github"),chat_id,staged_only=staged_only,direct=direct))
         return self._action(action)
 
     def approve_code_publish(self,ident):
@@ -203,8 +203,16 @@ class ProductionCapabilitiesMixin:
                 "\nSource digest: "+row["source_digest"]+"\nFiles: "+str(len(prepared["files"]))+
                 "\nMatching successful command receipts: "+str(proof["successful_commands"])+
                 "\nMatching failed command receipts: "+str(proof["failed_commands"])+
-                "\n\nPublish the exact diff shown in the review? This creates a fresh branch. Review the command details; exit code zero alone does not establish a passing test suite.")
-            if not self._confirm_native("Publish reviewed workspace changes?",summary):return False
+                "\nCommit message · "+prepared["message"]+"\n\n")
+            title="Publish reviewed workspace changes?"
+            if row.get("direct"):
+                title="Update "+prepared["repository"]+" / "+prepared["branch"]+" directly?"
+                summary+="Commit the reviewed changes directly to this branch? This can trigger deployment. No pull request will be created."
+            else:
+                summary+="Publish the exact diff to a new review branch? Inspect command details before approving."
+            if not self._confirm_native(title,summary):return False
+            if owner!=self.owner or not self.write_state.get("github"):
+                raise ChangeError("Account or GitHub approval changed.")
             receipt=self.ledger.receipt(owner,row["chat_id"],"github","publish_workspace","pending",
                 {"repository":prepared["repository"],"branch":prepared["new_branch"],"source_digest":row["source_digest"]},
                 {"note":"Approved exact workspace diff; awaiting GitHub."},ident)
@@ -226,6 +234,7 @@ class ProductionCapabilitiesMixin:
                 receipt=self.code_workflow.publication(owner,publish_id)
                 target=chat_id or receipt["chat_id"]
                 if self._chat_store(owner,target) is self.temporary:raise ChangeError("Use a saved conversation for this review.")
+                if receipt.get("operation")=="update_reviewed_branch":raise ChangeError("Use Check reported CI for this direct publication.")
                 prompt=("Check this exact published workspace change on GitHub and report actual CI/check status. "
                     "Prepare a pull request proposal against the verified base if the change is ready. Do not merge or deploy without a separately requested and reviewed action. "
                     "Do not treat local command receipts as proof that CI passed.\n\nRepository: "+receipt["repository"]+
@@ -416,12 +425,14 @@ class ProductionCapabilitiesMixin:
             return self._last_update
         return self._action(action)
 
-    def configure_auto_sync(self, projects, interval=300):
+    def configure_auto_sync(self, projects, interval=300, account=False):
         def action():
             owner = self._require()
             if not isinstance(projects, list) or len(projects) > 10 or any(not isinstance(p, str) for p in projects):
                 raise ChatError("Select up to ten projects for automatic sync.")
-            if not projects:
+            if type(account) is not bool or (account and projects):
+                raise ChatError("Choose selected projects or this account.")
+            if not projects and not account:
                 self._auto_sync = None
                 self._sync_generation += 1
                 return True
@@ -434,12 +445,12 @@ class ProductionCapabilitiesMixin:
                 raise ChatError("Select projects belonging to this account.")
             if not self._confirm_native("Enable automatic encrypted sync?",
                 "While APRIL is open and idle, synchronize these projects every "+str(interval)+" seconds:\n\n"+
-                "\n".join(projects)+"\n\nThis uses the selected sync folder and this session's passphrase. "
+                ("All current and future projects and all ordinary saved chats including archived conversations. Excludes private and temporary chats, global memories, settings and credentials." if account else "\n".join(projects))+"\n\nThis uses the selected sync folder and this session's passphrase. "
                 "Incoming changes are merged using the existing conflict-copy rules. Deletions are not propagated. Sign-out or disconnect stops automatic sync."):
                 return False
             self._sync_generation += 1
             self._auto_sync = {"owner": owner, "projects": list(dict.fromkeys(projects)), "interval": interval,
-                "next_run": time.time()+interval, "last_run": None, "last_error": ""}
+                "account":account,"next_run": time.time()+(0 if account else interval), "last_run": None, "last_error": ""}
             return True
         return self._action(action)
 
@@ -458,6 +469,12 @@ class ProductionCapabilitiesMixin:
         def run():
             error = ""
             try:
+                if config.get("account"):
+                    def current():
+                        with self.guard:
+                            return (generation==self._sync_generation and session is self._sync_session
+                                    and config["owner"]==self.owner and self._auto_sync is config)
+                    session.run_account(current)
                 for project in projects:
                     with self.guard:
                         if generation != self._sync_generation or session is not self._sync_session:

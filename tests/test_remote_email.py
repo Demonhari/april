@@ -95,6 +95,43 @@ class EmailWorkerTests(unittest.TestCase):
     def receive(self, envelope):
         return self.worker.route("POST", "/v1/email/research-inbox", {}, envelope)
 
+    def test_owner_only_outbox_no_reply_to_or_uncertain_retry(self):
+        from owner_replies import deliver_one
+        self.worker.db.close()
+        self.config["email_routes"][0]["owner_replies"]=True
+        self.worker=self.open_worker()
+        mime=self.mime()
+        mime["Message-ID"]="<one@example.org>"
+        mime["Reply-To"]="other@example.org"
+        self.receive(self.sign(self.payload(mime)))
+        self.assertTrue(self.worker.run_once())
+        sent=[]
+        def send(msg,addr,target):
+            sent.append((msg,addr,target))
+        def run(sender):
+            return deliver_one(self.worker.db,self.owner,"research-inbox","owner@example.org","april@example.com",sender,self.now)
+        self.assertTrue(run(send))
+        self.assertFalse(run(send))
+        msg,addr,target=sent[0]
+        self.assertEqual((addr,target),("april@example.com","owner@example.org"))
+        self.assertEqual(msg["In-Reply-To"],"<one@example.org>")
+        self.assertNotIn("other@example.org",str(msg))
+        self.now+=400
+        next_mail=self.mime("What changed?")
+        next_mail["Message-ID"]="<two@example.org>"
+        next_mail["In-Reply-To"]=msg["Message-ID"]
+        payload=self.payload(next_mail,"ses-two")
+        self.receive(self.sign(payload,MessageId="sns-followup-2"))
+        self.assertTrue(self.worker.run_once())
+        self.assertTrue(any("Prior answer" in self.worker.detail(self.owner,row["id"])["spec"]["prompt"]
+                            for row in self.worker.list_jobs(self.owner)))
+        def fail(*args):
+            raise TimeoutError()
+        with self.assertRaises(TimeoutError):
+            run(fail)
+        self.assertFalse(run(send))
+        self.assertEqual(len(sent),1)
+
     def test_optional_document_and_image_analysis_is_scoped_and_clears_vision_after_use(self):
         import io
         from PIL import Image

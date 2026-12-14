@@ -452,6 +452,7 @@ class Worker:
         if row["state"] in {"queued","running","cancelling"}:raise RemoteError("Cancel the job before removing its receipt.",409)
         with self.lock,self.db:
             self.db.execute("DELETE FROM jobs WHERE owner=? AND id=?",(owner,ident))
+            self.db.execute("DELETE FROM owner_mail WHERE owner=? AND job=?",(owner,ident))
             self.db.execute("UPDATE email_receipts SET sender='',recipient='',subject='',attachment_count=0,attachment_omitted=0 WHERE owner=? AND job_id=?",(owner,ident))
         return {"removed":True}
 
@@ -719,6 +720,9 @@ class Worker:
             try:return self.email.receive(parts[2],payload)
             except EmailError as exc:raise RemoteError(str(exc),exc.status) from None
         owner=self.authenticate(headers);account=self.account(owner)
+        if parts==["v1","environments"]:
+            from worker_environments import update
+            return update(self,owner,method,payload,RemoteError)
         if method=="GET" and parts==["v1","status"]:
             return {"version":VERSION,"owner_namespace":owner,"models":account["models"],"providers":list(account["providers"]),"allow_web":account["allow_web"],"read_only":True,"max_run_seconds":MAX_RUN_SECONDS,"hosted_by_openai":False,
                     "recovery_supported":True,"max_total_seconds":MAX_MINUTES*60,"max_segments":MAX_SEGMENTS,

@@ -149,7 +149,8 @@ async def run_copy(owner,model,request,check,contents,token_supplier,authorize,*
                 if authorize("Stage public npm dependencies") is not True:
                     raise ChatError("Dependency access expired.")
                 from locked_packages import stage
-                staged = await stage(root, contents)
+                from package_cache import for_account
+                staged = await stage(root, contents, cache=for_account(owner))
             for attempt in range(2):
                 start.clear()
                 previous=len(receipts)

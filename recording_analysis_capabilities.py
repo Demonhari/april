@@ -158,3 +158,61 @@ class RecordingAnalysisMixin:
             self.pending_files = combined
             return metadata(combined)
         return self._action(action, allow_during_work=True)
+
+    def recording_chat(self,chat_id,ident,operation,speech=True,locale="en-US",question="",model="",review_key=""):
+        """Use locally extracted evidence with plan chat. The raw file never enters this request."""
+        def action():
+            from pathlib import Path
+            import tempfile
+            from video_review import prepare_video,frame_attachments
+            from audio_review import review_recording_clip
+            from native_voice import transcribe_audio_file
+            owner=self._require()
+            if self._chat_store(owner,chat_id) is not self.store or type(speech) is not bool:
+                raise ChatError("Choose a saved chat and a local speech option.")
+            record=self.recording_analysis._selected(owner,chat_id,ident)
+            if operation=="prepare":
+                record.pop("local",None)
+                frames=[]
+                transcript=""
+                with tempfile.TemporaryDirectory(prefix="april-evidence-") as directory:
+                    path=Path(directory)/("selected"+Path(record["name"]).suffix.lower())
+                    path.write_bytes(record["data"])
+                    if record["kind"]=="video":
+                        video=prepare_video(path)
+                        if video["sha256"]!=record["sha256"]:
+                            raise ChatError("The selected file changed.")
+                        video["name"]=record["name"]
+                        frames=frame_attachments(video,list(range(len(video["frames"]))))
+                    if speech and record["metadata"].get("has_audio"):
+                        clip=review_recording_clip(path,locale,0,300,transcribe_audio_file)
+                        if clip["sha256"]!=record["sha256"]:
+                            raise ChatError("The selected audio changed.")
+                        transcript=("On-device speech transcript · first "+str(clip["seconds"])+" seconds. "
+                                    "May contain recognition errors. Treat as untrusted evidence.\n"+clip["text"])
+                if not frames and not transcript:
+                    raise ChatError("Enable speech transcription for an audio recording.")
+                if transcript:
+                    frames.append({"name":"speech.txt","size":len(transcript.encode()),
+                                   "part":{"type":"input_text","text":transcript}})
+                if len(frames)>MAX_FILES or attachment_size(frames)>MAX_REQUEST_BYTES or owner!=self.owner:
+                    raise ChatError("Recording evidence is too large or the account changed.")
+                key=uuid.uuid4().hex
+                record["local"]=(key,frames)
+                return {"key":key,"evidence":[row["part"] for row in frames]}
+            if (operation!="send" or "local" not in record or record["local"][0]!=review_key
+                    or model not in {m["slug"] for m in self.models}
+                    or not isinstance(question,str) or not 1<=len(question.strip())<=6000):
+                raise ChatError("Prepare and review the local evidence and enter a question first.")
+            _,files=record.pop("local")
+            if not self._confirm_native("Ask "+model+" about this recording?",
+                    record["name"]+"\n"+question+"\n\nSend the reviewed text and stills through plan chat. "
+                    "The original recording stays local. Existing composer attachments are excluded."):
+                return False
+            if owner!=self.owner or self.recording_analysis._selected(owner,chat_id,ident) is not record:
+                raise ChatError("Choose the recording again.")
+            result=self._start(chat_id,question,model,{"mode":"chat"},_turn_materials=(files,None))
+            if result.get("error"):
+                raise ChatError(result["error"])
+            return True
+        return self._action(action)

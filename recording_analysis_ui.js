@@ -2,15 +2,15 @@
 (() => {
   "use strict";
   const section=el("section","section-card");
-  section.innerHTML=`<h3>Audio and video analysis</h3><p class="caption">Ask about speech, sounds or events in a recording. This uses a separate OpenAI API connection. Review the file and question before each analysis.</p><div class="dialog-actions"><button id="recording-open">Open recording analysis</button><button id="recording-connect">Connect recording API</button><button id="recording-disconnect">Disconnect recording API</button></div><p id="recording-setup" class="note" role="status"></p>`;
+  section.innerHTML=`<h3>Audio and video analysis</h3><p class="caption">Ask about speech, sounds or events in a recording. Use reviewed stills and an on-device transcript with plan chat, or connect a separately billed API to analyze the recording. Review the file and question before each analysis.</p><div class="dialog-actions"><button id="recording-open">Open recording analysis</button><button id="recording-connect">Connect recording API</button><button id="recording-disconnect">Disconnect recording API</button></div><p id="recording-setup" class="note" role="status"></p>`;
   $("capabilities-dialog").querySelector(".dialog-body").append(section);
   const dialog=el("dialog","workspace-dialog");dialog.id="recording-dialog";
   dialog.setAttribute("aria-labelledby","recording-title");
-  dialog.innerHTML=`<div class="dialog-head"><h2 id="recording-title">Analyze a recording</h2><button id="recording-close">Close</button></div><div class="dialog-body"><p class="caption">Choose audio up to 32 MiB and twenty minutes, or video up to 128 MiB and ten minutes. FFmpeg and FFprobe inspect the selected file locally. Original videos stay local; requested frames and soundtrack clips are sent to the model.</p><button id="recording-choose">Choose recording</button><p id="recording-source" class="note"></p><label class="stack-field">What would you like to know?<textarea id="recording-question" maxlength="6000" rows="3" placeholder="Summarize the discussion with timestamps, or inspect the event around 00:30."></textarea></label><div class="dialog-actions"><button id="recording-start" class="primary">Review and analyze</button><button id="recording-cancel">Cancel analysis</button><button id="recording-refresh">Refresh results</button></div><p id="recording-status" class="note" role="status" aria-live="polite"></p><div id="recording-results"></div></div>`;
+  dialog.innerHTML=`<div class="dialog-head"><h2 id="recording-title">Analyze a recording</h2><button id="recording-close">Close</button></div><div class="dialog-body"><p class="caption">Choose audio up to 32 MiB and twenty minutes, or video up to 128 MiB and ten minutes. FFmpeg and FFprobe inspect the selected file locally. Plan chat receives only the reviewed still frames and transcript. The separate recording API can inspect original audio or requested video segments.</p><button id="recording-choose">Choose recording</button><p id="recording-source" class="note"></p><label class="stack-field">What would you like to know?<textarea id="recording-question" maxlength="6000" rows="3" placeholder="Summarize the discussion with timestamps, or inspect the event around 00:30."></textarea></label><h3>Use plan chat</h3><label><input type="checkbox" id="recording-speech" checked> Transcribe up to five minutes on this Mac using the selected voice language</label><div class="dialog-actions"><button id="recording-prepare">Review local evidence</button><button id="recording-plan" class="primary" disabled>Ask in chat</button></div><div id="recording-evidence"></div><h3>Separate recording API</h3><div class="dialog-actions"><button id="recording-start">Review and analyze</button><button id="recording-cancel">Cancel analysis</button><button id="recording-refresh">Refresh results</button></div><p id="recording-status" class="note" role="status" aria-live="polite"></p><div id="recording-results"></div></div>`;
   document.body.append(dialog);
   const shortcut=el("button","","Recording");
   shortcut.id="composer-recording";
-  shortcut.title="Ask about an audio or video file with the recording API";
+  shortcut.title="Review an audio or video file in chat or use the recording API";
   $("attach").after(shortcut);
   shortcut.onclick=async()=>{
     if(!current){
@@ -19,7 +19,7 @@
       select(id);
     }
     paint();
-    if(!cap().connected){$("capabilities-dialog").showModal();section.scrollIntoView();return;}
+
     if(!$("recording-question").value)$("recording-question").value=$("input").value.slice(0,6000);
     $("recording-open").click();
     if(!selected)$("recording-choose").click();
@@ -28,7 +28,36 @@
   const who=()=>state.connected?(capabilities().account_scope||state.email):null;
   const valid=(token,owner,id)=>token===epoch&&owner===who()&&id===current;
   const cap=()=>capabilities().recording_analysis||{};
-  function clear(){epoch++;selected=null;job=null;$("recording-question").value="";$("recording-source").textContent="";$("recording-results").replaceChildren();$("recording-status").textContent="";if(timer)clearTimeout(timer);timer=null;dialog.close();}
+  let localKey="";
+  function clearEvidence(){localKey="";$("recording-evidence").replaceChildren();$("recording-plan").disabled=true;}
+  $("recording-speech").onchange=clearEvidence;
+  $("recording-prepare").onclick=async()=>{
+    if(!selected)return;
+    const token=epoch,owner=who(),id=current,file=selected;
+    clearEvidence();
+    const r=await action(()=>api().recording_chat(id,file.id,"prepare",$("recording-speech").checked,$("voice-locale").value));
+    if(!r||file!==selected||!valid(token,owner,id))return;
+    const root=$("recording-evidence");
+    for(const part of r.evidence){
+      if(part.type==="input_text")root.append(el("p","caption",part.text));
+      else if(part.type==="input_image"&&/^data:image\/png;base64,/.test(part.image_url)){
+        const img=el("img");img.src=part.image_url;img.alt="Selected recording frame";img.style.maxWidth="100%";root.append(img);
+      }else {clearEvidence();return;}
+    }
+    localKey=r.key;paint();
+  };
+  $("recording-plan").onclick=async()=>{
+    if(!localKey||!selected)return;
+    const token=epoch,owner=who(),id=current,question=$("recording-question").value;
+    const r=await action(()=>api().recording_chat(id,selected.id,"send",true,"",question,model(),localKey));
+    if(!valid(token,owner,id))return;
+    clearEvidence();
+    if(r){
+      if($("input").value===question){$("input").value="";$("input").dispatchEvent(new Event("input"));}
+      dialog.close();$("capabilities-dialog").close();
+    }
+  };
+  function clear(){clearEvidence();epoch++;selected=null;job=null;$("recording-question").value="";$("recording-source").textContent="";$("recording-results").replaceChildren();$("recording-status").textContent="";if(timer)clearTimeout(timer);timer=null;dialog.close();}
   function paint(){
     if(scope!==who()||chat!==current){clear();scope=who();chat=current;}
     const busy=!scope||!chat||state.temporary||state.private_chat||state.private||localBusy||state.busy;
@@ -38,10 +67,12 @@
     $("recording-connect").disabled=busy||job?.status==="running";
     $("recording-disconnect").disabled=!scope||!info.connected||localBusy;
     $("recording-choose").disabled=busy||job?.status==="running";
+    $("recording-prepare").disabled=busy||!selected||job?.status==="running";
+    $("recording-plan").disabled=$("recording-prepare").disabled||!localKey;
     $("recording-start").disabled=busy||!selected||!info.connected||job?.status==="running";
     $("recording-cancel").disabled=!scope||job?.status!=="running";
     $("recording-refresh").disabled=busy;
-    $("recording-setup").textContent=info.error||(info.connected?"Recording API connected. ":"Separate recording API connection required. ")+(info.decoder?.available?"Local decoder ready.":"Install FFmpeg and FFprobe for recording inspection.");
+    $("recording-setup").textContent=info.error||(info.connected?"Recording API connected. ":"Plan chat available. Add a key only for the separate recording API. ")+(info.decoder?.available?"Local decoder ready.":"Install FFmpeg and FFprobe for recording inspection.");
   }
   function showResults(results){
     const root=$("recording-results");root.replaceChildren();
@@ -92,7 +123,7 @@
   $("recording-disconnect").onclick=async()=>{await action(()=>api().recording_disconnect());job=null;paint();};
   $("recording-open").onclick=()=>{paint();dialog.showModal();refresh();};
   $("recording-close").onclick=()=>dialog.close();
-  $("recording-choose").onclick=async()=>{const token=epoch,owner=who(),id=current;const value=await action(()=>api().recording_choose(id));if(!value||!valid(token,owner,id))return;selected=value;$("recording-source").textContent=`${value.name} · ${value.kind} · ${(value.bytes/1048576).toFixed(2)} MiB · ${value.metadata.duration_seconds.toFixed(2)} seconds`;paint();};
+  $("recording-choose").onclick=async()=>{const token=epoch,owner=who(),id=current;const value=await action(()=>api().recording_choose(id));if(!value||!valid(token,owner,id))return;clearEvidence();selected=value;$("recording-source").textContent=`${value.name} · ${value.kind} · ${(value.bytes/1048576).toFixed(2)} MiB · ${value.metadata.duration_seconds.toFixed(2)} seconds`;paint();};
   $("recording-start").onclick=async()=>{if(!selected)return;const token=epoch,owner=who(),id=current;const value=await action(()=>api().recording_start(id,selected.id,$("recording-question").value));if(value&&valid(token,owner,id)){job=value;paint();refresh();}};
   $("recording-cancel").onclick=async()=>{const token=epoch,owner=who(),id=current;await action(()=>api().recording_cancel(id));if(valid(token,owner,id))refresh();};
   $("recording-refresh").onclick=refresh;

@@ -101,13 +101,13 @@ async def fetch(repository, number, inbox, token, transport=None):
 
 def gitlab_project(name):
     if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_][\w.-]{0,80}(?:/[A-Za-z0-9_][\w.-]{0,80}){1,6}",name,re.ASCII):
-        raise ChatError("Enter a GitLab.com namespace/project.")
+        raise ChatError("Enter a GitLab namespace/project.")
     return name
 
 
 async def merge_requests(project,number,token,transport=None):
     from urllib.parse import quote
-    path="https://gitlab.com/api/v4/projects/"+quote(gitlab_project(project),safe="")+"/merge_requests"
+    path=gitlab_origin()+"/api/v4/projects/"+quote(gitlab_project(project),safe="")+"/merge_requests"
     if (type(number) is not int or not 0<=number<10**9 or not isinstance(token,str)
             or not re.fullmatch(r"[!-~]{10,512}",token)):
         raise ChatError("Check the GitLab project, merge request and read-only token.")
@@ -132,7 +132,7 @@ async def merge_requests(project,number,token,transport=None):
             pr=await get(target)
             diffs=await get(target+"/diffs?per_page=50")
             check=await get(target)
-            if (pr["sha"]!=check["sha"] or pr.get("diff_refs")!=check.get("diff_refs")
+            if (pr.get("state")!=check.get("state") or pr["sha"]!=check["sha"] or pr.get("diff_refs")!=check.get("diff_refs")
                     or not re.fullmatch("[a-f0-9]{40}",pr["sha"]) or pr["iid"]!=number):
                 raise ValueError()
             files=[]
@@ -142,7 +142,45 @@ async def merge_requests(project,number,token,transport=None):
                 budget-=len(patch)
                 files.append({"path":safe(item["new_path"],300),"rows":annotate(patch),
                               "partial":not patch or len(patch)!=len(item["diff"]) or len(patch.splitlines())>1800})
-            return {**card(pr),"head":pr["sha"],"base":safe(pr["target_branch"]),"files":files,
-                    "checks":["GitLab · read-only diff"],"comments":None,"related":[]}
+            return {**card(pr),"gitlab":True,"head":pr["sha"],"base":safe(pr["target_branch"]),"files":files,
+                    "state":"open" if check.get("state")=="opened" else "closed","checks":[gitlab_origin()+" · reviewed diff"],"comments":None,"related":[]}
         except (ValueError,KeyError,TypeError,httpx.HTTPError,AttributeError):
             raise ChatError("GitLab could not confirm this diff. Check read_api access and reload.") from None
+
+
+def gitlab_origin():
+    """Allow only a fixed operator-configured host, never a model or page supplied URL."""
+    import os
+    origin=os.environ.get("APRIL_GITLAB_ORIGIN","https://gitlab.com").rstrip("/").lower()
+    if (len(origin)>261 or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",origin)):
+        raise ChatError("Configure APRIL_GITLAB_ORIGIN as an HTTPS hostname without credentials or a path.")
+    return origin
+
+
+async def publish_note(project,number,head,token,note,transport=None):
+    """Re-read the revision before one non-retried note. The note records its reviewed SHA."""
+    from urllib.parse import quote
+    if (not isinstance(note,str) or not 1<=len(note.strip())<=4000 or token in note
+            or any(line.lstrip().startswith("/") for line in note.splitlines()) or "\0" in note):
+        raise ChatError("Choose a review note without GitLab quick commands or credentials.")
+    data=await merge_requests(project,number,token,transport)
+    if data["head"]!=head or data["state"]!="open":
+        raise ChatError("The merge request changed or closed. Refresh the diff.")
+    url=gitlab_origin()+"/api/v4/projects/"+quote(project,safe="")+"/merge_requests/"+str(number)+"/notes"
+    body="Reviewed commit "+head+"\n\n"+note
+    try:
+        async with httpx.AsyncClient(transport=transport,trust_env=False,follow_redirects=False,timeout=20) as client:
+            async with client.stream("POST",url,headers={"PRIVATE-TOKEN":token},json={"body":body}) as res:
+                if res.status_code!=201:
+                    raise ValueError()
+                raw=bytearray()
+                async for part in res.aiter_bytes(65536):
+                    raw.extend(part)
+                    if len(raw)>131072:
+                        raise ValueError()
+                row=json.loads(raw)
+                if type(row["id"]) is not int or row["body"]!=body or row["noteable_iid"]!=number:
+                    raise ValueError()
+                return {"note":row["id"],"head":head,"number":number}
+    except (KeyError,ValueError,TypeError,httpx.HTTPError):
+        raise ChatError("Post unconfirmed. Check the GitLab discussion before trying again.") from None

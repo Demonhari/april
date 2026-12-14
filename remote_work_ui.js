@@ -31,10 +31,11 @@
     <label><input type="checkbox" id="remote-packages">Stage verified public npm lockfile dependencies</label>
     <label class="stack-field">Continue from completed project job ID<input id="remote-previous" maxlength="32"></label>
     <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
+    <label>Save setups on<select id="environment-place"><option value="local">This Mac</option><option value="host">Connected worker</option></select></label>
     <label class="stack-field">Reusable setup<input id="environment-name" maxlength="60" placeholder="e.g. Frontend checks"></label>
     <select aria-label="Saved worker environments" id="environment-list"></select>
     <div class="section-row"><button id="environment-refresh">List</button><button id="environment-load">Load</button><button id="environment-save">Save setup</button><button id="environment-remove">Remove</button></div>
-    <p class="caption">Saves the pinned repository, check and dependency settings on this Mac. Load to pick up the last confirmed completed job. Every run uses a clean copy.</p>
+    <p class="caption">Store a pinned build recipe here or on your worker for use across Macs. Worker setups use new names and exclude previous jobs. Verified npm downloads can be reused. Every run uses a clean copy.</p>
     <p class="caption">Select an isolated check. Continue on the same pinned revision or schedule fresh copies. A proposal or unsuccessful check pauses recurring work.</p></fieldset>
     <button id="remote-code-go">Review source task</button>
     <div id="remote-build-schedule" hidden>
@@ -146,6 +147,7 @@
       row.append(el("strong", "", String(route.recipient || "Inbox")), el("p", "caption", String(route.title || "Configured task") + " · " + (route.enabled ? "enabled" : "paused")));
       row.append(el("p", "caption", "Allowed sender(s): " + (Array.isArray(route.senders) ? route.senders.join(", ") : "")));
       row.append(el("p", "caption", "Read scopes: " + ((route.providers || []).join(", ") || "none") + (route.web ? " · web search enabled" : "")));
+      if (route.owner_replies)row.append(el("p","caption","Owner replies enabled. Delivery requires the separate mail service."));
       if (route.subscription_pending) row.append(el("p", "note", "Awaiting the server operator's SNS subscription confirmation."));
       routes.append(row);
     }
@@ -154,9 +156,11 @@
     for (const receipt of inbox.receipts || []) {
       const row = el("section", "section-card");
       row.append(el("strong", "", String(receipt.subject || "Email task")), el("p", "caption", String(receipt.sender || "") + " · " + String(receipt.state || "unknown") + " · " + new Date(receipt.received * 1000).toLocaleString()));
+      if(receipt.reply_status)row.append(el("p","caption","Owner reply · "+receipt.reply_status+
+        (receipt.reply_status==="uncertain"?" · Check your inbox. There is no automatic retry.":"")));
       if (receipt.attachment_count) row.append(el("p", "caption", receipt.attachment_count + " attachment(s); " + (receipt.attachment_omitted || 0) + " omitted or truncated. The saved task discloses coverage."));
       row.append(el("p", "caption", "Receipt: " + String(receipt.id || "")));
-      if (receipt.state === "completed") {
+      if (receipt.state === "completed" && (!receipt.reply_status||receipt.reply_status==="cancelled")) {
         const prepare = el("button", "", "Prepare reply draft"), preview = el("div");
         prepare.onclick = async () => {
           const current = generation;
@@ -278,11 +282,15 @@
     if(!$("remote-check-row").hidden&&$("remote-check").value)code.check=$("remote-check").value;
     return code;
   }
+  $("environment-place").onchange=()=>{$("environment-list").replaceChildren();$("environment-name").value="";};
   for(const op of ["refresh","load","save","remove"]){
     $("environment-"+op).onclick=async()=>{
       const stamp=generation,select=$("environment-list"),name=$("environment-name");
       const id=op==="save"?name.value.trim():select.value;
-      const value=await action(()=>api().worker_environment(op==="refresh"?"list":op,id,op==="save"?sourceSettings():null));
+      const place=$("environment-place").value,method=op==="refresh"?"list":op;
+      const command=place==="host"?"host"+method[0].toUpperCase()+method.slice(1):method;
+      const value=await action(()=>api().worker_environment(command,id,op==="save"?sourceSettings():null));
+      if(place!==$("environment-place").value)return;
       if(!same(stamp)||!value)return;
       if(op==="load"){
         const c=value.code;
@@ -340,7 +348,7 @@
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       for(const id of ["remote-code-repo","remote-code-sha","remote-code-paths","remote-watch-match"])$(id).value="";
       for(const id of ["remote-entire","remote-packages","remote-track"])$(id).checked=false;
-      $("environment-list").replaceChildren();$("environment-name").value="";
+      $("environment-place").value="local";$("environment-list").replaceChildren();$("environment-name").value="";
       $("pair-hours").value="1";$("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
       $("remote-root").value=$("remote-previous").value="";
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";

@@ -224,11 +224,12 @@ class RemoteClient:
                     or not isinstance(route.get("senders"),list) or len(route["senders"])>30
                     or any(not isinstance(sender,str) or len(sender)>254 for sender in route["senders"])
                     or any(not isinstance(route.get(name),str) or len(route[name])>254 for name in ("id","recipient","title"))
-                    or type(route.get("enabled")) is not bool or type(route.get("web")) is not bool):
+                    or type(route.get("owner_replies",False)) is not bool or type(route.get("enabled")) is not bool or type(route.get("web")) is not bool):
                 raise RemoteError("The worker returned an invalid inbox route.")
         for receipt in value["receipts"]:
             if (not isinstance(receipt,dict) or any(not isinstance(receipt.get(name),str) or len(receipt[name])>254
                     for name in ("id","route_id","job_id","sender","recipient","subject","state"))
+                    or receipt.get("reply_status","") not in ("","waiting","uncertain","accepted","cancelled")
                     or type(receipt.get("received")) not in {int,float} or not 0<=receipt["received"]<4_102_444_800
                     or any(type(receipt.get(name)) is not int or not 0<=receipt[name]<=5 for name in ("attachment_count","attachment_omitted"))):
                 raise RemoteError("The worker returned an invalid inbox receipt.")

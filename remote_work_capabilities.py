@@ -17,7 +17,7 @@ def project_notice(spec):
         return ""
     return ("\nThe worker downloads the repository archive and stages all eligible source in the chosen directory "
             "(up to 4,000 files and 64 MB). Listed paths must be new output files within that directory. Code may run in a restricted copy. "
-            + ("Fetch public npm packages from registry.npmjs.org using the pinned lockfile. " if scope["packages"] else "")
+            + ("Stage public npm packages from verified cache entries or registry.npmjs.org using the pinned lockfile. " if scope["packages"] else "")
             + ("Each attempt authorizes the newest commit on this branch, including future code. " if scope["track_branch"] else "")
             + ("Restore proposed edits from the selected prior job. " if scope["previous"] else ""))
 
@@ -303,8 +303,35 @@ class RemoteWorkCapabilitiesMixin:
             from remote_coding import validate_target
             owner=self._require()
             worker=self.remote_work.connection_identity(owner)
-            if operation!="list" and (not isinstance(name,str) or not re.fullmatch(r"[\w .-]{1,60}",name) or not name.strip()):
+            if operation not in ("list","hostList") and (not isinstance(name,str) or not re.fullmatch(r"[\w .-]{1,60}",name) or not name.strip()):
                 raise ChatError("Give this environment a short name.")
+            if operation in ("hostList","hostLoad","hostSave","hostRemove"):
+                from worker_environments import validate
+                config=self.remote_work.config(owner)
+                payload=None
+                detail="Read the pinned setups for this worker account."
+                if operation=="hostSave":
+                    payload={"name":name,"code":validate(code)}
+                    detail="Save a reusable setup · "+name+"\n"+json.dumps(payload["code"],ensure_ascii=False)
+                if operation=="hostRemove":
+                    payload={"name":name,"code":None}
+                    detail="Remove the saved setup · "+name+". Existing jobs and verified package cache entries are retained."
+                if not self._confirm_native("Worker environments",config["endpoint"]+"\n"+detail+"\nNo build is started."):
+                    return False
+                if owner!=self.owner or worker!=self.remote_work.connection_identity(owner):
+                    raise ChatError("Worker connection changed.")
+                response=asyncio.run(self.remote_work.request(owner,"POST" if payload else "GET","/v1/environments",payload))
+                entries=response.get("setups")
+                if (owner!=self.owner or worker!=self.remote_work.connection_identity(owner) or
+                        not isinstance(entries,list) or len(entries)>30 or any(not isinstance(i,dict)
+                        or not isinstance(i.get("name"),str) or not re.fullmatch(r"[\w .-]{1,60}",i["name"]) for i in entries)):
+                    raise ChatError("Check the hosted configurations.")
+                if operation=="hostLoad":
+                    match=next((r for r in entries if r["name"]==name),None)
+                    if not match:
+                        raise ChatError("Refresh the saved setups on this worker.")
+                    return {"code":validate(match.get("code")),"pending":False}
+                return [r["name"] for r in entries]
             self._environment_table()
             db=self.store.db
             args=(owner,worker,name)

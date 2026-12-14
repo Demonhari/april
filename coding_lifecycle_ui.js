@@ -103,6 +103,11 @@
     <label>Audience<select id="site-access"><option value="restricted">Password required</option><option value="public">Public</option></select></label>
     <label class="check-label"><input type="checkbox" id="site-backend">Include member sign-in, SQLite data, uploads, daily page counts and release switching</label>
     <p class="caption">Server configuration and account codes are required. Only use with trusted site scripts on a dedicated domain.</p></details>
+    <details><summary>Publish to your configured APRIL host</summary>
+    <p class="caption">Use the domain above and the publisher key from the optional hosting setup. Each change requires native confirmation.</p>
+    <div class="section-row"><button id="host-read">Read versions</button><button id="host-publish">Review live publication</button></div>
+    <label>Saved builds<select id="host-builds"></select></label><button id="host-activate">Review version switch</button>
+    <p id="host-status" role="status"></p></details>
     <p id="coding-site-summary" class="note" role="status"></p><div id="coding-site-files"></div>
     <details><summary>New hosting service</summary><p class="caption">The ZIP includes static files, their hashes and an optional render.yaml. Review it, publish the source to GitHub, and create a Static Site or Blueprint in your own Render account. Select public visibility and any provider charges there. APRIL has not created a service or public URL.</p><pre id="coding-site-blueprint" class="evidence-json"></pre></details>
     <details><summary>Deploy to an existing Render Static Site</summary><p class="caption">Requires connected GitHub, Render reviewed actions, a publication matching the current source and matching provider build settings. GitHub CI for the exact commit is refreshed during preparation and again after native approval; unavailable, incomplete or nonpassing checks block deployment. This rebuilds the GitHub source on Render.</p>
@@ -117,7 +122,7 @@
   function reset() {
     epoch++; checkEpoch++; release = review = deployment = null; liveURL = "";
     for (const id of ["coding-site-summary", "coding-site-blueprint", "coding-site-review-payload", "coding-site-deployment"]) $(id).textContent = "";
-    $("coding-site-files").replaceChildren(); $("coding-site-approve").hidden = $("coding-site-check").hidden = $("coding-site-open").hidden = true;
+    clearHost();$("coding-site-files").replaceChildren(); $("coding-site-approve").hidden = $("coding-site-check").hidden = $("coding-site-open").hidden = true;
     $("coding-site-export").disabled = $("coding-site-review").disabled = true;
     $("coding-site-observation-status").textContent = ""; $("coding-site-observations").replaceChildren();
   }
@@ -133,6 +138,20 @@
     list.textContent = value.files.map(file => `${file.path} · ${file.bytes} bytes · ${file.sha256}`).join("\n"); detail.append(list); $("coding-site-files").append(detail);
     paint();
   };
+  function clearHost(){$("host-builds").replaceChildren();$("host-status").textContent="";}
+  $("site-domain").oninput=clearHost;
+  async function manage(operation){
+    const stamp=epoch,domain=$("site-domain").value.trim(),status=$("host-status");
+    if(operation==="publish"&&!release){status.textContent="Capture the build first.";return;}
+    const result=await action(()=>api().managed_site(current,domain,operation,release?.id||"",$("host-builds").value));
+    if(!same(stamp)||domain!==$("site-domain").value.trim()||!result)return;
+    clearHost();
+    status.textContent=result.host+" · "+result.access+" · active build "+result.current;
+    for(const version of result.versions)if(version!==result.current)$("host-builds").add(new Option(version,version));
+  }
+  $("host-read").onclick=()=>manage("status");
+  $("host-publish").onclick=()=>manage("publish");
+  $("host-activate").onclick=()=>manage("activate");
   $("site-live-marker").onclick=async()=>{
     if(!release){$("coding-site-summary").textContent="Capture the build first.";return;}
     const stamp=epoch,id=release.id,domain=$("site-domain").value.trim();

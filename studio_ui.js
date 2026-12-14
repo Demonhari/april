@@ -12,14 +12,15 @@
     '<label class="stack-field">Repository<input id="studio-repo" placeholder="owner/project" maxlength="201"></label>'+
     '<div class="field-grid"><label>Branch<input id="studio-branch" value="main"></label><label>Project folder<input id="studio-root" placeholder="Optional, e.g. web"></label></div>'+
     '<label>Website source<select id="studio-build"><option value="">Static index.html</option><option value="dist">npm run build → dist</option><option value="build">npm run build → build</option><option value="out">npm run build → out</option></select></label>'+
-    '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label>'+
+    '<label>Preview width<select id="studio-width"><option value="desktop">Desktop · 1100 px</option><option value="tablet">Tablet · 768 px</option><option value="phone">Phone · 390 px</option></select></label>'+
+    '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label><label><input type="checkbox" id="studio-keep"> Save API data for this revision on this Mac</label><button id="studio-forget">Clear this chat’s saved API data</button>'+
     '<p class="caption">Loads a verified copy of the latest commit. Preview requires the isolated container. Builds require Local work and a compatible toolchain.</p>'+
     '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-local">Watch local build</button><button id="studio-stop" hidden>Cancel</button></div>'+
     '<p id="studio-note" class="caption" role="status"></p><div id="studio-screen" hidden><div id="studio-revision" class="caption"></div><img alt="Offline website preview" id="studio-image">'+
     '<div class="section-row"><button id="studio-annotate" aria-pressed="false">Comment on a point</button><button id="studio-record">Record demo</button><button id="studio-up">Scroll up</button><button id="studio-down">Scroll down</button></div>'+
     '<label>Text for focused field<input id="studio-text" maxlength="2000"></label><button id="studio-type">Insert text</button></div>'+
     '<hr><h3>Pull requests</h3><div class="section-row"><button id="studio-open-prs">Repository</button><button id="studio-review">Requested from me</button><button id="studio-mine">Authored by me</button></div>'+
-    '<div class="section-row"><button id="studio-team">Team requests</button><button id="studio-pins">Pinned</button><button id="studio-gitlab">GitLab.com requests</button></div>'+
+    '<div class="section-row"><button id="studio-team">Team requests</button><button id="studio-pins">Pinned</button><button id="studio-gitlab">GitLab requests</button></div>'+
     '<div class="section-row"><button id="studio-auto">Watch repository</button><button id="studio-end-auto">Stop reviews</button></div>'+
     '<p class="caption">First 50 results. Open a request to check for merge markers, focused tests and formatting issues. Select a right-side line for a reviewed comment.</p><div id="studio-prs"></div>';
   $("main").after(panel);
@@ -44,6 +45,12 @@
     }
     $("studio-repo").focus();};
   $("studio-close").onclick=close;$("studio-stop").onclick=reset;
+  $("studio-forget").onclick=async()=>{
+    if(active||running){note.textContent="Close the active preview before clearing saved API data.";return;}
+    if(await action(()=>api().forget_preview_data(current)))note.textContent="Saved API data cleared for this chat.";
+  };
+  $("studio-keep").disabled=true;
+  $("studio-backend").onchange=()=>{$("studio-keep").disabled=!$("studio-backend").checked;$("studio-keep").checked=false;};
   $("studio-run").onclick=()=>start(false);
   $("studio-local").onclick=()=>start(true);
   async function start(local){
@@ -51,7 +58,7 @@
     reset();const stamp=seq;running=true;$("studio-stop").hidden=false;$("studio-run").disabled=true;
     note.textContent=local?"Choose the static output directory inside your coding workspace.":"Checking out and preparing the latest commit…";
     try{
-      const r=local?await api().local_site_preview(current):await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model(),$("studio-backend").checked);
+      const r=local?await api().local_site_preview(current,"",$("studio-width").value):await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model(),$("studio-backend").checked,$("studio-width").value,$("studio-keep").checked);
       if(seq!==stamp){if(r.value?.session_id)api().close_interactive_preview(r.value.session_id);return;}
       if(!r.value?.session_id){note.textContent=r.error||"Preview cancelled.";return;}
       active=r.value;
@@ -139,15 +146,26 @@
     const review=el("button","","Review diff with APRIL"),watch=el("button","","Review new revisions"),end=el("button","","Stop reviews");
     async function reviewPull(operation){
       if(seq!==stamp)return;
-      const result=await action(()=>api().watch_pull(current,value.repository,value.number,value.head,model(),operation),true);
+      const result=await action(()=>gitlab&&operation!=="stop"
+        ?api().gitlab_review(current,value.repository,value.number,value.head,model(),operation)
+        :api().watch_pull(current,value.repository,value.number,value.head,model(),operation),true);
       if(stamp!==seq)return;
       note.textContent=result?(operation==="stop"?"Automatic reviews stopped.":operation==="watch"?"Reviewing this revision and checking for changes for an hour.":"Review started in chat."):uiError||"Review cancelled.";
     }
     review.onclick=()=>reviewPull("once");watch.onclick=()=>reviewPull("watch");end.onclick=()=>reviewPull("stop");
     let marks;
     const mark=(path="",enabled=null)=>api().review_marks(value.repository,value.number,value.head,path,enabled);
-    if(!gitlab){
-      prs.append(review,watch,end);
+    prs.append(review,watch,end);
+    if(gitlab){
+      const field=el("textarea"),post=el("button","","Review and post note");
+      field.maxLength=4000;field.placeholder="GitLab review note";field.setAttribute("aria-label",field.placeholder);
+      post.onclick=async()=>{
+        if(stamp!==seq||!field.value.trim())return;
+        const result=await action(()=>api().gitlab_review(current,value.repository,value.number,value.head,model(),"note",field.value));
+        if(result?.note&&stamp===seq){field.value="";note.textContent="Posted note "+result.note;}
+      };
+      prs.append(field,post);
+    }else{
       marks=(await mark()).value;
       if(stamp!==seq)return;
       if(marks){
@@ -199,7 +217,7 @@
   $("studio-mine").onclick=()=>inbox("",0,"authored");$("studio-review").onclick=()=>inbox("",0,"assigned");
   document.addEventListener("april:state",()=>{
     const key=JSON.stringify([accountGeneration,current,state.connected,!!state.private_chat,!!state.temporary]);
-    if(key!==scope){scope=key;close();$("studio-backend").checked=false;$("studio-repo").value=$("studio-root").value="";$("studio-branch").value="main";}
+    if(key!==scope){scope=key;close();$("studio-backend").checked=false;$("studio-backend").onchange();$("studio-repo").value=$("studio-root").value="";$("studio-branch").value="main";}
     trigger.disabled=!state.connected||!!state.private_chat||!!state.temporary;
   });
 })();

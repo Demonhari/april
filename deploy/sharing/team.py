@@ -52,7 +52,7 @@ def team(db,token,data,now):
         file TEXT,version INTEGER,actor TEXT,kind TEXT,body TEXT,at INTEGER)""")
     op=data.get("action")
     base={"action","project"}
-    if op in ("board","post","context","schedule","claim","complete","retire"):
+    if op in ("board","post","context","schedule","claim","complete","retire","source","unsource"):
         if token in str(data):
             raise ValueError()
         return board(db,actor,role,project,data,now)
@@ -115,7 +115,25 @@ def board(db,actor,role,project,request,now):
         if type(request.get("version")) is not int or request["version"]!=revision:
             return 409,{"error":"Refresh the project board."}
         base={"project","version","action"}
-        if op in ("post","context","schedule"):
+        if op=="source":
+            if (set(request)!=base|{"title","body","kind"} or request["kind"] not in ("Conversation","Document")
+                    or not isinstance(request["title"],str) or not request["title"].isprintable()
+                    or not 1<=len(request["title"].strip())<=100 or not isinstance(request["body"],str)
+                    or not 1<=len(request["body"].strip())<=12000 or "\0" in request["body"]):
+                raise ValueError()
+            sources=state.setdefault("sources",[])
+            if len(sources)>=10:
+                return 409,{"error":"Remove a shared source first."}
+            sources.append({"id":revision,"actor":actor,"at":now,"title":request["title"],
+                            "kind":request["kind"],"body":request["body"]})
+        elif op=="unsource":
+            if role!="owner" or set(request)!=base|{"id"} or type(request["id"]) is not int:
+                return 403,{"error":"Ask a project owner to remove this source."}
+            old=state.get("sources",[])
+            state["sources"]=[r for r in old if r["id"]!=request["id"]]
+            if len(state["sources"])==len(old):
+                raise ValueError()
+        elif op in ("post","context","schedule"):
             if set(request)!=base|{"body"} or not isinstance(request["body"],str):
                 raise ValueError()
             body=request["body"].strip()

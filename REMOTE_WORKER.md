@@ -5,6 +5,8 @@ app reads while your Mac is asleep. This repository does not deploy or subscribe
 to a service. The worker runs only after you provision a server, credentials and
 persistent storage and then connect it in APRIL's **Hosted read-only work** panel.
 
+See [workspace delivery](docs/WORKSPACE_DELIVERY.md#keep-work-running-on-a-separate-machine) for the optional Linux setup wizard, SSH connection and reusable worker setups.
+
 See [the desktop and worker guide](docs/DECEMBER_14_DESKTOP.md) to opt into scheduled checks of pinned GitHub paths, separate device credentials and the mobile jobs page. The server operator must configure these features. Leave both off to keep the original read-only behavior.
 
 See [Hosted workflows](docs/HOSTED_WORKFLOWS.md) for one-time GitHub proposals
@@ -258,7 +260,7 @@ Worker 1.2 includes an opt-in **SES/SNS inbox** with actual provider-signature
 verification and fixed server-configured read-only task scopes. Exact sender
 and envelope recipient allowlists, SES spam/virus/DMARC checks, bounded MIME
 handling, durable delivery receipts and replay protection apply before work is
-accepted. The inbox never sends mail or supplies execution tools. Text/CSV/JSON
+accepted. The inbox worker never sends mail or supplies execution tools. A [separate owner-only sender](deploy/remote-worker/EMAIL_SETUP.md#optional-owner-only-replies) can deliver completed results when explicitly configured. Text/CSV/JSON
 attachments can contribute bounded source text; unsupported attachment content
 is explicitly omitted and represented by size/type/hash metadata.
 

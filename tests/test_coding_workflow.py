@@ -95,6 +95,47 @@ class CodingWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def prepare(self):
         return await self.workflow.prepare("owner",self.workspace,"owner/repo","main","Implement behavior","scoped-token",self.chat,self.transport)
 
+    async def test_explicit_direct_publication_binds_exact_bytes_connection_and_head(self):
+        (self.folder/"app.py").write_text("print(123)\n")
+        async def prepare():
+            preview=await self.workflow.prepare("owner",self.workspace,"owner/repo","main","Reviewed edits",
+                "scoped-token",self.chat,self.transport,direct=True)
+            self.assertTrue(preview["direct"])
+            self.assertEqual(preview["branch"],"main")
+            row=self.workflow.take("owner",preview["id"])
+            with self.assertRaises(ChangeError):
+                self.workflow.take("owner",preview["id"])
+            return row
+        calls=[]
+        def handle(request):
+            if request.method=="GET":
+                return self.handle(request)
+            self.assertEqual(request.url.path,"/graphql")
+            value=json.loads(request.content)["variables"]["input"]
+            self.assertEqual(value["expectedHeadOid"],self.head)
+            self.assertEqual(value["branch"],{"repositoryNameWithOwner":"owner/repo","branchName":"main"})
+            self.assertEqual(base64.b64decode(value["fileChanges"]["additions"][0]["contents"]),
+                             (self.folder/"app.py").read_bytes())
+            calls.append(value)
+            return httpx.Response(200,json={"data":{"createCommitOnBranch":{"commit":{
+                "oid":"a"*40,"tree":{"oid":"b"*40},"parents":{"nodes":[{"oid":self.head}]}}}}})
+        async def submit(row,key="scoped-token"):
+            return await self.workflow.publish("owner",self.workspace,row,key,httpx.MockTransport(handle))
+        row=await prepare()
+        with self.assertRaises(ChangeError):
+            await submit(row,"different")
+        row=await prepare()
+        self.remote_head="e"*40
+        with self.assertRaises(ChangeError):
+            await submit(row)
+        self.assertEqual(calls,[])
+        self.remote_head=self.head
+        result=await submit(await prepare())
+        self.assertEqual(result["operation"],"update_reviewed_branch")
+        self.assertEqual(result["branch"],"main")
+        self.assertEqual(len(calls),1)
+        self.assertFalse(self.published)
+
     async def test_actual_workspace_and_matching_execution_are_published_together(self):
         (self.folder/"app.py").write_text("print('implemented')\n")
         ticket=self.workflow.begin("owner",self.folder,self.chat)

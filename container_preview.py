@@ -405,7 +405,13 @@ class InteractivePreview:
                     context = configure_context(browser)
                     if getattr(source,"handler",None):
                         from preview_api import PreviewAPI
-                        api = PreviewAPI(self._runtime_config,directory,source.handler)
+                        api = PreviewAPI(self._runtime_config,directory,source.handler,getattr(source,"saved_state",None))
+                        if api.markup:
+                            from interactive_preview import ProjectHTML
+                            slot='<template id="april-server"></template>'
+                            if slot not in source:
+                                raise PreviewError("Add the april-server template to index.html for server rendering.")
+                            source=ProjectHTML(source.replace(slot,api.markup,1),source.modules,source.handler,source.viewport)
                     context.set_default_timeout(2500)
                     page = context.new_page()
                     load_preview_page(page, source)

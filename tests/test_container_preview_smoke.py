@@ -85,6 +85,31 @@ class ContainerPreviewSmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr[-2000:])
         return json.loads(result.stdout)[0]
 
+    def test_rendered_phone_preview_restores_approved_state(self):
+        from site_bundle import bundle
+        page,missing=bundle({"index.html":b"""<body style="background:red">
+            <template id="april-server"></template>
+            <script type="module">
+            if(window.innerWidth===390 && document.querySelector("h1")?.textContent==="3"){
+                const reply=await fetch("/api/count",{method:"PATCH",body:"4"});
+                if(await reply.json()===4) document.body.style.background="lime";
+            }
+            </script>"""},handler="""def render():
+    return '<h1>'+str(preview_state['count'])+'</h1>'
+def handle(method,path,body):
+    if method=='PATCH' and path=='/api/count':
+        preview_state['count']=body
+        return body
+""",viewport="phone")
+        self.assertEqual(missing,0)
+        page.saved_state={"data":{"count":3}}
+        session=self.module.InteractivePreview("offline-test-owner",page)
+        try:
+            self.wait_green(session,(550,300))
+            self.assertEqual(page.saved_state["data"],{"count":4})
+        finally:
+            session.close()
+
     def test_isolated_project_api_and_nested_module(self):
         from site_bundle import bundle
         page,missing=bundle({

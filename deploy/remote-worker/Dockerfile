@@ -10,6 +10,7 @@ COPY services/tri_triag/*.py /app/services/tri_triag/
 COPY services/__init__.py /app/services/__init__.py
 COPY april_common/*.py /app/april_common/
 USER april
+ENV APRIL_DEPENDENCY_CACHE=/data/verified-npm
 ENV APRIL_REMOTE_DB=/data/jobs.sqlite3
 EXPOSE 8769
 CMD ["python", "remote_worker.py", "--host", "0.0.0.0"]

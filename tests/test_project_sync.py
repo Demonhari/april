@@ -35,6 +35,28 @@ class ProjectSyncTests(unittest.TestCase):
         mid, _, _ = store.begin_turn(owner, chat, user)
         store.save(owner, chat, mid, assistant, "complete")
 
+    def test_account_includes_unfiled_chats_and_new_projects_but_no_other_accounts(self):
+        first=self.a.create("owner")
+        other=self.a.create("other")
+        self.turn(self.a,"owner",first,"General chat","Stored")
+        self.turn(self.a,"other",other,"Secret","Private")
+        publisher=SyncFolder(self.a,"owner",self.folder,PASSWORD)
+        reader=SyncFolder(self.b,"owner",self.folder,PASSWORD)
+        with self.assertRaises(SyncError):
+            publisher.run("")
+        with self.assertRaises(SyncError):
+            publisher.run_account(lambda:False)
+        publisher.run_account(lambda:True)
+        reader.run_account(lambda:True)
+        self.assertEqual([c["project"] for c in self.b.list("owner")],[""])
+        self.assertFalse(self.b.list("other"))
+        self.project(self.a)
+        publisher.run_account(lambda:True)
+        reader.run_account(lambda:True)
+        self.assertEqual(sorted(c["project"] for c in self.b.list("owner")),["","Swico"])
+        self.assertEqual(len(self.b.projects("owner")),1)
+        self.assertTrue(all(b"General chat" not in file.read_bytes() for file in self.folder.glob("*.aprilproject")))
+
     def test_round_trip_preserves_documents_files_and_excludes_global_settings(self):
         chat = self.project(self.a)
         self.a.save_settings("owner", {"instructions": "GLOBAL-SECRET", "memory": "PRIVATE-MEMORY", "recall": True, "theme": "dark"})

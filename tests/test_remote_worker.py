@@ -47,6 +47,23 @@ class WorkerTests(unittest.TestCase):
         self.worker=Worker(self.path,self.config,inference=fake_inference,clock=lambda:self.now)
         self.owner=namespace(OWNER);self.headers={"Authorization":"Bearer "+KEY,"X-April-Owner":self.owner}
 
+    def test_worker_recipe_is_account_bound_and_never_executes(self):
+        route="/v1/environments"
+        code={"repository":"org/project","branch":"main","base_sha":"a"*40,"check":"npm test","paths":[],
+              "project":{"root":"", "previous":"", "packages":True, "track_branch":False}}
+        payload={"name":"Web","code":code}
+        with self.assertRaises(RemoteError):
+            self.worker.route("POST",route,self.headers,payload)
+        self.worker.accounts[self.owner]["allow_isolated_checks"]=True
+        with self.assertRaises(RemoteError):
+            self.worker.route("POST",route,{},payload)
+        self.worker.route("POST",route,self.headers,payload)
+        self.assertEqual(self.worker.route("GET",route,self.headers)["setups"],[payload])
+        with self.assertRaises(RemoteError):
+            self.worker.route("POST",route,self.headers,payload)
+        self.assertFalse(self.worker.list_jobs(self.owner))
+        self.assertEqual(self.worker.route("POST",route,self.headers,{"name":"Web","code":None})["setups"],[])
+
     def tearDown(self):
         self.worker.db.close();self.temp.cleanup()
 

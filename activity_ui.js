@@ -3,16 +3,19 @@
   document.querySelector(".workspace-nav").append(open);
   const dialog=el("dialog","workspace-dialog");dialog.id="demonstration-panel";
   dialog.innerHTML='<div class="dialog-body"><div class="section-row"><h2 class="grow">Work history</h2><button id="demonstration-close">Close</button></div>'+
-    '<p class="caption">Opt in to record selected app switches, completed desktop action types and your notes in this conversation for up to eight hours. Keep APRIL running. No screen contents or keystrokes.</p>'+
+    '<p class="caption">Opt in to record selected app switches, completed desktop action types and your notes in this conversation for up to eight hours. Keep APRIL running. No screenshots or keystrokes.</p>'+
     '<label class="stack-field">App names<input id="demonstration-apps" maxlength="500" value="Xcode, Terminal, Safari, zoom.us, Microsoft Teams, FaceTime"></label>'+
+    '<label><input id="demo-titles" type="checkbox"> Include editor window titles (may contain filenames)</label>'+
+    '<label><input id="demo-labels" type="checkbox" disabled> Include visible headings and static labels from supported editors</label>'+
     '<label><input id="demonstration-clicks" type="checkbox"> Estimate button clicks in supported Mac editors (Accessibility)</label>'+
     '<label><input id="demonstration-memory" type="checkbox"> Remember app sequence for seven days when I press Stop</label>'+
     '<div class="section-row"><button id="demonstration-start" >Start demonstration</button><button id="demonstration-stop">Stop</button><button id="demonstration-refresh">Refresh</button><button id="demonstration-clear">Clear history</button></div>'+
     '<div class="section-row"><input id="demonstration-note" class="grow" placeholder="Describe a step or decision" maxlength="300"><button id="demonstration-add">Add step</button></div>'+
     '<p class="note" id="demonstration-result" role="status"></p><p class="caption" id="demonstration-suggestions"></p>'+
-    '<label class="stack-field">Recorded workflow<select id="demonstration-session"></select></label>'+
+    '<label class="stack-field">Find in history<input type="search" id="demo-search" placeholder="App, document or step"></label><label class="stack-field">Recorded workflow<select id="demonstration-session"></select></label>'+
     '<label class="stack-field">Review and refine the steps<textarea id="demonstration-steps" rows="9" maxlength="20000"></textarea></label>'+
     '<input id="demonstration-title" placeholder="Skill name" maxlength="100"><div class="section-row"><button id="demonstration-save">Save as skill</button><button id="demonstration-use">Draft replay in chat</button><button id="demo-guide">Guide step by step</button></div>'+
+    '<label class="stack-field">Goal for this run<input id="demo-goal" maxlength="500" placeholder="Describe the result to verify"></label><button id="demo-run">Review and run in selected Mac apps</button>'+
     '<section id="demo-replay" class="section-card" hidden><p class="note" id="demo-progress" role="status"></p><p id="demo-current"></p><button id="demo-draft">Draft this step in chat</button> <button id="demo-done">Mark complete</button> <button id="demo-cancel">End guide</button></section></div>';
   document.body.append(dialog);
   const status=$("demonstration-result"),sessions=$("demonstration-session"),steps=$("demonstration-steps");
@@ -52,7 +55,7 @@
   };
   async function run(op,value=""){
     const stamp=seq;
-    const r=await action(()=>api().activity_log(current,op,value,$("demonstration-clicks").checked,$("demonstration-memory").checked),true);
+    const r=await action(()=>api().activity_log(current,op,value,$("demonstration-clicks").checked,$("demonstration-memory").checked,$("demo-titles").checked,$("demo-labels").checked),true);
     if(!r||stamp!==seq)return;
     if(op==="stop"){paint(false);return run("list");}
     if(op==="note")$("demonstration-note").value="";
@@ -61,8 +64,19 @@
     $("demonstration-suggestions").textContent=r.patterns.length?"Consider making a skill for repeated steps · "+r.patterns.join(", "):"";
     if(r.summary)status.textContent+=" "+r.summary;
     if(active&&$("demonstration-clicks").checked)status.textContent+=r.sampling?" Sampling clicks.":" Click sampling unavailable or starting.";
+    filterSessions();
+  }
+  $("demo-titles").onchange=()=>{$("demo-labels").disabled=!$("demo-titles").checked;$("demo-labels").checked=false;};
+  $("demo-run").onclick=async()=>{
+    const stamp=seq;
+    const ok=await action(()=>api().run_demonstration(current,steps.value,model(),$("demo-goal").value));
+    if(ok&&stamp===seq)dialog.close();
+  };
+  $("demo-search").oninput=filterSessions;
+  function filterSessions(){
+    const query=$("demo-search").value.trim().toLowerCase();
     sessions.replaceChildren();const seen=new Set();
-    for(const row of rows)if(!seen.has(row.session)){
+    for(const row of rows)if(!seen.has(row.session)&&row.step.toLowerCase().includes(query)){
       seen.add(row.session);sessions.add(new Option(new Date(row.at*1000).toLocaleString(),row.session));
     }
     sessions.selectedIndex=sessions.length-1;sessions.onchange();
@@ -105,7 +119,8 @@
     const key=JSON.stringify([state.connected,capabilities().account_scope||state.email,current,!!ready()]);
     if(scope!==key){
       scope=key;seq++;if(active)api().activity_log(null,"stop","").catch(()=>{});
-      $("demonstration-memory").checked=$("demonstration-clicks").checked=false;
+      $("demo-titles").checked=$("demonstration-memory").checked=$("demonstration-clicks").checked=false;
+      $("demo-titles").onchange();$("demo-search").value=$("demo-goal").value="";
       guideEnd();rows=[];paint(false);dialog.close();sessions.replaceChildren();
       for(const id of ["demonstration-title","demonstration-note","demonstration-steps"])$(id).value="";
       $("demonstration-suggestions").textContent=status.textContent="";

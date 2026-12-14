@@ -1,4 +1,4 @@
-"""Local coarse history and opt-in Accessibility sampling. Never collect text field values."""
+"""Local coarse history and opt-in Accessibility sampling. Optional window titles exclude field values."""
 from collections import Counter
 import ctypes as ct
 import sys
@@ -98,3 +98,57 @@ def sample_clicks(bridge,state):
         return
     finally:
         state["sampling"]=False
+
+
+def window_context(name, adapter=None, labels=False):
+    """Opt-in editor title and visible labels only. Never read the value of a field."""
+    from desktop_tools import AppleAccessibility, _sensitive
+    try:
+        adapter = adapter or AppleAccessibility()
+        if not adapter.trusted():
+            return ""
+        app=adapter.appkit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        if str(app.localizedName())!=name or str(app.bundleIdentifier()) not in _ALLOWED:
+            return ""
+        pid=int(app.processIdentifier())
+        root=adapter.ax.AXUIElementCreateApplication(pid)
+        adapter.ax.AXUIElementSetMessagingTimeout(root,.2)
+        ref=adapter._attribute(root,"AXFocusedWindow")
+        if ref is None or not adapter.belongs(ref,{"pid":pid}):
+            return ""
+        read=lambda key:adapter._attribute(ref,key)
+        if read("AXRole")!="AXWindow" or read("AXSubrole")!="AXStandardWindow" or read("AXProtectedContent"):
+            return ""
+        title=read("AXTitle")
+        if not isinstance(title,str) or not title.isprintable() or _sensitive({"label":title}):
+            return ""
+        if any(marker in title.lower() for marker in ("://","@","private","incognito",".env","keychain","credential")):
+            return ""
+        result=title.strip()[:160]
+        if labels:
+            # Only inspect explicitly visible direct children. Do not descend
+            # through arbitrary AX trees or collect edit fields and typed text.
+            excerpts=[]
+            deadline=time.monotonic()+.25
+            for node in (read("AXVisibleChildren") or [])[:12]:
+                if len(excerpts)>=3 or time.monotonic()>=deadline:
+                    break
+                if not adapter.belongs(node,{"pid":pid}):
+                    continue
+                if adapter._attribute(node,"AXRole") not in ("AXStaticText","AXHeading"):
+                    continue
+                if adapter._attribute(node,"AXProtectedContent"):
+                    continue
+                label=adapter._attribute(node,"AXTitle")
+                if not isinstance(label,str) or not label.isprintable() or _sensitive({"label":label}):
+                    continue
+                if not 1<=len(label.strip())<=60 or any(x in label.lower() for x in
+                        ("@","private","secret","://","token","login","credential","password")):
+                    continue
+                if label!=title and label not in excerpts:
+                    excerpts.append(label.strip())
+            if excerpts:
+                result+=" · "+" · ".join(excerpts)
+        return result[:280]
+    except Exception:
+        return ""

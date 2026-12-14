@@ -101,13 +101,20 @@ def unpack_package(root, item, raw, budget):
             target.symlink_to(os.path.relpath(src, directory))
 
 
-async def stage(root, files, transport=None):
+async def stage(root, files, transport=None, *, cache=None):
     plan = lock_plan(files)
     if (root / "node_modules").exists():
         raise ChatError("Cannot mix dependencies with an existing node_modules tree.")
     budget = [LIMIT, 50000, 125_000_000]
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=30, transport=transport) as client:
         async def fetch(item):
+            cached=cache.get(item[3]) if cache else None
+            if cached is not None:
+                budget[2]-=len(cached)
+                if budget[2]<0:
+                    raise ChatError("The locked dependencies exceed the staging limit.")
+                unpack_package(root,item,cached,budget)
+                return
             raw = bytearray()
             async with client.stream("GET", item[2]) as response:
                 if response.status_code != 200:
@@ -118,6 +125,8 @@ async def stage(root, files, transport=None):
                         raise ChatError("The locked dependency download exceeds the limit.")
                     raw.extend(part)
             unpack_package(root, item, raw, budget)
+            if cache:
+                cache.put(item[3],raw)
         for index in range(0, len(plan), 6):
             outcomes = await asyncio.gather(*(fetch(item) for item in plan[index:index+6]), return_exceptions=True)
             if any(isinstance(result, BaseException) for result in outcomes):

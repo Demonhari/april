@@ -105,7 +105,7 @@ def _unique_object(pairs):
     return result
 
 
-def _open(data, password):
+def _open(data, password, *, allow_unfiled=False):
     overhead = len(MAGIC) + 16 + 12 + 16
     if not isinstance(data, bytes) or not overhead <= len(data) <= MAX_BUNDLE + overhead or not data.startswith(MAGIC):
         raise SyncError("Choose a supported APRIL project bundle within 48 MiB.")
@@ -119,7 +119,7 @@ def _open(data, password):
         raise SyncError("The password is incorrect or the project bundle was changed or damaged.") from None
     except (ValueError, UnicodeError, RecursionError):
         raise SyncError("The project bundle is not valid content.") from None
-    return _validate_payload(payload)
+    return _validate_payload(payload, allow_unfiled=allow_unfiled)
 
 
 def _init(store):
@@ -233,7 +233,7 @@ def _attachment(row):
     return result
 
 
-def _validate_payload(payload):
+def _validate_payload(payload, *, allow_unfiled=False):
     required = {"schema", "owner", "project", "chats", "documents", "files", "created"}
     if not isinstance(payload, dict) or not required <= set(payload) or set(payload)-required-{"images", "space"} or type(payload.get("schema")) is not int or payload.get("schema") != 1:
         raise SyncError("Unsupported portable project schema.")
@@ -244,7 +244,9 @@ def _validate_payload(payload):
     project = payload["project"]
     if not isinstance(project, dict) or set(project) not in ({"name", "instructions", "retrieval_enabled"}, {"name", "instructions", "retrieval_enabled", "instruction_history"}):
         raise SyncError("Invalid portable project settings.")
-    _text(project["name"], 100)
+    _text(project["name"], 100, allow_unfiled and project["name"]=="")
+    if not project["name"] and (project["instructions"] or project["retrieval_enabled"] or payload.get("files") or payload.get("space")):
+        raise SyncError("Unfiled conversations cannot carry shared project settings or files.")
     _text(project["instructions"], 8000, True)
     if type(project["retrieval_enabled"]) is not bool:
         raise SyncError("Invalid project retrieval setting.")
@@ -358,12 +360,14 @@ def _chat_snapshot(store, owner, local_id, global_id=None):
             "archived": bool(chat["archived"]), "messages": messages}
 
 
-def _export_payload(store, owner, project):
+def _export_payload(store, owner, project, *, allow_unfiled=False):
     _owner(owner)
-    _text(project, 100)
+    _text(project, 100, allow_unfiled and project=="")
     _init(store)
     with store.lock, store.db:
         row = store.db.execute("SELECT instructions FROM projects WHERE owner=? AND name=?", (owner, project)).fetchone()
+        if not project and allow_unfiled:
+            row=("",)
         if not row:
             raise SyncError("Select an existing named project.")
         enabled = store.db.execute("SELECT enabled FROM project_knowledge WHERE owner=? AND project=?", (owner, project)).fetchone()
@@ -413,10 +417,11 @@ def _export_payload(store, owner, project):
                 "data":base64.b64encode(image["data"]).decode("ascii"), "created":image["created"]})
         from space_portability import export_space
         payload["space"] = []
-        export_space(store, owner, project, add)
+        if project:
+            export_space(store, owner, project, add)
         if not payload["space"]:
             del payload["space"]  # retain compatibility for older text-only bundles
-    return _validate_payload(payload)
+    return _validate_payload(payload, allow_unfiled=allow_unfiled)
 
 
 def bundle_export(store, owner, project, password):
@@ -479,6 +484,8 @@ def _import_payload(store, owner, payload, as_shared=False):
                 number += 1
             result["project"] = project
         existing = store.db.execute("SELECT instructions FROM projects WHERE owner=? AND name=?", (owner, project)).fetchone()
+        if not project:
+            existing=("",)
         if not existing:
             store.db.execute("INSERT INTO projects VALUES(?,?,?)", (owner, project, "" if as_shared else payload["project"]["instructions"]))
             store.db.execute("INSERT INTO project_knowledge VALUES(?,?,?)", (owner, project, 0 if as_shared else int(payload["project"]["retrieval_enabled"])))
@@ -706,7 +713,7 @@ class SyncFolder:
             total += len(data)
             if total > MAX_FOLDER_BYTES:
                 raise SyncError("Selected synchronization snapshots exceed 128 MiB.")
-            payload = _open(data, self.password)
+            payload = _open(data, self.password, allow_unfiled=True)
             if payload["owner"] != self.owner_hash or (project is not None and payload["project"]["name"] != project):
                 raise SyncError("Snapshot account or project does not match its selected scope.")
             result.append((name, hashlib.sha256(data).hexdigest(), payload))
@@ -715,7 +722,7 @@ class SyncFolder:
     def available_projects(self):
         with self._directory() as fd:
             snapshots = self._snapshots(fd)
-        return sorted({payload["project"]["name"] for _, _, payload in snapshots})
+        return sorted({payload["project"]["name"] for _, _, payload in snapshots if payload["project"]["name"]})
 
     def status(self, project=None):
         if project is not None:
@@ -740,8 +747,18 @@ class SyncFolder:
                 "available_projects": sorted({p["project"]["name"] for _, _, p in snapshots}),
                 "runs_while_closed": False}
 
-    def run(self, project):
-        _text(project, 100)
+    def run_account(self, current):
+        # Import projects from other Macs as well as new local projects.
+        names=set(self.available_projects()) | {p["name"] for p in self.store.projects(self.owner)}
+        results=[]
+        for name in ["", *sorted(names)]:
+            if not current():
+                raise SyncError("Account sync disconnected.")
+            results.append(self.run(name,allow_unfiled=True))
+        return results
+
+    def run(self, project, *, allow_unfiled=False):
+        _text(project, 100, allow_unfiled and project=="")
         filename = self._prefix(project) + self.device + ".aprilproject"
         with self._directory(write=True) as fd:
             snapshots = self._snapshots(fd, project)
@@ -749,7 +766,7 @@ class SyncFolder:
             imports = []
             for _, _, payload in sorted(snapshots, key=lambda item: item[2]["created"]):
                 imports.append(_import_payload(self.store, self.owner, payload))
-            payload = _export_payload(self.store, self.owner, project)
+            payload = _export_payload(self.store, self.owner, project, allow_unfiled=allow_unfiled)
             previous = next((p for name, _, p in snapshots if name == filename), None)
             current = self._read(fd, filename)
             if (hashlib.sha256(current).hexdigest() if current is not None else None) != original:

@@ -402,3 +402,55 @@ class CodingLifecycleMixin:
                 "destination": plan["parent"] + "/" + plan["name"],
                 "next_step": "Run this program with Python 3.11+ in Terminal, then choose the new folder in Coding workspace. It pins the reviewed commit and never executes project code."}
         return self._action(action)
+
+    def managed_site(self,chat_id,host,operation,ident="",target=""):
+        def action():
+            import base64
+            from native_secrets import secret_prompt
+            from site_host import configuration,gateway
+            owner=self._require()
+            if self._chat_store(owner,chat_id) is not self.store or operation not in ("status","publish","activate"):
+                raise ChatError("Open a saved conversation and choose a publication action.")
+            configuration(host,"public")
+            host=host.strip().lower()
+            key=secret_prompt("Publisher · publish."+host,"Enter this publisher’s dedicated key to read release status. Used for this action only.")
+            if not key or self.owner!=owner:
+                return False
+            previous=asyncio.run(gateway(host,key,{"action":"status"}))
+            if operation=="status":
+                return previous
+            request={"action":operation,"expected":previous["current"]}
+            detail=""
+            if operation=="publish":
+                plan=self._site_release_cache().get(owner,self.code_workspace,ident)
+                self._check_site_source(owner,plan)
+                if plan["verification"].get("acceptance",{}).get("status") in ("failed","pending"):
+                    raise ChatError("Resolve the project acceptance requirements first.")
+                build=plan["build"]
+                target=build["digest"]
+                detail=f"Upload {len(build['manifest'])} files · {build['bytes']} bytes. Review the file hashes in the captured handoff."
+                request.update(manifest=build["manifest"],data=[
+                    base64.b64encode(build["files"][r["path"]]).decode() for r in build["manifest"]])
+            elif target not in previous["versions"]:
+                raise ChatError("Choose a version saved on this host.")
+            if target==previous["current"]:
+                raise ChatError("This version is already active.")
+            request["target"]=target
+            if not self._confirm_native("Switch the live website?",
+                    f"https://{host} · {previous['access']} access\nFrom {previous['current']}\nTo {target}\n"+detail+
+                    "\nThis changes the live pages immediately. Existing member data remains in place."):
+                return False
+            if owner!=self.owner:
+                raise ChatError("Account changed.")
+            if operation=="publish":
+                self._check_site_source(owner,plan)
+            receipt=self.ledger.receipt(owner,chat_id,"site",operation,"pending",
+                            {"host":host,"from":previous["current"],"to":target},{})
+            try:
+                result=asyncio.run(gateway(host,key,request))
+            except Exception:
+                self.ledger.receipt_update(owner,receipt,"uncertain",{"note":"Read the publisher status."})
+                raise
+            self.ledger.receipt_update(owner,receipt,"succeeded",result)
+            return result
+        return self._action(action)

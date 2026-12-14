@@ -150,6 +150,9 @@
   const sync = el("section", "section-card");
   sync.innerHTML = `<h3>Automatic encrypted sync</h3><p class="caption">Sync selected projects while APRIL is open and idle. Select several projects with Command-click. Enable again after restarting or reconnecting.</p><label>Interval<select id="auto-sync-period"><option value="300">5 minutes</option><option value="60">1 minute</option><option value="900">15 minutes</option><option value="3600">1 hour</option></select></label><select id="auto-sync-projects" multiple aria-label="Projects for automatic sync"></select><div class="section-row"><button id="auto-sync-enable">Enable for this session</button><button id="auto-sync-disable">Stop automatic sync</button></div><p id="auto-sync-status" class="note"></p>`;
   $("project-sharing-dialog").querySelector(".dialog-body").append(sync);
+  const accountSync=el("button","","Sync all projects and ordinary chats");
+  accountSync.onclick=()=>action(()=>api().configure_auto_sync([],Number($("auto-sync-period").value),true));
+  $("auto-sync-enable").after(accountSync);
   $("auto-sync-enable").onclick = () => action(() => api().configure_auto_sync(Array.from($("auto-sync-projects").selectedOptions).map(option => option.value), Number($("auto-sync-period").value)));
   $("auto-sync-disable").onclick = () => action(() => api().configure_auto_sync([], 300));
 
@@ -194,7 +197,7 @@
     const select = $("auto-sync-projects"), key = JSON.stringify(state.projects || []);
     if (select.dataset.key !== key) { const selected = new Set([...select.selectedOptions].map(o => o.value)); select.dataset.key = key; select.replaceChildren(); for (const p of state.projects || []) { const option = el("option", "", p.name); option.value = p.name; option.selected = selected.has(p.name); select.append(option); } }
     $("auto-sync-enable").disabled = busy || !cap.sync; $("auto-sync-disable").disabled = busy || !cap.auto_sync;
-    $("auto-sync-status").textContent = cap.auto_sync ? cap.auto_sync.last_error || "Enabled for " + cap.auto_sync.projects.join(", ") + (cap.auto_sync.last_run ? " · last synced " + new Date(cap.auto_sync.last_run*1000).toLocaleTimeString() : " · first sync is scheduled") : "Automatic sync is off.";
+    $("auto-sync-status").textContent = cap.auto_sync ? cap.auto_sync.last_error || "Enabled for " + (cap.auto_sync.account?"all projects and saved chats":cap.auto_sync.projects.join(", ")) + (cap.auto_sync.last_run ? " · last synced " + new Date(cap.auto_sync.last_run*1000).toLocaleTimeString() : " · first sync is scheduled") : "Automatic sync is off.";
     const nextPreview = editor.id + ":" + editor.revision + ":" + docField.value;
     if (previewSource !== nextPreview) { ++previewGeneration; previewSource = nextPreview; clearTimeout(previewTimer); if (!preview.hidden) preview.textContent = "Updating preview…"; previewTimer = setTimeout(renderPreview, 350); }
     if (!state.connected) { preview.innerHTML = ""; $("maintenance-output").textContent = ""; }

@@ -44,6 +44,16 @@ class CodingWorkflowBrowserTests(BrowserHarness):
         self.page.locator("#coding-publish-prepare").click()
         self.page.wait_for_function("document.getElementById('coding-publish-dialog').open && !localBusy")
 
+    def test_direct_target_is_one_review_only(self):
+        self.open_workspace()
+        selector=self.page.locator("#coding-destination")
+        self.assertEqual(selector.input_value(),"new")
+        selector.select_option("direct")
+        self.prepare()
+        self.assertTrue(self.page.evaluate("uiCalls.find(c=>c.name==='prepare_code_publish').args[5]"))
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='approve_code_publish')"))
+        self.assertEqual(selector.input_value(),"new")
+
     def test_exact_disk_diff_is_reviewed_before_one_use_publication_and_ci_followup(self):
         self.open_workspace();self.prepare()
         self.assertIn("actual disk contents",self.page.locator("#coding-publish-diff").inner_text())

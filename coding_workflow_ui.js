@@ -6,7 +6,7 @@
   setup.innerHTML = '<h3>Environment readiness</h3><p class="caption">Check the installed runtime, selected project and setup requirements. Nothing is installed and no inference runs during this check.</p><button id="coding-readiness">Check readiness</button><div id="coding-readiness-result"></div>';
   body.prepend(setup);
   const publishing = el("section", "section-card");
-  publishing.innerHTML = '<h3>Publish the workspace changes</h3><p class="caption">Review all eligible files or just the staged changes. The selected remote branch must still match local HEAD. Review source-bound command receipts before publishing a new review branch.</p><div class="field-grid"><label>GitHub repository<input id="coding-publish-repo" placeholder="owner/repository" maxlength="201"></label><label>Base branch<input id="coding-publish-base" value="main" maxlength="120"></label></div><label class="stack-field">Commit message<input id="coding-publish-message" maxlength="180" placeholder="Describe the verified change"></label><div class="section-row"><label>Source <select id="coding-publish-source"><option value="disk">Saved workspace</option><option value="stage">Staged changes only</option></select></label><button id="coding-publish-prepare" class="primary">Review workspace diff</button><button id="coding-publish-followup" hidden>Check CI and prepare PR</button></div><p id="coding-publish-result" class="note" role="status"></p>';
+  publishing.innerHTML = '<h3>Publish the workspace changes</h3><p class="caption">Review all eligible files or just the staged changes. The selected remote branch must still match local HEAD. Choose a new review branch or update the base branch directly after approval.</p><div class="field-grid"><label>GitHub repository<input id="coding-publish-repo" placeholder="owner/repository" maxlength="201"></label><label>Base branch<input id="coding-publish-base" value="main" maxlength="120"></label></div><label class="stack-field">Commit message<input id="coding-publish-message" maxlength="180" placeholder="Describe the verified change"></label><div class="section-row"><label>Source <select id="coding-publish-source"><option value="disk">Saved workspace</option><option value="stage">Staged changes only</option></select></label><label>Destination <select id="coding-destination"><option value="new">New review branch</option><option value="direct">Update base branch directly</option></select></label><button id="coding-publish-prepare" class="primary">Review workspace diff</button><button id="coding-publish-followup" hidden>Check CI and prepare PR</button></div><p id="coding-publish-result" class="note" role="status"></p>';
   body.append(publishing);
   const local = el("details");
   local.innerHTML = '<summary>Commit staged changes locally</summary><div class="field-grid"><label>Git author<input id="local-author" maxlength="100" autocomplete="off"></label><label>Commit email<input id="local-email" maxlength="200" autocomplete="off"></label></div><p class="caption">Use the commit message above. Make a new local review branch without switching branches or contacting GitHub.</p><button id="local-commit">Review local commit</button>';
@@ -57,10 +57,13 @@
       if (!id || !stillCurrent(saved)) return;
       current = id; version++; snapshot = "";
     }
-    const result = await action(() => api().prepare_code_publish(repository, branch, message, current, $("coding-publish-source").value === "stage"));
+    const direct = $("coding-destination").value === "direct";
+    $("coding-destination").value="new";
+    const result = await action(() => api().prepare_code_publish(repository, branch, message, current, $("coding-publish-source").value === "stage", direct));
     if (!result?.id || !stillCurrent(saved)) return;
     pending = result;
-    $("coding-publish-meta").textContent = (result.staged_only ? "Staged only" : "Saved workspace") + " · " + result.repository + " · " + result.files.length + " files\nBase " + result.base_sha + "\nNew branch " + result.branch + "\nSource digest " + result.source_digest;
+    $("coding-publish-approve").textContent=result.direct?"Review direct update to "+result.branch:"Approve and publish new branch";
+    $("coding-publish-meta").textContent = (result.staged_only ? "Staged only" : "Saved workspace") + " · " + result.repository + " · " + result.files.length + " files\nBase " + result.base_sha + (result.direct?"\nDirect update, may trigger deployment · ":"\nNew branch ") + result.branch + "\nCommit " + result.message + "\nSource digest " + result.source_digest;
     $("coding-publish-diff").textContent = result.diff;
     const evidence = $("coding-publish-evidence"); evidence.replaceChildren();
     const proof = result.verification || {};
@@ -83,7 +86,7 @@
     const result = await action(() => api().approve_code_publish(id));
     if (!result?.id || !stillCurrent(saved)) return;
     published = result;
-    $("coding-publish-result").textContent = "Published " + result.branch + " · " + result.commit + ". Review CI before merge or deployment.";
+    $("coding-publish-result").textContent = "Published " + result.branch + " · " + result.commit + (result.operation==="update_reviewed_branch"?". Check CI and update your local checkout.":". Review CI before merge or deployment.");
     paint();
   };
   $("coding-publish-followup").onclick = async () => {
@@ -167,13 +170,13 @@
       review.close(); $("coding-publish-diff").textContent = ""; $("coding-publish-evidence").replaceChildren(); $("coding-publish-meta").textContent = "";
       $("coding-readiness-result").replaceChildren(); $("coding-publish-result").textContent = "";
       $("coding-publications").replaceChildren(); $("coding-publish-check-result").replaceChildren();
-      $("local-email").value="";$("local-author").value="";$("coding-publish-source").value="disk";
+      $("local-email").value="";$("local-author").value="";$("coding-publish-source").value="disk";$("coding-destination").value="new";
       $("coding-publish-repo").value = ""; $("coding-publish-message").value = ""; $("coding-publish-base").value = "main";
     }
     const busy = localBusy || state.busy || !state.connected;
     for (const id of ["coding-readiness", "coding-publish-prepare"]) $(id).disabled = busy || !code.enabled;
     $("coding-publish-approve").disabled = busy || !pending;
-    $("coding-publish-followup").hidden = !published;
+    $("coding-publish-followup").hidden = !published || published.branch===published.base_branch;
     $("coding-publish-followup").disabled = busy || !published || !state.models?.length;
     $("coding-publications-refresh").disabled = localBusy || !state.connected;
     if(watch && watch.id!==published?.id)stopWatch();

@@ -53,8 +53,25 @@ python3 releases.py use TARGET_DIGEST --current ACTIVE_DIGEST. The site changes
 as one operation. Keep the staged directories private and unchanged. The status
 command reports the selected files on disk. Check HTTPS separately after switching.
 """
+    instructions+="""
+## Publish and roll back inside APRIL
+
+Use this optional configuration instead of the manual release directory.
+Set DNS for the site and publish."""+host+""". Generate an independent random
+publisher key on the server with the following command. Keep the first line in
+a password manager. Set RELEASE_KEY_HASH to the second line. Never reuse a member key.
+
+    python3 -c 'import secrets,hashlib; k=secrets.token_urlsafe(32); print(k,hashlib.sha256(k.encode()).hexdigest())'
+    docker compose -f compose.yaml -f compose.publish.yaml up -d --build
+
+In Website build and publication, enter the same domain and use Read versions,
+then Review live publication. The site is empty until the first approved upload.
+Keep the releases volume backed up. Up to 32 distinct builds are retained.
+Switching a version only changes static content. The gateway never runs uploaded
+code. Keep its dedicated host and credential separate from the site and member logins.
+"""
     def managed():
-        return {"releases.py":Path(__file__).with_name("site_releases.py").read_text(encoding="utf-8"),
+        return {**publisher_files(host,access,server),"releases.py":Path(__file__).with_name("site_releases.py").read_text(encoding="utf-8"),
                 "Caddyfile.releases":server.replace("root * /srv\n","root * /srv/live\n"),
                 "compose.releases.yaml":("services:\n  site:\n    volumes:\n"
                     "      - ./published:/srv:ro\n      - ./Caddyfile.releases:/etc/caddy/Caddyfile:ro\n")}
@@ -140,3 +157,75 @@ async def live_digest(host,transport=None):
                 return data.decode().strip()
     except (httpx.HTTPError,ValueError):
         raise ChatError("No valid managed release marker was found at that HTTPS domain.") from None
+
+
+def publisher_files(host,access,server):
+    """Optional Compose overlay for remote activation with a separate origin."""
+    control="publish."+host
+    return {
+        "gateway/site_gateway.py":Path(__file__).with_name("site_gateway.py").read_text(),
+        "gateway/site_releases.py":Path(__file__).with_name("site_releases.py").read_text(),
+        "gateway/Dockerfile":"""FROM python:3.12-alpine
+RUN mkdir /releases && chown 65534:65534 /releases
+COPY site_gateway.py site_releases.py /app/
+USER 65534:65534
+CMD ["python","-B","/app/site_gateway.py"]
+""",
+        "Caddyfile.publish":server.replace("root * /srv\n","root * /srv/live\n")+
+            "\n"+control+" {\n    request_body {\n        max_size 96MB\n    }\n    reverse_proxy gateway:8081\n}\n",
+        "compose.publish.yaml":"""services:
+  site:
+    depends_on:
+      - gateway
+    volumes:
+      - releases:/srv:ro
+      - ./Caddyfile.publish:/etc/caddy/Caddyfile:ro
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      RELEASE_HOST: '"""+host+"""'
+      RELEASE_ACCESS: '"""+access+"""'
+      RELEASE_KEY_HASH: "${RELEASE_KEY_HASH:?Configure the SHA256 publisher key digest}"
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+    volumes:
+      - releases:/releases
+volumes:
+  releases:
+"""}
+
+
+async def gateway(host, key, request, transport=None):
+    import httpx
+    from remote_client import public_host
+    configuration(host,"public")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}",key):
+        raise ChatError("Use the 43-character publisher key for this site.")
+    endpoint="publish."+host
+    if transport is None:
+        await public_host(endpoint)
+    try:
+        async with httpx.AsyncClient(timeout=90,transport=transport,follow_redirects=False,trust_env=False) as client:
+            async with client.stream("POST","https://"+endpoint+"/v1/releases",
+                    headers={"Authorization":"Bearer "+key},json=request) as response:
+                response.raise_for_status()
+                data=bytearray()
+                async for part in response.aiter_bytes():
+                    data.extend(part)
+                    if len(data)>20000:
+                        raise ValueError()
+        import json
+        result=json.loads(data)
+        if (set(result)!={"current","versions","host","access"} or result["host"]!=host or
+                result["access"] not in ("restricted","public") or not isinstance(result["versions"],list)
+                or len(result["versions"])>32 or not all(re.fullmatch("[a-f0-9]{64}",v) for v in result["versions"])
+                or result["current"] not in ["none",*result["versions"]]
+                or request.get("target",result["current"])!=result["current"]):
+            raise ValueError()
+        return result
+    except (httpx.HTTPError,TypeError,KeyError,ValueError,RecursionError):
+        raise ChatError("Publisher did not confirm the release. Read current versions before retrying.") from None

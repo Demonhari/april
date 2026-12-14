@@ -22,22 +22,20 @@ class Bundle(HTMLParser):
         self.missing = set()
         self.modules = {}
         self.names = {}
-        self.script = False
+        self.script = self.style = False
 
     def scan(self, source, parent="", depth=0):
-        # Assign stable import-map names before walking dependencies so cycles
-        # resolve without recursively expanding each dependency into its parent.
-        def resolve(match):
-            name=match[1]
-            if not name.startswith(("./", "../", "/")):
+        from preview_modules import rewrite
+        def resolve(name):
+            if not name.startswith(("./","../","/")):
                 self.missing.add(name)
-                return match[0]
-            target=self.module(self.resolve(name,parent),depth+1)
-            if not target:
-                return match[0]
-            start=match.start(1)-match.start()
-            return match[0][:start]+target+match[0][-1]
-        return re.sub(r"""\b(?:import\s*(?:\(\s*)?|from\s*)["']([^"'\r\n]{1,1024})["']""",resolve,source)
+                return None
+            return self.module(self.resolve(name,parent),depth+1)
+        return rewrite(source,resolve,self.missing.add)
+
+    def css(self, source, parent=""):
+        return re.sub(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""",
+                      lambda m:'url("' + self.inline(m[1],parent) + '")', source, flags=re.I)
 
     def module(self, path, depth=0):
         if path in self.modules:
@@ -88,12 +86,14 @@ class Bundle(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        self.script = tag == "script"
+        self.script = tag=="script" and (values.get("type") or "").lower() in ("","module","application/javascript","text/javascript")
+        self.style = tag=="style"
+        if values.get("style"):
+            values["style"]=self.css(values["style"])
         if tag == "link" and values.get("rel") == "stylesheet" and values.get("href"):
             path = self.resolve(values["href"])
             css = self.file(path).decode()
-            css = re.sub(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""",
-                         lambda m:'url("' + self.inline(m[1],posixpath.dirname(path)) + '")',css)
+            css = self.css(css,posixpath.dirname(path))
             self.add("<style>" + re.sub("</style",r"<\\/style",css,flags=re.I) + "</style>")
         elif tag == "script" and values.get("src"):
             path = self.resolve(values["src"])
@@ -104,12 +104,14 @@ class Bundle(HTMLParser):
                 self.add('<script type="module">'+('import "' + target + '";' if target else ''))
                 return
             js = self.file(path).decode()
-            js = self.scan(js)
+            js = self.scan(js,posixpath.dirname(path))
             self.add("<script>"+re.sub("</script",r"<\\/script",js,flags=re.I))
         elif tag == "img" and values.get("src"):
             values.pop("srcset", None)
             values["src"] = self.inline(values["src"])
             self.add("<img "+" ".join(k+'="'+escape(v or "", quote=True)+'"' for k,v in values.items())+">")
+        elif values.get("style"):
+            self.add("<"+tag+" "+" ".join(k+'="'+escape(v or "",quote=True)+'"' for k,v in values.items())+">")
         else:
             self.add(self.get_starttag_text())
 
@@ -117,12 +119,14 @@ class Bundle(HTMLParser):
         self.handle_starttag(tag,attrs)
 
     def handle_endtag(self, tag):
-        self.script = False
+        self.script = self.style = False
         self.add("</"+tag+">")
 
     def handle_data(self, data):
         if self.script:
             data = self.scan(data)
+        elif self.style:
+            data = self.css(data)
         self.add(data)
 
     def handle_entityref(self, name):
@@ -132,13 +136,13 @@ class Bundle(HTMLParser):
         self.add("&#"+name+";")
 
 
-def bundle(files, handler=None):
+def bundle(files, handler=None, viewport="desktop"):
     if "index.html" not in files:
         raise ChatError("No index.html found. Check the project folder or choose a build.")
     try:
         page = Bundle(files)
         page.feed(files["index.html"].decode("utf-8-sig"))
         page.close()
-        return validate_html(ProjectHTML("".join(page.pieces), page.modules, handler)), len(page.missing)
+        return validate_html(ProjectHTML("".join(page.pieces), page.modules, handler, viewport)), len(page.missing)
     except (ValueError, UnicodeError, RecursionError, AssertionError):
         raise ChatError("Could not parse the static entry point and its local assets.") from None

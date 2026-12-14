@@ -3,8 +3,7 @@
 Worker 1.2 accepts actual received mail through **Amazon SES receipt rules → an
 Amazon SNS topic → the worker's HTTPS endpoint**. A verified message queues the
 server operator's fixed read-only task. Results appear in APRIL's remote jobs
-panel and can be imported using the existing result collector. The service does
-not reply to the sender or send any outbound mail.
+panel and can be imported using the existing result collector. Outbound replies require the optional, separately configured owner-only sender below.
 
 This is an executable integration, not a provisioned mailbox. It requires your
 own AWS account, a domain you control, a supported SES receiving region, DNS,
@@ -161,6 +160,26 @@ durable job receipt. The worker marks the run failed before using the credential
 After the operator renews server authorization, **Review and continue** starts a
 separate, reviewed run. Neither a token update nor an email redelivery silently
 restarts an incomplete job.
+
+## Optional owner-only replies
+
+Leave `owner_replies` false for an ordinary read-only inbox. To enable replies on a dedicated verified route, use exactly one allowed sender (your personal mailbox), a different recipient (APRIL's inbound mailbox), `"providers": []`, `"web": false` and `"owner_replies": true`. Choose a fixed job prompt appropriate for personal questions. Enable the route after completing the SES/SNS setup above and restart the worker. Keep the public webhook behind HTTPS.
+
+Run `.worker-venv/bin/python owner_replies.py` as a separate process on the same trusted host. Give only this sender access to the SMTP credential. Use a private service environment with these values.
+
+| Variable | Value |
+| --- | --- |
+| `APRIL_REMOTE_DB` | Absolute path to the worker's jobs database |
+| `APRIL_REPLY_NAMESPACE` | Exact owner namespace |
+| `APRIL_REPLY_ROUTE` | Dedicated route ID |
+| `APRIL_REPLY_OWNER` | Sole allowed personal sender |
+| `APRIL_REPLY_ADDRESS` | APRIL inbound address, also authorized to send |
+| `APRIL_SMTP_HOST` | SMTP hostname with TLS on port 465 |
+| `APRIL_SMTP_USER`, `APRIL_SMTP_PASSWORD` | Dedicated SMTP credentials |
+
+The sender checks for completed jobs from this route within 24 hours. It sends up to 32,000 characters only to the configured owner. It ignores inbound forwarding instructions, list mail and automatic replies. The incoming message must have a valid Message-ID. A follow-up referencing an accepted APRIL reply can include up to 2,000 characters of the prior answer as context.
+
+Check the inbox receipt before repeating a request. Accepted means the SMTP server accepted the message. An uncertain attempt is never retried. Stop the sender before changing or disabling a route. Protect the database, which contains message identifiers and content. Never commit secrets or a populated configuration file.
 
 ## Primary provider documentation
 

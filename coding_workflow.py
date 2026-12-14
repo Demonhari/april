@@ -121,12 +121,18 @@ class CodingWorkflow:
         proof["acceptance"] = AcceptanceChecks(self.store).status(owner, workspace, source, proof)
         return proof
 
-    async def prepare(self, owner, workspace, repository, branch, message, token, chat_id, transport=None, *, staged_only=False):
+    async def prepare(self, owner, workspace, repository, branch, message, token, chat_id, transport=None, *, staged_only=False, direct=False):
         self.store._require(owner,chat_id)
         source=capture_source(workspace,owner,include_bodies=True,staged_only=staged_only)
         if not source["changes"]:raise ChangeError("There are no local source changes to publish.")
         # Input is generated from actual disk bytes, never supplied by the model.
         prepared=await prepare_source_change(source,repository,branch,message,token,transport)
+        if type(direct) is not bool:
+            raise ChangeError("Select a publication destination.")
+        if direct:
+            from direct_publication import commit_input
+            prepared["new_branch"]=prepared["branch"]
+            commit_input(prepared)
         current=capture_source(workspace,owner,staged_only=staged_only)
         if current["digest"]!=source["digest"]:raise ChangeError("The local workspace changed while preparing the diff. Prepare it again.")
         proof=self.evidence(owner,workspace,current)
@@ -135,14 +141,14 @@ class CodingWorkflow:
         self.pending={key:value for key,value in self.pending.items() if value["expires"]>time.monotonic()}
         if len(self.pending)>=8:self.pending.pop(next(iter(self.pending)))
         ident=secrets.token_urlsafe(24)
-        self.pending[ident]={"staged_only":staged_only,"owner":owner,"expires":time.monotonic()+600,"folder":str(workspace.folder),
+        self.pending[ident]={"direct":direct,"credential":hashlib.sha256(token.encode()).digest(),"staged_only":staged_only,"owner":owner,"expires":time.monotonic()+600,"folder":str(workspace.folder),
             "identity":workspace.identity,"chat_id":chat_id,"source_digest":source["digest"],
             "prepared":copy.deepcopy(prepared),"evidence":proof}
-        return {"staged_only":staged_only,"id":ident,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
+        return {"direct":direct,"staged_only":staged_only,"id":ident,"repository":prepared["repository"],"base_sha":prepared["base_sha"],
             "branch":prepared["new_branch"],"message":prepared["message"],"diff":prepared["diff"],
             "files":[{key:value for key,value in row.items() if key in {"path","operation","mode","sha256","bytes","blob_sha","review_kind","base_sha256","base_bytes","base_blob_sha","base_mode"}} for row in prepared["files"]],
             "verification":proof,"source_digest":source["digest"],
-            "note":"The reviewed payload is frozen from the selected source. Binary and large files use explicit size/hash summaries instead of text diffs. Limits: 8 MiB per file, 32 MiB changed content. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
+            "note":"This updates the existing branch immediately and may trigger deployments." if direct else "The reviewed payload is frozen from the selected source. Binary and large files use explicit size/hash summaries instead of text diffs. Limits: 8 MiB per file, 32 MiB changed content. Publishing creates a new branch; merging and deployment use their own reviewed actions."}
 
     def take(self, owner, ident):
         if not isinstance(ident,str):raise ChangeError("Invalid source review.")
@@ -167,7 +173,13 @@ class CodingWorkflow:
                     definitions(current_acceptance) != definitions(reviewed_acceptance)):
                 raise ChangeError("The saved acceptance checks or their outcomes changed after review. Prepare a new publication review.")
         validate()
-        result=await apply_change(row["prepared"],token,transport,validate_local=validate)
+        if row.get("direct"):
+            from direct_publication import publish_direct
+            if row["credential"] != hashlib.sha256(token.encode()).digest():
+                raise ChangeError("GitHub account changed. Prepare a new review.")
+            result=await publish_direct(row["prepared"],token,transport,validate)
+        else:
+            result=await apply_change(row["prepared"],token,transport,validate_local=validate)
         ident=uuid.uuid4().hex
         result={**result,"staged_only":row["staged_only"],"id":ident,"verification":row["evidence"],"source_digest":row["source_digest"],
             "verification_binding":{"base_sha":result["base_sha"],"published_tree":result["tree"],"commit":result["commit"],"source_digest":row["source_digest"]}}

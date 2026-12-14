@@ -414,10 +414,12 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             owner=self._require()
             folder=self._pick("FOLDER")
             if folder is None:return False
-            if not self._confirm_native("Use encrypted project sync folder?","Choose a folder already synced by iCloud Drive or another service to your other Mac. APRIL publishes encrypted project snapshots only when you click Sync. Conflicts are retained as separate copies; deletions are not propagated. This is not a public share link or live collaborative editor."):
+            if not self._confirm_native("Use encrypted project sync folder?","Choose a folder already synced by iCloud Drive or another service to your other Mac. APRIL publishes encrypted snapshots when you click Sync or explicitly enable automatic sync. Conflicts are retained as separate copies; deletions are not propagated. This is not a public share link or live collaborative editor."):
                 return False
             password=secret_prompt("Project sync passphrase","Use the same strong passphrase (at least twelve characters) on your Macs. It stays in memory for this app session and is never placed in a model prompt.")
             if not password:return False
+            self._auto_sync=None
+            self._sync_generation+=1
             self._sync_session=SyncFolder(self.store,owner,folder,password)
             self._capability_cache.clear()
             return self._sync_session.status()

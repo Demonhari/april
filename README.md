@@ -1,5 +1,7 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [workspace delivery guide](docs/WORKSPACE_DELIVERY.md) covers direct GitHub commits, responsive previews with saved API data, GitLab reviews, remote setups, email replies, Mac demonstrations, recording analysis in chat, account sync, team sources and live site publication. Use it for the current controls and setup requirements.
+
 The [extended workflow guide](docs/EXTENDED_WORKFLOWS.md) covers live reload and isolated preview APIs, GitHub and GitLab review, SSH worker access, extended tasks, meeting and activity controls, team boards and managed site releases.
 
 The [GitHub studio and continuity guide](docs/STUDIO_AND_CONTINUITY.md) covers the latest repository preview, pull request reviews, resumable project jobs, work history, paired Mac sessions, team documents, meeting capture, SSH development folders and optional application hosting. It gives setup steps and limits for each workflow.
@@ -493,7 +495,7 @@ for the exact published commit, displaying missing permissions and incomplete
 checks. **Review local changes for GitHub** captures the actual eligible
 disk changes and displays their diff plus matching command receipts. Local HEAD
 must match the selected remote base. Publication rechecks source after approval,
-creates a fresh `april/review-*` branch, and records the resulting commit/tree.
+creates a fresh `april/review-*` branch by default, and records the resulting commit/tree. The optional direct destination checks the expected base SHA when updating the chosen branch.
 PR creation, merge and Render deployment remain separate reviewed actions.
 Model-authored GitHub proposals remain limited to 100 text files / 4 MB. Native
 publication from actual disk supports bounded binary and larger files as well;
@@ -787,8 +789,8 @@ natively to execute once. Supported operations include:
 
 Older Google connections must reconnect to grant the expanded Gmail compose/modify,
 Docs and Sheets scopes for the new reviewed actions.
-GitHub edit publication still creates a fresh april/review-* branch. It does not
-force-push a base branch or claim tests ran. Provider permissions and branch
+GitHub proposals use a new april/review-* branch. Only a separate native
+workspace review can authorize a direct commit. APRIL never force-pushes. Provider permissions and branch
 rules remain effective. A timeout can leave an uncertain outcome; inspect the
 recorded receipt and provider state before repeating the action.
 

@@ -1,5 +1,7 @@
 # APRIL 2.8 capability comparison
 
+The [workspace delivery guide](docs/WORKSPACE_DELIVERY.md) covers direct GitHub commits, responsive previews with saved API data, GitLab reviews, remote setups, email replies, Mac demonstrations, recording analysis in chat, account sync, team sources and live site publication. Use it for the current controls and setup requirements.
+
 The [GitHub studio and continuity guide](docs/STUDIO_AND_CONTINUITY.md) covers the latest repository preview, pull request reviews, resumable project jobs, work history, paired Mac sessions, team documents, meeting capture, SSH development folders and optional application hosting. It gives setup steps and limits for each workflow.
 
 The [desktop guide](docs/DECEMBER_14_DESKTOP.md) covers the original scheduled build, meeting, analysis and collaboration controls.
