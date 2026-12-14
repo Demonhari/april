@@ -31,6 +31,7 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
             value = self._personal_agent_store().state(owner)
             for row in value["items"]:
                 row["monitors"] = monitors.status(owner, row["id"])
+                row["run_next"] = (owner,row["id"],row["revision"]) in getattr(self,"_follow_permissions",{})
             return value
         return self._action(action, allow_during_work=True)
 
@@ -80,6 +81,57 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
     def queue_responsibility_action(self, ident, revision, review_digest):
         return self._action(lambda: self._personal_agent_store().queue(self._require(), ident, revision, review_digest), allow_during_work=True)
 
+    def authorize_followup(self,ident,revision,digest,model,enabled):
+        def action():
+            owner=self._require()
+            row=self._personal_agent_store().detail(owner,ident)
+            if type(enabled) is not bool or row["revision"]!=revision or row["review_digest"]!=digest:
+                raise ChatError("Refresh this responsibility before continuing.")
+            key=(owner,ident,revision)
+            if not enabled:
+                self._follow_permissions.pop(key,None)
+                return True
+            if not row["auto_queue"]["enabled"] or model not in {m["slug"] for m in self.models}:
+                raise ChatError("Enable follow-up preparation and select a model first.")
+            if not self._confirm_native("Run the next follow-up once?",
+                    row["title"]+"\n"+row["objective"]+"\n\nWhen linked evidence next changes, start one new Work chat "
+                    "using the updated checkpoint, ordinary chat context and "+model+". This uses plan allowance. "
+                    "No private apps, external actions, execution, or composer files. You review completion. "
+                    "Permission ends after one attempt or when the session or objective changes."):
+                return False
+            if self._require()!=owner or self._personal_agent_store().detail(owner,ident)["review_digest"]!=digest:
+                raise ChatError("Responsibility changed during review.")
+            self._follow_permissions[key]=model
+            return True
+        return self._action(action)
+
+    def _start_authorized_followup(self,work_ids):
+        owner=self.owner
+        for work_id in work_ids:
+            with self.store.lock:
+                row=self.store.db.execute("""SELECT a.responsibility_id,a.revision,w.prompt FROM responsibility_actions a
+                    JOIN responsibilities r ON a.responsibility_id=r.id AND a.revision=r.revision AND a.owner=r.owner
+                    JOIN responsibility_auto_queue q ON q.owner=r.owner AND q.responsibility_id=r.id AND q.revision=r.revision
+                    JOIN work_items w ON w.id=a.work_id AND w.owner=a.owner
+                    WHERE a.owner=? AND a.work_id=? AND r.state='active' AND w.status='queued'""",(owner,work_id)).fetchone()
+            if not row:
+                continue
+            model=getattr(self,"_follow_permissions",{}).pop((owner,row[0],row[1]),None)
+            if not model or model not in {m["slug"] for m in self.models}:
+                continue
+            chat=self.store.create(owner)
+            self.store.work_begin(owner,work_id,chat)
+            try:
+                outcome=self._start(chat,row[2],model,{"mode":"work","auto_continue":True,
+                    "max_segments":3,"max_minutes":15},work_id=work_id,_turn_materials=([],None))
+                if not outcome.get("error"):
+                    return True
+            except Exception:
+                self.store.work_finish(owner,work_id,"failed")
+                raise
+            self.store.work_finish(owner,work_id,"failed")
+        return False
+
     def set_responsibility_auto_queue(self, ident, revision, review_digest, enabled):
         def action():
             owner = self._require()
@@ -94,7 +146,9 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
                 return False
             if self._require() != owner:
                 raise ChatError("The account changed. Review the responsibility again.")
-            return agent.configure_auto_queue(owner, ident, revision, review_digest, enabled)
+            result=agent.configure_auto_queue(owner, ident, revision, review_digest, enabled)
+            getattr(self,"_follow_permissions",{}).pop((owner,ident,revision),None)
+            return result
         return self._action(action, allow_during_work=True)
 
     def monitor_responsibility(self, ident, revision, review_digest, model, connector, web, when):

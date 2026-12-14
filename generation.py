@@ -10,10 +10,10 @@ def generation_options(value, model=None):
     allowed = {"web", "effort", "connector", "mode", "speak", "execute", "browser", "images",
                "extensions", "skills", "desktop", "parallel", "research_domains", "research_plan",
                "auto_continue", "max_segments", "max_minutes", "datasets", "assistant", "study",
-               "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "repair_attempts", "code_projects", "analytics"}
+               "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "route_skills", "repair_attempts", "code_projects", "analytics"}
     if not isinstance(value, dict) or set(value)-allowed:
         raise ChatError("Invalid generation settings.")
-    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study", "semantic_planning", "adaptive_effort", "auto_route", "smart_web"):
+    for name in ("web", "speak", "execute", "browser", "desktop", "images", "parallel", "auto_continue", "study", "semantic_planning", "adaptive_effort", "auto_route", "smart_web", "route_skills"):
         if not isinstance(value.get(name, False), bool):
             raise ChatError("Invalid generation setting: "+name)
     effort = value.get("effort", "auto")

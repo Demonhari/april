@@ -267,7 +267,7 @@ class ContextRealtimeSession(RealtimeSession):
             self.fail("Real-time tool delivery stopped. Check the current session before trying again.")
 
     def submit_visual(self, parts, question):
-        """Called only after native byte review; never accepts a remote image URL."""
+        """Use reviewed input or an active, native-approved capture. Only local pixels are accepted."""
         with self.lock:
             if not self._ready or self._stopped or self._phase != "listening" or self._tool_task is not None and not self._tool_task.done():
                 raise RealtimeVoiceError("Wait for the spoken response or read to finish before submitting an image.")

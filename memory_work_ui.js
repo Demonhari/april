@@ -40,9 +40,9 @@
     el("p", "caption", "An explicit language, length or format request in your message takes precedence. Matching the current message also prevents an old language memory from switching English or Malayalam into another language."), responseSave);
   memory.body.append(responsePanel);
   const auto = input("memory-auto"); auto.type = "checkbox";
-  const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my explicit preferences"));
+  const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my preferences and project goals, deadlines and tools"));
   const autoSave = input("memory-autosave"); autoSave.type = "checkbox";
-  const autoSaveLabel = el("label", "check-label"); autoSaveLabel.append(autoSave, document.createTextNode(" Automatically save clear language, style, units and timezone preferences"));
+  const autoSaveLabel = el("label", "check-label"); autoSaveLabel.append(autoSave, document.createTextNode(" Automatically save explicit language, formatting, code example, style, units and timezone preferences"));
   memory.body.append(autoSaveLabel, el("p", "caption", "Enable after native review. New exact preferences can be used immediately; conflicting statements and other facts stay in Needs review. Automatic saves show their source and can be edited or deleted. Private and temporary chats are excluded."));
   const filter = el("select"); filter.id = "memory-filter"; filter.setAttribute("aria-label", "Filter memories");
   options(filter, [["current", "Active and suggested"], ["active", "Approved"], ["suggested", "Needs review"], ["expired", "Expired"], ["all", "All memories"]]);

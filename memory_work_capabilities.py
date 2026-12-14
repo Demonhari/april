@@ -148,7 +148,7 @@ class MemoryWorkCapabilitiesMixin:
                 raise ChatError("Choose whether to save clear preferences automatically.")
             if enabled and not self.store.memory_autosave_enabled(owner):
                 if not self._confirm_native("Automatically save clear preferences?",
-                    "APRIL may save your explicit reply-language, response-style, measurement-unit and timezone preferences from future ordinary chats. "
+                    "APRIL may save your explicit reply language and style, date and time formats, comparison format, example code language, measurement units and timezone preferences from future ordinary chats. "
                     "It keeps the exact user quote and source. Existing or conflicting memories, facts, project details and model suggestions still need review. "
                     "Private and temporary chats are excluded. You can inspect, edit or delete these memories and turn this off in Memory."):
                     return False

@@ -56,12 +56,16 @@ class ProductionCapabilitiesMixin:
         def action():
             owner = self._require()
             folder = self._pick("FOLDER")
-            return self.code_workspace.enable(owner, folder, lambda message:
+            result=self.code_workspace.enable(owner, folder, lambda message:
                 self._confirm_native("Open coding workspace", message)) if folder else False
+            if result and getattr(self,"_queued_build",None):
+                self._stop_build()
+            return result
         return self._action(action)
 
     def disable_code_workspace(self):
         def action():
+            self._stop_build()
             self.code_workflow.pending.clear()
             return self.code_workspace.disable()
         return self._action(action)

@@ -10,7 +10,7 @@
   const body = el("div", "dialog-body");
   body.innerHTML = `<p class="note">Run reviewed Python with pandas, NumPy, matplotlib and SciPy in a local container. Variables stay available across cells for this conversation. Select datasets below before starting. Every cell has a separate native review.</p>
     <p id="analytics-support" class="caption" role="status"></p>
-    <div class="analytics-toolbar"><button id="analytics-open-data">Open a dataset</button><button id="analytics-start" class="primary">Start Python session</button><button id="analytics-stop" disabled>Stop session</button></div>
+    <div class="analytics-toolbar"><button id="quick-analysis">Summarize columns</button><button id="prepare-python">Build Python environment</button><button id="analytics-open-data">Open a dataset</button><button id="analytics-start" class="primary">Start Python session</button><button id="analytics-stop" disabled>Stop session</button></div>
     <div id="analytics-datasets" class="analytics-data"></div>
     <p id="analytics-session" class="caption"></p>
     <label class="stack-field">Python cell<textarea id="analytics-code" maxlength="16000" spellcheck="false" aria-label="Python cell"></textarea></label>
@@ -102,6 +102,7 @@
     }
   }
   open.onclick = () => { paint(); panel.showModal(); };
+  window.aprilAnalysisSelection=()=>[...selection];
   $("analytics-open-data").onclick = async () => {
     const before = contextKey, chat = current;
     const row = await action(() => api().choose_dataset(""));

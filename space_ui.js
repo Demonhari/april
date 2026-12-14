@@ -22,7 +22,7 @@
       <pre id="space-diff" hidden style="white-space:pre-wrap;max-height:360px;overflow:auto"></pre>
       <details id="space-discussion"><summary>Review notes</summary>
         <p class="caption">Project exports and model requests exclude notes. Exchange open feedback separately as plaintext with someone who has the same saved title and content. Imports create new discussions.</p>
-        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-share-copy">Save sharing copy</button><button id="space-shared-draft">Load shared edits</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
+        <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-fetch-link">Load from link</button><button id="space-update-link">Publish to link</button><button id="space-share-copy">Save sharing copy</button><button id="space-shared-draft">Load shared edits</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
         <label class="space-field">New note on the current saved revision<textarea id="space-note" maxlength="1500" rows="2"></textarea></label>
         <button id="space-note-add">Add note</button><div id="space-discussions"></div>
       </details>
@@ -38,6 +38,7 @@
   let searchSequence = 0, contentMatches = null;
   const status = text => { $("space-status").textContent = text || ""; };
   function clearReviews(){
+    notesFromHost.textContent='';
     $("space-discussions").replaceChildren(); $("space-note").value = ""; $("space-discussion").open = false;
     $("space-diff").textContent = ""; $("space-diff").hidden = true;
   }
@@ -419,6 +420,20 @@
     if(!item?.id||dirty)return;
     if(await call(()=>api().share_text_copy(current,item.id,item.revision)))status("Saved a plaintext copy. Review it before publishing on a configured sharing host.");
   };
+  const notesFromHost=el("pre","evidence-json");
+  $("space-fetch-link").parentElement.after(notesFromHost);
+  for(const [id,op] of [["space-fetch-link","fetch"],["space-update-link","publish"]]){
+    $(id).onclick=async()=>{
+      if(!item?.id||dirty)return;
+      const active=item,valid=guarded();
+      const value=await call(()=>api().space_exchange(current,active.id,active.revision,op));
+      if(!value||!valid()||active!==item||dirty)return;
+      if(op==="publish"){status((value.unchanged?"Already up to date at revision ":"Published shared revision ")+value.version);return;}
+      item.content=value.content;sheetIndex=rowStart=columnStart=slideIndex=0;selectedCell=null;
+      renderEditor();changed();notesFromHost.textContent=(value.notes||[]).join("\n");
+      status("Loaded shared revision "+value.version+". Review the draft before saving it locally.");
+    };
+  }
   $("space-shared-draft").onclick=async()=>{
     if(!item?.id||dirty)return;
     const active=item, value=await call(()=>api().space_shared_draft(current,active.id,active.revision));
@@ -517,7 +532,7 @@
     $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
     share.disabled=busy||!!state.private_chat||!!state.busy;
-    const saved = !!item?.id && !dirty; for (const id of ["space-share-copy","space-shared-draft","space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
+    const saved = !!item?.id && !dirty; for (const id of ["space-fetch-link","space-update-link","space-share-copy","space-shared-draft","space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
     if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
   }

@@ -255,10 +255,12 @@ def tick(bridge, immediate=False):
             return False
         bridge._last_schedule_check = now
         # Local evidence-only preparation is separate from scheduled inference.
-        # It is disabled in a private view and cannot start any task or tool.
+        # A separate single-use grant may start one newly prepared task.
         if hasattr(bridge, "_personal_agent_store") and not getattr(bridge, "_private_view_chat", None):
             try:
-                bridge._personal_agent_store().auto_queue_due(bridge.owner)
+                ready=bridge._personal_agent_store().auto_queue_due(bridge.owner)
+                if ready and getattr(bridge,"_follow_permissions",None) and bridge._start_authorized_followup(ready):
+                    return True
             except Exception:
                 bridge.error = "Could not prepare a local follow-up. Review your responsibilities; no follow-up was started."
         try:

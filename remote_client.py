@@ -133,7 +133,7 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
-        for feature in ("health_supported","email_supported","watch_supported","proposals_supported"):
+        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported"):
             if info.get(feature) is True:config["info"][feature]=True
         if info.get("recovery_supported") is True:
             config["info"]["recovery_supported"]=True
@@ -154,9 +154,9 @@ class RemoteClient:
 
     async def submit(self,owner,spec,*,schedule=None,transport=None):
         config=copy.deepcopy(self.config(owner));info=config["info"]
-        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"]})
-        if "code" in checked and (schedule is not None or not info.get("proposals_supported")):
-            raise RemoteError("Choose a connected worker with GitHub proposal support for this single job.")
+        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False)})
+        if "code" in checked and (schedule is not None and "watch" not in checked or not info.get("proposals_supported")):
+            raise RemoteError("Choose GitHub proposal support and a finite watch for scheduled checks.")
         if "watch" in checked and (schedule is None or not info.get("watch_supported")):
             raise RemoteError("Update and reconnect the worker before enabling a watch.")
         if "limits" in checked and not info.get("recovery_supported"):

@@ -1,4 +1,4 @@
-"""Pinned, read-only GitHub inputs for hosted edits. No checkout or code execution."""
+"""Pinned, read-only GitHub inputs for hosted edits. Optional checks run only on disposable copies."""
 from __future__ import annotations
 import ast
 import hashlib
@@ -13,20 +13,27 @@ class ProposalError(ValueError):
 
 
 def validate_target(value):
+    check=None
+    if isinstance(value,dict) and "check" in value:
+        from isolated_checks import CHECKS
+        value=dict(value)
+        check=value.pop("check")
+        if check not in CHECKS:
+            raise ProposalError("Choose a supported isolated check.")
     if not isinstance(value, dict) or set(value) != {"repository", "branch", "base_sha", "paths"}:
         raise ProposalError("Choose a repository, branch, commit and explicit file paths.")
     paths = value["paths"]
-    if not isinstance(paths, list) or not 1 <= len(paths) <= 8 or any(
+    if not isinstance(paths, list) or not 1 <= len(paths) <= (100 if check else 8) or any(
             not isinstance(p, str) or p.count("/") > 10 or not p.isprintable() or p.strip() != p
             for p in paths):
-        raise ProposalError("Select one to eight distinct ordinary paths.")
+        raise ProposalError("Select 1–100 distinct ordinary paths for an isolated job." if check else "Select one to eight distinct ordinary paths.")
     try:
         checked = validate_change({key:value[key] for key in ("repository", "branch", "base_sha")} |
                                   {"message":"Inspect selected files",
                                    "files":[{"path":p,"body":""} for p in paths]})
     except (ChangeError, ValueError, TypeError):
         raise ProposalError("Check the pinned GitHub commit, branch and ordinary source paths.") from None
-    return {key:checked[key] for key in ("repository", "branch", "base_sha")} | {
+    return ({"check":check} if check else {}) | {key:checked[key] for key in ("repository", "branch", "base_sha")} | {
         "paths":[entry["path"] for entry in checked["files"]]}
 
 
@@ -53,8 +60,8 @@ async def read_sources(target, token, secrets, *, transport=None):
                     continue
                 raw, mode, blob = found
                 total += len(raw)
-                if b"\0" in raw or total > 100_000:
-                    raise ProposalError("Select UTF-8 text files totaling at most 100 KB.")
+                if b"\0" in raw or total > (3_000_000 if "check" in checked else 100_000):
+                    raise ProposalError("Select UTF-8 text files totaling at most 3 MB." if "check" in checked else "Select UTF-8 text files totaling at most 100 KB.")
                 text = raw.decode("utf-8")
                 if _redact_text(text, secrets) != text:
                     raise ProposalError("The selected source requires redaction. Choose different files.")
@@ -159,3 +166,26 @@ def proposal(target, inputs, output, *, secrets=()):
     return ("Hosted change proposal for commit `"+target["base_sha"]+"`. File order follows the proposal. "
             "No commands, tests or writes ran. Review the exact diff on your Mac.\n\n"+report+
             "\n\n```april-github-edit\n"+encoded+"\n```"), checks
+
+
+async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,authorize):
+    """Only the separate opt-in runtime sees a disposable copy. GitHub stays GET-only."""
+    from isolated_checks import run_copy
+    target=spec["code"]
+    modes={r["path"]:r.get("mode","100644") for r in receipt}
+    data={p:(v.encode(),modes[p]) if v is not None else None for p,v in inputs.items()}
+    result=await run_copy(owner,spec["model"],spec["prompt"],target["check"],data,token_supplier,
+                          authorize,secrets=secrets)
+    files=result.pop("files")
+    result["changed_files"]=len(files)
+    result.pop("report",None)
+    status="Observed zero exit" if result["observed_zero_exit"] else "No confirmed passing check"
+    text=(status+" for `"+target["check"]+"` on the selected copy. Attempts: "+str(result["attempts"])+
+          ". Source SHA-256: `"+result["final"]+"`. Verify the returned files in the full project before publication.")
+    if files:
+        change=validate_change({k:target[k] for k in ("repository","branch","base_sha")} |
+                               {"message":"Review isolated workspace changes","files":files})
+        text+="\n\n```april-github-edit\n"+json.dumps(change,ensure_ascii=True).replace("`","\\u0060")+"\n```"
+    if len(text)>185000:
+        raise ProposalError("The isolated change exceeds the handoff size.")
+    return text,result

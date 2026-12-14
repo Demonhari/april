@@ -27,10 +27,12 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \
   --add-data "$PWD/scripts/preview_container_entry.py:scripts" \
+  --add-data "$PWD/Dockerfile.analytics:." \
   --add-data "$PWD/scripts/analytics_container_entry.py:scripts" \
   --add-data "$PWD/scripts/analytics_seccomp.json:scripts" \
   --add-data "$PWD/scripts/analytics_seccomp.LICENSE:scripts" \
   --hidden-import keyring.backends.macOS --hidden-import Speech \
+  --hidden-import ScreenCaptureKit --hidden-import dispatch \
   --hidden-import AVFoundation --hidden-import Foundation \
   --hidden-import NaturalLanguage --hidden-import Vision --hidden-import Quartz \
   --hidden-import ApplicationServices --hidden-import AppKit --hidden-import CoreMedia \
@@ -41,7 +43,9 @@ from pathlib import Path
 path = Path('.april-build/dist/APRIL.app/Contents/Info.plist')
 with path.open('rb') as stream:
     info = plistlib.load(stream)
-info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only during voice sessions you start. On-device voice stays on this Mac. Optional real-time audio sends microphone audio to OpenAI after a separate session review.'
+info['NSCameraUsageDescription'] = 'APRIL shares camera frames only during time-limited visual sessions that you approve.'
+info['NSAudioCaptureUsageDescription'] = 'APRIL uses system audio for on-device meeting transcripts you request.'
+info['NSMicrophoneUsageDescription'] = 'APRIL uses the microphone only for voice sessions and meeting notes you start. On-device voice stays on this Mac. Optional real-time audio sends microphone audio to OpenAI after a separate session review.'
 info['NSSpeechRecognitionUsageDescription'] = 'APRIL uses Apple on-device speech recognition for voice conversations. It does not send your microphone audio to a server.'
 info['CFBundleShortVersionString'] = '2.8.0'
 info['CFBundleVersion'] = '20800'

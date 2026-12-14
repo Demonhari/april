@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>APRIL · Remote work</title><link rel="stylesheet" href="/phone/style.css">
+<main><header><strong>APRIL</strong><button id="out" hidden>Disconnect</button></header>
+<h1>Remote work</h1>
+<section id="access"><p>Use a separate device key from your worker operator. This page keeps it in memory until you disconnect or reload.</p>
+<label>Device key<input type="password" id="device" autocomplete="off" spellcheck="false"></label><button class="primary" id="connect">Connect</button></section>
+<section id="connected" hidden>
+<label>New read-only task<textarea id="prompt" maxlength="8000" rows="4"></textarea></label>
+<label>Model<select id="model"></select></label>
+<button class="primary" id="start">Review and run</button>
+<h2>Recent jobs</h2><button id="refresh">Refresh</button><div id="list"></div>
+<article hidden id="detail"><h2 id="title"></h2><p id="phase"></p><pre id="result"></pre><button hidden id="cancel">Stop job</button><button hidden id="continue">Use result in a follow-up</button></article>
+</section><p role="status" id="status"></p></main><script src="/phone/app.js"></script></html>

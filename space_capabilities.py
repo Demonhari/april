@@ -94,6 +94,10 @@ class SpaceCapabilitiesMixin:
             return self._save_bytes(path if path.suffix.lower()==".txt" else Path(str(path)+".txt"),value.encode())
         return self._action(action)
 
+    def space_exchange(self, chat_id, ident, revision, direction):
+        from space_collaboration import sync_item
+        return self._action(lambda:sync_item(self,chat_id,ident,revision,direction))
+
     def space_shared_draft(self, chat_id, ident, revision):
         """Return validated, untrusted text to the editor. Never save automatically."""
         def action():

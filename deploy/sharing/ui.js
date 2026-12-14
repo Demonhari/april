@@ -46,7 +46,33 @@ async function list(){
       if(!confirm("Delete this shared copy and invalidate both links?"))return;
       try{await post("revoke",{id:row.id});await list();}catch(e){status(e.message);}
     };
-    p.append(revoke);by("pages").append(p);
+    const manage=document.createElement("summary"), box=document.createElement("div"), permissions=document.createElement("details");
+    manage.textContent="Sharing permissions";
+    permissions.ontoggle=async()=>{
+      if(!permissions.open)return;
+      try{
+        const result=await post("members",{id:row.id});box.replaceChildren();
+        for(const member of result.items){
+          const line=document.createElement("p"),remove=document.createElement("button");
+          line.textContent=member.name+" · "+member.role+" ";remove.textContent="Remove";
+          remove.onclick=async()=>{try{if(confirm("Revoke this person's link?")){await post("remove",{id:row.id,member:member.id});line.remove();}}catch(e){status(e.message);}};
+          line.append(remove);box.append(line);
+        }
+        const name=document.createElement("input"),role=document.createElement("select"),invite=document.createElement("button");
+        name.maxLength=64;name.placeholder="Invitation label";role.append(...["view","comment","edit"].map(r=>new Option(r,r)));
+        invite.textContent="Create individual link";
+        invite.onclick=async()=>{
+          invite.disabled=true;
+          try{
+            const data=await post("invite",{id:row.id,role:role.value,name:name.value});
+            const link=document.createElement("p");link.textContent="Keep this private. Anyone holding the link has this role. "+location.origin+"/#"+data.token;
+            box.append(link);name.value="";
+          }catch(e){status(e.message);}finally{invite.disabled=false;}
+        };
+        box.append(name,role,invite);
+      }catch(e){status(e.message);}
+    };
+    p.append(revoke);permissions.append(manage,box);by("pages").append(p,permissions);
   }
   status(pages.length+" active copies");
 }
@@ -89,11 +115,53 @@ function revision(row){
   by("meta").textContent="Revision "+version+" · Expires "+new Date(row.expires*1000).toLocaleString();
   activity(row);
 }
+function structure(text,editable){
+  const root=by("structure");
+  root.replaceChildren();root.hidden=true;
+  if(text.length>120000||!text.trimStart().startsWith("{"))return;
+  let data;
+  try{data=JSON.parse(text);}catch{return;}
+  const fields=[];
+  function add(object,key,label){
+    if(!object||fields.length>=250||!["string","number"].includes(typeof object[key]))return;
+    const input=document.createElement("input"),box=document.createElement("label");
+    box.textContent=label;input.value=String(object[key]);input.disabled=!editable;box.append(input);
+    if(typeof object[key]==="number"){input.type="number";input.step="any";}
+    fields.push([object,key,input]);root.append(box);
+  }
+  if(data.format==="xlsx"&&Array.isArray(data.sheets)){
+    for(const sheet of data.sheets.slice(0,10)){
+      if(!Array.isArray(sheet?.rows))continue;
+      sheet.rows.slice(0,100).forEach((r,y)=>{
+        if(Array.isArray(r))r.slice(0,30).forEach((_,x)=>add(r,x,String(sheet.name)+" · Row "+(y+1)+" · Column "+(x+1)));
+      });
+    }
+  }else if(data.format==="pptx"&&Array.isArray(data.slides)){
+    data.slides.slice(0,50).forEach((slide,i)=>{
+      for(const key of ["title","subtitle","body","notes"])add(slide,key,"Slide "+(i+1)+" · "+key);
+      if(Array.isArray(slide?.bullets))slide.bullets.slice(0,24).forEach((_,j)=>add(slide.bullets,j,"Slide "+(i+1)+" · Point "+(j+1)));
+    });
+  }
+  if(!fields.length)return;
+  root.hidden=false;
+  const hint=document.createElement("p");hint.textContent="Structured fields · up to 250 shown. Full content below.";
+  root.prepend(hint);
+  for(const [object,key,input] of fields){
+    input.oninput=()=>{
+      if(input.type==="number"&&!Number.isFinite(input.valueAsNumber))return;
+      object[key]=input.type==="number"?input.valueAsNumber:input.value;
+      const value=JSON.stringify(data,null,2);
+      if(value.length>120000){status("Shorten the field before saving.");return;}
+      editor.value=value;changed=value!==baseline;status("Unsaved field changes");queue();
+    };
+  }
+}
 function display(row){
   by("heading").textContent=row.title;
   editor.hidden=by("save").hidden=by("live-controls").hidden=!row.editable;
   by("view").hidden=row.editable;
   if(row.editable)replaceText(row.body);else by("view").textContent=row.body;
+  structure(row.body,row.editable);
   revision(row);changed=false;pending=null;by("conflict").hidden=true;
   live.disabled=ended;status("Up to date");
 }
@@ -112,7 +180,7 @@ async function save(){
       {...await post("update",{body,version}),body,expires:expiry,editable:true};
     // Never replace keystrokes entered during an in-flight merge or IME composition.
     if(row.body!==body&&(body!==editor.value||composing)){conflict(row);return;}
-    if(row.body!==body)replaceText(row.body);
+    if(row.body!==body){replaceText(row.body);structure(row.body,true);}
     revision(row);changed=editor.value!==row.body;by("conflict").hidden=true;
     status(changed?"New changes remain unsaved.":row.merged?"Changes merged":"Saved");
     queue();
@@ -124,7 +192,7 @@ async function save(){
 }
 let expiry=0;
 async function sync(){
-  if(ended||working||composing||document.hidden||pending)return;
+  if(ended||working||composing||document.hidden||pending||(!changed&&by("structure").contains(document.activeElement)))return;
   working=true;
   try{
     if(live.checked&&changed){await save();return;}
@@ -132,6 +200,13 @@ async function sync(){
     const row=await post("read",live.checked?{version,session}:{version});
     if(ended)return;
     expiry=row.expires;activity(row);
+    by("discussion").hidden=!row.comments;
+    by("reply").hidden=!row.can_comment;
+    if(row.comments){
+      by("comments").replaceChildren(...row.comments.map(c=>{
+        const line=document.createElement("p");line.textContent=c.name+" · revision "+c.version+" · "+c.note;return line;
+      }));
+    }
     if(row.body===undefined||composing)return;
     if(!changed)display(row);
     else if(!live.checked)conflict(row);
@@ -139,7 +214,7 @@ async function sync(){
   }catch(e){pause();status(e.message);}
   finally{working=false;}
 }
-editor.oninput=()=>{changed=editor.value!==baseline;status(changed?"Unsaved changes":"Up to date");queue();};
+editor.oninput=()=>{structure(editor.value,true);changed=editor.value!==baseline;status(changed?"Unsaved changes":"Up to date");queue();};
 editor.oncompositionstart=()=>{composing=true;clearTimeout(timer);};
 editor.oncompositionend=()=>{composing=false;queue();};
 live.onchange=()=>{
@@ -156,6 +231,13 @@ by("keep").onclick=()=>{
   live.disabled=true;
   status("Merge the saved changes into your draft, then save for everyone.");
 };
+run("comment",async()=>{
+  if(pending||changed||!version){status("Save or resolve local edits first.");return;}
+  const note=by("note").value;
+  await post("comment",{version,note});
+  if(by("note").value===note)by("note").value="";
+  lastRead=0;status("Comment saved.");
+});
 run("save",async()=>{await save();if(!pending&&!changed)live.disabled=ended;});
 by("download").onclick=()=>{
   const text=editor.hidden?by("view").textContent:editor.value;

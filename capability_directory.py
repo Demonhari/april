@@ -43,7 +43,7 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
         "Connect in Capabilities, select Images for the turn, and review generation or editing requests.")
     voice = capabilities.get("voice") or {}
     add("voice", "Native speech and dictation", "Device", voice.get("available"),
-        "On-device macOS recognition and native spoken replies. Availability depends on installed language support.", "voice",
+        "On-device speech and native replies. Meeting notes on macOS 15 or later can capture microphone and system audio with your approval.", "voice",
         "Microphone and speech access start from your explicit action. No cloud recognition fallback.")
     realtime = capabilities.get("realtime_voice") or {}
     add("realtime-audio", "Real-time audio conversations", "Device", realtime.get("connected"),
@@ -64,7 +64,7 @@ def directory(capabilities, connections, writes, *, signed_in, checks=()):
         "Choose the task, timing, sources and notification policy. Interrupted work needs review.")
     remote = capabilities.get("remote_worker") or {}
     add("remote", "Remote read-only worker", "Automate", remote.get("connected"),
-        "Optional independently hosted worker with durable receipts and opt-in result collection.", "remote",
+        "Independent worker with job receipts and optional result collection, phone access and isolated coding checks.", "remote",
         "Provision a worker and its own credentials, then connect explicitly. APRIL does not deploy hosting automatically.")
     checks = {row.get("provider"): row for row in checks if isinstance(row, dict)}
     for provider, label in PROVIDERS.items():

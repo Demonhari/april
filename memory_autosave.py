@@ -44,6 +44,12 @@ def eligible_preference(candidate, source):
             or source.strip() != candidate.get("content") or len(source.strip()) > 400):
         return False
     text, key = source.strip(), candidate.get("key")
+    formats = {"comparison format": r"comparisons in tables",
+               "date format": r"dates in (?:DD/MM/YYYY|MM/DD/YYYY|YYYY-MM-DD) format",
+               "time format": r"(?:12|24)[ -]hour time",
+               "code example language": r"code examples in (?:Python|JavaScript|TypeScript|Swift|Go|Rust|Java|Kotlin)"}
+    if key in formats:
+        return bool(re.fullmatch(r"I (?:prefer|like|would prefer) " + formats[key] + r"[.!]?", text, re.I))
     if key == "response style":
         return bool(_STYLE.fullmatch(text))
     if key == "measurement units":

@@ -94,6 +94,17 @@ class WebsiteReleaseTests(unittest.TestCase):
         self.assertEqual(result["sha256"], hashlib.sha256(host.saved[1]).hexdigest())
         host._confirm_native.assert_not_called()
 
+    def test_optional_host_config_only_serves_the_approved_static_directory(self):
+        host, summary, plan, *_ = self.prepared()
+        host._pick = lambda *args, **kwargs: self.root / "site.zip"
+        result = host.export_site_release(summary["id"], "demo.example.org", "restricted")
+        self.assertFalse(result["deployed"])
+        with zipfile.ZipFile(io.BytesIO(host.saved[1])) as archive:
+            self.assertIn("demo.example.org", archive.read("Caddyfile").decode())
+            self.assertIn("./site:/srv:ro", archive.read("compose.yaml").decode())
+            self.assertIn("SITE_PASSWORD_HASH", archive.read("HOSTING.md").decode())
+            self.assertEqual(archive.read("site/index.html"), (self.folder / "dist/index.html").read_bytes())
+
     def test_source_and_output_changes_invalidate_handoff(self):
         host, summary, *_ = self.prepared()
         host._pick = lambda *args, **kwargs: self.root / "site.zip"

@@ -173,12 +173,18 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if not folder:
                 return False
             self.code_projects.check_overlap(owner, folder)
-            return self.execution.enable(owner, folder,
+            result=self.execution.enable(owner, folder,
                 lambda message: self._confirm_native("Enable local work?", message))
+            if result and getattr(self,"_queued_build",None):
+                self._stop_build()
+            return result
         return self._action(action)
 
     def disable_execution(self):
-        return self._action(lambda: self.execution.revoke())
+        def action():
+            self._stop_build()
+            return self.execution.revoke()
+        return self._action(action)
 
     def enable_browser(self, allow_local=False):
         def action():
@@ -770,6 +776,10 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
 
     def close_capabilities(self):
+        with self.guard:
+            self._discard_capture()
+            self._stop_build()
+            self._follow_permissions={}
         self._close_private_chats()
         self._reset_recording_analysis()
         if getattr(self, "_memory_profiles", None) is not None:

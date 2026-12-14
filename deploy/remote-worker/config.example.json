@@ -8,7 +8,8 @@
       "models": ["EXACT_MODEL_IDENTIFIER_ALLOWED_BY_THE_ACCOUNT"],
       "providers": {},
       "provider_expires_at": {},
-      "allow_web": false
+      "allow_web": false,
+      "allow_isolated_checks": false
     }
   ],
   "triggers": [],

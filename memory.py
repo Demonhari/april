@@ -57,6 +57,11 @@ def memory_candidates(text):
         if match:
             output.append({"key": "time zone", "content": line, "category": "preference"})
             continue
+        project = re.fullmatch(r"(?:Our|My|This project's|Our project's) (goal|deadline|tech stack|coding standard|project name|project goal|project deadline|target platform) is [^{}\n]{2,240}[.!]?", line, re.I)
+        if project:
+            output.append({"key":"project " + project[1].lower().removeprefix("project "),
+                           "content":line, "category":"project"})
+            continue
         match = re.fullmatch(r"I (?:prefer|like|would prefer)\s+(.{2,300})[.!]?", line, re.I)
         local_preference = explicit_self_statement(line) and bool(re.search(
             r"விரும்பு|பிடிக்கும்|பதில்கள்?.*(?:வேண்டும்|போதும்)|വേണം|ഇഷ്ടം|ഇഷ്ടമാണ്|മതി|മറുപടി|പറയണം|"
@@ -67,6 +72,10 @@ def memory_candidates(text):
             concepts = terms(value)
             if response_language:
                 key = "response language"
+            elif re.fullmatch(r"(?:comparisons in tables|dates in (?:DD/MM/YYYY|MM/DD/YYYY|YYYY-MM-DD) format|(?:12|24)[ -]hour time|code examples in (?:Python|JavaScript|TypeScript|Swift|Go|Rust|Java|Kotlin))", value, re.I):
+                key = ("comparison format" if value.lower().startswith("comparisons") else
+                       "date format" if value.lower().startswith("dates") else
+                       "code example language" if value.lower().startswith("code") else "time format")
             elif concepts & {"response", "brief", "detail"} or re.search(r"\b(?:explanations?|bullet)\b", value, re.I):
                 key = "response style"
             elif re.search(r"\b(?:metric|imperial|celsius|fahrenheit)\b", value, re.I):
@@ -367,6 +376,8 @@ class MemoryStoreMixin:
             automatic = self.memory_autosave_enabled(owner)
             for candidate in memory_candidates(row["body"]):
                 scope = chat["project"] if candidate["category"] == "project" else ""
+                if candidate["key"].startswith("project ") and not scope:
+                    continue
                 if self.db.execute("SELECT 1 FROM memories WHERE owner=? AND memory_key=? AND lower(content)=lower(?) AND scope_project=?",
                                    (owner, candidate["key"], candidate["content"], scope)).fetchone():
                     continue

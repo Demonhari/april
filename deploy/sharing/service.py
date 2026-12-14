@@ -10,9 +10,9 @@ import sqlite3
 import time
 
 if __package__:
-    from . import live
+    from . import live, members
 else:
-    import live
+    import live, members
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 500_000
@@ -45,10 +45,13 @@ def execute(db, op, data, token, admin, now):
         view_hash TEXT NOT NULL UNIQUE, edit_hash TEXT UNIQUE,
         expires INTEGER NOT NULL, version INTEGER NOT NULL)""")
     live.setup(db,now)
+    members.setup(db)
     db.execute("DELETE FROM documents WHERE expires<=?", (now,))
-    if op in {"create","list","revoke"}:
+    if op in {"create","list","revoke","members","invite","remove"}:
         if not isinstance(token,str) or not hmac.compare_digest(token.encode(),admin.encode()):
             return 403, {"error":"Owner key required."}
+        if op in ("invite","members","remove"):
+            return members.manage(db,op,data,fingerprint)
         if op=="list":
             rows = db.execute("SELECT id,title,expires,version FROM documents ORDER BY expires")
             return 200, {"pages":[dict(row) for row in rows]}
@@ -68,10 +71,16 @@ def execute(db, op, data, token, admin, now):
                    (ident,title,content(data),fingerprint(view),fingerprint(editor) if edit else None,expires))
         return 201, {"id":ident,"view":view,"edit":editor,"expires":expires}
     key = fingerprint(token)
-    row = db.execute("SELECT * FROM documents WHERE view_hash=? OR edit_hash=?", (key,key)).fetchone()
+    member=db.execute("SELECT * FROM invitations WHERE hashed=?",(key,)).fetchone()
+    if member:
+        row=db.execute("SELECT * FROM documents WHERE id=?",(member["doc"],)).fetchone()
+    else:
+        row = db.execute("SELECT * FROM documents WHERE view_hash=? OR edit_hash=?", (key,key)).fetchone()
     if not row:
         return 404, {"error":"Invalid, expired or revoked link."}
-    editable = row["edit_hash"] == key
+    editable = member["role"]=="edit" if member else row["edit_hash"] == key
+    if op=="comment":
+        return members.comment(db,row,member,data,now)
     if op=="splice":
         if not editable:
             return 403, {"error":"Read-only link."}
@@ -97,6 +106,10 @@ def execute(db, op, data, token, admin, now):
         result["editors"]=live.presence(db,row["id"],data["session"],now)
     if data.get("version")!=row["version"]:
         result["body"]=row["body"]
+    if member:
+        result.update(member=member["name"],can_comment=member["role"] in ("comment","edit"))
+    if member or editable:
+        result["comments"]=[dict(r) for r in db.execute("SELECT name,version,note,created FROM feedback WHERE doc=? ORDER BY rowid DESC LIMIT 50",(row["id"],))]
     return 200, {**result,"editable":editable}
 
 
@@ -132,7 +145,7 @@ def application(environ, start_response):
         if path in assets:
             filename,mime=assets[path]
             return send(200,(ROOT/filename).read_bytes(),mime)
-    if environ["REQUEST_METHOD"]!="POST" or path not in {"/create","/list","/read","/update","/revoke","/splice"}:
+    if environ["REQUEST_METHOD"]!="POST" or path not in {"/create","/list","/read","/update","/revoke","/splice","/members","/remove","/invite","/comment"}:
         return send(404,{})
     try:
         key = os.environ["APRIL_PUBLISH_KEY"]

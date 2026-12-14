@@ -1,6 +1,14 @@
 # Optional text sharing host
 
-This is a standalone, single-owner web application for publishing a reviewed text copy. It has no APRIL database, Keychain, model, mail, browser or tool access. The Mac client never registers a host or uploads content. The owner supplies any text file through the site's file chooser.
+This is a standalone, single-owner web application for publishing a reviewed text copy. It has no APRIL database, Keychain, model, mail, browser or tool access. The owner can publish a text copy from the browser. A Mac user with an invitation can load a draft or separately approve a revision update in Space. The client uses each invitation once and does not store the link.
+
+## Sharing permissions
+
+Open **Manage existing links** and expand **Sharing permissions** for the document. Create a unique label and a view, comment or edit link. Record the link when shown. The host stores a token hash. Anyone holding the link inherits its role, so use labels that are safe to show in the discussion. A label is not proof of identity. **Remove** revokes one invitation. Revoking the copy invalidates all links and deletes associated discussions.
+
+Up to 50 named invitations can exist on one active document. Named commenters and editors can submit notes on the current version. Named viewers and holders of the original edit link can read the discussion. Notes are limited to 1,000 characters and 200 per document. The latest 50 appear in the interface. Earlier comments remain attributed to their original labels after link removal.
+
+Workbook and presentation JSON can expose up to 250 supported fields. The full text remains available. Structured edits share the same revision and conflict handling as text. Inspect the saved content before bringing it back to Space. Only valid content without embedded images can be exchanged with the desktop editor.
 
 ## Before using real content
 

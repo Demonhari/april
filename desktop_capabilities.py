@@ -261,7 +261,9 @@ class DesktopCapabilitiesMixin:
             return {"error": str(exc)}
 
     def _dictation_active(self):
-        return bool(getattr(self,"_dictation",None) and self._dictation.active())
+        capture=getattr(self,"_live_capture",None)
+        return bool((capture and capture.mode=="meeting" and not capture.closed)
+                    or getattr(self,"_dictation",None) and self._dictation.active())
 
     def start_dictation(self, chat_id=None, locale="en-US"):
         def action():

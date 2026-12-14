@@ -200,7 +200,7 @@ class SiteReleases:
             "note": "This is a captured static build, not a hosted site. Source and output are captured together; their causal build relationship is not independently proved. The ZIP preserves these exact output bytes. Render rebuilds the separately published source using its reviewed service configuration. New services require owner setup in Render; existing services require a separate deployment review."}
 
     @staticmethod
-    def archive(plan):
+    def archive(plan, hosting=None):
         output = io.BytesIO()
         summary = SiteReleases.summary(plan)
         readme = ("# Website handoff\n\nThe site/ folder contains the captured static output. Review it before publishing with a host of your choice. "
@@ -219,6 +219,10 @@ class SiteReleases:
             archive.writestr("render.yaml", blueprint(plan))
             archive.writestr("manifest.json", json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
             archive.writestr("README.md", readme)
+            if hosting is not None:
+                from site_host import configuration
+                for filename,body in configuration(*hosting).items():
+                    archive.writestr(filename,body)
         return output.getvalue()
 
 

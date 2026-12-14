@@ -133,6 +133,10 @@ class RemoteWorkCapabilitiesMixin:
             notice=("The server reads the selected GitHub paths at the pinned commit and sends their text "
                     "to the selected model using plan allowance. Only a draft returns. No command or write runs."
                     if "code" in checked else "The server runs with its configured credentials and plan allowance even when this Mac is asleep.")
+            if "check" in checked.get("code",{}):
+                notice=("Use server plan allowance for up to two restricted Codex turns on a disposable copy of these GitHub paths. "
+                        "Builds and tests may run in that copy. No external writes, network from commands, publication or extra approvals. "
+                        "Only proposed changes to selected paths can return. Inspect the check receipts and verify the final patch.")
             if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the task again.")
@@ -148,6 +152,11 @@ class RemoteWorkCapabilitiesMixin:
             notice=("Stop after "+str(watch["limit"])+" attempts or the reviewed condition. "+
                     ("Include up to 4,000 characters of the previous completed result on each check. " if watch["carry"] else "")
                     if watch else "This repeats on the server until paused. ")
+            if "code" in checked:
+                if not watch or type(interval_seconds) is not int or interval_seconds<900:
+                    raise ChatError("Choose a finite isolated check every 15 minutes or more.")
+                notice+=( "Each run uses up to two restricted Codex turns and can execute code in a disposable copy of the "
+                    "same pinned files. No command network, publication or extra approvals. A patch or unconfirmed check ends the schedule. ")
             if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\n"+notice+"Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the schedule again.")

@@ -463,7 +463,8 @@ ANALYTICS_TOOLS = [{"type": "namespace", "name": "analytics",
 
 
 def _setup():
-    """Only invoked by the owner's separate explicit setup command."""
+    """Invoked by the explicit setup command or the reviewed build button."""
+    global _support_cache
     runtime = _engine()
     with tempfile.TemporaryDirectory(prefix="april-analytics-build-") as directory:
         root = Path(directory)
@@ -473,7 +474,7 @@ def _setup():
         command = [runtime["docker"], "--config", str(config), "--host", runtime["endpoint"], "build", "--pull", "--tag", IMAGE_TAG,
                    "--build-arg", "APRIL_ASSETS_SHA256=" + _assets_hash(), str(root)]
         environment = _docker_env(); environment["DOCKER_BUILDKIT"] = "0"
-        if subprocess.run(command, stdin=subprocess.DEVNULL, env=environment, check=False).returncode:
+        if subprocess.run(command, stdin=subprocess.DEVNULL, env=environment, check=False, timeout=1200).returncode:
             raise AnalyticsError("The explicit local Python image build did not finish.")
     runtime["image_id"] = _inspect_image(runtime)
     with tempfile.TemporaryDirectory(prefix="april-analytics-probe-") as directory:
@@ -485,7 +486,10 @@ def _setup():
             _remove_container(runtime, name)
     if value != POLICY:
         raise AnalyticsError("The installed local Python image did not pass its isolation probe.")
-    print("APRIL's local Python runtime is ready. Each session and code cell still requires native review.")
+    with _support_lock:
+        _support_cache=(0,None)
+    if sys.stdout is not None:
+        print("APRIL's local Python runtime is ready. Each session and code cell still requires native review.")
 
 
 if __name__ == "__main__":

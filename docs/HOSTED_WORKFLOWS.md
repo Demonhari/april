@@ -1,5 +1,7 @@
 # Hosted workflows for APRIL on Mac
 
+For the optional isolated build runtime, scheduled commits, per-device job access and individual collaboration roles, read the [14 December setup and acceptance guide](DECEMBER_14_DESKTOP.md). The draft workflow below remains available without a coding runtime.
+
 APRIL works locally without these services. Install or update the Mac app first. Choose only the services you need and use separate HTTPS origins, credentials and private storage for each. The repository supplies code and deployment examples. Provisioning, charges, account authorization and ongoing operations remain with the owner.
 
 | Goal | Where to start | Required service |

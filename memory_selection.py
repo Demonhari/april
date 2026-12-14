@@ -7,7 +7,8 @@ import math
 
 from memory_language import canonical_memory_key, terms
 
-_ALWAYS = {"response language", "response style", "preferred name", "time zone", "measurement units"}
+_ALWAYS = {"response language", "response style", "preferred name", "time zone", "measurement units",
+           "date format", "time format", "comparison format", "code example language"}
 _STOP = frozenset("i my me we our you your the a an and or for of to in on is are was be it this that with please what how when where why can could would should do does about have want need tell use എനിക്ക് എന്റെ ഞാൻ ഇത് എന്താണ് எனக்கு என் இது मुझे मेरा मेरी यह क्या".split())
 
 

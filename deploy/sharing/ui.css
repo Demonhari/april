@@ -11,3 +11,6 @@ textarea{min-height:40vh}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:in
 #activity,.hint{font-size:.9rem;margin:.35rem 0}
 #activity:not(:empty){color:light-dark(#03674d,#8ee2b9)}
 #latest{max-height:20rem;overflow:auto}
+#structure{max-height:42vh;overflow:auto;padding:10px 16px;border:1px solid #8886;border-radius:12px}
+#structure label{display:grid;grid-template-columns:minmax(108px,1fr) 2fr;align-items:center;gap:8px;margin:6px 0;font-size:.9em}
+#discussion{margin:10px auto;padding:12px;border:1px solid #8886;border-radius:12px}#note{min-height:5em}#pages,#comments{overflow-wrap:anywhere}select{font:inherit;padding:8px 14px}

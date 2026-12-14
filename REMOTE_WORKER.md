@@ -5,9 +5,11 @@ app reads while your Mac is asleep. This repository does not deploy or subscribe
 to a service. The worker runs only after you provision a server, credentials and
 persistent storage and then connect it in APRIL's **Hosted read-only work** panel.
 
+See [the desktop and worker guide](docs/DECEMBER_14_DESKTOP.md) to opt into scheduled checks of pinned GitHub paths, separate device credentials and the mobile jobs page. The server operator must configure these features. Leave both off to keep the original read-only behavior.
+
 See [Hosted workflows](docs/HOSTED_WORKFLOWS.md) for one-time GitHub proposals
 and finite watches. Reconnect after upgrading to discover these controls.
-Proposal jobs use one plain text model request with selected GitHub source.
+Draft-only proposal jobs use one plain text model request with selected GitHub source.
 The ordinary read and recovery flow below applies to general tasks. For an
 incomplete proposal, review a fresh task. For an interrupted watch, inspect
 the original schedule and its remaining attempts. Neither special job accepts
@@ -20,9 +22,10 @@ read/computation dispatch as APRIL's local schedules. A submitted job contains a
 title, prompt, authorized model, explicit provider list and web-search choice.
 A job defaults to one segment and fifteen minutes. Worker 1.2 accepts optional,
 explicitly reviewed limits of 1–12 segments and 1–120 total minutes. Output remains
-bounded to 250,000 result characters across segments. It has no
+bounded to 250,000 result characters across segments. Ordinary jobs have no
 shell, coding runtime, desktop, browser, image billing, MCP extensions or provider
-write tools. Returned documents/pages/messages remain untrusted evidence.
+write tools. Only a separately enabled and reviewed source check can use a
+restricted Codex runtime against a disposable copy. Provider access stays read-only. Returned documents/pages/messages remain untrusted evidence.
 
 SQLite records queued, running, completed, paused, failed, interrupted and cancelled
 jobs. A restart marks unfinished runs interrupted; it does not silently replay

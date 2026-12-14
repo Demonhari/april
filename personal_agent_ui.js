@@ -127,10 +127,16 @@
         const value = await action(() => api().set_responsibility_auto_queue(row.id, row.revision, row.review_digest, !row.auto_queue?.enabled), true);
         if (value && valid(token)) await refresh();
       };
-      if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + ". Prepared tasks never run automatically."));
+      if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + ". Running the next task requires separate approval."));
       else if (row.auto_queue?.needs_review) card.append(el("p", "caption", "Follow-up preparation paused after a responsibility change. Review and enable again if needed."));
       if (row.auto_queue?.blocked_by_unresolved_action) card.append(el("p", "note", "A previously prepared action is unresolved or removed. Finish it or record a new responsibility review before preparing another."));
       controls.append(next, autoQueue, monitor, review, timeline, edit, toggle, remove);
+      if(row.auto_queue?.enabled){
+        const once=el("button","",row.run_next?"Cancel next automatic run":"Run next follow-up once");
+        once.onclick=async()=>{const stamp=generation;
+          if(await action(()=>api().authorize_followup(row.id,row.revision,row.review_digest,model(),!row.run_next))&&valid(stamp))await refresh();};
+        controls.append(once);
+      }
       if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
       card.append(note, controls); root.append(card);
     }

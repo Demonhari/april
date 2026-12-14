@@ -56,21 +56,27 @@ class CodingLifecycleMixin:
             return self._site_release_cache().add(owner, self.code_workspace, source, build, settings, evidence)
         return self._action(action)
 
-    def export_site_release(self, ident):
+    def export_site_release(self, ident, host=None, access='restricted'):
         def action():
             owner = self._require()
             plan = self._site_release_cache().get(owner, self.code_workspace, ident)
             self._check_site_source(owner, plan)
+            hosting=None
+            if host is not None:
+                from site_host import configuration
+                configuration(host,access)
+                hosting=(host,access)
             path = self._pick("SAVE", save_filename="april-website-handoff.zip")
             if path is None:
                 return False
             self._check_site_source(owner, plan)
-            data = website_release.SiteReleases.archive(plan)
+            data = website_release.SiteReleases.archive(plan,hosting)
             if not self._save_bytes(path, data):
                 return False
             return {"saved": True, "name": path.name, "sha256": hashlib.sha256(data).hexdigest(),
                 "source_digest": plan["source_digest"], "build_digest": plan["build"]["digest"], "deployed": False,
-                "next_step": "The ZIP contains the exact static output, per-file hashes and optional Render configuration. Review the files and create any new hosting service in your own provider account. Existing Render sites use a separate exact-commit deployment review."}
+                "next_step": ("See HOSTING.md for the "+access+" Caddy configuration for "+host+". " if hosting else "") +
+                    "The ZIP contains the exact static output, per-file hashes and optional Render configuration. Review the files and create any new hosting service in your own provider account. Existing Render sites use a separate exact-commit deployment review."}
         return self._action(action)
 
     def _site_publication(self, owner, plan):

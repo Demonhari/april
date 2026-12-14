@@ -144,6 +144,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(chats)")}
             if "archived" not in columns:
                 self.db.execute("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "pinned" not in columns:
+                self.db.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "project" not in columns:
                 self.db.execute("ALTER TABLE chats ADD COLUMN project TEXT NOT NULL DEFAULT ''")
             self.db.executescript("""
@@ -188,11 +190,19 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
         q = query.strip().lower()
         with self.lock:
             return [dict(row) for row in self.db.execute("""
-                SELECT id,title,archived,project FROM chats c WHERE c.owner=?
+                SELECT id,title,archived,project,pinned,updated FROM chats c WHERE c.owner=?
                 AND (?='' OR instr(lower(c.title),?)>0 OR EXISTS(
                     SELECT 1 FROM messages m WHERE m.chat_id=c.id AND instr(lower(m.body),?)>0))
-                ORDER BY updated DESC LIMIT 1000
+                ORDER BY pinned DESC,updated DESC,id LIMIT 1000
             """,(owner,q,q,q))]
+
+    def pin(self, owner, chat_id, pinned):
+        if type(pinned) is not bool:
+            raise ChatError("Choose pin or unpin.")
+        with self.lock, self.db:
+            self._require(owner, chat_id)
+            self.db.execute("UPDATE chats SET pinned=? WHERE id=? AND owner=?", (int(pinned), chat_id, owner))
+        return True
 
     def archive(self,owner,chat_id,archived):
         if not isinstance(archived,bool):

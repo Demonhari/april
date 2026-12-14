@@ -46,6 +46,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div class="brand">APRIL <span class="caption">Workspace</span></div>
  <button id="new" class="primary" disabled>＋ New chat</button>
  <input id="search" placeholder="Search chats and messages" aria-label="Search chats">
+ <div class="history-controls"><select id="sort-chats" aria-label="Sort chats"><option value="recent">Recently updated</option><option value="old">Oldest update</option><option value="title">Alphabetical</option></select></div>
  <div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div>
  <div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project" aria-label="Create or edit project">＋</button><button id="project-knowledge" title="Project files" aria-label="Project files">Files</button></div>
  <nav class="workspace-nav" aria-label="Workspace"><button id="documents">Documents</button><button id="library">File library</button><button id="work-board">Work items</button><button id="schedules">Schedules</button></nav>
@@ -109,7 +110,7 @@ let accountScope, accountGeneration=0, followupSubmitting=false;
 const api=()=>window.pywebview.api;
 const selectedExtensions=new Set();
 const capabilities=()=>state.capabilities||{};
-const genOptions=()=>({web:$("web").checked,...(!state.temporary&&!state.private_chat&&!state.private&&$("smart-web").checked?{smart_web:true}:{}),...($("tool-execute").checked&&!state.temporary&&Number($("repair-attempts").value)?{repair_attempts:Number($("repair-attempts").value)}:{}),effort:$("effort").value,connector:$("connector").value,mode:$("experience").value==="auto"?"chat":$("experience").value,auto_route:$("experience").value==="auto",speak:$("speak-auto").checked,
+const genOptions=()=>({...(window.aprilUseSkillRules?.()?{route_skills:true}:{}),web:$("web").checked,...(!state.temporary&&!state.private_chat&&!state.private&&$("smart-web").checked?{smart_web:true}:{}),...($("tool-execute").checked&&!state.temporary&&Number($("repair-attempts").value)?{repair_attempts:Number($("repair-attempts").value)}:{}),effort:$("effort").value,connector:$("connector").value,mode:$("experience").value==="auto"?"chat":$("experience").value,auto_route:$("experience").value==="auto",speak:$("speak-auto").checked,
  execute:!!(capabilities().execution&&capabilities().execution.enabled&&$("tool-execute").checked),
  browser:!!(capabilities().browser&&$("tool-browser").checked),images:!!(capabilities().images&&!state.temporary&&$("tool-images").checked),
  extensions:Array.from(selectedExtensions),skills:window.aprilSelectedSkills?window.aprilSelectedSkills():[],
@@ -200,7 +201,10 @@ function paintControls(){
 function paintHistory(){
  const project=$("project-filter").value;$("history").replaceChildren();
  $("archived").textContent=showArchived?"Recent chats":"Archived";
- for(const chat of state.chats.filter(c=>!!c.archived===showArchived&&(!project||c.project===project))){
+ const sort=$("sort-chats").value;
+ const rows=state.chats.filter(c=>!!c.archived===showArchived&&(!project||c.project===project));
+ rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(sort==="title"?a.title.localeCompare(b.title,undefined,{numeric:true}):((a.updated||0)-(b.updated||0))*(sort==="old"?1:-1)));
+ for(const chat of rows){
   const row=el("div","chat-row"+(chat.id===current?" active":""));
   const name=el("button","",chat.title);name.title=chat.title;name.onclick=()=>select(chat.id);
   const rename=el("button","tiny","✎");rename.title="Rename chat";rename.disabled=localBusy||state.busy;rename.onclick=async()=>{const title=await dialog("Rename chat","",chat.title);if(title!==null)await action(()=>api().rename_chat(chat.id,title));};
@@ -208,7 +212,11 @@ function paintHistory(){
   const archive=el("button","tiny",chat.archived?"↩":"□");archive.title=chat.archived?"Restore chat":"Archive chat";archive.disabled=localBusy||state.busy;
   archive.onclick=()=>action(()=>api().archive_chat(chat.id,!chat.archived));
   const move=el("button","tiny","⋯");move.title="Move to project";move.disabled=localBusy||state.busy;move.onclick=async()=>{const title=await dialog("Move to project","Enter an existing project name, or leave blank for no project.",chat.project||"");if(title!==null)await action(()=>api().move_chat(chat.id,title));};
-  row.append(name,rename,archive,move,remove);$("history").append(row);
+  const pin=el("button","tiny",chat.pinned?"★":"☆");
+  pin.title=chat.pinned?"Unpin chat":"Pin chat";pin.setAttribute("aria-label",pin.title);
+  pin.setAttribute("aria-pressed",String(!!chat.pinned));pin.disabled=localBusy||state.busy;
+  pin.onclick=()=>action(()=>api().pin_chat(chat.id,!chat.pinned));
+  row.append(name,pin,rename,archive,move,remove);$("history").append(row);
  }
 }
 let paintedVersion=-1;
@@ -391,6 +399,7 @@ $("new").onclick=async()=>{const id=await action(()=>api().new_chat(false,$("pro
 $("temporary").onclick=async()=>{const id=await action(()=>api().new_chat(true,""),true);if(id)select(id);};
 $("archived").onclick=()=>{showArchived=!showArchived;paintHistory();};
 $("project-filter").onchange=paintHistory;
+$("sort-chats").onchange=paintHistory;
 $("search").oninput=refreshState;
 $("attach").onclick=()=>action(()=>api().choose_files());
 $("capture-screen").onclick=()=>action(()=>api().capture_screen());

@@ -79,6 +79,9 @@ from analytics_capabilities import AnalyticsCapabilitiesMixin
 from container_analytics import ANALYTICS_TOOLS
 from recording_analysis_capabilities import RecordingAnalysisMixin
 from memory_profile_capabilities import MemoryProfileCapabilitiesMixin
+from assistant_desktop_capabilities import AssistantDesktopMixin
+from build_capabilities import BuildMixin
+from capture_capabilities import CaptureMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
 
@@ -135,7 +138,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -165,11 +168,15 @@ class Bridge(ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, Memo
         self.tasks = TaskRegistry()
         self._native_review_lock = threading.RLock()
         self._message_render_cache = MessageRenderCache()
+        self._init_builds()
         self._init_private_chats(directory)
         self._init_capabilities(directory)
         self._identity()
 
     def _identity(self):
+        self._discard_capture()
+        self._stop_build()
+        self._follow_permissions={}
         self._lock_private_chats("account changed")
         self._message_render_cache.clear()
         if self.owner:
@@ -919,6 +926,12 @@ class Bridge(ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, Memo
                 installed={e["id"] for e in self.extensions.list(owner)}
                 if set(options.get("extensions",[]))-installed:
                     raise ChatError("Select an extension connected to this account.")
+                routed = []
+                if (options.pop("route_skills", False) and selected is self.store and text
+                        and not work_id and not resume_run_id and composer_materials):
+                    from desktop_workflows import route_skills
+                    routed = route_skills(self.skills, owner, text, options["skills"])
+                    options["skills"] += [s["id"] for s in routed]
                 skill_context=self.skills.context(owner,options.get("skills",[]))
                 guidance_request=text if text is not None else next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
                 if selected is self.temporary:
@@ -975,6 +988,8 @@ class Bridge(ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, Memo
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
+                if routed:
+                    ledger.step(owner,run_id,"Matched skills",{"skills":routed},kind="configuration")
                 if options.get("auto_route"):
                     ledger.step(owner,run_id,"Workflow",options["_workflow_route"],kind="configuration")
                 if options.get("adaptive_effort"):
