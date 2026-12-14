@@ -153,6 +153,14 @@
   const accountSync=el("button","","Sync all projects and ordinary chats");
   accountSync.onclick=()=>action(()=>api().configure_auto_sync([],Number($("auto-sync-period").value),true));
   $("auto-sync-enable").after(accountSync);
+  const backup=el("label","check-label"), workerSync=el("button","","Sync account with worker"),restore=el("button","","Review profiles from other Macs");
+  backup.innerHTML='<input type="checkbox"> Include preferences and active global memories in encrypted worker backups';
+  sync.append(backup,workerSync,restore);
+  workerSync.onclick=()=>action(()=>api().sync_worker(Number($("auto-sync-period").value),backup.firstChild.checked));
+  restore.onclick=async()=>{
+    const result=await action(()=>api().sync_worker(300,true,true));
+    if(result)$("auto-sync-status").textContent=result.restored+" profile updates restored.";
+  };
   $("auto-sync-enable").onclick = () => action(() => api().configure_auto_sync(Array.from($("auto-sync-projects").selectedOptions).map(option => option.value), Number($("auto-sync-period").value)));
   $("auto-sync-disable").onclick = () => action(() => api().configure_auto_sync([], 300));
 
@@ -179,7 +187,7 @@
   function paint() {
     const busy = localBusy || state.busy || !state.connected, cap = capabilities(), code = cap.coding || {};
     const who = state.connected ? (cap.account_scope || state.email) : null;
-    if (who !== identity) { clearTimeout(previewTimer); preview.innerHTML = ""; preview.hidden = true; previewGrid.classList.remove("show-preview"); previewToggle.textContent = "Show rendered preview"; $("maintenance-output").textContent = ""; $("coding-task-result").textContent = ""; $("coding-save-status").textContent = ""; }
+    if (who !== identity) { backup.firstChild.checked=false;clearTimeout(previewTimer); preview.innerHTML = ""; preview.hidden = true; previewGrid.classList.remove("show-preview"); previewToggle.textContent = "Show rendered preview"; $("maintenance-output").textContent = ""; $("coding-task-result").textContent = ""; $("coding-save-status").textContent = ""; }
     if (who !== identity || activeFolder !== code.folder) { ++viewGeneration; ++previewGeneration; identity = who; activeFolder = code.folder; codeFile = null; fileRows = []; $("coding-body").value = ""; $("coding-path").textContent = "Select a text file"; $("coding-git").textContent = ""; $("git-hunks").replaceChildren(); $("coding-checkpoints").replaceChildren(); paintFiles(); }
     for (const id of ["coding-open", "maintenance-open", "coding-choose", "history-encrypt", "maintenance-diagnostics", "maintenance-export", "maintenance-check-updates"]) $(id).disabled = busy;
     for (const id of ["coding-disconnect", "coding-refresh", "coding-git-refresh", "coding-checkpoint-refresh"]) $(id).disabled = busy || !code.enabled;
@@ -196,7 +204,9 @@
     $("maintenance-release").hidden = !cap.update?.url;
     const select = $("auto-sync-projects"), key = JSON.stringify(state.projects || []);
     if (select.dataset.key !== key) { const selected = new Set([...select.selectedOptions].map(o => o.value)); select.dataset.key = key; select.replaceChildren(); for (const p of state.projects || []) { const option = el("option", "", p.name); option.value = p.name; option.selected = selected.has(p.name); select.append(option); } }
-    $("auto-sync-enable").disabled = busy || !cap.sync; $("auto-sync-disable").disabled = busy || !cap.auto_sync;
+    workerSync.disabled=busy;
+    restore.disabled=busy||!cap.sync?.worker||!cap.sync?.profiles;
+    $("auto-sync-enable").disabled = busy || !cap.sync || !!cap.sync.worker; $("auto-sync-disable").disabled = busy || !cap.auto_sync;
     $("auto-sync-status").textContent = cap.auto_sync ? cap.auto_sync.last_error || "Enabled for " + (cap.auto_sync.account?"all projects and saved chats":cap.auto_sync.projects.join(", ")) + (cap.auto_sync.last_run ? " · last synced " + new Date(cap.auto_sync.last_run*1000).toLocaleTimeString() : " · first sync is scheduled") : "Automatic sync is off.";
     const nextPreview = editor.id + ":" + editor.revision + ":" + docField.value;
     if (previewSource !== nextPreview) { ++previewGeneration; previewSource = nextPreview; clearTimeout(previewTimer); if (!preview.hidden) preview.textContent = "Updating preview…"; previewTimer = setTimeout(renderPreview, 350); }

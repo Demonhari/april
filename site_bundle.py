@@ -7,6 +7,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from chat import ChatError
+from preview_assets import stylesheet, responsive
 from interactive_preview import ProjectHTML, validate_html
 
 TYPES = {"png":"image/png","jpg":"image/jpeg","jpeg":"image/jpeg","webp":"image/webp",
@@ -18,7 +19,7 @@ class Bundle(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.files = files
         self.pieces = []
-        self.size = self.assets = 0
+        self.size = self.assets = self.stylesheets = 0
         self.missing = set()
         self.modules = {}
         self.names = {}
@@ -34,8 +35,7 @@ class Bundle(HTMLParser):
         return rewrite(source,resolve,self.missing.add)
 
     def css(self, source, parent=""):
-        return re.sub(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""",
-                      lambda m:'url("' + self.inline(m[1],parent) + '")', source, flags=re.I)
+        return stylesheet(self,source,parent)
 
     def module(self, path, depth=0):
         if path in self.modules:
@@ -82,7 +82,8 @@ class Bundle(HTMLParser):
         if not kind:
             self.missing.add(path or "external resource")
             return ""
-        return "data:" + kind + ";base64," + base64.b64encode(self.file(path)).decode()
+        raw=self.file(path)
+        return "data:" + kind + ";base64," + base64.b64encode(raw).decode() if raw else ""
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -93,8 +94,9 @@ class Bundle(HTMLParser):
         if tag == "link" and values.get("rel") == "stylesheet" and values.get("href"):
             path = self.resolve(values["href"])
             css = self.file(path).decode()
-            css = self.css(css,posixpath.dirname(path))
-            self.add("<style>" + re.sub("</style",r"<\\/style",css,flags=re.I) + "</style>")
+            css = stylesheet(self,css,posixpath.dirname(path),(path,))
+            media=values.get("media")
+            self.add(("<style media=\""+escape(media,quote=True)+"\">" if media else "<style>") + re.sub("</style",r"<\\/style",css,flags=re.I) + "</style>")
         elif tag == "script" and values.get("src"):
             path = self.resolve(values["src"])
             if path.endswith((".ts", ".jsx", ".tsx")):
@@ -105,11 +107,19 @@ class Bundle(HTMLParser):
                 return
             js = self.file(path).decode()
             js = self.scan(js,posixpath.dirname(path))
+            if "defer" in values or "async" in values:
+                # External data URLs preserve the native parser's defer/async timing.
+                data=base64.b64encode(js.encode()).decode()
+                attrs=" ".join(k for k in ("defer","async","nomodule") if k in values)
+                self.add('<script '+attrs+' src="data:text/javascript;base64,'+data+'">')
+                return
             self.add("<script>"+re.sub("</script",r"<\\/script",js,flags=re.I))
-        elif tag == "img" and values.get("src"):
-            values.pop("srcset", None)
-            values["src"] = self.inline(values["src"])
-            self.add("<img "+" ".join(k+'="'+escape(v or "", quote=True)+'"' for k,v in values.items())+">")
+        elif tag in ("img","source") and ("srcset" in values or tag=="img"):
+            if values.get("srcset"):
+                values["srcset"]=responsive(self,values["srcset"],values.get("sizes"))
+            if values.get("src"):
+                values["src"]=self.inline(values["src"])
+            self.add("<"+tag+" "+" ".join(k+'="'+escape(v or "",quote=True)+'"' for k,v in values.items())+">")
         elif values.get("style"):
             self.add("<"+tag+" "+" ".join(k+'="'+escape(v or "",quote=True)+'"' for k,v in values.items())+">")
         else:
@@ -141,6 +151,7 @@ def bundle(files, handler=None, viewport="desktop"):
         raise ChatError("No index.html found. Check the project folder or choose a build.")
     try:
         page = Bundle(files)
+        page.width={"phone":390,"tablet":768,"desktop":1100}.get(viewport,1100)
         page.feed(files["index.html"].decode("utf-8-sig"))
         page.close()
         return validate_html(ProjectHTML("".join(page.pieces), page.modules, handler, viewport)), len(page.missing)

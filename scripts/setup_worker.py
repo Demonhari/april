@@ -37,6 +37,7 @@ WorkingDirectory={root}
 Environment=APRIL_REMOTE_CONFIG={directory}/config.json
 Environment=APRIL_REMOTE_DB={directory}/jobs.sqlite3
 Environment=APRIL_DEPENDENCY_CACHE={directory}/verified-npm
+Environment=APRIL_WHEELHOUSE={directory}/wheels
 Environment=PATH={path}
 ExecStart={python} {root}/remote_worker.py --host 127.0.0.1 --port 8769
 Restart=on-failure

@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>APRIL for Office</title>
+<link rel="stylesheet" href="/office/style.css">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script src="/office/office.js" defer></script></head>
+<body><main><h1>APRIL</h1>
+<p>Choose text in Word or PowerPoint, or one plain cell in Excel. Review the selection before sending it to your worker and chat model. The worker keeps the job.</p>
+<label>Office key<input id="key" type="password" autocomplete="off"></label>
+<button id="read" disabled>Read selection</button>
+<label>Selection<textarea readonly id="selection" rows="5"></textarea></label>
+<label>Instructions<textarea maxlength="1500" id="prompt" rows="3">Make this clearer and shorter.</textarea></label>
+<button id="send" disabled>Send reviewed text</button><button id="poll" disabled>Check draft</button>
+<label>Review replacement<textarea id="draft" rows="7" maxlength="6000"></textarea></label>
+<p>Only replace the same selection. Replacement uses plain text and can remove formatting.</p>
+<button id="apply" disabled>Replace selection</button><p id="status" role="status"></p>
+</main></body></html>

@@ -16,7 +16,9 @@ class ProposalError(ValueError):
 def validate_target(value):
     if isinstance(value,dict) and "project" in value:
         opts=value["project"]
-        if (not isinstance(opts,dict) or set(opts)!={"root","packages","previous","track_branch"}
+        if (not isinstance(opts,dict) or set(opts)-{"wheels"}!={"root","packages","previous","track_branch"}
+                or ("wheels" in opts and (opts["wheels"] is not True or value.get("check") not in
+                    ("python3 -m unittest discover -s tests","python3 -m pytest")))
                 or type(opts["packages"]) is not bool or type(opts["track_branch"]) is not bool
                 or not isinstance(opts["previous"],str) or not re.fullmatch(r"(?:[0-9a-f]{32})?",opts["previous"])
                 or "check" not in value or not isinstance(value.get("paths"),list)):
@@ -231,7 +233,8 @@ async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,author
         modes={r["path"]:r.get("mode","100644") for r in receipt}
         data={p:(v.encode(),modes[p]) if v is not None else None for p,v in inputs.items()}
     result=await run_copy(owner,spec["model"],spec["prompt"],target["check"],data,token_supplier,
-                          authorize,secrets=secrets,**({"packages":project["packages"]} if project else {}))
+                          authorize,secrets=secrets,**({"packages":project["packages"]} if project else {}),
+                          **({"wheels":True} if project and project.get("wheels") else {}))
     files=result.pop("files")
     if project:
         from isolated_checks import changed_files

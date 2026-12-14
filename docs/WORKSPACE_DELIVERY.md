@@ -28,7 +28,7 @@ def handle(method, path, body):
 
 The optional `render()` function supplies startup HTML. The required `handle` function accepts GET, POST, PUT, PATCH and DELETE under `/api/`. The container has the Python standard library, no outbound network, 100 requests and 15 minutes. Keep request JSON within 8 KiB, results within 64 KiB and calls under three seconds.
 
-Use the supplied `preview_state` dictionary for up to 32 KiB of JSON. **Save API data for this revision on this Mac** retains it across previews for the same signed-in account, chat and revision. Leave the box off for a disposable session. Close the preview and use **Clear this chat’s saved API data** to remove stored revisions. Keep sensitive data out of a preview. Website publication excludes this Python runtime and its state.
+Use the supplied `preview_state` dictionary for up to 32 KiB of JSON. **Save API and SQLite data for this revision on this Mac** retains it across previews for the same signed-in account, chat and revision. Leave the box off for a disposable session. Close the preview and use **Clear this chat’s saved API data** to remove stored revisions. Keep sensitive data out of a preview. Website publication excludes this Python runtime and its state.
 
 ## Keep work running on a separate machine
 

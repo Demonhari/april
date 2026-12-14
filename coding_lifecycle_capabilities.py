@@ -456,3 +456,48 @@ class CodingLifecycleMixin:
             self.ledger.receipt_update(owner,receipt,"succeeded",result)
             return result
         return self._action(action)
+
+    def private_site_link(self,ident,revoke=False):
+        def action():
+            from clipboard import copy_text
+            from private_site import pack,upload
+            from site_bundle import bundle
+            from remote_client import endpoint_url
+            owner=self._require()
+            client=self.remote_work
+            config=client.config(owner)
+            origin=endpoint_url(config["endpoint"])
+            scope=(owner,client.connection_identity(owner,config))
+            if revoke is True:
+                latest=getattr(self,"_last_private_site",None)
+                if not latest or latest[0]!=scope:
+                    raise ChatError("No link issued on this worker in this session.")
+                if not self._confirm_native("Revoke the last preview?",origin+"\nPreviously loaded copies will remain accessible.") or self.owner!=owner:
+                    return False
+                client._assert_connection(owner,config)
+                result=asyncio.run(client.request(owner,"POST","/v1/previews",{"id":latest[1],"revoke":True},config=config))
+                if result!={"revoked":True}:
+                    raise ChatError("Revocation unconfirmed.")
+                self._last_private_site=None
+                return True
+            if revoke is not False:
+                raise ChatError("Invalid preview request.")
+            plan=self._site_release_cache().get(owner,self.code_workspace,ident)
+            self._check_site_source(owner,plan)
+            build=plan["build"]
+            source,missing=bundle(build["files"])
+            package=pack(source)
+            if not self._confirm_native("Create private preview link?",
+                f"{origin}\nBuild {build['digest']}\n{len(package[2])} encrypted bytes. {missing} unavailable resources.\n"
+                "This sends a static website to your trusted worker for ten minutes. Anyone with the link can open and save it. "
+                "The browser runs site scripts in a sandbox. No preview API is shared. Copy the link and its key to the clipboard?"):
+                return False
+            self._check_site_source(owner,plan)
+            link=asyncio.run(upload(client,owner,config,package,lambda:self.owner==owner))
+            if self.owner!=owner:
+                raise ChatError("Account changed. This preview will expire automatically.")
+            self._last_private_site=(scope,package[0])
+            if not copy_text(link).get("value"):
+                raise ChatError("Preview uploaded but copying failed. Revoke it or wait for expiry.")
+            return True
+        return self._action(action)

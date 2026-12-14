@@ -218,7 +218,7 @@ class StudioMixin:
                             f"{repository} · {info['commit']} · /{root}/april_api.py\n"
                             "Run this handler in a second isolated container with no network or host files. "
                             "Allow server-rendered markup and up to 100 local JSON requests in 15 minutes. "+
-                            ("Save up to 32 KB of preview_state in this Mac’s chat database across restarts. This same chat, revision and GitHub connection may read it again."
+                            ("Save up to 32 KB of preview_state and SQLite data in this Mac’s chat database across restarts. This same chat, revision and GitHub connection may read it again."
                              if keep_state else "Discard state on close.")):
                             raise ChatError("API preview cancelled.")
                         job["handler"] = handler[0].decode()

@@ -158,7 +158,7 @@ def validate_accounts(config):
     accounts={}
     keys=set()
     for row in config["accounts"]:
-        if not isinstance(row,dict) or set(row)-{"owner_namespace","api_key","chatgpt_access_token","models","providers","allow_web","chatgpt_expires_at","provider_expires_at","allow_isolated_checks","device_key_sha256"}:
+        if not isinstance(row,dict) or set(row)-{"owner_namespace","api_key","chatgpt_access_token","models","providers","allow_web","chatgpt_expires_at","provider_expires_at","allow_isolated_checks","device_key_sha256","office_key_sha256"}:
             raise RemoteError("Invalid worker account fields.")
         owner=row.get("owner_namespace","")
         if not isinstance(owner,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or owner in accounts:raise RemoteError("Use a distinct APRIL owner namespace.")
@@ -186,9 +186,15 @@ def validate_accounts(config):
         except ValueError as exc:raise RemoteError(str(exc)) from None
         accounts[owner]={**row,"providers":providers,"allow_web":row.get("allow_web",False)};keys.add(api_key)
     device_hashes={a["device_key_sha256"] for a in accounts.values() if "device_key_sha256" in a}
+    for account in accounts.values():
+        if "office_key_sha256" in account:
+            value=account["office_key_sha256"]
+            if not isinstance(value,str) or not re.fullmatch("[a-f0-9]{64}",value) or value in device_hashes:
+                raise RemoteError("Use a unique Office signing credential digest.")
+            device_hashes.add(value)
     if any(hashlib.sha256(secret.encode()).hexdigest() in device_hashes
            for a in accounts.values() for secret in (a["api_key"],a["chatgpt_access_token"],*a["providers"].values())):
-        raise RemoteError("A phone device key must be independent of all worker and provider credentials.")
+        raise RemoteError("A device or Office key must be independent of all worker and provider credentials.")
     if not isinstance(config.get("triggers",[]),list):raise RemoteError("Event triggers must be an explicit list.")
     triggers={}
     for row in config.get("triggers",[]):
@@ -198,6 +204,8 @@ def validate_accounts(config):
             raise RemoteError("Each event trigger needs a unique ID and configured owner namespace.")
         if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}",token) or token in keys:
             raise RemoteError("Each event trigger needs a distinct random token.")
+        if hashlib.sha256(token.encode()).hexdigest() in device_hashes:
+            raise RemoteError("Use a separate event credential.")
         if "source" in row:
             try:provider_events.validate_source(row["source"])
             except provider_events.EventError as exc:raise RemoteError(str(exc)) from None
@@ -596,7 +604,7 @@ class Worker:
             prompt=[]
             if spec.get("watch",{}).get("carry"):
                 with self.lock:
-                    previous=remote_watches.context(self.db,row)
+                    previous=remote_watches.context(self.db,row,spec["watch"].get("history",1))
                 if previous:
                     prompt.append({"role":"user","content":_redact_text(previous,secrets_to_hide)})
             prompt.append({"role":"user","content":initial_content})
@@ -708,6 +716,9 @@ class Worker:
         parsed=urlsplit(path)
         if parsed.query or parsed.fragment or parsed.scheme:raise RemoteError("Use a fixed worker API path.")
         parts=parsed.path.strip("/").split("/")
+        if parts[:2]==["office","api"]:
+            import office_pane
+            return office_pane.request(self,method,parts[2:],headers,payload,RemoteError)
         if parts[:2]==["phone","api"]:
             import device_jobs
             return device_jobs.request(self,method,parts[2:],headers,payload,RemoteError)
@@ -720,6 +731,12 @@ class Worker:
             try:return self.email.receive(parts[2],payload)
             except EmailError as exc:raise RemoteError(str(exc),exc.status) from None
         owner=self.authenticate(headers);account=self.account(owner)
+        if parts==["v1","previews"]:
+            import private_site
+            return private_site.publish(self,owner,method,payload,RemoteError)
+        if parts==["v1","snapshots"]:
+            from worker_snapshots import snapshots
+            return snapshots(self,owner,method,payload,RemoteError)
         if parts==["v1","environments"]:
             from worker_environments import update
             return update(self,owner,method,payload,RemoteError)
@@ -768,6 +785,13 @@ def handler_for(worker):
         def request(self):
             code=200
             try:
+                if self.command=="GET" and re.fullmatch(r"/preview/(?:read[.]js|[a-f0-9]{48})?",self.path):
+                    import private_site
+                    return private_site.serve(worker,self)
+                import office_pane
+                if (self.command=="GET" and self.path in office_pane.ASSETS
+                        and any("office_key_sha256" in row for row in worker.accounts.values())):
+                    return office_pane.serve(self)
                 import device_jobs
                 if (self.command=="GET" and self.path in device_jobs.ASSETS
                         and any("device_key_sha256" in row for row in worker.accounts.values())):
@@ -776,6 +800,7 @@ def handler_for(worker):
                 limit=MAX_EMAIL_REQUEST if self.command=="POST" and re.fullmatch(r"/v1/email/[A-Za-z0-9_-]{1,80}",self.path) else MAX_REQUEST
                 hook=self.command=="POST" and re.fullmatch(r"/v1/hooks/[A-Za-z0-9_-]{1,80}",self.path)
                 if hook:limit=provider_events.MAX_BYTES
+                if self.command=="POST" and self.path in ("/v1/snapshots","/v1/previews"):limit=650000
                 if not raw_length.isdigit() or len(raw_length)>8 or int(raw_length)>limit or self.headers.get("Transfer-Encoding"):
                     raise RemoteError("The worker request is too large or uses unsupported transfer encoding.",413)
                 raw=self.rfile.read(int(raw_length))

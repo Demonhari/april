@@ -6,10 +6,16 @@
     '<pre class="evidence-json" id="team-thread"></pre>'+
     '<label class="stack-field">Reviewed revision<textarea id="team-edit" rows="7" maxlength="100000"></textarea></label>'+
     '<label class="stack-field">What should APRIL change?<textarea id="team-task" rows="2" maxlength="2000"></textarea></label>'+
-    '<button id="team-draft">Draft with APRIL</button><button id="team-apply">Load latest complete answer</button><button id="team-publish">Review publication</button>';
+    '<button id="team-search">Ask across project files and discussion</button><button id="team-draft">Draft with APRIL</button><button id="team-apply">Load latest complete answer</button><button id="team-publish">Review publication</button>';
   const host=$("project-sharing-dialog");host.querySelector(".dialog-body").append(team);
   let scope="",seq=0;
   const text=$("team-edit"),status=$("team-status"),task=$("team-task");
+  $("team-search").onclick=async()=>{
+    const id=current, project=$("team-project").value.trim(), query=task.value.trim();
+    if(!query||query.length>500){status.textContent="Enter a question of 1 to 500 characters.";return;}
+    const result=await action(()=>api().ask_team_project(id,project,query,model()));
+    if(result&&id===current)status.textContent="Sent "+result.count+" reviewed excerpts to your private chat.";
+  };
   const board=el("section","section-card");
   board.innerHTML='<h3>Team board</h3><p class="caption">Project conversation and shared context. Daily tasks are claimed and completed by a team member. @APRIL requests wait for review.</p>'+
     '<button id="board-load">Load team board</button><p id="board-info" role="status"></p><div id="board-feed"></div>'+

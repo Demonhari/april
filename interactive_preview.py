@@ -85,7 +85,7 @@ ORIGIN = "https://april-preview.invalid"
 def _policy(source, outer=False):
     policy = OUTER_CSP if outer else CSP
     if isinstance(source, ProjectHTML):
-        if source.modules:
+        if source.modules or 'src="data:text/javascript;base64,' in source:
             policy = policy.replace("script-src ", "script-src data: ")
         if source.handler:
             policy = policy.replace("base-uri 'none'", "base-uri "+ORIGIN+"/")

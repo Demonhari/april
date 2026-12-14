@@ -43,6 +43,46 @@ class CodingWorktreeTests(unittest.TestCase):
         path = self.root / "worktree-setup.py"; path.write_bytes(program(plan))
         return subprocess.run([sys.executable, str(path)], input=answer, text=True, capture_output=True, timeout=30)
 
+    def test_native_worktrees_and_reviewed_file_transfer(self):
+        from coding_agent_capabilities import CodingAgentCapabilitiesMixin
+        from code_projects import CodeProjects
+        from types import SimpleNamespace
+        class Local:
+            def __init__(self,directory): pass
+            def enable(self,owner,folder,confirm):
+                self.workspace=folder
+                assert confirm("Grant")
+            def status(self): return dict(running=False,workspace=str(self.workspace))
+            def _require(self,owner): return self
+            def revoke(self): pass
+        b=CodingAgentCapabilitiesMixin()
+        b.code_projects=CodeProjects(self.data,factory=Local)
+        b.execution=SimpleNamespace(status=lambda:{})
+        b._action=lambda f:f()
+        b.code_workspace=self.workspace
+        b.store=self.store
+        b._pick=lambda *_:self.parent
+        b._require=lambda:"owner"
+        b._confirm_native=lambda *_:False
+        self.assertFalse(b.create_worktrees("parallel",2))
+        self.assertFalse(list(self.parent.iterdir()))
+        b._confirm_native=lambda *_:True
+        self.assertEqual(len(b.create_worktrees("parallel",2)),2)
+        items=b.code_projects.view("owner")["projects"]
+        self.assertEqual(len(items),2)
+        for item in items:
+            self.assertEqual(self.git("rev-parse","HEAD",cwd=item["folder"]).decode().strip(),self.head)
+        source=Path(items[0]["folder"])/"app.py"
+        source.write_text("updated")
+        b._confirm_native=lambda *_:False
+        self.assertFalse(b.transfer_worktree_file(items[0]["id"],"app.py","back"))
+        self.assertNotEqual((self.folder/"app.py").read_text(),"updated")
+        b._confirm_native=lambda *_:True
+        result=b.transfer_worktree_file(items[0]["id"],"app.py","back")
+        self.assertTrue(result["checkpoint"])
+        self.assertEqual((self.folder/"app.py").read_text(),"updated")
+        self.assertNotEqual((Path(items[1]["folder"])/"app.py").read_text(),"updated")
+
     def test_actual_worktree_copies_exact_raw_commit_without_filters_hooks_or_dirty_changes(self):
         sentinel = self.root / "filter-ran"
         self.git("config", "filter.hostile.smudge", "touch " + str(sentinel))

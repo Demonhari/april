@@ -107,7 +107,7 @@ def patch_text(original,files):
     return value
 
 
-async def run_copy(owner,model,request,check,contents,token_supplier,authorize,*,secrets=(),factory=CodexAgent,executable=None,packages=False,collect=None,analysis=False):
+async def run_copy(owner,model,request,check,contents,token_supplier,authorize,*,secrets=(),factory=CodexAgent,executable=None,packages=False,collect=None,analysis=False,wheels=False):
     """Approval covers one detached copy and at most one repair, never a connector."""
     allowed=("python3 analysis.py",) if analysis else CHECKS
     if check not in allowed or not isinstance(request,str) or not 1<=len(request.strip())<=8000:
@@ -151,6 +151,11 @@ async def run_copy(owner,model,request,check,contents,token_supplier,authorize,*
                 from locked_packages import stage
                 from package_cache import for_account
                 staged = await stage(root, contents, cache=for_account(owner))
+            if wheels:
+                if analysis or not check.startswith("python3 -m ") or authorize("Stage pinned Python wheels") is not True:
+                    raise ChatError("Python dependency access expired.")
+                from worker_wheels import stage as stage_wheels
+                staged+=stage_wheels(root,contents,owner)
             for attempt in range(2):
                 start.clear()
                 previous=len(receipts)

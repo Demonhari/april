@@ -147,6 +147,8 @@ function structure(text,editable){
   const hint=document.createElement("p");hint.textContent="Structured fields · up to 250 shown. Full content below.";
   root.prepend(hint);
   for(const [object,key,input] of fields){
+    input.oncompositionstart=()=>{composing=true;clearTimeout(timer);};
+    input.oncompositionend=()=>{composing=false;queue();};
     input.oninput=()=>{
       if(input.type==="number"&&!Number.isFinite(input.valueAsNumber))return;
       object[key]=input.type==="number"?input.valueAsNumber:input.value;
@@ -169,13 +171,48 @@ function queue(){
   clearTimeout(timer);
   if(live.checked&&changed&&!composing&&!pending&&!ended)timer=setTimeout(sync,350);
 }
+// Compare by field, not byte offset. In particular, two insertions in the
+// same cell must never concatenate into an unintended number or formula.
+function structuredMerge(original,local,remote){
+  const a=JSON.parse(original),b=JSON.parse(local),c=JSON.parse(remote);
+  if(!["xlsx","pptx"].includes(a.format)||b.format!==a.format||c.format!==a.format)throw Error("Different document formats.");
+  function merge(base,mine,theirs,depth){
+    if(depth>18)throw Error("Document is too deeply nested.");
+    if(base===mine)return theirs;
+    if(base===theirs||mine===theirs)return mine;
+    if(!base||!mine||!theirs||![base,mine,theirs].every(v=>typeof v==="object"&&Array.isArray(v)===Array.isArray(base)))
+      throw Error("Overlapping changes.");
+    const keys=Object.keys(base);
+    for(const data of [mine,theirs]){
+      if(Object.keys(data).length!==keys.length||!keys.every(k=>Object.hasOwn(data,k)))throw Error("Document layout changed.");
+    }
+    for(const k of keys)theirs[k]=merge(base[k],mine[k],theirs[k],depth+1);
+    return theirs;
+  }
+  const merged=JSON.stringify(merge(a,b,c,0),null,2);
+  if(merged.length>120000)throw Error("Document is too long.");
+  return merged;
+}
+async function structuredSave(body){
+  try{
+    return {...await post("update",{version,body}),body,expires:expiry,editable:true};
+  }catch(e){
+    if(e.code!==409)throw e;
+    const current=await post("read",{version:0});
+    if(!current.editable||body!==editor.value||composing)throw e;
+    let merged;
+    try{merged=structuredMerge(baseline,body,current.body);}catch{throw e;}
+    // Only a definite conflict allows a new version-conditional save.
+    return {...await post("update",{version:current.version,body:merged}),body:merged,expires:current.expires,merged:true,editable:true};
+  }
+}
 async function save(){
   if(pending){status("Compare and resolve the newer version first.");return;}
   if(!version||!changed||composing||ended)return;
   const body=editor.value, streaming=live.checked;
   if(!body){pause();status("Keep at least one character before saving.");return;}
   try{
-    const row=streaming?
+    const row=streaming&&!by("structure").hidden?await structuredSave(body):streaming?
       await post("splice",{version,...difference(baseline,body),session,request:randomId()}):
       {...await post("update",{body,version}),body,expires:expiry,editable:true};
     // Never replace keystrokes entered during an in-flight merge or IME composition.

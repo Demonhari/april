@@ -440,6 +440,9 @@ class ProductionCapabilitiesMixin:
                 raise ChatError("Choose a sync interval between one minute and one day.")
             if not self._sync_session:
                 raise ChatError("Connect an encrypted sync folder first.")
+            from cloud_sync import WorkerSync
+            if isinstance(self._sync_session,WorkerSync):
+                raise ChatError("Use Sync account with worker or reconnect a local sync folder.")
             names = {p["name"] for p in self.store.projects(owner)}
             if set(projects) - names:
                 raise ChatError("Select projects belonging to this account.")
@@ -481,7 +484,7 @@ class ProductionCapabilitiesMixin:
                             return
                     session.run(project)
             except Exception:
-                error = "Automatic sync paused. Check the connected folder and use Sync now to review the result."
+                error = "Automatic sync paused. Check the connection, passphrase and available space before restarting."
             finally:
                 with self.guard:
                     if self._auto_sync is config:
@@ -502,3 +505,35 @@ class ProductionCapabilitiesMixin:
                 self.activity = ""
                 self._auto_sync = None
                 self.error = "Automatic sync could not start. Enable it again when ready."
+
+    def sync_worker(self,interval,profiles=False,restore=False):
+        def action():
+            from cloud_sync import WorkerSync
+            from native_secrets import secret_prompt
+            owner=self._require()
+            if type(profiles) is not bool or type(restore) is not bool or type(interval) is not int or not 60<=interval<=86400:
+                raise ChatError("Choose an account sync interval.")
+            if restore:
+                session=self._sync_session
+                if not isinstance(session,WorkerSync) or session.owner!=owner or not session.profiles:
+                    raise ChatError("Connect worker sync with profile backup first.")
+                return session.restore(lambda: self.owner==owner and self._sync_session is session,self._confirm_native)
+            config=self.remote_work.config(owner)
+            if not self._confirm_native("Use encrypted sync on this worker?",
+                config["endpoint"]+"\nEvery "+str(interval)+" seconds while APRIL is open and idle. This replaces folder sync for this session. "
+                "Includes ordinary chats, archived chats, projects and their files. Private and temporary chats, credentials and grants stay local. "
+                "The worker sees encrypted snapshots, sizes and device identifiers. Conflicts become copies. Deletions do not propagate."+
+                ("\nAlso back up global active memories, instructions, notes, theme and response preferences. Restore with separate review." if profiles else "")):
+                return False
+            password=secret_prompt("Worker sync passphrase","Use the same 12+ character passphrase on each Mac. The worker never receives it.")
+            if not password or self.owner!=owner:
+                return False
+            self.remote_work._assert_connection(owner,config)
+            session=WorkerSync(self.remote_work,owner,self.store,password,profiles)
+            self._sync_session=session
+            self._sync_generation+=1
+            self._capability_cache.clear()
+            self._auto_sync={"owner":owner,"projects":[],"interval":interval,"account":True,"worker":True,
+                "next_run":time.time(),"last_run":None,"last_error":""}
+            return True
+        return self._action(action)

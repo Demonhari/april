@@ -263,7 +263,11 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
 
 
 class BrowserSession:
-    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False):
+    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False, host_key=None):
+        if host_key is not None and (not isinstance(host_key,str) or not re.fullmatch("[a-f0-9]{64}",host_key)
+                or allow_local or profile or pick_upload or pick_download or allow_websockets):
+            raise BrowserError("Hosted browsing requires a fresh session without local access, files or sign-ins.")
+        self._host_key=host_key
         self.owner, self.approve, self.allow_local = owner, approve, allow_local
         self.profile, self.pick_upload, self.pick_download = profile, pick_upload, pick_download
         self.allow_websockets = bool(allow_websockets)
@@ -311,7 +315,7 @@ class BrowserSession:
         from browser_handoff import handoff_status
         from browser_recovery import recovery_status
         from browser_dialogs import dialog_status
-        return {"enabled": not self._closed, "remember_signins": self.profile is not None,
+        return {"enabled": not self._closed, "hosted":bool(getattr(self,"_host_key",None)), "remember_signins": self.profile is not None,
             "tabs": len(self._tabs), "downloads": len(self._downloads),
             "live_websites": self.allow_websockets,
             "persistence_error": self._persistence_error, "handoff": handoff_status(self),
@@ -327,9 +331,14 @@ class BrowserSession:
             try:
                 from playwright.async_api import async_playwright
                 self._driver = await async_playwright().start()
-                self._browser = await self._driver.chromium.launch(headless=False)
+                if self._host_key:
+                    # Only an owner-established loopback tunnel. Never expose the Mac network to the server.
+                    self._browser=await self._driver.chromium.connect(
+                        "ws://127.0.0.1:18768/"+self._host_key, timeout=12000)
+                else:
+                    self._browser = await self._driver.chromium.launch(headless=False)
                 storage = await asyncio.to_thread(self.profile.load) if self.profile else None
-                self._context = await self._browser.new_context(accept_downloads=True,
+                self._context = await self._browser.new_context(accept_downloads=not self._host_key,
                     service_workers="block", viewport={"width": 1280, "height": 840}, storage_state=storage)
                 # Install before creating/navigating any page. Service workers
                 # must be blocked, otherwise they can bypass route interception.
@@ -341,6 +350,8 @@ class BrowserSession:
                 await self._shutdown()
                 if isinstance(exc, BrowserError):
                     raise
+                if self._host_key:
+                    raise BrowserError("Hosted browser unavailable. Check your private SSH tunnel, session key and Playwright version.") from None
                 raise BrowserError("Browser is unavailable. Install Playwright Chromium with scripts/setup_browser.sh, then enable Browser again.") from None
 
     async def _new_page(self):
@@ -471,6 +482,8 @@ class BrowserSession:
     async def _route(self, route):
         request = route.request
         try:
+            if getattr(self,"_host_key",None) and request.method not in ("GET","HEAD"):
+                raise BrowserError("Hosted browsing allows only public page reads.")
             browser_url(request.url, self.allow_local)
             origin = _origin(request.url)
             local = origin[1] in {"localhost", "127.0.0.1", "::1"}
@@ -592,6 +605,8 @@ class BrowserSession:
         return info
 
     async def _perform(self, name, args):
+        if getattr(self,"_host_key",None) and name in ("upload","handoff","downloads","save_download","type","fill_fields","fill_and_click"):
+            raise BrowserError("Switch to the local browser for sign-ins, typing, form filling and files.")
         if getattr(self, "_handoff", None):
             from browser_handoff import handoff_status
             return {**handoff_status(self), "requires_user_input": True,
@@ -768,6 +783,11 @@ class BrowserSession:
 
     async def _perform_serial(self, name, args):
         async with self._operation_lock:
+            if getattr(self,"_host_key",None) and name not in {
+                    "open","new_tab","back","reload","scroll","snapshot","screenshot","tabs","select_tab",
+                    "close_tab","snapshot_more","find_controls","read_page","frames","select_frame","wait_for_text",
+                    "click","recover","respond_to_dialog"}:
+                raise BrowserError("Use the local browser for forms, sign-ins and files.")
             from browser_dialogs import perform_observing_dialog
             result = await perform_observing_dialog(self, name, args)
             await self._persist()
@@ -843,6 +863,7 @@ class BrowserSession:
         if self._closed:
             return
         self._closed = True
+        self._host_key = None
         self._handoff = None
         if self.loop.is_closed() or not self.loop.is_running():
             return

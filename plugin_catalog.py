@@ -76,7 +76,7 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             existing = installed_by_id.get(manifest["id"])
             items.append({"manifest": manifest, "category": row["category"], "origin": "external", "installed": bool(existing),
                 "installed_version": existing["manifest"]["version"] if existing else None,
-                "catalog_title": external["catalog"]["title"], "catalog_source": external["source"], "catalog_digest": external["digest"],
+                "catalog_title": external["catalog"]["title"], "catalog_source": external["source"], "catalog_digest": external["digest"], "signing_fingerprint":external.get("pin"),
                 "readiness": connection_readiness(manifest, extensions, catalogs or {}, connected_providers)})
     for item in items:
         manifest = item["manifest"]
@@ -92,4 +92,4 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             item["added_providers"] = sorted(set(manifest["providers"])-set(old.get("providers",[])))
             item["instructions_changed"] = old.get("instructions") != manifest["instructions"]
     return {"items": items, "categories": categories, "local_only": True, "external_loaded": bool(external),
-            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace connected by default. Import a downloaded marketplace snapshot to browse community workflows. External catalog contents and publisher identity are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}
+            "notice": "Bundled workflows and any explicitly loaded catalog are editable instruction packages. There is no hosted marketplace connected by default. Import a downloaded marketplace snapshot to browse community workflows. Check the signing fingerprint for external catalogs. Unsigned catalogs are unverified. Review and install a package, then select its skill and tools for each message. Provider status describes local setup only; discovery makes no network request."}

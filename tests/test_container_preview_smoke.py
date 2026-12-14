@@ -110,6 +110,29 @@ def handle(method,path,body):
         finally:
             session.close()
 
+    def test_sqlite_state_restored_only_inside_disposable_api(self):
+        from site_bundle import bundle
+        source={"index.html":b"""<body style="background:red"><script type="module">
+        const reply=await fetch('/api/visit',{method:'POST',body:'true'});
+        if(await reply.json()===EXPECTED)document.body.style.background='lime';
+        </script>"""}
+        handler="""preview_db.execute("create table if not exists visits(n integer)")
+def handle(method,path,body):
+    preview_db.execute("insert into visits values(?)",(int(body),))
+    return preview_db.execute("select sum(n) from visits").fetchone()[0]
+"""
+        restored={}
+        for expected in (1,2):
+            page,_=bundle({"index.html":source["index.html"].replace(b"EXPECTED",str(expected).encode())},handler)
+            page.saved_state=restored
+            session=self.module.InteractivePreview("offline-test-owner",page)
+            try:
+                self.wait_green(session,(550,300))
+                self.assertIn("__april_preview_sqlite_v1",page.saved_state["data"])
+                restored=dict(page.saved_state)
+            finally:
+                session.close()
+
     def test_isolated_project_api_and_nested_module(self):
         from site_bundle import bundle
         page,missing=bundle({

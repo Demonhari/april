@@ -52,6 +52,32 @@ def team(db,token,data,now):
         file TEXT,version INTEGER,actor TEXT,kind TEXT,body TEXT,at INTEGER)""")
     op=data.get("action")
     base={"action","project"}
+    if op=="search" and set(data)==base|{"query"}:
+        query=data["query"]
+        if not isinstance(query,str) or not 1<=len(query)<=500 or token in query:
+            raise ValueError()
+        terms=list(dict.fromkeys(re.findall(r"\w{2,}",query.casefold())))[:12]
+        _,current=board(db,actor,role,project,{"project":project,"action":"board"},now)
+        hits=[]
+        def include(name,content):
+            text=content.casefold()
+            offsets=[text.find(term) for term in terms if term in text]
+            if offsets:
+                start=max(0,min(offsets)-300)
+                hits.append((len(offsets),name,content[start:start+1800]))
+        include("Project context",current["context"])
+        for entry in current.get("sources",[]):
+            include(entry["title"],entry["body"])
+        for entry in current["thread"]:
+            include("Board · "+entry["actor"],entry["body"])
+        for file,version,body in db.execute("""SELECT f.file,f.version,f.body FROM team_files f
+            JOIN (SELECT file,max(version) v FROM team_files WHERE project=? GROUP BY file) h
+            ON h.file=f.file AND h.v=f.version WHERE f.project=? ORDER BY f.at DESC LIMIT 200""",(project,project)):
+            include(file+" v"+str(version),body)
+        for file,actor_name,body in db.execute("SELECT file,actor,body FROM team_thread WHERE project=? ORDER BY id DESC LIMIT 200",(project,)):
+            include(file+" · "+actor_name,body)
+        hits.sort(key=lambda row:-row[0])
+        return 200,{"project":project,"version":current["version"],"results":[{"source":h[1],"text":h[2]} for h in hits[:8]]}
     if op in ("board","post","context","schedule","claim","complete","retire","source","unsource"):
         if token in str(data):
             raise ValueError()

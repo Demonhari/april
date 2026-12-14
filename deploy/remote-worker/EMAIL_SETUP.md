@@ -10,6 +10,23 @@ own AWS account, a domain you control, a supported SES receiving region, DNS,
 an HTTPS worker with persistent storage, and separately authorized server model
 credentials. The application does not create resources or copy Mac credentials.
 
+## Optional address provisioning
+
+This path creates a unique address and can provision a dedicated topic, subscription and receipt rule. You need an existing SES receiving domain with DNS, an active receipt rule set, a public HTTPS worker and a separately authorized AWS operator. AWS charges can apply. Use a private terminal on a trusted machine with the worker dependencies, a recent boto3, and a mode-600 worker configuration. Keep the plan outside the repository.
+
+1. Run the offline step below. Use the exact owner namespace, receiving domain, allowed sender, HTTPS origin, region, AWS account ID and active rule set. Inspect the generated address and job. Copy only the plan's `route` object into the `email_routes` array and restart the worker. Check service health.
+2. Run the subscribe step. Check the account, topic, delivery endpoint and scope before approving. The helper creates a new topic restricted to the intended SES rule with signature version 2. It requests an HTTPS subscription. Use the **subscription confirmation** command under Configure SES and SNS below before continuing.
+3. Run the activate step. Confirm the exact address, topic and existing rule set. The helper checks for one confirmed subscription and adds a matching TLS-required receipt rule with scanning enabled. It leaves the active rule set selection and DNS unchanged. Test delivery from the allowed address. Owner-only replies require the separate SMTP process below.
+
+```sh
+python scripts/setup_inbox.py prepare "$APRIL_REMOTE_CONFIG" "$HOME/april-inbox.json"
+python scripts/setup_inbox.py subscribe "$APRIL_REMOTE_CONFIG" "$HOME/april-inbox.json"
+# Confirm the signed SNS subscription on the worker before activation.
+python scripts/setup_inbox.py activate "$APRIL_REMOTE_CONFIG" "$HOME/april-inbox.json"
+```
+
+A private attempt marker is written before each AWS change. If a request times out or fails, inspect the resources and marker first. The helper does not automatically repeat or undo provisioning. For manual setup, start below.
+
 ## Configure the route
 
 1. Follow [the worker setup guide](../../REMOTE_WORKER.md). Keep one worker
@@ -35,7 +52,7 @@ credentials. The application does not create resources or copy Mac credentials.
 ## Configure SES and SNS
 
 Use the AWS console or your own explicitly authorized infrastructure workflow.
-Nothing in this repository runs these account-changing steps automatically.
+The optional provisioning helper above performs these changes only during its explicitly approved stages.
 
 1. Verify the receiving domain in SES and configure the region's receiving MX
    record. Choose a region that supports SES email receiving and an SNS topic

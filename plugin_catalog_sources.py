@@ -70,9 +70,12 @@ def catalog_digest(value):
     return hashlib.sha256(catalog_bytes(value)).hexdigest()
 
 
-def decode_catalog(raw):
+def decode_catalog(raw,pin=None):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_CATALOG_BYTES:
         raise ChatError("Choose a catalog JSON file no larger than 512 KB.")
+    if pin:
+        from catalog_signature import verify
+        return verify(raw,pin)
     try:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
@@ -81,7 +84,7 @@ def decode_catalog(raw):
     return validate_catalog(value)
 
 
-async def fetch_catalog(url, *, transport=None, request_guard=None):
+async def fetch_catalog(url, *, transport=None, request_guard=None, pin=None):
     url = catalog_url(url)
     if request_guard:
         request_guard()
@@ -102,6 +105,6 @@ async def fetch_catalog(url, *, transport=None, request_guard=None):
                         raise ChatError("The catalog exceeds the 512 KB download limit.")
         if request_guard:
             request_guard()
-        return decode_catalog(bytes(raw))
+        return decode_catalog(bytes(raw),pin)
     except httpx.HTTPError:
         raise ChatError("The catalog source could not be reached. No packages were installed.") from None

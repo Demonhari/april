@@ -13,11 +13,16 @@
     '<div class="field-grid"><label>Branch<input id="studio-branch" value="main"></label><label>Project folder<input id="studio-root" placeholder="Optional, e.g. web"></label></div>'+
     '<label>Website source<select id="studio-build"><option value="">Static index.html</option><option value="dist">npm run build → dist</option><option value="build">npm run build → build</option><option value="out">npm run build → out</option></select></label>'+
     '<label>Preview width<select id="studio-width"><option value="desktop">Desktop · 1100 px</option><option value="tablet">Tablet · 768 px</option><option value="phone">Phone · 390 px</option></select></label>'+
-    '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label><label><input type="checkbox" id="studio-keep"> Save API data for this revision on this Mac</label><button id="studio-forget">Clear this chat’s saved API data</button>'+
+    '<label><input type="checkbox" id="studio-backend"> Run april_api.py in a separate offline container</label><label><input type="checkbox" id="studio-keep"> Save API and SQLite data for this revision on this Mac</label><button id="studio-forget">Clear this chat’s saved API data</button>'+
     '<p class="caption">Loads a verified copy of the latest commit. Preview requires the isolated container. Builds require Local work and a compatible toolchain.</p>'+
     '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-local">Watch local build</button><button id="studio-stop" hidden>Cancel</button></div>'+
     '<p id="studio-note" class="caption" role="status"></p><div id="studio-screen" hidden><div id="studio-revision" class="caption"></div><img alt="Offline website preview" id="studio-image">'+
     '<div class="section-row"><button id="studio-annotate" aria-pressed="false">Comment on a point</button><button id="studio-record">Record demo</button><button id="studio-up">Scroll up</button><button id="studio-down">Scroll down</button></div>'+
+    '<details id="studio-design"><summary>Design and annotate</summary><p class="caption">Select an element, adjust its appearance and send the CSS to chat. Edits last until the preview reloads. To mark a region, drag across the preview.</p>'+
+    '<div class="section-row"><button id="design-select" aria-pressed="false">Select element</button><button id="design-undo">Undo style</button></div><p id="design-target" class="caption" style="overflow-wrap:anywhere"></p>'+
+    '<label>Property<select id="design-prop"><option>color</option><option>background-color</option><option>font-size</option><option>padding</option><option>gap</option><option>border-radius</option></select></label>'+
+    '<div class="section-row"><input id="design-color" aria-label="Color" type="color" value="#176859"><input id="design-pixels" aria-label="Pixels" type="number" min="0" max="200" value="18" hidden><button id="design-apply">Apply to preview</button></div>'+
+    '<textarea id="design-css" aria-label="Reviewed CSS" readonly></textarea><button id="design-send">Add CSS to message</button></details>'+
     '<label>Text for focused field<input id="studio-text" maxlength="2000"></label><button id="studio-type">Insert text</button></div>'+
     '<hr><h3>Pull requests</h3><div class="section-row"><button id="studio-open-prs">Repository</button><button id="studio-review">Requested from me</button><button id="studio-mine">Authored by me</button></div>'+
     '<div class="section-row"><button id="studio-team">Team requests</button><button id="studio-pins">Pinned</button><button id="studio-gitlab">GitLab requests</button></div>'+
@@ -27,7 +32,60 @@
   const note=$("studio-note"), image=$("studio-image"), prs=$("studio-prs");
   let seq=0, scope="", active=null, running=false, recording=false, refresh=false;
   const feedback=(on)=>{$("studio-annotate").setAttribute("aria-pressed",String(on));image.style.cursor=on?"crosshair":"pointer";};
+  let picking=false, selected=0, drag=null, dragged=false;
+  const design=$("studio-design"), prop=$("design-prop"), rules=$("design-css");
+  function pick(on){
+    picking=on; feedback(false); $("design-select").setAttribute("aria-pressed",String(on));
+    image.style.cursor=on?"crosshair":"pointer";
+  }
+  function clearDesign(){pick(false);selected=0;rules.value=$("design-target").textContent="";drag=null;dragged=false;}
+  async function edit(control){
+    const a=active;if(!a)return;
+    const r=await api().preview_input(a.session_id,control);
+    if(a!==active)return;
+    if(!r.value?.selector){note.textContent=r.error||"Select a page element first.";return;}
+    selected=r.value.selection;rules.value=r.value.css;
+    $("design-target").textContent=r.value.selector;
+    note.textContent=control.kind==="select"?"Selected "+r.value.selector.split(" > ").at(-1):"Preview updated. Source files are unchanged.";
+  }
+  prop.onchange=()=>{$("design-color").hidden=!prop.value.endsWith("color");$("design-pixels").hidden=!$("design-color").hidden;};
+  $("design-select").onclick=()=>pick(!picking);
+  $("design-apply").onclick=()=>edit({kind:"style",selection:selected,property:prop.value,value:prop.value.endsWith("color")?$("design-color").value:$("design-pixels").valueAsNumber});
+  $("design-undo").onclick=()=>edit({kind:"undo"});
+  function addDesign(value){
+    const field=$("input");
+    field.value+=(field.value?"\n":"")+value;
+    field.dispatchEvent(new Event("input"));field.focus();
+  }
+  $("design-send").onclick=()=>{if(active&&rules.value)addDesign("Apply the following preview edits to "+active.repository+" at "+active.commit+". Match the intended elements in source.\n"+rules.value);};
+  image.draggable=false;
+  const band=el("div");
+  band.style.cssText="position:fixed;z-index:99;outline:2px solid #2b88ff;background:#2b88ff26;pointer-events:none";
+  band.hidden=true;document.body.append(band);
+  const point=e=>{const r=image.getBoundingClientRect();return [Math.max(0,Math.min(1099,Math.floor((e.clientX-r.left)*1100/r.width))),Math.max(0,Math.min(759,Math.floor((e.clientY-r.top)*760/r.height)))];};
+  image.onpointerdown=e=>{
+    dragged=false;
+    if(design.open&&active&&!picking&&e.button===0){
+      drag={a:active,x:e.clientX,y:e.clientY,from:point(e),frame:image.src};image.setPointerCapture(e.pointerId);
+    }
+  };
+  image.onpointermove=e=>{
+    if(!drag)return;
+    const w=Math.abs(e.clientX-drag.x),h=Math.abs(e.clientY-drag.y);
+    if(w<5||h<5)return;
+    dragged=true;band.hidden=false;
+    Object.assign(band.style,{left:Math.min(drag.x,e.clientX)+"px",top:Math.min(drag.y,e.clientY)+"px",width:w+"px",height:h+"px"});
+  };
+  image.onpointercancel=()=>{drag=null;band.hidden=true;};
+  image.onpointerup=async e=>{
+    const d=drag;drag=null;band.hidden=true;
+    if(!dragged||!d||d.a!==active)return;
+    const end=point(e),comment=await dialog("Comment on this region","Attach this frame with coordinates to an unsent message.","");
+    if(comment&&active===d.a&&await action(()=>api().import_gesture_image(current,d.frame.split(",")[1]))&&active===d.a)
+      addDesign("In "+d.a.repository+" at "+d.a.commit+", region "+d.from+" to "+end+" of 1100 × 760. "+comment);
+  };
   function reset(){
+    clearDesign();band.hidden=true;
     seq++;
     if(running)api().cancel_repository_preview().catch(()=>{});
     if(active)api().close_interactive_preview(active.session_id).catch(()=>{});
@@ -82,7 +140,7 @@
         }
         if(change.error){reset();note.textContent=change.error;return;}
         if(change.value?.session_id){
-          active=change.value;active.next=Date.now()+5000;
+          clearDesign();active=change.value;active.next=Date.now()+5000;
           $("studio-revision").textContent="Local build · "+active.branch+" · "+active.commit.slice(0,12)+" · "+active.count+" files";
           note.textContent=active.missing?active.missing+" unavailable resources.":"Local build refreshed.";
           image.removeAttribute("src");feedback(false);return;
@@ -107,10 +165,12 @@
   $("studio-up").onclick=()=>input({kind:"wheel",dx:0,dy:-520});
   $("studio-down").onclick=()=>input({kind:"wheel",dx:0,dy:520});
   $("studio-type").onclick=()=>{const field=$("studio-text");if(field.value)input({kind:"text",value:field.value});field.value="";};
-  $("studio-annotate").onclick=()=>feedback($("studio-annotate").getAttribute("aria-pressed")!=="true");
+  $("studio-annotate").onclick=()=>{const on=$("studio-annotate").getAttribute("aria-pressed")!=="true";pick(false);feedback(on);};
   image.onclick=async e=>{
     const a=active;if(!a)return;
     const b=image.getBoundingClientRect(),x=Math.min(1099,Math.floor((e.clientX-b.x)*1100/b.width)),y=Math.min(759,Math.floor((e.clientY-b.y)*760/b.height));
+    if(dragged){dragged=false;return;}
+    if(picking){pick(false);return edit({kind:"select",x,y});}
     if($("studio-annotate").getAttribute("aria-pressed")!=="true")return input({kind:"click",x,y});
     feedback(false);
     const data=image.src, comment=await dialog("Describe this change","The selected preview can be attached to an unsent message.","");

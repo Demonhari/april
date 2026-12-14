@@ -96,6 +96,8 @@
     <p class="caption">Run the project's build and verification in Local work, then choose its finished static output folder. This captures exact files without running website code. Repository and branch use the publication fields below.</p>
     <label class="stack-field">Hosting build command<input id="coding-site-build" maxlength="1000" placeholder="npm ci &amp;&amp; npm run build (empty for static source)"></label>
     <div class="section-row"><button id="coding-site-prepare">Choose built site and prepare handoff</button><button id="coding-site-export" disabled>Save website handoff ZIP</button></div>
+    <div class="section-row"><button id="private-share">Copy 10-minute preview link</button><button id="private-revoke">Revoke last link</button></div>
+    <p class="caption" id="private-note">Requires your connected HTTPS worker. Anyone with the link can view the static preview.</p>
     <details><summary>Include an independent HTTPS host</summary>
     <p class="caption">Optional. The ZIP includes a Caddy configuration, Docker Compose and hosting instructions. DNS, a server and startup are separate. No upload occurs here.</p>
     <label>Site domain<input type="text" id="site-domain" maxlength="253" placeholder="demo.example.org"></label>
@@ -138,6 +140,14 @@
     list.textContent = value.files.map(file => `${file.path} · ${file.bytes} bytes · ${file.sha256}`).join("\n"); detail.append(list); $("coding-site-files").append(detail);
     paint();
   };
+  async function privateLink(revoke){
+    const stamp=epoch;
+    if(!release&&!revoke){$("private-note").textContent="Choose a built site first.";return;}
+    const result=await action(()=>api().private_site_link(release?.id||"",revoke));
+    if(stamp===epoch&&result)$("private-note").textContent=revoke?"Link revoked.":"Link copied. Access expires ten minutes after upload begins.";
+  }
+  $("private-share").onclick=()=>privateLink(false);
+  $("private-revoke").onclick=()=>privateLink(true);
   function clearHost(){$("host-builds").replaceChildren();$("host-status").textContent="";}
   $("site-domain").oninput=clearHost;
   async function manage(operation){

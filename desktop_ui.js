@@ -60,7 +60,22 @@
   browserCard.append(liveLabel);
   const forget = node("button", "", "Forget browser sign-ins");
   forget.id = "browser-forget";
-  browserCard.append(forget);
+  const host=node("button","","Use my hosted browser");
+  host.id="browser-hosted";
+  const manual=node("button","","Pause for password manager");
+  manual.id="browser-manual";
+  const hostNote=node("p","caption","");
+  browserCard.append(forget,manual,host,hostNote);
+  host.onclick=()=>action(()=>api().enable_hosted_browser());
+  manual.onclick=async()=>{
+    if(await action(()=>api().manual_browser_signin()))$("capabilities-dialog").close();
+  };
+  const renderBrowserMode=()=>{
+    const session=capabilities().browser_session;
+    host.disabled=!!capabilities().browser||!state.connected||localBusy||state.busy;
+    manual.disabled=!session?.tabs||session.hosted||!!session.handoff;
+    hostNote.textContent=session?.hosted?"Hosted session · public pages only. Disable Browser to disconnect.":"Hosted browsing requires your own isolated Chromium server and private SSH tunnel.";
+  };
   $("browser-toggle").onclick = () => action(() => capabilities().browser ? api().disable_browser() :
     api().enable_browser($("browser-local").checked, remember.checked, live.checked));
   forget.onclick = () => action(() => api().clear_browser_profile());
@@ -230,6 +245,7 @@
   };
 
   function paint() {
+    renderBrowserMode();
     const cap = capabilities();
     const busy = localBusy || state.busy;
     const who = state.connected ? (cap.account_scope || state.email) : null;

@@ -29,6 +29,7 @@
     <label><input type="checkbox" id="remote-entire">Use all eligible project files. The path list now names optional new output files relative to the project folder.</label>
     <label class="stack-field">Subdirectory (blank for root)<input id="remote-root"></label>
     <label><input type="checkbox" id="remote-packages">Stage verified public npm lockfile dependencies</label>
+    <label><input type="checkbox" id="remote-wheels">Stage Python wheels from my worker using april-wheels.json (Python checks only)</label>
     <label class="stack-field">Continue from completed project job ID<input id="remote-previous" maxlength="32"></label>
     <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
     <label>Save setups on<select id="environment-place"><option value="local">This Mac</option><option value="host">Connected worker</option></select></label>
@@ -93,8 +94,21 @@
     <label>Stop when<select id="remote-watch-stop"><option value="limit">The limit is reached</option>
       <option value="change">Connected app evidence changes</option><option value="match">Connected app evidence contains text</option></select></label>
     <label id="remote-watch-text" hidden>Text to match<input id="remote-watch-match" maxlength="240"></label>
-    <label class="check-label"><input type="checkbox" id="remote-watch-carry">Include the previous completed brief from this schedule, up to 4,000 characters</label>`;
+    <label class="check-label"><input type="checkbox" id="remote-watch-carry">Use previous completed briefs from this schedule, up to 4,000 characters total</label>
+    <label>Briefs to compare<select id="remote-watch-history" disabled><option value="1">Most recent</option><option value="3">Last three</option><option value="5">Last five</option></select></label>
+    <button id="remote-brief-preset" type="button">Set up 30 daily briefings</button>
+    <p class="caption">Uses your selected apps and task. Choose the first run and review before scheduling. The worker runs independently of this Mac.</p>`;
   $("remote-work-schedule").before(watches);
+  $("remote-watch-carry").onchange=()=>{$("remote-watch-history").disabled=!$("remote-watch-carry").checked;};
+  $("remote-brief-preset").onclick=()=>{
+    $("remote-work-interval").value="1440";
+    $("remote-watch-count").value="30";
+    $("remote-watch-stop").value="limit";$("remote-watch-stop").onchange();
+    $("remote-watch-carry").checked=true;$("remote-watch-carry").onchange();
+    $("remote-watch-history").value="5";
+    if(!$("remote-work-title").value.trim())$("remote-work-title").value="Daily briefing";
+    if(!$("remote-work-prompt").value.trim())$("remote-work-prompt").value="Brief me on changes since my previous check using the selected sources. Cite fresh evidence, identify pending decisions and list priorities. Say when a source is unavailable.";
+  };
   $("remote-watch-stop").onchange=()=>{$("remote-watch-text").hidden=$("remote-watch-stop").value!=="match";};
   const collection = el("section", "section-card");
   collection.innerHTML = '<h3>Collect completed results</h3><p class="caption">While APRIL is open, optionally check this worker for completed jobs and bring the results into local Remote conversations. Your current conversation stays open. This never starts new remote work.</p><label>Check every minutes<input id="remote-import-interval" type="number" min="1" max="60" value="5"></label><div class="section-row"><button id="remote-import-enable">Enable automatic import</button><button id="remote-import-disable">Pause imports</button><button id="remote-import-check">Check now</button></div><p id="remote-import-status" class="note" role="status"></p>';
@@ -250,7 +264,7 @@
       if (item.watch) {
         toggle.disabled=!!item.watch.finished;
         card.append(el("p","note",item.watch.attempts+" / "+item.spec.watch.limit+" checks · "+
-          item.watch.decision+(item.watch.finished?" · ended":"")+(item.spec.watch.carry?" · uses previous brief":"")));
+          item.watch.decision+(item.watch.finished?" · ended":"")+(item.spec.watch.history?" · compares up to "+item.spec.watch.history+" briefs":item.spec.watch.carry?" · uses previous brief":"")));
       }
       if (item.error) card.append(el("p", "note", String(item.error)));
       toggle.onclick = async () => { const saved = generation; if (await action(() => api().set_remote_schedule(item.id, !item.enabled)) && same(saved)) await refresh(); };
@@ -278,6 +292,7 @@
     if(!$("remote-project").hidden&&$("remote-entire").checked){
       code.project={root:$("remote-root").value.trim(),packages:$("remote-packages").checked,
         previous:$("remote-previous").value.trim(),track_branch:$("remote-track").checked};
+      if($("remote-wheels").checked)code.project.wheels=true;
     }
     if(!$("remote-check-row").hidden&&$("remote-check").value)code.check=$("remote-check").value;
     return code;
@@ -297,7 +312,7 @@
         name.value=id;$("remote-code-repo").value=c.repository;$("remote-code-branch").value=c.branch;
         $("remote-code-sha").value=c.base_sha;$("remote-code-paths").value=c.paths.join("\n");
         $("remote-check").value=c.check;$("remote-entire").checked=true;$("remote-root").value=c.project.root;
-        $("remote-packages").checked=c.project.packages;$("remote-previous").value=c.project.previous;$("remote-track").checked=false;
+        $("remote-wheels").checked=c.project.wheels===true;$("remote-packages").checked=c.project.packages;$("remote-previous").value=c.project.previous;$("remote-track").checked=false;
         $("remote-work-result").textContent=value.pending?"Latest task was not confirmed complete. Check the prior job ID.":"Setup loaded. Review paths and previous job before submitting.";
       }else{
         select.replaceChildren();for(const item of value)select.add(new Option(item,item));
@@ -335,6 +350,7 @@
     const limit=Number($("remote-watch-count").value), stop=$("remote-watch-stop").value, carry=$("remote-watch-carry").checked;
     if(!watches.hidden && (limit || stop!=="limit" || carry)) {
       value.watch={limit,stop,match:stop==="match"?$("remote-watch-match").value.trim():"",carry};
+      if(carry && Number($("remote-watch-history").value)>1)value.watch.history=Number($("remote-watch-history").value);
     }
     const result = await action(() => api().submit_remote_schedule(value, first, interval));
     if (result?.id && same(saved)) { $("remote-work-result").textContent = "Remote schedule created. Review and pause it here when needed."; await refresh(); }
@@ -347,12 +363,12 @@
       for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result", "remote-service-health", "remote-email-routes", "remote-email-receipts"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       for(const id of ["remote-code-repo","remote-code-sha","remote-code-paths","remote-watch-match"])$(id).value="";
-      for(const id of ["remote-entire","remote-packages","remote-track"])$(id).checked=false;
+      for(const id of ["remote-entire","remote-packages","remote-wheels","remote-track"])$(id).checked=false;
       $("environment-place").value="local";$("environment-list").replaceChildren();$("environment-name").value="";
       $("pair-hours").value="1";$("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
       $("remote-root").value=$("remote-previous").value="";
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
-      $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;
+      $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;$("remote-watch-history").value="1";$("remote-watch-carry").onchange();
       $("remote-watch-text").hidden=true;coding.open=false;
       $("remote-work-model").dataset.key = "";
       $("remote-work-minutes").value = "15"; $("remote-work-segments").value = "1";

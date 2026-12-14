@@ -207,6 +207,8 @@ class PluginPackages:
                 source = review["catalog_source"]
                 origin.update(kind="catalog", title=_text(source["title"], 120, "Catalog title", True),
                               source=_text(source["source"], 2000, "Catalog source", True), catalog_digest=source["digest"])
+                if source.get("publisher") and re.fullmatch("[a-f0-9]{64}",source["publisher"]):
+                    origin.update(publisher_verified=True,signing_fingerprint=source["publisher"])
                 if not isinstance(source["digest"], str) or not re.fullmatch(r"[a-f0-9]{64}", source["digest"]):
                     raise ChatError("The catalog provenance is invalid. Review the source again.")
             elif review.get("_import_filename"):

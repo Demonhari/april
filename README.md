@@ -1,5 +1,7 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [connected workspace guide](docs/CONNECTED_WORKSPACE.md) covers visual preview edits, SQLite, private links, parallel worktrees, Python dependencies, recurring briefings, encrypted worker sync, collaboration, Office, hosted browsing, signed catalogs and mailbox setup.
+
 The [workspace delivery guide](docs/WORKSPACE_DELIVERY.md) covers direct GitHub commits, responsive previews with saved API data, GitLab reviews, remote setups, email replies, Mac demonstrations, recording analysis in chat, account sync, team sources and live site publication. Use it for the current controls and setup requirements.
 
 The [extended workflow guide](docs/EXTENDED_WORKFLOWS.md) covers live reload and isolated preview APIs, GitHub and GitLab review, SSH worker access, extended tasks, meeting and activity controls, team boards and managed site releases.

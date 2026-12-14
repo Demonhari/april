@@ -12,18 +12,33 @@ from interactive_preview import PreviewError
 # This fixed program is an argument to the *container* interpreter. No source
 # is written to the Mac or interpreted in the host Python process.
 _CONTROLLER = r"""
-import json,os,runpy,sys
+import json,os,runpy,sys,sqlite3
 runpy.run_path("/opt/april/preview_container_entry.py")["verify_runtime"]()
 send=sys.stdout
 sys.stdout=sys.stderr
 with open("/tmp/april_api.py","x",encoding="utf8") as dst:
     source,state=json.loads(sys.stdin.readline())
     dst.write(source)
-app=runpy.run_path("/tmp/april_api.py",init_globals={"preview_state":state})
+db=sqlite3.connect(":memory:",isolation_level=None)
+db.execute("PRAGMA temp_store=MEMORY")
+db.execute("PRAGMA page_size=1024")
+db.execute("PRAGMA max_page_count=256")
+db.execute("PRAGMA trusted_schema=OFF")
+reserved="__april_preview_sqlite_v1"
+saved=state.pop(reserved,None)
+if saved:
+    if not isinstance(saved,str) or len(saved)>32768: raise ValueError()
+    db.executescript(saved)
+app=runpy.run_path("/tmp/april_api.py",init_globals={"preview_state":state,"preview_db":db})
 handle=app["handle"]
 if not callable(handle): raise ValueError()
 def respond(value):
-    reply=json.dumps([value,state],allow_nan=False)
+    if reserved in state: raise ValueError()
+    outgoing=state.copy()
+    if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+        if db.in_transaction: raise ValueError()
+        outgoing[reserved]="\n".join(db.iterdump())
+    reply=json.dumps([value,outgoing],allow_nan=False)
     if len(reply)>99328: raise ValueError()
     print(reply,file=send,flush=True)
 respond(app["render"]() if callable(app.get("render")) else "")

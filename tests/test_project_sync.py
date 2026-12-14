@@ -35,6 +35,49 @@ class ProjectSyncTests(unittest.TestCase):
         mid, _, _ = store.begin_turn(owner, chat, user)
         store.save(owner, chat, mid, assistant, "complete")
 
+    def test_worker_roundtrip_is_encrypted_rechecks_credentials_and_reviews_memories(self):
+        from cloud_sync import WorkerSync
+        from worker_snapshots import snapshots
+        from types import SimpleNamespace
+        import sqlite3,threading
+        server=SimpleNamespace(db=sqlite3.connect(":memory:"),lock=threading.Lock())
+        self.addCleanup(server.db.close)
+        class Client:
+            generation=0
+            def config(self,owner):
+                return {"generation":self.generation}
+            def _assert_connection(self,owner,config):
+                if self.config(owner)!=config:
+                    raise SyncError("Changed")
+            def connection_identity(self,owner,config):
+                return "service"
+            async def request(self,owner,method,path,data,config):
+                assert path=="/v1/snapshots"
+                return snapshots(server,owner,method,data,RuntimeError)
+        client=Client()
+        first=WorkerSync(client,"owner",self.a,PASSWORD,True)
+        second=WorkerSync(client,"owner",self.b,PASSWORD,True)
+        self.project(self.a)
+        self.a.memory_save("owner","favorite fruit","Watermelon")
+        self.a.save_settings("owner",{**self.a.settings("owner"),"theme":"dark"})
+        first.run_account(lambda:True)
+        for raw, in server.db.execute("SELECT body FROM encrypted_snapshots"):
+            self.assertNotIn(b"Watermelon",raw)
+            self.assertNotIn(b"Swico",raw)
+        self.assertEqual(snapshots(server,"different","POST",{"op":"list"},RuntimeError),{"files":{}})
+        with self.assertRaises(SyncError):
+            WorkerSync(client,"owner",self.b,PASSWORD+"wrong",False).run_account(lambda:True)
+        second.run_account(lambda:True)
+        self.assertEqual(self.b.list("owner")[0]["project"],"Swico")
+        self.assertEqual(second.restore(lambda:True,lambda *_:False)["restored"],0)
+        self.assertEqual(self.b.memory_list("owner"),[])
+        self.assertEqual(second.restore(lambda:True,lambda *_:True)["restored"],2)
+        self.assertEqual(self.b.memory_list("owner")[0]["content"],"Watermelon")
+        self.assertEqual(self.b.settings("owner")["theme"],"dark")
+        client.generation+=1
+        with self.assertRaises(SyncError):
+            second.run_account(lambda:True)
+
     def test_account_includes_unfiled_chats_and_new_projects_but_no_other_accounts(self):
         first=self.a.create("owner")
         other=self.a.create("other")

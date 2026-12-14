@@ -292,7 +292,10 @@ def _validate_input(action):
     if not isinstance(action, dict):
         raise PreviewError("Choose a preview interaction.")
     kind = action.get("kind")
-    if kind == "click" and set(action) == {"kind", "x", "y"}:
+    if kind in ("select","style","undo"):
+        from preview_design import validate
+        valid=validate(action)
+    elif kind == "click" and set(action) == {"kind", "x", "y"}:
         valid = type(action["x"]) is int and type(action["y"]) is int and 0 <= action["x"] < WIDTH and 0 <= action["y"] < HEIGHT
     elif kind == "wheel" and set(action) == {"kind", "dx", "dy"}:
         valid = all(type(action[k]) is int and -2000 <= action[k] <= 2000 for k in ("dx", "dy"))
@@ -355,6 +358,8 @@ class InteractivePreview:
         self._lock = threading.RLock(); self._stop = threading.Event(); self._ready = threading.Event()
         self._commands = queue.Queue(maxsize=16)
         self._active = False; self._error = None; self._frame = None
+        from preview_design import Design
+        self._design=Design()
         self._sequence = 0; self._input_sequence = 0; self._sandbox_verified = False
         self._thread = threading.Thread(target=self._run, args=(source,), daemon=True)
         self._thread.start()
@@ -376,6 +381,8 @@ class InteractivePreview:
 
     def _apply(self, page, action):
         kind = action["kind"]
+        if kind in ("select","style","undo"):
+            return self._design.apply(page,action)
         if kind == "click":
             page.mouse.click(action["x"], action["y"])
         elif kind == "wheel":
@@ -436,7 +443,7 @@ class InteractivePreview:
                                 try:
                                     # Never hold the state lock over CDP: close()
                                     # must be able to kill a stalled container.
-                                    self._apply(page, command["action"])
+                                    command["result"]=self._apply(page, command["action"])
                                     with self._lock:
                                         self._input_sequence += 1
                                         if self._stop.is_set():
@@ -504,7 +511,7 @@ class InteractivePreview:
             raise PreviewError("The preview stopped responding and was closed. Open it again.")
         if command["error"]:
             raise PreviewError(command["error"])
-        return self.status()
+        return command.get("result") or self.status()
 
     def close(self):
         self._stop.set()

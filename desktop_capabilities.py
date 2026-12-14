@@ -191,6 +191,44 @@ class DesktopCapabilitiesMixin:
             return True
         return self._action(action)
 
+    def enable_hosted_browser(self):
+        def action():
+            from native_secrets import secret_prompt
+            owner=self._require()
+            if not BrowserSession.available():
+                raise ChatError("Install Playwright first.")
+            if not self._confirm_native("Connect to your hosted browser?",
+                    "Use only your own isolated Chromium host over a verified SSH tunnel to 127.0.0.1 port 18768. "
+                    "The host sees the pages you open. Page content and images can be shared with your selected model. "
+                    "Use public pages only. The session is temporary. Local sites, typing, uploads and downloads are disabled. "
+                    "Site approvals and individual action reviews still apply."):
+                return False
+            key=secret_prompt("Hosted browser session","Enter the 64-character session key from the browser host. It stays in memory until you disconnect.")
+            if not key:
+                return False
+            if owner!=self.owner:
+                raise ChatError("Account changed. Review the browser connection again.")
+            session=BrowserSession(owner,self._confirm_native,host_key=key)
+            if self.browser:
+                self.browser.close()
+            self.browser=session
+            return True
+        return self._action(action)
+
+    def manual_browser_signin(self):
+        def action():
+            import asyncio
+            owner=self._require()
+            session=self.browser
+            if not session or session.owner!=owner or session.status().get("hosted") or not session.status().get("tabs"):
+                raise ChatError("Open a site in the local APRIL browser first.")
+            result=asyncio.run(session.run(owner,{"name":"handoff","arguments":json.dumps({
+                "reason":"Check the site address and sign in manually using your password manager. Resume only after closing password prompts."})}))
+            if result.get("error"):
+                raise ChatError(result["error"])
+            return True
+        return self._action(action)
+
     def clear_browser_profile(self):
         def action():
             owner = self._require()

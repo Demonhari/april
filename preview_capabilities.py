@@ -25,7 +25,10 @@ def preview_action(value):
     if not isinstance(value,dict):
         raise ChatError("Choose a supported preview control.")
     kind=value.get("kind")
-    if kind=="click" and set(value)=={"kind","x","y"}:
+    if kind in ("select","style","undo"):
+        from preview_design import validate
+        valid=validate(value)
+    elif kind=="click" and set(value)=={"kind","x","y"}:
         valid=type(value["x"]) is int and type(value["y"]) is int and 0<=value["x"]<PREVIEW_WIDTH and 0<=value["y"]<PREVIEW_HEIGHT
     elif kind=="wheel" and set(value)=={"kind","dx","dy"}:
         valid=all(type(value[key]) is int and -2000<=value[key]<=2000 for key in ("dx","dy"))

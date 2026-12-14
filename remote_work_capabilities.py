@@ -18,6 +18,7 @@ def project_notice(spec):
     return ("\nThe worker downloads the repository archive and stages all eligible source in the chosen directory "
             "(up to 4,000 files and 64 MB). Listed paths must be new output files within that directory. Code may run in a restricted copy. "
             + ("Stage public npm packages from verified cache entries or registry.npmjs.org using the pinned lockfile. " if scope["packages"] else "")
+            + ("Stage pure Python wheels from your worker's private cache using april-wheels.json. Contents will be readable by the coding agent. " if scope.get("wheels") else "")
             + ("Each attempt authorizes the newest commit on this branch, including future code. " if scope["track_branch"] else "")
             + ("Restore proposed edits from the selected prior job. " if scope["previous"] else ""))
 
@@ -170,7 +171,8 @@ class RemoteWorkCapabilitiesMixin:
             connection=self.remote_work.connection_identity(owner)
             watch=checked.get("watch")
             notice=("Stop after "+str(watch["limit"])+" attempts or the reviewed condition. "+
-                    ("Include up to 4,000 characters of the previous completed result on each check. " if watch["carry"] else "")
+                    (f"Include up to 4,000 characters across the previous {watch['history']} completed results on each check. "
+                     if "history" in watch else "Include up to 4,000 characters of the previous completed result on each check. " if watch["carry"] else "")
                     if watch else "This repeats on the server until paused. ")
             if "code" in checked:
                 if not watch or type(interval_seconds) is not int or interval_seconds<900:

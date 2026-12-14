@@ -3,7 +3,7 @@ const by=id=>document.getElementById(id);
 let origin="", thread="", ticket="", busy=false;
 function lock(value){
   busy=value;
-  for(const id of ["clear","read","question","excerpt","ask","fetch"])by(id).disabled=value;
+  for(const id of ["clear","mark","read","question","excerpt","ask","fetch"])by(id).disabled=value;
   by("fetch").hidden=!ticket;
   by("ask").disabled=value||!!ticket;
 }
@@ -19,6 +19,44 @@ function append(label,text){
 by("clear").onclick=()=>{
   reset();thread=ticket="";by("notice").textContent="";
   document.querySelector("main").replaceChildren();lock(false);
+};
+by("mark").onclick=async()=>{
+  if(busy)return;
+  lock(true);
+  by("notice").textContent="Click a non-editable element on the website. Escape cancels. No password or form content is read.";
+  try{
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+    const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{
+      if(location.protocol!=="https:")return null;
+      return new Promise(resolve=>{
+        const stop=value=>{
+          window.removeEventListener("click",select,true);
+          window.removeEventListener("keydown",cancel,true);
+          clearTimeout(timer);resolve(value);
+        };
+        const cancel=e=>{if(e.key==="Escape")stop(null);};
+        const select=e=>{
+          if(!e.isTrusted)return;
+          e.preventDefault();e.stopImmediatePropagation();
+          const node=e.composedPath()[0];
+          if(!(node instanceof HTMLElement)||node.closest("input,textarea,select,form,[contenteditable],[role=textbox],iframe"))return stop(null);
+          const box=node.getBoundingClientRect();
+          // Include geometry and basic computed appearance, never hidden text,
+          // attributes, URLs, form values, or HTML.
+          const css=getComputedStyle(node),style=[css.fontSize,css.color,css.backgroundColor,css.padding].join(", ");
+          stop({origin:location.origin,text:node.localName+" at "+[box.x,box.y,box.width,box.height].map(Math.round).join(", ")+
+            " (x, y, width, height) within "+innerWidth+" × "+innerHeight+". Font size, color, background, padding: "+style});
+        };
+        const timer=setTimeout(()=>stop(null),20000);
+        window.addEventListener("click",select,true);
+        window.addEventListener("keydown",cancel,true);
+      });
+    }});
+    if(!frame?.result)throw Error();
+    origin=frame.result.origin;by("source").hidden=false;by("excerpt").value=frame.result.text.slice(0,5000);
+    by("notice").textContent=origin+" · Review the element details and describe the change.";
+  }catch{by("notice").textContent="Selection cancelled or unavailable. Reopen from the toolbar on an HTTPS page.";}
+  finally{lock(false);}
 };
 by("read").onclick=async()=>{
   lock(true);

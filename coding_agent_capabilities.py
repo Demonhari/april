@@ -98,3 +98,86 @@ class CodingAgentCapabilitiesMixin:
                 "destination": plan["parent"] + "/" + plan["name"], "created": False,
                 "next_step": "Review and run this Python 3.11+ program in Terminal. After it succeeds, choose the new folder in Coding workspace and separately enable Local work. The new worktree starts at the reviewed commit; uncommitted changes stay in the original folder."}
         return self._action(action)
+
+    def create_worktrees(self,name,count):
+        def action():
+            from pathlib import Path
+            from worktree_runtime import create
+            from execution import ExecutionError
+            owner=self._require()
+            if type(count) is not int or not 1<=count<=3 or not isinstance(name,str):
+                raise ChatError("Choose one to three worktrees.")
+            primary=self.code_workspace
+            primary._require(owner)
+            parent=self._pick("FOLDER")
+            if not parent or owner!=self._require():
+                return False
+            names=[name] if count==1 else [name+"-"+str(i+1) for i in range(count)]
+            plans=[coding_worktree.worktree_plan(primary,owner,parent,label) for label in names]
+            base=plans[0]
+            for label in names:
+                folder=Path(parent)/label
+                if folder.is_relative_to(primary.data_directory):
+                    raise ChatError("Keep worktrees outside APRIL data.")
+                self.code_projects.check_overlap(owner,folder,self.execution.status().get("workspace"))
+            if not self._confirm_native("Create detached worktrees?",
+                f"{base['source']}\nCommit {base['head']}\n{len(base['files'])} committed files per folder.\n"
+                +"\n".join(str(Path(parent)/label) for label in names)
+                +"\nRegisters local worktrees in Git metadata. No hooks, project code or uncommitted edits. Review each optional runtime separately."):
+                return False
+            results=[]
+            for label in names:
+                if owner!=self._require():
+                    raise ChatError("Account changed. Check the destination for completed worktrees.")
+                # The first creation may have initialized .git/worktrees.
+                plan=coding_worktree.worktree_plan(primary,owner,parent,label)
+                if any(plan[k]!=base[k] for k in ("head","source_digest","source_identity","git_identity","parent_identity","files")):
+                    raise ChatError("The worktree inputs changed. Inspect any folders already created.")
+                coding_worktree.validate_plan(primary,owner,plan)
+                try:
+                    destination=create(plan,interactive=False)
+                except Exception:
+                    raise ChatError("Git stopped creating "+label+". Inspect the selected folder before trying again.") from None
+                def confirm(message):
+                    return self._confirm_native("Connect for repository tasks?",message) and self._require()==owner
+                try:
+                    self.code_projects.add(owner,destination,label,confirm,self.execution.status().get("workspace"))
+                    results.append(label+" connected")
+                except (ChatError,ExecutionError,OSError):
+                    results.append(label+" created without runtime")
+            return results
+        return self._action(action)
+
+    def transfer_worktree_file(self,ident,path,direction):
+        def action():
+            import difflib
+            from code_workspace import CodingWorkspace
+            owner=self._require()
+            if direction not in ("back","out") or not isinstance(ident,str) or not isinstance(path,str):
+                raise ChatError("Choose the source and destination.")
+            primary=self.code_workspace
+            def connection():
+                project=self.code_projects.require(owner,ident)
+                if ident in self.code_projects.leases or project.agent.status()["running"] or self.execution.status().get("running"):
+                    raise ChatError("Wait for the repository tasks to finish.")
+                return project.agent._require(owner).workspace
+            other=CodingWorkspace(self.store,primary.data_directory)
+            other.enable(owner,connection(),lambda _:True)
+            source,dest=(other,primary) if direction=="back" else (primary,other)
+            before=dest.read(owner,path)
+            after=source.read(owner,path)
+            if before["sha256"]==after["sha256"]:
+                raise ChatError("Both files are identical.")
+            diff="".join(difflib.unified_diff(before["body"].splitlines(True),after["body"].splitlines(True),
+                       fromfile=str(dest.folder/path),tofile=str(source.folder/path)))
+            if len(diff)>12000:
+                raise ChatError("Review this larger change in the text editor.")
+            identity=primary.identity
+            if not self._confirm_native("Replace this text file?",f"Copy from {source.folder} to {dest.folder}\n{path}\nA local checkpoint is saved first.\n\n"+diff):
+                return False
+            if (self._require()!=owner or str(connection())!=str(other.folder) or primary.identity!=identity or
+                    source.read(owner,path)!=after):
+                raise ChatError("The selected source changed. Review it again.")
+            saved=dest.save(owner,path,after["body"],before["sha256"])
+            return {"path":path,"checkpoint":saved["checkpoint"]}
+        return self._action(action)

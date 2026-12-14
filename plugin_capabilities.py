@@ -73,18 +73,18 @@ class PluginCapabilitiesMixin:
             return discover(query, category, self._packages().list(owner), extensions, catalogs, connected, external)
         return self._action(action, allow_during_work=True)
 
-    def _set_catalog_snapshot(self, owner, catalog, source):
+    def _set_catalog_snapshot(self, owner, catalog, source, pin=None):
         from plugin_catalog_sources import catalog_digest
         if self._require() != owner:
             raise ChatError("The account changed. Choose the catalog again.")
-        self._plugin_catalog_snapshot = {"owner": owner, "catalog": catalog, "source": source,
+        self._plugin_catalog_snapshot = {"pin":pin,"owner": owner, "catalog": catalog, "source": source,
                                          "digest": catalog_digest(catalog)}
         self._plugin_review = None
         return {"title": catalog["title"], "source": source, "digest": self._plugin_catalog_snapshot["digest"],
                 "packages": len(catalog["packages"]), "installed": False,
-                "notice": "Catalog loaded for this account session. Contents and publisher identity are unverified. Review a package to install it; no connections or permissions were added."}
+                "notice": ("Matched signing key "+pin+". Review the instructions before installing.") if pin else "Catalog loaded for this account session. Contents and publisher identity are unverified. Review a package to install it; no connections or permissions were added."}
 
-    def plugin_catalog_import(self):
+    def plugin_catalog_import(self,pin=None):
         def action():
             from plugin_catalog_sources import MAX_CATALOG_BYTES, decode_catalog
             owner = self._require()
@@ -96,15 +96,21 @@ class PluginCapabilitiesMixin:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_CATALOG_BYTES:
                     raise ChatError("Choose a regular JSON catalog no larger than 512 KB.")
-                catalog = decode_catalog(stream.read(MAX_CATALOG_BYTES + 1))
-            return self._set_catalog_snapshot(owner, catalog, os.path.basename(selected))
+                catalog = decode_catalog(stream.read(MAX_CATALOG_BYTES + 1),pin)
+            return self._set_catalog_snapshot(owner, catalog, os.path.basename(selected),pin)
         return self._action(action)
 
-    def plugin_catalog_fetch(self, url):
+    def plugin_catalog_fetch(self, url,pin=None):
         def action():
             from plugin_catalog_sources import catalog_url, fetch_catalog
             owner = self._require()
-            checked = catalog_url(url)
+            if url=="workspace":
+                url_value=os.environ.get("APRIL_WORKSPACE_CATALOG","")
+                fingerprint=os.environ.get("APRIL_WORKSPACE_PUBLISHER")
+                if not fingerprint:raise ChatError("Configure the workspace catalog URL and publisher fingerprint first.")
+            else:
+                url_value,fingerprint=url,pin
+            checked = catalog_url(url_value)
             if not self._confirm_native("Load this public plugin catalog?", checked +
                     "\n\nMake one public request to this exact GitHub/Gist raw file (up to 512 KB). "
                     "No account credentials are sent. Catalog instructions and publisher identity are unverified. "
@@ -114,8 +120,8 @@ class PluginCapabilitiesMixin:
                 if self._require() != owner:
                     raise ChatError("The account changed. This catalog request was discarded.")
             current()
-            catalog = asyncio.run(fetch_catalog(checked, request_guard=current))
-            return self._set_catalog_snapshot(owner, catalog, checked)
+            catalog = asyncio.run(fetch_catalog(checked, request_guard=current, **({"pin":fingerprint} if fingerprint else {})))
+            return self._set_catalog_snapshot(owner, catalog, checked,fingerprint)
         return self._action(action)
 
     def plugin_catalog_clear(self):
@@ -140,6 +146,8 @@ class PluginCapabilitiesMixin:
                 raise ChatError("This package is not in the loaded catalog.")
             prepared = self._packages().prepare(owner, entry["manifest"])
             prepared["catalog_source"] = {"title": current["catalog"]["title"], "source": current["source"], "digest": current["digest"]}
+            if current.get("pin"):
+                prepared["catalog_source"]["publisher"]=current["pin"]
             return self._stage_plugin_review(owner, prepared)
         return self._action(action)
 
@@ -228,7 +236,7 @@ class PluginCapabilitiesMixin:
                 "It runs only when selected for a turn. This does not connect services or grant tools.")
             if prepared.get("catalog_source"):
                 origin = prepared["catalog_source"]
-                prompt += "\n\nCatalog: " + origin["title"] + "\nSource: " + origin["source"] + "\nCatalog SHA-256: " + origin["digest"] + "\nCatalog contents and publisher identity are unverified."
+                prompt += "\n\nCatalog: " + origin["title"] + "\nSource: " + origin["source"] + "\nCatalog SHA-256: " + origin["digest"] + ("\nMatched signing key "+origin["publisher"] if origin.get("publisher") else "\nCatalog contents and publisher identity are unverified.")
             if not self._confirm_native("Install reviewed plugin package?", prompt):
                 return None
             if self.owner != owner:
@@ -237,7 +245,7 @@ class PluginCapabilitiesMixin:
                 origin = prepared["catalog_source"]
                 current = getattr(self, "_plugin_catalog_snapshot", None)
                 if (not current or current["owner"] != owner or current["digest"] != origin["digest"]
-                        or current["source"] != origin["source"]):
+                        or current["source"] != origin["source"] or current.get("pin")!=origin.get("publisher")):
                     raise ChatError("The catalog changed during package review. Review the current package again.")
             return self._packages().apply(owner, prepared)
         return self._action(action)

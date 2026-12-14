@@ -21,6 +21,19 @@ def catalog():
 
 
 class CatalogValidationTests(unittest.TestCase):
+    def test_signed_catalog_pins_publisher_and_bytes(self):
+        from catalog_signature import sign
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        item,pin=sign(Ed25519PrivateKey.generate(),catalog())
+        self.assertEqual(decode_catalog(catalog_bytes(item),pin),validate_catalog(catalog()))
+        for source,digest in [(item,"b"*64),(catalog(),pin),(item,None)]:
+            with self.assertRaises(ChatError):
+                decode_catalog(catalog_bytes(source),digest)
+        item["catalog"]["packages"][0]["manifest"]["instructions"]="tampered"
+        with self.assertRaises(ChatError):
+            decode_catalog(catalog_bytes(item),pin)
+
+
     def test_roundtrip_digest_and_executable_duplicate_or_oversized_input(self):
         value = validate_catalog(catalog())
         self.assertEqual(decode_catalog(catalog_bytes(value)), value)
@@ -93,6 +106,20 @@ class CatalogBridgeTests(unittest.TestCase):
 
     def tearDown(self):
         self.store.db.close(); self.tmp.cleanup()
+
+    def test_signed_origin_survives_review_and_install(self):
+        from catalog_signature import sign
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        envelope,pin=sign(Ed25519PrivateKey.generate(),catalog())
+        Path(self.path).write_bytes(catalog_bytes(envelope))
+        loaded=self.host.plugin_catalog_import(pin)["value"]
+        row=next(row for row in self.host.plugin_packages_discover()["value"]["items"] if row["origin"]=="external")
+        self.assertEqual(row["signing_fingerprint"],pin)
+        review=self.host.review_catalog_package("personal.research",loaded["digest"])["value"]
+        self.host._confirm_native=lambda *_:True
+        result=self.host.install_plugin_package(review["review_id"])
+        self.assertIn("value",result)
+        self.assertEqual(self.packages.list("owner")[0]["origin"]["signing_fingerprint"],pin)
 
     def test_load_discover_exact_review_install_and_select_separate_skill(self):
         loaded = self.host.plugin_catalog_import()["value"]
