@@ -73,6 +73,40 @@ class WebsiteReleaseTests(unittest.TestCase):
             "publishPath": "dist", "url": "https://reviewed.onrender.com"}
         return host, summary, plan, publication, ci, service
 
+    def test_confirmed_site_publication_status_marker_and_rollback(self):
+        from site_gateway import release
+        from site_host import gateway
+        host, summary, plan, *_ = self.prepared()
+        host._chat_store = lambda *_: self.store
+        domain = "site.example.org"
+        folder = self.root / "versions"
+        folder.mkdir()
+        def endpoint(req):
+            result = release(folder, json.loads(req.content))
+            return httpx.Response(200, json=result | {"host": domain, "access": "restricted"})
+        async def connect(hostname, key, body):
+            return await gateway(hostname, key, body, httpx.MockTransport(endpoint))
+        def request(action, target=""):
+            return host.managed_site(self.chat, domain.upper(), action, summary["id"], target)
+        with (patch("native_secrets.secret_prompt", return_value="A"*43),
+              patch("site_host.gateway", connect),
+              patch("site_host.live_digest", return_value=summary["build_digest"]) as marker):
+            host._confirm_native.return_value = False
+            self.assertFalse(request("publish"))
+            self.assertEqual(request("status")["current"], "none")
+            host._confirm_native.return_value = True
+            first = request("publish")["current"]
+            self.assertEqual(first, summary["build_digest"])
+            self.assertTrue(host.check_site_release(summary["id"], domain.upper())["matched"])
+            marker.assert_awaited_once_with(domain)
+            original = plan["build"]["files"]["site.js"]
+            self.assertEqual((folder/"live/site.js").read_bytes(), original)
+            (self.folder/"dist/site.js").write_bytes(b"// second version")
+            summary = host.prepare_site_release("owner/repo", "main")
+            self.assertNotEqual(request("publish")["current"], first)
+            self.assertEqual(request("activate", first)["current"], first)
+            self.assertEqual((folder/"live/site.js").read_bytes(), original)
+
     def test_archive_contains_exact_static_bytes_manifest_and_inert_configuration(self):
         host, summary, plan, *_ = self.prepared()
         host._pick = lambda *args, **kwargs: self.root / "site.zip"

@@ -157,6 +157,25 @@ class WorkflowTests(unittest.TestCase):
     setUp=integration.CapabilityIntegrationTests.setUp
     tearDown=integration.CapabilityIntegrationTests.tearDown
 
+    def test_gitlab_desktop_review_and_explicit_post(self):
+        b=self.bridge
+        head="a"*40
+        data=dict(gitlab=True,head=head,repository="team/repo",state="open",number=7,files=[])
+        def review(op,note=""):
+            return b.gitlab_review(self.chat,"team/repo",7,head,"model",op,note)
+        with (patch("native_secrets.secret_prompt",return_value="read-key-for-tests") as prompt,
+              patch("pull_desk.merge_requests",return_value=data),
+              patch("pull_desk.publish_note",return_value={"note":321}) as post,
+              patch.object(b,"_start",return_value={}) as start):
+            with patch.object(b,"_confirm_native",return_value=False):
+                self.assertFalse(review("note","Test")["value"])
+            prompt.assert_not_called()
+            self.assertTrue(review("once")["value"])
+            self.assertIn("GitLab merge request",start.call_args.args[1])
+            post.assert_not_called()
+            self.assertEqual(review("note","Test")["value"]["note"],321)
+            post.assert_awaited_once_with("team/repo",7,head,"read-key-for-tests","Test")
+
     def test_local_speech_requires_review_and_no_paid_key(self):
         b=self.bridge
         record={"name":"call.wav","kind":"audio","metadata":{"has_audio":True},"data":b"test","sha256":"a"*64}

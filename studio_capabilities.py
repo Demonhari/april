@@ -446,7 +446,7 @@ class StudioMixin:
             from native_secrets import secret_prompt
             from pull_desk import gitlab_project,gitlab_origin,merge_requests,publish_note
             owner=self._require()
-            project=gitlab_project(project)
+            gitlab_project(project)
             host=gitlab_origin()
             posting=operation=="note"
             if (self._chat_store(owner,chat_id) is not self.store or operation not in ("once","watch","note")

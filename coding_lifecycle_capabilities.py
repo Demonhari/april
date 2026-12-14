@@ -62,12 +62,12 @@ class CodingLifecycleMixin:
             owner=self._require()
             plan=self._site_release_cache().get(owner,self.code_workspace,ident)
             configuration(host,"public")
-            host=host.lower().strip()
+            domain=host.lower().strip()
             if not self._confirm_native("Check published build marker?",
-                    f"Read https://{host}/april-release.txt once without credentials. Compare the reported "
+                    f"Read https://{domain}/april-release.txt once without credentials. Compare the reported "
                     "digest with the captured output. This does not check individual pages.") or owner!=self.owner:
                 return False
-            digest=asyncio.run(live_digest(host))
+            digest=asyncio.run(live_digest(domain))
             self._site_release_cache().get(owner,self.code_workspace,ident)
             return {"digest":digest,"matched":digest==plan["build"]["digest"]}
         return self._action(action)
@@ -412,11 +412,11 @@ class CodingLifecycleMixin:
             if self._chat_store(owner,chat_id) is not self.store or operation not in ("status","publish","activate"):
                 raise ChatError("Open a saved conversation and choose a publication action.")
             configuration(host,"public")
-            host=host.strip().lower()
-            key=secret_prompt("Publisher · publish."+host,"Enter this publisher’s dedicated key to read release status. Used for this action only.")
+            domain=host.strip().lower()
+            key=secret_prompt("Publisher · publish."+domain,"Enter this publisher’s dedicated key to read release status. Used for this action only.")
             if not key or self.owner!=owner:
                 return False
-            previous=asyncio.run(gateway(host,key,{"action":"status"}))
+            previous=asyncio.run(gateway(domain,key,{"action":"status"}))
             if operation=="status":
                 return previous
             request={"action":operation,"expected":previous["current"]}
@@ -427,17 +427,19 @@ class CodingLifecycleMixin:
                 if plan["verification"].get("acceptance",{}).get("status") in ("failed","pending"):
                     raise ChatError("Resolve the project acceptance requirements first.")
                 build=plan["build"]
-                target=build["digest"]
+                version=build["digest"]
                 detail=f"Upload {len(build['manifest'])} files · {build['bytes']} bytes. Review the file hashes in the captured handoff."
                 request.update(manifest=build["manifest"],data=[
                     base64.b64encode(build["files"][r["path"]]).decode() for r in build["manifest"]])
-            elif target not in previous["versions"]:
-                raise ChatError("Choose a version saved on this host.")
-            if target==previous["current"]:
+            else:
+                if target not in previous["versions"]:
+                    raise ChatError("Choose a version saved on this host.")
+                version=target
+            if version==previous["current"]:
                 raise ChatError("This version is already active.")
-            request["target"]=target
+            request["target"]=version
             if not self._confirm_native("Switch the live website?",
-                    f"https://{host} · {previous['access']} access\nFrom {previous['current']}\nTo {target}\n"+detail+
+                    f"https://{domain} · {previous['access']} access\nFrom {previous['current']}\nTo {version}\n"+detail+
                     "\nThis changes the live pages immediately. Existing member data remains in place."):
                 return False
             if owner!=self.owner:
@@ -445,9 +447,9 @@ class CodingLifecycleMixin:
             if operation=="publish":
                 self._check_site_source(owner,plan)
             receipt=self.ledger.receipt(owner,chat_id,"site",operation,"pending",
-                            {"host":host,"from":previous["current"],"to":target},{})
+                            {"host":domain,"from":previous["current"],"to":version},{})
             try:
-                result=asyncio.run(gateway(host,key,request))
+                result=asyncio.run(gateway(domain,key,request))
             except Exception:
                 self.ledger.receipt_update(owner,receipt,"uncertain",{"note":"Read the publisher status."})
                 raise
