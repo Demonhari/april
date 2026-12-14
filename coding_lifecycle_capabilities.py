@@ -56,7 +56,7 @@ class CodingLifecycleMixin:
             return self._site_release_cache().add(owner, self.code_workspace, source, build, settings, evidence)
         return self._action(action)
 
-    def export_site_release(self, ident, host=None, access='restricted'):
+    def export_site_release(self, ident, host=None, access='restricted', backend=False):
         def action():
             owner = self._require()
             plan = self._site_release_cache().get(owner, self.code_workspace, ident)
@@ -64,8 +64,8 @@ class CodingLifecycleMixin:
             hosting=None
             if host is not None:
                 from site_host import configuration
-                configuration(host,access)
-                hosting=(host,access)
+                configuration(host,access,backend)
+                hosting=(host,access,backend)
             path = self._pick("SAVE", save_filename="april-website-handoff.zip")
             if path is None:
                 return False

@@ -11,6 +11,17 @@ from remote_worker import RemoteError,validate_job
 from remote_poll import RemoteResultImporter
 
 
+def project_notice(spec):
+    scope=spec.get("code",{}).get("project")
+    if not scope:
+        return ""
+    return ("\nThe worker downloads the repository archive and stages all eligible source in the chosen directory "
+            "(up to 4,000 files and 64 MB). Listed paths must be new output files within that directory. Code may run in a restricted copy. "
+            + ("Fetch public npm packages from registry.npmjs.org using the pinned lockfile. " if scope["packages"] else "")
+            + ("Each attempt authorizes the newest commit on this branch, including future code. " if scope["track_branch"] else "")
+            + ("Restore proposed edits from the selected prior job. " if scope["previous"] else ""))
+
+
 class RemoteWorkCapabilitiesMixin:
     def _init_remote_work(self):
         self.remote_work=RemoteClient(self.store,self.connections.backend)
@@ -137,7 +148,7 @@ class RemoteWorkCapabilitiesMixin:
                 notice=("Use server plan allowance for up to two restricted Codex turns on a disposable copy of these GitHub paths. "
                         "Builds and tests may run in that copy. No external writes, network from commands, publication or extra approvals. "
                         "Only proposed changes to selected paths can return. Inspect the check receipts and verify the final patch.")
-            if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice):return False
+            if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the task again.")
             return asyncio.run(self.remote_work.submit(owner,checked))
@@ -157,7 +168,7 @@ class RemoteWorkCapabilitiesMixin:
                     raise ChatError("Choose a finite isolated check every 15 minutes or more.")
                 notice+=( "Each run uses up to two restricted Codex turns and can execute code in a disposable copy of the "
                     "same pinned files. No command network, publication or extra approvals. A patch or unconfirmed check ends the schedule. ")
-            if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\n"+notice+"Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
+            if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)+"Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the schedule again.")
             return asyncio.run(self.remote_work.submit(owner,checked,schedule=schedule))

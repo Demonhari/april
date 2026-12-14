@@ -1,6 +1,8 @@
 # APRIL 2.8 — personal macOS work assistant
 
-The [14 December guide](docs/DECEMBER_14_DESKTOP.md) covers scheduled builds on the Mac or a separate worker, one automatic follow-up, project memory suggestions, skill matching, meeting notes, sampled camera and screen sharing, local analysis, collaboration, site hosting and phone access to hosted jobs. It includes the current setup requirements and limits.
+The [GitHub studio and continuity guide](docs/STUDIO_AND_CONTINUITY.md) covers the latest repository preview, pull request reviews, resumable project jobs, work history, paired Mac sessions, team documents, meeting capture, SSH development folders and optional application hosting. It gives setup steps and limits for each workflow.
+
+The [desktop guide](docs/DECEMBER_14_DESKTOP.md) covers the original scheduled build, meeting, analysis and collaboration controls.
 
 The [hosted workflow guide](docs/HOSTED_WORKFLOWS.md) covers GitHub change
 proposals from an independent worker, recurring checks with stop conditions,

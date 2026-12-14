@@ -34,6 +34,8 @@ LABELS=dict(zip(SCHEMAS,("Send email","Create calendar event","Create Google Doc
                        "Create issue","Post issue comment","Submit pull request review","Create calendar event and reviewed invitations","Reply to email thread")))
 from connector_actions import SCHEMAS as EXTRA_ACTIONS, LABELS as EXTRA_LABELS
 SCHEMAS.update(EXTRA_ACTIONS)
+SCHEMAS["github","line_review"] = ("repository","number","head_sha","path","line","body")
+LABELS["github","line_review"] = "Post pull request line comment"
 LABELS.update(EXTRA_LABELS)
 
 def action_catalog(providers):
@@ -131,11 +133,16 @@ def validate_action(spec):
     else:
         match(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9_.-]{1,100}",args["repository"])
         if args["repository"].split("/")[-1] in (".",".."):raise ActionError("Invalid repository.")
-        if a in ("create_issue","comment_issue","submit_review"):
+        if a in ("create_issue","comment_issue","submit_review","line_review"):
             text(args["body"],12000,blank=a=="create_issue")
             if a=="create_issue":text(args["title"],250,single=True)
             else:
                 if type(args["number"]) is not int or not 1<=args["number"]<=1000000000:raise ActionError("Invalid issue or PR number.")
+                if a=="line_review":
+                    from coding_paths import reviewable_path
+                    sha(args["head_sha"])
+                    if not reviewable_path(args["path"]) or type(args["line"]) is not int or not 1<=args["line"]<=10000000:
+                        raise ActionError("Choose an ordinary file and a valid line number.")
                 if a=="submit_review":
                     sha(args["head_sha"])
                     if args["event"] not in ("COMMENT","APPROVE","REQUEST_CHANGES"):raise ActionError("Invalid review event.")
@@ -256,11 +263,15 @@ async def execute_action(spec,token,transport=None):
             elif a=="comment_issue":
                 result=await req("POST",root+"/issues/"+str(v["number"])+"/comments",{"body":v["body"]})
                 fields=("id","html_url","created_at")
-            elif a=="submit_review":
+            elif a in ("submit_review","line_review"):
                 url=root+"/pulls/"+str(v["number"])
                 current=await req("GET",url)
                 if current.get("state")!="open" or current.get("head",{}).get("sha")!=v["head_sha"]:raise ActionError("The reviewed PR head changed. Prepare again.")
-                result=await req("POST",url+"/reviews",{"commit_id":v["head_sha"],"event":v["event"],"body":v["body"]})
+                if a=="line_review":
+                    result=await req("POST",url+"/comments",{"commit_id":v["head_sha"],"side":"RIGHT",
+                        "path":v["path"],"line":v["line"],"body":v["body"]})
+                else:
+                    result=await req("POST",url+"/reviews",{"commit_id":v["head_sha"],"event":v["event"],"body":v["body"]})
                 fields=("id","html_url","state","commit_id")
             elif a=="create_pr":
                 for ref,expected in ((v["head"],v["head_sha"]),(v["base"],v["base_sha"])):

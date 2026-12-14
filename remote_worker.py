@@ -122,6 +122,9 @@ def validate_job(value,account=None):
             raise RemoteError("Source proposals use only the selected GitHub inputs in one read-only request.")
         try:
             result["code"]=remote_coding.validate_target(value["code"])
+            project=result["code"].get("project")
+            if project and ((project["previous"] and "watch" in value) or (project["track_branch"] and "watch" not in value)):
+                raise RemoteError("Only fixed-commit one-time jobs may restore a previous project. Branch tracking requires a schedule.")
             if "check" in result["code"]:
                 if len(prompt)>8000 or (account is not None and account.get("allow_isolated_checks") is not True):
                     raise RemoteError("Use a worker configured for isolated checks and up to 8,000 characters.")
@@ -131,9 +134,9 @@ def validate_job(value,account=None):
         try:
             result["watch"]=remote_watches.checked_watch(value["watch"],providers)
             watch=result["watch"]
-            if "code" in result and ("check" not in result["code"] or watch["limit"]>8 or
+            if "code" in result and ("check" not in result["code"] or watch["limit"]>(32 if "project" in result["code"] else 8) or
                     watch["carry"] or watch["stop"]!="limit"):
-                raise RemoteError("Scheduled source tasks require an isolated check and 1–8 independent runs.")
+                raise RemoteError("Scheduled source tasks require an isolated check and up to 8 selected-file or 32 project runs.")
         except ValueError as exc:
             raise RemoteError(str(exc)) from None
     if "limits" in value:
@@ -607,13 +610,18 @@ class Worker:
                 segment=1
                 target=spec["code"]
                 async with asyncio.timeout_at(deadline):
-                    inputs,receipt=await remote_coding.read_sources(target,await token("github"),secrets_to_hide)
+                    extra={}
+                    if "project" in target:
+                        inputs,original,receipt=await remote_coding.project_inputs(self,owner,spec,await token("github"),secrets_to_hide)
+                        extra["original"]=original
+                    else:
+                        inputs,receipt=await remote_coding.read_sources(target,await token("github"),secrets_to_hide)
                     result({"namespace":"connected_github","name":"pinned_source"},
                            {"repository":target["repository"],"commit":target["base_sha"],"files":receipt})
                     if "check" in target:
                         text,checks=await remote_coding.build_proposal(owner,spec,inputs,receipt,
                             Account().access_token,secrets_to_hide,
-                            lambda _:self.account(owner).get("allow_isolated_checks") is True)
+                            lambda _:self.account(owner).get("allow_isolated_checks") is True,**extra)
                         if _redact_text(text,secrets_to_hide)!=text:
                             raise remote_coding.ProposalError("Build output requires redaction.")
                         stop_build=not checks["observed_zero_exit"] or checks.get("changed_files",0)>0
@@ -717,6 +725,7 @@ class Worker:
                     "health_supported":True,"email_supported":True,"watch_supported":True,
                     "checks_supported":account.get("allow_isolated_checks",False) and "github" in account["providers"],
                     "device_supported":"device_key_sha256" in account,
+                    "project_supported":account.get("allow_isolated_checks",False) and "github" in account["providers"],
                     "proposals_supported":"github" in account["providers"]}
         if method=="GET" and parts==["v1","health"]:
             with self.lock:

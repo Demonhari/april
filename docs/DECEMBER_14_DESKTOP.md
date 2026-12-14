@@ -1,5 +1,7 @@
 # Desktop and hosted workflows, 14 December
 
+See the [GitHub studio and continuity guide](STUDIO_AND_CONTINUITY.md) for newer hosting, device, review, attachment, capture and follow-up options.
+
 Rebuild APRIL from this checkout to get the new desktop controls. Existing accounts can keep using ordinary chat. No server, site, device key, capture session or schedule is created on launch. Each optional service has separate setup. The packaged version number is unchanged.
 
 ## Everyday use
@@ -17,13 +19,13 @@ Rebuild APRIL from this checkout to get the new desktop controls. Existing accou
 
 ## Follow-up work
 
-In **Responsibilities**, link saved work or a schedule. Enable automatic preparation and choose **Run next follow-up once** with the desired model. APRIL requests native confirmation for that revision. When the next eligible evidence change creates a new work item, APRIL consumes the grant before starting a new Work chat. The limit is three segments or 15 minutes. It uses plan allowance and ordinary conversation context. No pending composer materials, private apps or external actions are selected.
+In **Responsibilities**, link saved work or a schedule. Enable automatic preparation and choose a run limit and **Approve follow-up runs** with the desired model. APRIL requests native confirmation for that revision. When the next eligible evidence change creates a new work item, APRIL consumes one run from the grant before starting a new Work chat. The limit is three segments or 15 minutes. It uses plan allowance and ordinary conversation context. No pending composer materials, private apps or external actions are selected.
 
 The Mac must be awake and APRIL must be signed in and running. You can cancel the grant before it fires. An unresolved earlier action blocks another automatic preparation. A changed objective, sign-out or restart requires a new grant. Review progress in Work items. A failed or interrupted task needs manual attention.
 
 ## Review a build without changing the checkout
 
-Choose the same Git project for **Coding workspace** and **Local work**, then open **Scheduled builds**. Select a command, enter the task and choose a delay, interval and count. Zero delay starts the first check immediately. One authorization covers 1–8 runs, spaced 15 minutes to 24 hours apart. Read the scope and digest in the native dialog. The snapshot can include uncommitted work and nonignored new files.
+Choose the same Git project for **Coding workspace** and **Local work**, then open **Scheduled builds**. Select a command, enter the task and choose a delay, interval and count. Zero delay starts the first check immediately. One authorization covers 1–32 runs, spaced 15 minutes to 24 hours apart. Read the scope and digest in the native dialog. The snapshot can include uncommitted work and nonignored new files.
 
 APRIL rechecks the Git snapshot before each run. It creates a disposable directory and requests the chosen command using the official restricted Codex runtime. A run has up to two turns including one repair attempt and a 15-minute deadline. Commands cannot request expanded access or use the network. Supply a runtime with required toolchains already installed. Ignored dependency directories, private paths, generated outputs and the Git database are outside the copy. A project that needs them can fail.
 

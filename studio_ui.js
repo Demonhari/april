@@ -1,0 +1,156 @@
+/* Preview pixels only. The document runs in the separate offline container. */
+(() => {
+  "use strict";
+  const trigger=el("button","","GitHub studio");
+  trigger.id="studio-open";document.querySelector(".workspace-nav").append(trigger);
+  const css=el("style");
+  css.textContent="#studio{width:clamp(410px,46vw,1000px);flex:none;box-sizing:border-box;height:100vh;overflow:auto;background:var(--bg);border-left:1px solid var(--line);padding:18px}#studio input,#studio select{min-width:0;width:100%;box-sizing:border-box}#studio img{width:100%;border:1px solid var(--line);cursor:crosshair;box-sizing:border-box}#studio .section-row{flex-wrap:wrap}#studio pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}#studio .diff-line{width:100%;text-align:left;font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px}#studio .addition{background:#24945721}#studio .removal{background:#c33b3520}#studio summary{cursor:pointer;overflow-wrap:anywhere;padding:8px 0}@media(max-width:950px){#studio{position:fixed;right:0;top:0;z-index:20;width:min(94vw,600px);box-shadow:-8px 0 30px #0002}}";
+  css.textContent+=".composer #composer-recording{width:auto;border-radius:10px;font-size:12px;padding:0 6px}.composer textarea{min-width:0}#studio .stack-field,#studio .field-grid{margin:10px 0}#studio hr{border:0;border-top:1px solid var(--line);margin:22px 0}#studio .diff-line{border-radius:2px}#studio .section-row{gap:6px}#studio button[aria-pressed=true]{background:var(--btn);color:var(--bg)}#studio input,#studio select{margin-top:4px}body:has(#studio:not([hidden])) .composer{flex-wrap:wrap}body:has(#studio:not([hidden])) .composer textarea{order:-1;flex:0 0 100%;width:100%;box-sizing:border-box}body:has(#studio:not([hidden])) #voice-open{margin-left:auto}";
+  document.head.append(css);
+  const panel=el("section");panel.id="studio";panel.hidden=true;panel.setAttribute("aria-label","Repository workspace");
+  panel.innerHTML='<div class="section-row"><h2 class="grow">GitHub studio</h2><button id="studio-close">Close</button></div>'+
+    '<label class="stack-field">Repository<input id="studio-repo" placeholder="owner/project" maxlength="201"></label>'+
+    '<div class="field-grid"><label>Branch<input id="studio-branch" value="main"></label><label>Project folder<input id="studio-root" placeholder="Optional, e.g. web"></label></div>'+
+    '<label>Website source<select id="studio-build"><option value="">Static index.html</option><option value="dist">npm run build → dist</option><option value="build">npm run build → build</option><option value="out">npm run build → out</option></select></label>'+
+    '<p class="caption">Loads a verified copy of the latest commit. Preview requires the isolated container. Builds require Local work and a compatible toolchain.</p>'+
+    '<div class="section-row"><button id="studio-run" class="primary">Preview latest commit</button><button id="studio-stop" hidden>Cancel</button></div>'+
+    '<p id="studio-note" class="caption" role="status"></p><div id="studio-screen" hidden><div id="studio-revision" class="caption"></div><img alt="Offline website preview" id="studio-image">'+
+    '<div class="section-row"><button id="studio-annotate" aria-pressed="false">Comment on a point</button><button id="studio-record">Record demo</button><button id="studio-up">Scroll up</button><button id="studio-down">Scroll down</button></div>'+
+    '<label>Text for focused field<input id="studio-text" maxlength="2000"></label><button id="studio-type">Insert text</button></div>'+
+    '<hr><h3>Pull requests</h3><div class="section-row"><button id="studio-open-prs">Repository</button><button id="studio-review">Requested from me</button><button id="studio-mine">Authored by me</button></div>'+
+    '<p class="caption">First 50 results. Open a request to check for merge markers, focused tests and formatting issues. Select a right-side line for a reviewed comment.</p><div id="studio-prs"></div>';
+  $("main").after(panel);
+  const note=$("studio-note"), image=$("studio-image"), prs=$("studio-prs");
+  let seq=0, scope="", active=null, running=false, recording=false, refresh=false;
+  const feedback=(on)=>{$("studio-annotate").setAttribute("aria-pressed",String(on));image.style.cursor=on?"crosshair":"pointer";};
+  function reset(){
+    seq++;
+    if(running)api().cancel_repository_preview().catch(()=>{});
+    if(active)api().close_interactive_preview(active.session_id).catch(()=>{});
+    running=false;active=null;recording=false;feedback(false);image.removeAttribute("src");
+    $("studio-screen").hidden=$("studio-stop").hidden=true;
+    $("studio-record").textContent="Record demo";$("studio-run").disabled=false;
+    $("studio-text").value=note.textContent=$("studio-revision").textContent="";
+  }
+  function close(){panel.hidden=true;reset();prs.replaceChildren();}
+  trigger.onclick=()=>{if(!panel.hidden){close();return;}panel.hidden=false;
+    if(!$("studio-repo").value){
+      const text=$("input").value.trim()||[...(state.messages||[])].reverse().find(m=>m.role==="user")?.body||"";
+      const repo=text.match(/(?:https:\/\/github\.com\/|\b(?:github|repo|repository)\s+)([a-z0-9][a-z0-9-]{0,99}\/[a-z0-9_.-]{1,100})/i);
+      $("studio-repo").value=repo?repo[1].replace(/\.git$|\.$/i,""):$("coding-publish-repo").value;
+    }
+    $("studio-repo").focus();};
+  $("studio-close").onclick=close;$("studio-stop").onclick=reset;
+  $("studio-run").onclick=async()=>{
+    if(!current||state.temporary||state.private_chat||state.private){note.textContent="Open a saved conversation first.";return;}
+    reset();const stamp=seq;running=true;$("studio-stop").hidden=false;$("studio-run").disabled=true;
+    note.textContent="Checking out and preparing the latest commit…";
+    try{
+      const r=await api().repository_preview(current,$("studio-repo").value.trim(),$("studio-branch").value.trim(),$("studio-root").value.trim(),$("studio-build").value,model());
+      if(seq!==stamp){if(r.value?.session_id)api().close_interactive_preview(r.value.session_id);return;}
+      if(!r.value?.session_id){note.textContent=r.error||"Preview cancelled.";return;}
+      active=r.value;
+      $("studio-revision").textContent=active.repository+" · "+active.branch+" · "+active.commit.slice(0,12)+" · "+active.count+" files · "+active.omitted+" excluded";
+      note.textContent=active.missing?active.missing+" resources unavailable in this offline preview.":"Offline preview. Click to interact or mark an edit.";
+      $("studio-screen").hidden=false;
+    }catch{if(stamp===seq)note.textContent="Could not open this checkout.";}
+    finally{if(stamp===seq){running=false;$("studio-stop").hidden=true;$("studio-run").disabled=false;}}
+  };
+  setInterval(async()=>{
+    if(!active||refresh||document.hidden)return;
+    refresh=true;const a=active;
+    try{
+      const r=await api().preview_frame(a.session_id);
+      if(a!==active)return;
+      if(!/^data:image\/(png|jpeg);base64,/.test(r.value?.data_url||"")){reset();note.textContent=r.error||"Preview expired.";return;}
+      image.src=r.value.data_url;
+      if(recording){
+        const f=await api().preview_demo(a.session_id,"frame");
+        if(a===active&&recording)$("studio-record").textContent="Save demo · "+(f.value||0)+"/30";
+      }
+    }catch{if(a===active){reset();note.textContent="Preview stopped.";}}
+    finally{refresh=false;}
+  },500);
+  async function input(value){
+    const a=active;if(!a)return;
+    const r=await api().preview_input(a.session_id,value);
+    if(r.error&&active===a)note.textContent=r.error;
+  }
+  $("studio-up").onclick=()=>input({kind:"wheel",dx:0,dy:-520});
+  $("studio-down").onclick=()=>input({kind:"wheel",dx:0,dy:520});
+  $("studio-type").onclick=()=>{const field=$("studio-text");if(field.value)input({kind:"text",value:field.value});field.value="";};
+  $("studio-annotate").onclick=()=>feedback($("studio-annotate").getAttribute("aria-pressed")!=="true");
+  image.onclick=async e=>{
+    const a=active;if(!a)return;
+    const b=image.getBoundingClientRect(),x=Math.min(1099,Math.floor((e.clientX-b.x)*1100/b.width)),y=Math.min(759,Math.floor((e.clientY-b.y)*760/b.height));
+    if($("studio-annotate").getAttribute("aria-pressed")!=="true")return input({kind:"click",x,y});
+    feedback(false);
+    const data=image.src, comment=await dialog("Describe this change","The selected preview can be attached to an unsent message.","");
+    if(!comment||active!==a)return;
+    const attached=await action(()=>api().import_gesture_image(current,data.split(",")[1]));
+    if(!attached||active!==a)return;
+    const field=$("input");
+    field.value+=(field.value?"\n":"")+"In "+a.repository+" at "+a.commit+" ("+(a.root||"/")+"), preview position "+x+", "+y+" of 1100 × 760: "+comment;
+    field.dispatchEvent(new Event("input"));field.focus();
+  };
+  $("studio-record").onclick=async()=>{
+    const a=active;if(!a)return;
+    const save=recording;recording=false;
+    const r=await api().preview_demo(a.session_id,save?"save":"begin");
+    if(a!==active)return;
+    recording=!r.error&&(save?!r.value:true);
+    $("studio-record").textContent=recording?"Save demo":"Record demo";
+    note.textContent=r.error||(recording?"Capturing up to 30 preview frames.":"Demo saved.");
+  };
+  async function inbox(repo,number=0,mode="open"){
+    const stamp=seq;
+    const value=await action(()=>api().pull_requests(repo,number,mode));
+    if(!value||stamp!==seq)return;
+    prs.replaceChildren();
+    function link(row){
+      const b=el("button","",row.repository+" #"+row.number+" · "+row.title);
+      b.onclick=()=>inbox(row.repository,row.number);prs.append(b);
+    }
+    if(value.items){value.items.forEach(link);if(!value.items.length)prs.textContent="No matching open requests.";return;}
+    prs.append(el("h3","","#"+value.number+" · "+value.title),el("p","caption",value.head.slice(0,12)+" → "+value.base),
+      el("p","caption",value.checks.join(" · ")||"No check runs reported."));
+    const review=el("button","","Review diff with APRIL"),watch=el("button","","Review new revisions"),end=el("button","","Stop reviews");
+    async function reviewPull(operation){
+      if(seq!==stamp)return;
+      const result=await action(()=>api().watch_pull(current,value.repository,value.number,value.head,model(),operation),true);
+      if(stamp!==seq)return;
+      note.textContent=result?(operation==="stop"?"Automatic reviews stopped.":operation==="watch"?"Reviewing this revision and checking for changes for an hour.":"Review started in chat."):uiError||"Review cancelled.";
+    }
+    review.onclick=()=>reviewPull("once");watch.onclick=()=>reviewPull("watch");end.onclick=()=>reviewPull("stop");
+    prs.append(review,watch,end);
+    if(value.related.length){prs.append(el("strong","","Related branches"));value.related.forEach(link);}
+    if(!value.comments)prs.append(el("p","","Inline comments unavailable."));
+    for(const file of value.files){
+      const box=el("details");
+      const issues=file.rows.filter(r=>r.finding).length;
+      box.append(el("summary","",file.path+(file.partial?" · partial":"")+(issues?" · "+issues+" checks to review":"")));
+      for(const row of file.rows){
+        const line=el(row.line?"button":"div","diff-line "+(row.text[0]==="+"?"addition":row.text[0]==="-"?"removal":""),(row.line||"")+"  "+row.text);
+        if(row.line)line.onclick=async()=>{
+          const body=await dialog("Review line "+row.line,file.path+"\n"+row.text,"");
+          if(!body||stamp!==seq)return;
+          const spec={provider:"github",action:"line_review",arguments:{repository:value.repository,number:value.number,head_sha:value.head,path:file.path,line:row.line,body}};
+          const r=await action(()=>api().prepare_external_action(spec,current));
+          if(r&&stamp===seq){activeExternalReview=r.id;$("external-review-title").textContent=r.label;
+            $("external-review-payload").textContent=r.preview;$("external-review-dialog").showModal();}
+        };
+        box.append(line);
+        if(row.finding)box.append(el("p","caption",row.finding));
+        if(row.line)for(const c of value.comments||[])if(c.path===file.path&&c.line===row.line)box.append(el("p","note",c.author+" · "+c.body));
+      }
+      prs.append(box);
+    }
+  }
+  $("studio-open-prs").onclick=()=>inbox($("studio-repo").value.trim());
+  $("studio-mine").onclick=()=>inbox("",0,"authored");$("studio-review").onclick=()=>inbox("",0,"assigned");
+  document.addEventListener("april:state",()=>{
+    const key=JSON.stringify([accountGeneration,current,state.connected,!!state.private_chat,!!state.temporary]);
+    if(key!==scope){scope=key;close();$("studio-repo").value=$("studio-root").value="";$("studio-branch").value="main";}
+    trigger.disabled=!state.connected||!!state.private_chat||!!state.temporary;
+  });
+})();

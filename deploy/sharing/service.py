@@ -10,9 +10,9 @@ import sqlite3
 import time
 
 if __package__:
-    from . import live, members
+    from . import live, members, team
 else:
-    import live, members
+    import live, members, team
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 500_000
@@ -39,6 +39,8 @@ def content(data):
 def execute(db, op, data, token, admin, now):
     if not isinstance(data,dict) or not isinstance(admin,str) or len(admin)<32:
         raise Invalid()
+    if op=="team":
+        return team.team(db,token,data,now)
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE IF NOT EXISTS documents(
         id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
@@ -145,7 +147,7 @@ def application(environ, start_response):
         if path in assets:
             filename,mime=assets[path]
             return send(200,(ROOT/filename).read_bytes(),mime)
-    if environ["REQUEST_METHOD"]!="POST" or path not in {"/create","/list","/read","/update","/revoke","/splice","/members","/remove","/invite","/comment"}:
+    if environ["REQUEST_METHOD"]!="POST" or path not in {"/team","/create","/list","/read","/update","/revoke","/splice","/members","/remove","/invite","/comment"}:
         return send(404,{})
     try:
         key = os.environ["APRIL_PUBLISH_KEY"]

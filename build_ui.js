@@ -7,8 +7,9 @@
   <label class="stack-field">Required check<select id="build-check"></select></label>
   <div class="field-grid"><label>Start in minutes<input id="build-delay" type="number" min="0" max="1440" value="0"></label>
   <label>Minutes between runs<input id="build-interval" type="number" min="15" max="1440" value="60"></label>
-  <label>Runs<input id="build-count" type="number" min="1" max="8" value="1"></label></div>
+  <label>Runs<input id="build-count" type="number" min="1" max="32" value="1"></label></div>
   <div class="dialog-actions"><button id="build-start" class="primary">Review schedule</button><button id="build-stop">Stop schedule</button><button id="build-history">Refresh results</button></div>
+  <button id="build-pair">Review one run with paired device</button>
   <p class="caption" id="build-status" role="status"></p><div id="build-list"></div><pre class="evidence-json" id="build-report"></pre><button id="build-copy" hidden>Copy patch</button>`;
   $("coding-dialog").querySelector(".dialog-body").append(area);
   for(const check of ["python3 -m unittest discover -s tests","python3 -m pytest","npm test","npm run build","swift test","go test ./...","cargo test --offline"]){
@@ -38,6 +39,11 @@
     if(await action(()=>api().schedule_build($("build-request").value.trim(),model(),$("build-check").value,
       $("build-delay").valueAsNumber,$("build-interval").valueAsNumber,$("build-count").valueAsNumber))){
       $("build-status").textContent="Schedule active. Refresh results to inspect each run.";clear();refresh();
+    }
+  };
+  $("build-pair").onclick=async()=>{
+    if(await action(()=>api().schedule_build($("build-request").value.trim(),model(),$("build-check").value,0,15,1,true))){
+      $("build-status").textContent="Waiting for a decision on the paired device. Stop schedule also revokes this request.";
     }
   };
   $("build-history").onclick=refresh;

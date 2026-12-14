@@ -99,7 +99,9 @@
     <details><summary>Include an independent HTTPS host</summary>
     <p class="caption">Optional. The ZIP includes a Caddy configuration, Docker Compose and hosting instructions. DNS, a server and startup are separate. No upload occurs here.</p>
     <label>Site domain<input type="text" id="site-domain" maxlength="253" placeholder="demo.example.org"></label>
-    <label>Audience<select id="site-access"><option value="restricted">Password required</option><option value="public">Public</option></select></label></details>
+    <label>Audience<select id="site-access"><option value="restricted">Password required</option><option value="public">Public</option></select></label>
+    <label class="check-label"><input type="checkbox" id="site-backend">Include member sign-in, SQLite data, uploads, daily page counts and release switching</label>
+    <p class="caption">Server configuration and account codes are required. Only use with trusted site scripts on a dedicated domain.</p></details>
     <p id="coding-site-summary" class="note" role="status"></p><div id="coding-site-files"></div>
     <details><summary>New hosting service</summary><p class="caption">The ZIP includes static files, their hashes and an optional render.yaml. Review it, publish the source to GitHub, and create a Static Site or Blueprint in your own Render account. Select public visibility and any provider charges there. APRIL has not created a service or public URL.</p><pre id="coding-site-blueprint" class="evidence-json"></pre></details>
     <details><summary>Deploy to an existing Render Static Site</summary><p class="caption">Requires connected GitHub, Render reviewed actions, a publication matching the current source and matching provider build settings. GitHub CI for the exact commit is refreshed during preparation and again after native approval; unavailable, incomplete or nonpassing checks block deployment. This rebuilds the GitHub source on Render.</p>
@@ -133,7 +135,7 @@
   $("coding-site-export").onclick = async () => {
     if (!release) return; const stamp = epoch, id = release.id;
     const domain=$("site-domain").value.trim();
-    const value = await action(() => domain?api().export_site_release(id,domain,$("site-access").value):api().export_site_release(id));
+    const value = await action(() => domain?api().export_site_release(id,domain,$("site-access").value,$("site-backend").checked):api().export_site_release(id));
     if (value && same(stamp) && release?.id === id) $("coding-site-summary").textContent = `Saved ${value.name}. Archive SHA-256 ${value.sha256}. ${value.next_step}`;
   };
   $("coding-site-review").onclick = async () => {
@@ -194,7 +196,7 @@
   function paint() {
     const cap = capabilities(), coding = cap.coding || {};
     const identity = (state.connected ? cap.account_scope || state.email : "") + ":" + (coding.folder || "");
-    if (identity !== scope) { scope = identity; reset(); $("site-domain").value="";$("site-access").value="restricted"; $("coding-site-build").value = ""; $("coding-site-service").value = ""; $("coding-site-page-checks").value = ""; panel.open = false; }
+    if (identity !== scope) { scope = identity; reset(); $("site-domain").value="";$("site-backend").checked=false;$("site-access").value="restricted"; $("coding-site-build").value = ""; $("coding-site-service").value = ""; $("coding-site-page-checks").value = ""; panel.open = false; }
     const busy = localBusy || state.busy || !state.connected || !coding.enabled;
     $("coding-site-prepare").disabled = busy;
     $("coding-site-export").disabled = busy || !release;

@@ -252,3 +252,85 @@ if(share){
     if(changed){event.preventDefault();event.returnValue=true;}
   });
 }else by("publish").hidden=false;
+
+if(!share){
+  by("team").hidden=false;
+  let accountKey="",loaded="",revision=0,dirty=false;
+  const folder=by("team-project"),nameField=by("team-name"),bodyField=by("team-body");
+  const team=(action,data={})=>post("team",{action,project:folder.value,...data},accountKey);
+  const resetTeam=()=>{
+    revision=0;loaded="";dirty=false;
+    for(const id of ["team-name","team-body","team-file","team-note","team-version"])by(id).value="";
+    for(const id of ["team-chat","team-old","team-files"])by(id).replaceChildren();
+  };
+  function clearAccount(){
+    resetTeam();accountKey="";by("team-key").value="";folder.replaceChildren();by("team-work").hidden=true;
+  }
+  function showThread(r){
+    by("team-chat").textContent=r.thread.map(t=>"v"+t.version+" · "+t.actor+" · "+t.kind+"\n"+t.body).join("\n\n");
+  }
+  async function readFile(file){
+    if(dirty&&!confirm("Discard your unsaved draft?"))return;
+    const r=await team("read",{file});
+    if(r.project!==folder.value)return;
+    loaded=nameField.value=file;bodyField.value=r.body;revision=r.version;dirty=false;showThread(r);
+    by("team-old").textContent="";by("team-note").value="";
+    status(r.role+" · "+file+" · v"+revision);
+  }
+  async function list(){
+    const p=folder.value,r=await team("list");
+    if(p!==folder.value)return;
+    by("team-files").replaceChildren();
+    for(const row of r.files){
+      const button=document.createElement("button");button.textContent=row.file+" · v"+row.version;
+      button.onclick=async()=>{try{await readFile(row.file);}catch(e){status(e.message);}};
+      by("team-files").append(button);
+    }
+    status(r.role+" · "+folder.value);
+  }
+  run("team-login",async()=>{
+    const candidate=by("team-key").value;clearAccount();
+    const result=await post("team",{action:"projects"},candidate);accountKey=candidate;
+    for(const [project,role] of Object.entries(result.projects))folder.add(new Option(project+" · "+role,project));
+    by("team-work").hidden=!folder.value;
+    if(folder.value)await list();
+  });
+  run("team-out",async()=>{clearAccount();status("Signed out.");});
+  folder.onchange=()=>{resetTeam();by("team-list").click();};
+  bodyField.oninput=()=>{dirty=true;};
+  by("team-file").onchange=async()=>{
+    const file=by("team-file").files[0];if(!file)return;
+    if(file.size>100000){status("Choose a text file up to 100 KB.");return;}
+    if(dirty&&!confirm("Replace the unsaved draft with this file?"))return;
+    bodyField.value=await file.text();nameField.value=file.name;dirty=true;
+  };
+  run("team-list",list);
+  run("team-history",async()=>{
+    const r=await team("read",{file:loaded,revision:by("team-version").valueAsNumber});
+    if(r.file===loaded&&r.project===folder.value)by("team-old").textContent="v"+r.version+" · "+r.actor+"\n"+r.body;
+  });
+  run("team-save",async()=>{
+    const file=nameField.value,body=bodyField.value,p=folder.value;
+    if(!confirm("Save this text for the members of "+p+"?"))return;
+    const result=await team("save",{file,body,version:file===loaded?revision:0});
+    if(p===folder.value&&file===nameField.value){loaded=file;revision=result.version;dirty=bodyField.value!==body;await list();}
+  });
+  for(const [id,op] of [["team-comment","message"],["team-request","request"]])run(id,async()=>{
+    if(loaded!==nameField.value||dirty||!revision)throw Error("Save or open the current document first.");
+    const body=by("team-note").value;
+    await team(op,{file:loaded,version:revision,body});
+    if(by("team-note").value===body)by("team-note").value="";
+    showThread(await team("read",{file:loaded}));
+  });
+  setInterval(async()=>{
+    if(!accountKey||!loaded||document.hidden||working)return;
+    const k=accountKey;
+    try{
+      const r=await team("read",{file:loaded});
+      if(k!==accountKey||r.file!==loaded||folder.value!==r.project)return;
+      showThread(r);
+      if(r.version!==revision)status("A new revision is available. Reopen it to compare before saving.");
+    }catch(e){if(e.code===403&&k===accountKey)clearAccount();status(e.message);}
+  },7000);
+  window.addEventListener("pagehide",clearAccount);
+}

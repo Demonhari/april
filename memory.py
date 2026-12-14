@@ -57,7 +57,7 @@ def memory_candidates(text):
         if match:
             output.append({"key": "time zone", "content": line, "category": "preference"})
             continue
-        project = re.fullmatch(r"(?:Our|My|This project's|Our project's) (goal|deadline|tech stack|coding standard|project name|project goal|project deadline|target platform) is [^{}\n]{2,240}[.!]?", line, re.I)
+        project = re.fullmatch(r"(?:Our|My|This project's|Our project's) (goal|deadline|tech stack|coding standard|project name|project goal|project deadline|target platform|release date|deployment target|test command|preferred framework|default branch|design system|review process|supported language) is [^{}\n]{2,240}[.!]?", line, re.I)
         if project:
             output.append({"key":"project " + project[1].lower().removeprefix("project "),
                            "content":line, "category":"project"})
@@ -110,6 +110,9 @@ def memory_candidates(text):
             and not _SENSITIVE.search(statement)):
         patterns = (
             ("current work goal", r"My current (?:work|project) goal is to (?:build|finish|ship|complete|improve|release|test|document|learn) [A-Za-z0-9][A-Za-z0-9 /_-]{2,160}[.!]?", "project"),
+            ("current focus", r"I(?: am|'m) (?:currently )?(?:working on|building|maintaining|learning) [\w][\w /+.-]{2,120}[.!]?", "project"),
+            ("primary editor", r"My (?:primary|default) editor is [\w +.-]{2,50}[.!]?", "fact"),
+            ("working hours", r"My (?:usual )?working hours are [0-9: aApPmM\-]{3,32}[.!]?", "fact"),
             ("current work role", r"I work as (?:a |an )?(?:software engineer|developer|product manager|designer|data analyst|project manager|researcher|CTO|engineering manager)[.!]?", "fact"),
         )
         for key, pattern, category in patterns:

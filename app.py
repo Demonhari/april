@@ -81,6 +81,10 @@ from recording_analysis_capabilities import RecordingAnalysisMixin
 from memory_profile_capabilities import MemoryProfileCapabilitiesMixin
 from assistant_desktop_capabilities import AssistantDesktopMixin
 from build_capabilities import BuildMixin
+from team_capabilities import TeamMixin
+from pair_capabilities import PairMixin
+from activity_capabilities import ActivityMixin
+from studio_capabilities import StudioMixin
 from capture_capabilities import CaptureMixin
 
 USAGE_URL = "https://chatgpt.com/#settings/usage"
@@ -138,7 +142,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -174,6 +178,12 @@ class Bridge(CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin
         self._identity()
 
     def _identity(self):
+        self._stop_reviews()
+        self._stop_table()
+        self._team_copy=None
+        self._end_pair()
+        self._activity=None
+        self._stop_studio()
         self._discard_capture()
         self._stop_build()
         self._follow_permissions={}
@@ -1197,7 +1207,14 @@ class Bridge(CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin
                         if namespace=="browser" and options.get("browser") and self.browser:
                             return await self.browser.run(owner,call)
                         if namespace=="desktop" and options.get("desktop") and self.desktop:
-                            return await self.desktop.run(owner,call)
+                            desktop=self.desktop
+                            receipt=await desktop.run(owner,call)
+                            if selected is self.store and getattr(self,"_activity",None):
+                                try:
+                                    self._observed_action(owner,chat_id,desktop,receipt,name,args)
+                                except Exception:
+                                    self._activity=None
+                            return receipt
                         if namespace=="images" and options.get("images"):
                             if name in {"generate","apply_visual_edit","animate"}:
                                 return await optional_request(lambda approve:self.images.run(owner,chat_id,name,args,options.get("_turn_files",[]),approve),"images",name,{"model":args.get("model")})

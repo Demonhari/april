@@ -1,6 +1,23 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>APRIL · Shared work</title><link rel="stylesheet" href="/ui.css"><script src="/ui.js" defer></script>
 <main><header>APRIL <span>Shared work</span></header>
+<section id="team" hidden><h1>Team projects</h1>
+<label>Account key<input id="team-key" type="password" autocomplete="off"></label>
+<button id="team-login">Sign in</button><button id="team-out">Sign out</button>
+<div id="team-work" hidden>
+<label>Project<select id="team-project"></select></label>
+<button id="team-list">List documents</button><div id="team-files"></div>
+<label>Document name<input id="team-name" placeholder="launch-plan.md" maxlength="80"></label>
+<label>Load a text file into your draft<input id="team-file" type="file" accept=".txt,.md,.json,.csv"></label>
+<textarea id="team-body" aria-label="Project document" maxlength="100000"></textarea>
+<button id="team-save">Save revision</button>
+<label>Earlier version<input type="number" min="1" id="team-version"></label>
+<button id="team-history">Preview revision</button><pre id="team-old"></pre>
+<h2>Conversation</h2><pre id="team-chat"></pre>
+<textarea id="team-note" aria-label="Message" maxlength="2000"></textarea>
+<button id="team-comment">Send message</button><button id="team-request">Request an APRIL edit</button>
+<p>Open the project and document in APRIL to review AI requests. Only reviewed revisions are published.</p>
+</div></section>
 <section id="publish" hidden>
 <h1>Share a copy</h1>
 <p>Choose a text file or paste content. Anyone with a link can copy it until expiry or revocation. The host stores plaintext. Remove sensitive details first.</p>

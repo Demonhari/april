@@ -34,17 +34,31 @@
     if(e.dataTransfer.types.includes("Files")){e.preventDefault();prompt.classList.add("drop-ready");}
   });
   prompt.addEventListener("dragleave",()=>prompt.classList.remove("drop-ready"));
-  for (const kind of ["paste","drop"]) prompt.addEventListener(kind,e=>{
+  for (const kind of ["paste","drop"]) prompt.addEventListener(kind,async e=>{
     prompt.classList.remove("drop-ready");
     const transfer=e.clipboardData||e.dataTransfer;
     if(!transfer?.files.length)return;
     e.preventDefault();
     const file=transfer.files[0], id=current, seq=accountGeneration;
     if(!e.isTrusted||!state.connected||state.temporary||state.private_chat||state.private||localBusy||state.busy){
-      message.textContent="Use an idle ordinary chat to import images.";return;
+      message.textContent="Use an idle ordinary chat to import files.";return;
     }
-    if(transfer.files.length!==1||!["image/png","image/jpeg","image/webp"].includes(file.type)||file.size>12582912){
-      message.textContent="Paste or drop one PNG, JPEG or WebP up to 12 MiB.";return;
+    const files=Array.from(transfer.files);
+    if(files.length>10||files.reduce((n,f)=>n+f.size,0)>32*1024*1024){
+      message.textContent="Choose up to ten files totalling 32 MiB.";return;
+    }
+    if(files.length!==1||!["image/png","image/jpeg","image/webp"].includes(file.type)){
+      try{
+        const items=await Promise.all(files.map(f=>new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve({name:f.name,data:reader.result.split(",")[1]});
+          reader.onerror=reject;reader.readAsDataURL(f);
+        })));
+        if(seq!==accountGeneration||id!==current)return;
+        const saved=await action(()=>api().import_gesture_files(id,items));
+        if(seq===accountGeneration&&id===current)message.textContent=saved?"Saved and attached "+items.length+" files.":uiError||"";
+      }catch{message.textContent="Could not read those files.";}
+      return;
     }
     const reader=new FileReader();
     reader.onerror=()=>{message.textContent="Could not read that image.";};
@@ -66,7 +80,7 @@
     if(!rows.length)list.append(el("p","caption","Install or create a skill first."));
     for(const rule of rows){
       const field=el("input"), row=el("div","rule-editor"), save=el("button","","Save"), remove=el("button","","Remove");
-      field.placeholder="Trigger phrase";field.maxLength=90;field.value=rule.phrase||"";field.setAttribute("aria-label","Phrase for "+rule.title);
+      field.placeholder="Phrase or alternatives separated by |";field.maxLength=90;field.value=rule.phrase||"";field.setAttribute("aria-label","Phrase for "+rule.title);
       const update=async v=>{
         if(seq!==accountGeneration)return;
         if(await action(()=>api().set_skill_trigger(rule.id,rule.revision,v)))$("manage-skill-rules").click();
@@ -86,7 +100,7 @@
     view.replaceChildren();
     for(const d of data){
       const table=el("table"),head=el("tr");
-      const fields=["column","numeric","missing","other","minimum","mean","median","maximum","outliers"];
+      const fields=["column","numeric","missing","other","minimum","mean","median","maximum","q1","q3","deviation","outliers"];
       for(const name of fields)head.append(el("th","",name));
       table.append(head);
       for(const c of d.columns){
@@ -96,6 +110,31 @@
       }
       view.append(el("h4","",d.name+" · "+d.rows+" rows"),table,el("p","caption","Outliers are outside the quartiles by more than 1.5 times the interquartile range."));
     }
+  };
+  const oneOff=el("details");
+  oneOff.innerHTML='<summary>One-time Python analysis with Local work</summary>'+
+    '<p class="caption">Use your restricted Codex runtime and Python standard library on copies of selected tables. No Docker image needed.</p>'+
+    '<label class="stack-field">Question<textarea id="table-question" rows="3" maxlength="4000"></textarea></label>'+
+    '<button id="table-run">Review and analyze</button><button id="table-cancel" hidden>Cancel</button>'+
+    '<pre class="evidence-json" id="table-report"></pre>';
+  view.after(oneOff);
+  let analysisSeq=0;
+  function stopTable(){
+    analysisSeq++;
+    if($("table-run").disabled)api().stop_analysis_copy().catch(()=>{});
+    $("table-run").disabled=false;$("table-cancel").hidden=true;
+    $("table-report").textContent="";
+  }
+  $("table-cancel").onclick=stopTable;
+  $("table-run").onclick=async()=>{
+    const stamp=++analysisSeq, report=$("table-report");
+    $("table-run").disabled=true;$("table-cancel").hidden=false;report.textContent="Waiting for analysis…";
+    try{
+      const r=await api().restricted_analysis(current,window.aprilAnalysisSelection(),model(),$("table-question").value);
+      if(stamp!==analysisSeq)return;
+      report.textContent=r.value?"Observed successful exit · "+r.value.digest.slice(0,12)+"\n\n"+r.value.report+"\n\n"+r.value.code:r.error||"Cancelled.";
+    }catch{if(stamp===analysisSeq)report.textContent="Analysis interrupted.";}
+    finally{if(stamp===analysisSeq){$("table-run").disabled=false;$("table-cancel").hidden=true;}}
   };
   let timer, key="", context="";
   $("prepare-python").onclick=async()=>{
@@ -115,7 +154,7 @@
       key=who;clearTimeout(timer);$("skill-match-enabled").checked=false;$("skill-rules").replaceChildren();status.textContent="";$("prepare-python").disabled=false;$("sort-chats").value="recent";
     }
     const newContext=JSON.stringify([key,current,(capabilities().datasets||[]).map(d=>d.id)]);
-    if(context!==newContext){context=newContext;view.replaceChildren();message.textContent="";}
+    if(context!==newContext){context=newContext;stopTable();$("table-question").value="";view.replaceChildren();message.textContent="";}
     $("prepare-python").hidden=!!capabilities().analytics?.available;
     $("skill-match-enabled").disabled=!!(state.temporary||state.private_chat||state.private);
   });

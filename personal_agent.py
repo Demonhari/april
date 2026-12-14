@@ -337,6 +337,27 @@ class PersonalAgent:
             return {"id": action_id, "work_id": work_id, "created": True, "available": True,
                 "note": "Next action saved with its evidence checkpoint. Open Work items to review and run it."}
 
+    @staticmethod
+    def _linked_digest(view):
+        # A completed automatic follow-up is context for the owner. It must
+        # never be the change that authorizes another automatic follow-up.
+        sources=view["sources"]
+        return "links:"+_digest(comparison_evidence({k:sources.get(k,[]) for k in ("work","schedules")}))
+
+    @staticmethod
+    def _next_evidence_check(row,view,now,adaptive):
+        due=now+row["cadence_seconds"]
+        if not adaptive:
+            return due
+        sources=view["sources"]
+        if any(task.get("status")=="running" for task in sources.get("work",[])):
+            due=min(due,now+300)
+        for job in sources.get("schedules",[]):
+            at=job.get("next_due")
+            if job.get("enabled") and isinstance(at,(float,int)):
+                due=min(due,max(now+300,at+60))
+        return due
+
     def _auto_queue_status(self, owner, row):
         saved = self.store.db.execute(
             "SELECT revision,next_check FROM responsibility_auto_queue WHERE owner=? AND responsibility_id=?",
@@ -361,10 +382,10 @@ class PersonalAgent:
                 self.store.db.execute("""INSERT INTO responsibility_auto_queue VALUES(?,?,?,?,?)
                     ON CONFLICT(owner,responsibility_id) DO UPDATE SET revision=excluded.revision,
                     evidence_digest=excluded.evidence_digest,next_check=excluded.next_check""",
-                    (owner, ident, revision, view["evidence_digest"], time.time() + row["cadence_seconds"]))
+                    (owner, ident, revision, self._linked_digest(view), time.time() + row["cadence_seconds"]))
             return self._auto_queue_status(owner, row)
 
-    def auto_queue_due(self, owner):
+    def auto_queue_due(self, owner, adaptive=()):
         """Prepare local review items from changed saved evidence; never execute them.
 
         The revision-bound opt-in and original checkpoint deduplication survive
@@ -385,17 +406,20 @@ class PersonalAgent:
                 view = self._view(owner, row, now)
                 digest = policy["evidence_digest"]
                 latest = view["latest_action"]
-                if view["evidence_digest"] != digest and (not latest or latest["status"] == "complete"):
+                linked=self._linked_digest(view)
+                if not digest.startswith("links:") and view["evidence_digest"]==digest:
+                    digest=linked
+                if linked != digest and (not latest or latest["status"] == "complete"):
                     # Queue already binds the exact evidence and revision, and
                     # never starts work or grants access to tools.
                     result = self.queue(owner, ident, row["revision"], view["review_digest"])
-                    digest = view["evidence_digest"]
+                    digest = linked
                     if result["created"]:
                         created.append(result["work_id"])
                 with self.store.db:
                     self.store.db.execute("""UPDATE responsibility_auto_queue SET evidence_digest=?,next_check=?
                         WHERE owner=? AND responsibility_id=? AND revision=?""",
-                        (digest, now + row["cadence_seconds"], owner, ident, row["revision"]))
+                        (digest, self._next_evidence_check(row,view,now,(owner,ident,row["revision"]) in adaptive), owner, ident, row["revision"]))
         return created
 
     def activity(self, owner, ident):

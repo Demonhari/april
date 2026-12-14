@@ -25,7 +25,7 @@ def invitation(value):
 
 
 async def exchange(origin,key,op,data,transport=None):
-    if op not in ("read","update"):
+    if op not in ("read","update","team"):
         raise ChatError("Unknown sharing action.")
     try:
         if transport is None:

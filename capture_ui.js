@@ -4,11 +4,14 @@
     <p class="caption">macOS 15 or later. Meeting audio is transcribed on this Mac. For screen or camera sharing, start a linked real-time conversation first. Closing Voice stops capture.</p>
     <label class="stack-field">Source<select id="capture-mode"><option value="meeting">Meeting · microphone and system audio</option><option value="screen">Share main screen</option><option value="camera">Share camera</option></select></label>
     <label id="capture-question-row" class="stack-field" hidden>Question for each sampled frame<input id="capture-question" maxlength="1000" placeholder="Tell me when the build completes"></label>
+    <label class="check-label"><input type="checkbox" id="capture-long">Extend meeting to 4 hours or visuals to 10 minutes (up to 60 frames)</label>
     <div class="dialog-actions"><button id="capture-begin">Review and start</button><button id="capture-stop" disabled>Stop capture</button></div>
     <p role="status" class="note" id="capture-state"></p>
-    <div id="meeting-review"><label class="stack-field">Transcript<textarea id="meeting-transcript" rows="6" maxlength="80000"></textarea></label>
+    <div id="meeting-review"><label class="stack-field">Transcript<textarea id="meeting-transcript" rows="6" maxlength="400000"></textarea></label>
+    <div class="section-row"><button id="meeting-events">Read Calendar</button><select aria-label="Calendar event" id="meeting-event"></select><button id="meeting-link">Add to notes</button></div>
+    <label class="stack-field">Summary focus<input id="meeting-focus" maxlength="400" placeholder="My action items and launch risks"></label>
     <label class="stack-field">My notes<textarea id="meeting-notes" rows="3" maxlength="12000"></textarea></label>
-    <div class="dialog-actions"><button id="meeting-save">Save page in Space</button><button id="meeting-draft">Draft summary request</button><button id="meeting-clear">Discard</button></div></div>`;
+    <div class="dialog-actions"><button id="meeting-summary">Summarize and draft actions</button><button id="meeting-save">Save page in Space</button><button id="meeting-draft">Draft summary request</button><button id="meeting-clear">Discard</button></div></div>`;
   dialog.querySelector(".dialog-body").append(section);
   const mode=$("capture-mode"), transcript=$("meeting-transcript"), notes=$("meeting-notes"), status=$("capture-state");
   let job=null, generation=0, scope="", busy=false;
@@ -18,7 +21,7 @@
     $("capture-begin").disabled=busy||!!job||!current||!state.connected||!!state.temporary||!!state.private_chat||!!state.private;
     $("capture-stop").disabled=!job;
     transcript.readOnly=!!job;
-    for(const id of ["meeting-save","meeting-draft","meeting-clear"])$(id).disabled=!!job||busy;
+    for(const id of ["meeting-save","meeting-draft","meeting-clear","meeting-summary","capture-long"])$(id).disabled=!!job||busy;
   };
   function show(value){
     if(value.mode==="meeting")transcript.value=value.transcript;
@@ -43,7 +46,7 @@
     if(mode.value==="meeting"&&transcript.value){status.textContent="Save or discard the existing transcript first.";return;}
     const chat=current, stamp=++generation;
     busy=true;paint();
-    const r=await action(()=>api().begin_capture(chat,mode.value,$("voice-locale").value||"en-US",$("capture-question").value.trim()));
+    const r=await action(()=>api().begin_capture(chat,mode.value,$("voice-locale").value||"en-US",$("capture-question").value.trim(),$("capture-long").checked));
     busy=false;
     if(r?.id){
       if(stamp!==generation||current!==chat||!dialog.open){await api().capture_progress(chat,r.id,true);}
@@ -55,11 +58,31 @@
   dialog.addEventListener("close",()=>{if(job)poll(true);});
   $("capture-stop").onclick=()=>poll(true);
   const body=()=>"# Meeting notes\n\n"+notes.value.trim()+"\n\n## Transcript\n\n"+transcript.value.trim();
+  $("meeting-events").onclick=async()=>{
+    const stamp=generation;
+    const rows=await action(()=>api().meeting_events(current));
+    if(!Array.isArray(rows)||stamp!==generation)return;
+    const events=$("meeting-event");events.replaceChildren();
+    for(const row of rows)events.add(new Option(row.when+" "+row.title,row.title));
+    if(!rows.length)status.textContent="No events in this time window.";
+  };
+  $("meeting-link").onclick=()=>{if($("meeting-event").value)notes.value+="\n"+$("meeting-event").value;};
+  $("meeting-summary").onclick=async()=>{
+    const stamp=generation;
+    const ok=await action(()=>api().meeting_summary(current,model(),transcript.value,notes.value,$("meeting-focus").value));
+    if(ok&&stamp===generation)dialog.close();
+  };
   $("meeting-save").onclick=async()=>{
     if(!transcript.value.trim()&&!notes.value.trim())return;
     const stamp=generation;
-    const r=await action(()=>api().space_save(current,"page","Meeting · "+new Date().toLocaleString(),{body:body()}));
-    if(r&&stamp===generation)status.textContent="Page saved in Space.";
+    const text=body(),chat=current,title="Meeting · "+new Date().toLocaleString();
+    const sections=text.match(/[\s\S]{1,100000}/gu)||[];
+    for(const [i,part] of sections.entries()){
+      if(stamp!==generation||current!==chat)return;
+      const r=await action(()=>api().space_save(chat,"page",title+(sections.length>1?" · Part "+(i+1):""),{body:part}));
+      if(!r||stamp!==generation)return;
+      status.textContent=(i+1)+" of "+sections.length+" pages saved in Space.";
+    }
   };
   $("meeting-draft").onclick=()=>{
     if(!transcript.value.trim()&&!notes.value.trim())return;
@@ -72,7 +95,8 @@
     const key=JSON.stringify([state.connected,capabilities().account_scope||state.email,current]);
     if(key!==scope){
       scope=key;if(job)poll(true);generation++;job=null;
-      transcript.value=notes.value=status.textContent=$("capture-question").value="";
+      $("meeting-event").replaceChildren();$("capture-long").checked=false;
+      transcript.value=notes.value=status.textContent=$("meeting-focus").value=$("capture-question").value="";
     }
     paint();
   });

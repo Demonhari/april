@@ -85,6 +85,7 @@ class PreviewCapabilitiesMixin:
 
     def _close_interactive_preview(self):
         current=getattr(self,"_interactive_preview",None)
+        self._demo=None
         self._interactive_preview=None
         self._interactive_preview_id=None
         if current is not None:

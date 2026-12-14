@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 
 from git_changes import GitClient, ChangeError, validate_change
 from work_engine import _redact_text
@@ -13,6 +14,22 @@ class ProposalError(ValueError):
 
 
 def validate_target(value):
+    if isinstance(value,dict) and "project" in value:
+        opts=value["project"]
+        if (not isinstance(opts,dict) or set(opts)!={"root","packages","previous","track_branch"}
+                or type(opts["packages"]) is not bool or type(opts["track_branch"]) is not bool
+                or not isinstance(opts["previous"],str) or not re.fullmatch(r"(?:[0-9a-f]{32})?",opts["previous"])
+                or "check" not in value or not isinstance(value.get("paths"),list)):
+            raise ProposalError("Review project scope, check, dependencies and optional prior job.")
+        from repo_snapshot import project_root
+        from chat import ChatError
+        try:
+            project_root(opts["root"])
+        except ChatError:
+            raise ProposalError("Choose an ordinary project folder.") from None
+        # The common GitHub validator needs a path even when there are no proposed additions.
+        base=validate_target({k:v for k,v in value.items() if k!="project"} | {"paths":value["paths"] or ["README.md"]})
+        return base | {"paths":base["paths"] if value["paths"] else [], "project":dict(opts)}
     check=None
     if isinstance(value,dict) and "check" in value:
         from isolated_checks import CHECKS
@@ -168,20 +185,72 @@ def proposal(target, inputs, output, *, secrets=()):
             "\n\n```april-github-edit\n"+encoded+"\n```"), checks
 
 
-async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,authorize):
+async def project_inputs(worker,owner,spec,token,secrets):
+    from repo_snapshot import checkout
+    from chat import ChatError
+    target=spec["code"]
+    options=target["project"]
+    try:
+        files,info=await checkout(target["repository"],target["branch"],token,root=options["root"],
+            expected="" if options["track_branch"] else target["base_sha"],secrets=secrets,additions=target["paths"])
+    except ChatError:
+        raise ProposalError("Could not verify project checkout. Check the head, archive, paths and limits.") from None
+    target["base_sha"]=info["commit"]
+    original=dict(files)
+    if options["previous"]:
+        parent=worker.detail(owner,options["previous"])
+        prior=parent["spec"].get("code",{})
+        if (parent["state"]!="completed" or "project" not in prior or prior["project"]["track_branch"]
+                or prior["project"]["root"]!=options["root"] or prior["paths"]!=target["paths"]
+                or any(target[k]!=prior[k] for k in ("repository","branch","base_sha"))):
+            raise ProposalError("Choose a completed project job with the same branch, commit and scope.")
+        marker="\n\n```april-github-edit\n"
+        if marker in parent["result"]:
+            change=validate_change(json.loads(parent["result"].split(marker,1)[1].split("\n```",1)[0]))
+            if any(target[k]!=change[k] for k in ("repository","branch","base_sha")):
+                raise ProposalError("The previous change belongs to another snapshot.")
+            for row in change["files"]:
+                full=row["path"]
+                prefix=options["root"]+"/" if options["root"] else ""
+                path=full[len(prefix):]
+                if (not full.startswith(prefix) or path not in files or
+                        row["operation"]!=("replace" if files[path] else "create")):
+                    raise ProposalError("The previous edit is outside the current source.")
+                files[path]=(row["body"].encode(),files[path][1] if files[path] else "100644")
+    return files, original, info
+
+
+async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,authorize,original=None):
     """Only the separate opt-in runtime sees a disposable copy. GitHub stays GET-only."""
     from isolated_checks import run_copy
     target=spec["code"]
-    modes={r["path"]:r.get("mode","100644") for r in receipt}
-    data={p:(v.encode(),modes[p]) if v is not None else None for p,v in inputs.items()}
+    project=target.get("project")
+    if project:
+        data=inputs
+    else:
+        modes={r["path"]:r.get("mode","100644") for r in receipt}
+        data={p:(v.encode(),modes[p]) if v is not None else None for p,v in inputs.items()}
     result=await run_copy(owner,spec["model"],spec["prompt"],target["check"],data,token_supplier,
-                          authorize,secrets=secrets)
+                          authorize,secrets=secrets,**({"packages":project["packages"]} if project else {}))
     files=result.pop("files")
+    if project:
+        from isolated_checks import changed_files
+        after=dict(data)
+        for row in files:
+            path=row["path"]
+            after[path]=(row["body"].encode(),data[path][1] if data[path] else "100644")
+        files=changed_files(original,after,secrets)
+        if project["root"]:
+            for row in files:
+                row["path"]=project["root"]+"/"+row["path"]
+        result["commit"]=target["base_sha"]
     result["changed_files"]=len(files)
     result.pop("report",None)
     status="Observed zero exit" if result["observed_zero_exit"] else "No confirmed passing check"
     text=(status+" for `"+target["check"]+"` on the selected copy. Attempts: "+str(result["attempts"])+
           ". Source SHA-256: `"+result["final"]+"`. Verify the returned files in the full project before publication.")
+    if project:
+        text+=" Project commit: "+target["base_sha"]+"."
     if files:
         change=validate_change({k:target[k] for k in ("repository","branch","base_sha")} |
                                {"message":"Review isolated workspace changes","files":files})

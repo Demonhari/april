@@ -27,14 +27,15 @@ def rules(skills, owner):
 
 def set_rule(skills, owner, ident, revision, phrase, confirm):
     if (type(revision) is not int or not isinstance(ident, str) or not isinstance(phrase, str)
-            or len(phrase)>90 or (phrase and (len(words(phrase))<3 or not phrase.isprintable()))):
+            or len(phrase)>90 or (phrase and (any(len(words(part))<3 for part in phrase.split("|")) or not phrase.isprintable()))):
         raise ChatError("Use a short phrase with at least three letters or numbers.")
     rules(skills, owner)
     row = skills.get(owner, ident)
     if row["revision"] != revision:
         raise ChatError("Reload the changed skill first.")
+    phrase=" | ".join(words(part) for part in phrase.split("|"))
     if phrase and not confirm("Automatically use this skill?",
-            f'When your submitted request contains “{words(phrase)}”, use {row["title"]} revision {revision}.\n'
+            f'When your submitted request contains any of these phrases “{phrase}”, use {row["title"]} revision {revision}.\n'
             'Applies to ordinary chats while matching is enabled. App access stays separate.\n\n'+row["instructions"]):
         return False
     with skills.store.lock, skills.store.db:
@@ -42,7 +43,7 @@ def set_rule(skills, owner, ident, revision, phrase, confirm):
             raise ChatError("The skill changed during review.")
         if phrase:
             skills.store.db.execute("INSERT OR REPLACE INTO skill_triggers VALUES(?,?,?,?)",
-                                    (owner, ident, revision, words(phrase)))
+                                    (owner, ident, revision, phrase))
         else:
             skills.store.db.execute("DELETE FROM skill_triggers WHERE owner=? AND skill_id=?", (owner, ident))
     return True
@@ -53,7 +54,7 @@ def route_skills(skills, owner, text, manual):
         return []
     query = " "+words(text)+" "
     candidates = [s for s in rules(skills, owner) if s["approved"]==s["revision"]
-                  and s["id"] not in manual and " "+s["phrase"]+" " in query]
+                  and s["id"] not in manual and any(" "+p.strip()+" " in query for p in s["phrase"].split("|"))]
     chosen = []
     for row in sorted(candidates, key=lambda item: -len(item["phrase"])):
         if len(chosen)+len(manual)>=6:
@@ -107,7 +108,7 @@ def profile(dataset):
             values.sort()
             q1,q2,q3=statistics.quantiles(values,n=4,method="inclusive") if len(values)>1 else values*3
             low,high=q1-1.5*(q3-q1),q3+1.5*(q3-q1)
-            item.update(minimum=values[0],mean=statistics.fmean(values),median=q2,maximum=values[-1],
+            item.update(q1=q1,q3=q3,deviation=statistics.pstdev(values),minimum=values[0],mean=statistics.fmean(values),median=q2,maximum=values[-1],
                         outliers=sum(n<low or n>high for n in values))
         result.append(item)
     return {"name":dataset.name,"rows":len(dataset.rows),"columns":result}

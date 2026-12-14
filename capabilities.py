@@ -777,6 +777,12 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
 
     def close_capabilities(self):
         with self.guard:
+            self._stop_reviews()
+            self._stop_table()
+            self._team_copy=None
+            self._end_pair()
+            self._activity=None
+            self._stop_studio()
             self._discard_capture()
             self._stop_build()
             self._follow_permissions={}

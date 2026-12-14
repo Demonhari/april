@@ -4,7 +4,9 @@ import re
 from chat import ChatError
 
 
-def configuration(host, access):
+def configuration(host, access, backend=False):
+    if type(backend) is not bool:
+        raise ChatError("Choose static or application hosting.")
     if not isinstance(host,str) or len(host)>253 or access not in ("restricted","public"):
         raise ChatError("Choose a domain and access mode.")
     host=host.lower().strip()
@@ -31,4 +33,59 @@ def configuration(host, access):
             "Keep the password and hash outside the site folder.\n\n")
     instructions+=("From the unpacked directory run `docker compose up -d`. Verify the HTTPS page and access settings. "
                    "Run `docker compose down` to stop serving it. Keep certificate volumes across updates.\n")
-    return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions}
+    if not backend:
+        return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions}
+    from pathlib import Path
+    server=server.replace("    file_server\n", """    handle /_april/* {
+        reverse_proxy storage:8080 {
+            header_up -Authorization
+            header_up -Cookie
+        }
+    }
+    handle {
+        @pages {
+            method GET
+            path / *.html
+        }
+        forward_auth @pages storage:8080 {
+            uri /count
+            header_up -Authorization
+            header_up -Cookie
+        }
+        file_server
+    }
+""")
+    compose=compose.replace("./site:/srv:ro","./${SITE_RELEASE:-site}:/srv:ro")
+    compose=compose.replace("\nvolumes:\n", """
+    depends_on:
+      - storage
+  storage:
+    build: ./april-service
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    environment:
+      SITE_ORIGIN: "https://"""+host+""""
+      SITE_ACCOUNTS: "${SITE_ACCOUNTS:?Set the member digest mapping}"
+      SITE_ADMIN: "${SITE_ADMIN:-}"
+    volumes:
+      - records:/data
+volumes:
+  records:
+""")
+    instructions=instructions.replace("This configuration serves only the site directory. It does not execute a server backend.",
+        "This export runs a separate Python service on the private Compose network. Review all site scripts, which share the member origin.")
+    instructions+="""
+## Member storage and rollbacks
+
+Before starting, generate an independent code for each member on your server. Run python3 -c 'import secrets,hashlib; k=secrets.token_urlsafe(32); print(k,hashlib.sha256(k.encode()).hexdigest())' privately. Deliver each code only to its member.
+Set SITE_ACCOUNTS to a JSON object mapping each unique username to the corresponding SHA-256 hex digest. Set SITE_ADMIN to one username to see daily page request counts. Restart with docker compose up -d --build --force-recreate after changes. Keep the Compose project name and records volume stable.
+
+Sign in at /_april/ for per-member text records and file uploads. The site can also POST application/json to /_april/data on its own origin with X-April-Key supplied by the member. Use op list, save (content), upload (name and base64 data), get (id), or delete (id). Never bundle account codes into the website. A member has up to 100 items, 20 MB total, and 2 MB per upload. Store only material appropriate for this host. The operator controls backups and deletion. Rotate the digest to revoke a code and avoid reusing usernames. The counter includes requests to / and HTML pages, including automated requests. It does not track individual visitors.
+
+To switch versions, copy only the new exported site folder into a new directory such as releases/v2 alongside compose.yaml. Set SITE_RELEASE=releases/v2 and run docker compose up -d --force-recreate site. Keep earlier release folders and their manifests. To roll back set SITE_RELEASE=site or a previous release directory and recreate site. Use only trusted public build directories. Application data persists across static releases.
+"""
+    return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions,
+            "april-service/runtime.py":Path(__file__).with_name("site_runtime.py").read_text(encoding="utf-8"),
+            "april-service/Dockerfile":("FROM python:3.12-alpine\nRUN mkdir /data && chown 65534:65534 /data\n"
+                     "COPY runtime.py /runtime.py\nUSER 65534:65534\nCMD [\"python\",\"-B\",\"/runtime.py\"]\n")}

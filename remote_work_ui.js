@@ -25,10 +25,17 @@
     <label class="stack-field">Paths, one per line, up to eight for drafts or 100 for checks<textarea id="remote-code-paths" rows="4" maxlength="12000" placeholder="src/main.py&#10;tests/test_main.py"></textarea></label>
     <p class="caption">Include project instructions and the relevant files. Missing paths can be proposed as new files. No local files are uploaded.</p>
     <label id="remote-check-row" hidden>Disposable build copy<select id="remote-check"><option value="">Draft only</option></select></label>
+    <fieldset id="remote-project" hidden><legend>Project workspace</legend>
+    <label><input type="checkbox" id="remote-entire">Use all eligible project files. The path list now names optional new output files relative to the project folder.</label>
+    <label class="stack-field">Subdirectory (blank for root)<input id="remote-root"></label>
+    <label><input type="checkbox" id="remote-packages">Stage verified public npm lockfile dependencies</label>
+    <label class="stack-field">Continue from completed project job ID<input id="remote-previous" maxlength="32"></label>
+    <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
+    <p class="caption">Select an isolated check. Continue on the same pinned revision or schedule fresh copies. A proposal or unsuccessful check pauses recurring work.</p></fieldset>
     <button id="remote-code-go">Review source task</button>
     <div id="remote-build-schedule" hidden>
       <p class="caption">For scheduled checks choose a first run and an interval of at least 15 minutes in Recurring schedule below. The worker stops on a patch, unconfirmed check or moved branch.</p>
-      <label>Checks on this exact commit<input id="remote-build-limit" type="number" min="1" max="8" value="1"></label>
+      <label>Checks (8 for selected files, 32 for projects)<input id="remote-build-limit" type="number" min="1" max="32" value="1"></label>
       <button id="remote-build-repeat">Review scheduled checks</button>
     </div>`;
   $("remote-work-submit").after(coding);
@@ -54,6 +61,24 @@
     if(!$("remote-work-title").value.trim())$("remote-work-title").value="Continue from my Mac";
     field.focus();
     $("remote-work-result").textContent="Draft only. Check sensitive details before you submit.";
+  };
+  const pairing=el("fieldset");
+  pairing.innerHTML='<legend>Pair with this Mac</legend><p class="caption">Open your selected saved conversations on another device for one hour using an SSH local forward. Keep APRIL awake. The code is only shown in the Mac confirmation. For builds, review a single run in Coding workspace.</p>'+
+    '<label><input type="checkbox" id="pair-all">Include all currently listed saved chats (up to 1,000)</label>'+
+    '<label>Messages allowed<input id="pair-turns" type="number" min="0" max="20" value="0"></label>'+
+    '<button id="pair-begin">Review pairing</button> <button id="pair-check">Check</button> <button id="pair-end">Stop pairing</button><p class="note" role="status" id="pair-status"></p>';
+  phone.after(pairing);
+  async function checkPair(){
+    const stamp=generation;
+    const r=await api().pair_session("status");
+    if(stamp!==generation)return;
+    const v=r?.value;
+    $("pair-status").textContent=v?.active?"Port "+v.port+" · "+v.status+" · "+v.remaining+" messages left":"Pairing is off.";
+  }
+  $("pair-check").onclick=checkPair;
+  $("pair-end").onclick=async()=>{await action(()=>api().pair_session("stop"),true);checkPair();};
+  $("pair-begin").onclick=async()=>{
+    if(await action(()=>api().pair_session("start",current,model(),$("pair-all").checked,$("pair-turns").valueAsNumber)))checkPair();
   };
   const watches=el("fieldset");watches.id="remote-watch";
   watches.innerHTML=`<legend>Limited watch</legend>
@@ -187,6 +212,7 @@
       const card = el("section", "section-card"), row = el("div", "section-row");
       row.append(el("strong", "grow", String(job.title || "Remote task")), el("span", "caption", String(job.state || "unknown")));
       card.append(row);
+      if(cap().info?.project_supported)card.append(el("p","caption","Job ID "+job.id));
       if (job.error) card.append(el("p", "note", String(job.error)));
       if (["completed", "failed", "interrupted", "cancelled", "paused"].includes(job.state)) {
         const importResult = el("button", "", "Import result into chat");
@@ -241,14 +267,18 @@
     const stamp=generation, {title,prompt,model}=spec();
     const code={repository:$("remote-code-repo").value.trim(),branch:$("remote-code-branch").value.trim(),
       base_sha:$("remote-code-sha").value.trim(),paths:$("remote-code-paths").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)};
+    if(!$("remote-project").hidden&&$("remote-entire").checked){
+      code.project={root:$("remote-root").value.trim(),packages:$("remote-packages").checked,
+        previous:$("remote-previous").value.trim(),track_branch:$("remote-track").checked};
+    }
     if(!$("remote-check-row").hidden&&$("remote-check").value)code.check=$("remote-check").value;
     const value={title,prompt,model,web:false,providers:["github"],code};
     if(schedule){
       const first=new Date($("remote-work-first").value).getTime()/1000;
       const interval=$("remote-work-interval").valueAsNumber*60;
       const limit=$("remote-build-limit").valueAsNumber;
-      if(!code.check||!Number.isFinite(first)||!Number.isInteger(interval)||interval<900||!Number.isInteger(limit)||limit<1||limit>8){
-        $("remote-work-result").textContent="Choose a check, first run, interval of at least 15 minutes and 1–8 runs.";return;
+      if(!code.check||!Number.isFinite(first)||!Number.isInteger(interval)||interval<900||!Number.isInteger(limit)||limit<1||limit>(code.project?32:8)){
+        $("remote-work-result").textContent="Choose a check, first run, interval of at least 15 minutes and up to 8 selected-file or 32 project runs.";return;
       }
       value.watch={limit,stop:"limit",carry:false,match:""};
       const saved=await action(()=>api().submit_remote_schedule(value,first,interval));
@@ -282,6 +312,9 @@
       for (const id of ["remote-work-jobs", "remote-work-schedules", "remote-work-result", "remote-service-health", "remote-email-routes", "remote-email-receipts"]) $(id).replaceChildren();
       $("remote-work-endpoint").value = value.endpoint || ""; $("remote-work-web").checked = false;
       for(const id of ["remote-code-repo","remote-code-sha","remote-code-paths","remote-watch-match"])$(id).value="";
+      for(const id of ["remote-entire","remote-packages","remote-track"])$(id).checked=false;
+      $("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
+      $("remote-root").value=$("remote-previous").value="";
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
       $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;
       $("remote-watch-text").hidden=true;coding.open=false;
@@ -301,6 +334,8 @@
     phone.hidden=!value.connected||!value.info?.device_supported||!!state.private_chat||!!state.private||!!state.temporary;
     phoneURL.textContent=phone.hidden?"":value.endpoint+"/phone/";
     draft.disabled=busy||!state.current_valid||!current;
+    $("remote-project").hidden=!value.info?.project_supported;
+    $("pair-begin").disabled=busy||!current||!!state.private_chat||!!state.private||!!state.temporary;
     $("remote-check-row").hidden=!value.info?.checks_supported;
     $("remote-build-schedule").hidden=!value.info?.checks_supported||!value.info?.watch_supported;
     $("remote-build-repeat").disabled=busy;

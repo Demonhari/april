@@ -255,10 +255,11 @@ def tick(bridge, immediate=False):
             return False
         bridge._last_schedule_check = now
         # Local evidence-only preparation is separate from scheduled inference.
-        # A separate single-use grant may start one newly prepared task.
+        # Separate bounded grants may start independent prepared tasks.
         if hasattr(bridge, "_personal_agent_store") and not getattr(bridge, "_private_view_chat", None):
             try:
-                ready=bridge._personal_agent_store().auto_queue_due(bridge.owner)
+                grants=getattr(bridge,"_follow_permissions",{})
+                ready=bridge._personal_agent_store().auto_queue_due(bridge.owner,adaptive=grants) if grants else bridge._personal_agent_store().auto_queue_due(bridge.owner)
                 if ready and getattr(bridge,"_follow_permissions",None) and bridge._start_authorized_followup(ready):
                     return True
             except Exception:

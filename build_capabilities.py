@@ -36,10 +36,17 @@ class BuildMixin:
 
     def cancel_build(self):
         def action():
-            if self._queued_build and self._queued_build["owner"]==self._require():
+            owner=self._require()
+            session=getattr(self,"_pair",None)
+            removed=False
+            if session and session.owner==owner and session.pending:
+                session.pending=None
+                session.status="Cancelled on Mac"
+                removed=True
+            if self._queued_build and self._queued_build["owner"]==owner:
                 self._stop_build()
-                return True
-            return False
+                removed=True
+            return removed
         return self._action(action,allow_during_work=True)
 
     def build_receipts(self,ident=None):
@@ -61,15 +68,17 @@ class BuildMixin:
                 return present(row)
         return self._action(action,allow_during_work=True)
 
-    def schedule_build(self,request,model,check,delay,interval,count):
+    def schedule_build(self,request,model,check,delay,interval,count,paired=False):
         def action():
             owner=self._require()
+            if type(paired) is not bool or paired and (delay!=0 or count!=1):
+                raise ChatError("Device review requires a single immediate run.")
             if self._queued_build:
                 raise ChatError("Stop the current isolated schedule first.")
             if (not isinstance(request,str) or not 1<=len(request.strip())<=8000 or check not in CHECKS
                 or model not in {m["slug"] for m in self.models} or any(type(x) is not int for x in (delay,interval,count))
-                or not 0<=delay<=1440 or not 15<=interval<=1440 or not 1<=count<=8):
-                raise ChatError("Choose a task, model, check, delay of 0–1440 minutes, interval of 15–1440 minutes and 1–8 runs.")
+                or not 0<=delay<=1440 or not 15<=interval<=1440 or not 1<=count<=32):
+                raise ChatError("Choose a task, model, check, delay of 0–1440 minutes, interval of 15–1440 minutes and 1–32 runs.")
             grant=self.execution._require(owner)
             if grant.workspace!=self.code_workspace._require(owner):
                 raise ChatError("Enable Local work and Coding workspace for the same folder.")
@@ -82,12 +91,17 @@ class BuildMixin:
                   "Code, including tests, may run. No command network, extra permissions or publication. "
                   "Check for sensitive data before sending. Stops on source change, error or unconfirmed check. "
                   "Patches cover existing selected files only.\n\n"+source["scope_note"])
+            if paired:
+                note+="\n\nShare this task, path and source digest with the paired device. Run once only if it confirms."
             if not self._confirm_native("Authorize isolated coding schedule?",note):
                 return False
             if owner!=self.owner or self.execution._require(owner)!=grant:
                 raise ChatError("Workspace grant changed during review.")
             job={"owner":owner,"grant":grant,"request":request,"check":check,"model":model,
                  "digest":source["digest"],"stop":threading.Event(),"interval":interval,"remaining":count}
+            if paired:
+                self._hold_build(job,snapshot,note)
+                return True
             self._insert_build(job,delay)
             self._queued_build=job
             threading.Thread(target=self._build_loop,args=(job,snapshot),daemon=True).start()

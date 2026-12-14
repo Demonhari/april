@@ -25,6 +25,11 @@ import uuid
 from chat import ChatError
 
 MAX_HTML = 120000
+
+
+class ProjectHTML(str):
+    """Native verified bundles may include offline static assets."""
+
 MAX_LIFETIME = 900
 SANDBOX = "/usr/bin/sandbox-exec"
 IPC_PARENT = "/private/tmp"
@@ -56,7 +61,7 @@ class PreviewError(ChatError):
 
 
 def validate_html(source):
-    if not isinstance(source,str) or not source.strip() or len(source)>MAX_HTML or "\0" in source:
+    if not isinstance(source,str) or not source.strip() or len(source)>(6_000_000 if isinstance(source, ProjectHTML) else MAX_HTML) or "\0" in source:
         raise PreviewError("Choose a self-contained HTML block of 1–120,000 characters.")
     return source
 

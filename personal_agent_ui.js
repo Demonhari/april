@@ -127,15 +127,17 @@
         const value = await action(() => api().set_responsibility_auto_queue(row.id, row.revision, row.review_digest, !row.auto_queue?.enabled), true);
         if (value && valid(token)) await refresh();
       };
-      if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + ". Running the next task requires separate approval."));
+      if (row.auto_queue?.enabled) card.append(el("p", "caption", "Local follow-up preparation enabled. Next check: " + new Date(row.auto_queue.next_check * 1000).toLocaleString() + (row.run_next?". Automatic runs enabled.":". Starting work needs approval.")));
       else if (row.auto_queue?.needs_review) card.append(el("p", "caption", "Follow-up preparation paused after a responsibility change. Review and enable again if needed."));
       if (row.auto_queue?.blocked_by_unresolved_action) card.append(el("p", "note", "A previously prepared action is unresolved or removed. Finish it or record a new responsibility review before preparing another."));
       controls.append(next, autoQueue, monitor, review, timeline, edit, toggle, remove);
       if(row.auto_queue?.enabled){
-        const once=el("button","",row.run_next?"Cancel next automatic run":"Run next follow-up once");
+        const count=el("input");count.type="number";count.min="1";count.max="20";count.value=String(row.runs_remaining||1);
+        count.disabled=row.run_next;count.setAttribute("aria-label","Maximum automatic follow-ups");
+        const once=el("button","",row.run_next?"Cancel automatic runs":"Approve follow-up runs");
         once.onclick=async()=>{const stamp=generation;
-          if(await action(()=>api().authorize_followup(row.id,row.revision,row.review_digest,model(),!row.run_next))&&valid(stamp))await refresh();};
-        controls.append(once);
+          if(await action(()=>api().authorize_followup(row.id,row.revision,row.review_digest,model(),!row.run_next,count.valueAsNumber))&&valid(stamp))await refresh();};
+        controls.append(el("span","caption",row.run_next?"Remaining":"Run limit"),count,once);
       }
       if (row.latest_action?.chat_id) { const result = el("button", "", "Open latest result"); result.onclick = () => { dialog.close(); select(row.latest_action.chat_id); }; controls.append(result); }
       card.append(note, controls); root.append(card);
