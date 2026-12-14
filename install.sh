@@ -24,6 +24,7 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".joi
   --add-data "$PWD/worktree_runtime.py:." --add-data "$PWD/site_runtime.py:." --add-data "$PWD/site_start.py:." --add-data "$PWD/site_releases.py:." --add-data "$PWD/site_gateway.py:." --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
   --add-data "$PWD/.april-build/build_identity.json:." \
   --add-data "$PWD/evals/response_cases.json:evals" \
+  --add-data "$PWD/scripts/infinity_worker.py:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.LICENSE:scripts" \
   --add-data "$PWD/scripts/preview_container_entry.py:scripts" \

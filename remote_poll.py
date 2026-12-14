@@ -1,5 +1,6 @@
 """Opt-in, bounded result collection. It never submits or retries remote work."""
 import asyncio
+import remote_threads
 import copy
 from contextlib import nullcontext
 import time
@@ -79,6 +80,7 @@ class RemoteResultImporter:
         try:
             async with asyncio.timeout(45):
                 check()
+                parents = {}
                 path, seen, candidates = "/v1/jobs", set(), []
                 # Reach completed jobs behind newer imports or unfinished work.
                 # Only a validated ID may affect the next same-origin GET path.
@@ -90,20 +92,23 @@ class RemoteResultImporter:
                     if not isinstance(jobs, list) or len(jobs)>100 or any(not isinstance(j,dict) for j in jobs):
                         raise RemoteError("Invalid remote job list.")
                     ids = list(dict.fromkeys(_ident(j.get("id")) for j in jobs if j.get("state")=="completed"))
+                    for job in jobs:
+                        if job.get("state")=="completed" and job.get("source")=="mobile" and job.get("parent_id"):
+                            parents[job["id"]] = _ident(job["parent_id"])
                     if ids:
                         with self.store.lock:
                             known = {item[0] for item in self.store.db.execute(
                                 "SELECT job_id FROM remote_imports WHERE owner=? AND endpoint=? AND job_id IN (" +
                                 ",".join("?" for _ in ids) + ")", (owner,config["endpoint"],*ids))}
                         candidates.extend(i for i in ids if i not in known and i not in candidates)
-                    if len(candidates)>=5 or result.get("next_before") is None:
+                    if (len(candidates)>=5 and not parents) or result.get("next_before") is None:
                         break
                     cursor = _ident(result["next_before"])
                     if cursor in seen or len(jobs)!=100 or cursor!=jobs[-1].get("id"):
                         raise RemoteError("Invalid worker page cursor.")
                     seen.add(cursor)
                     path = "/v1/jobs/before/"+cursor
-                for ident in candidates[:5]:
+                for ident in list(remote_threads.ordered(candidates,parents))[:5]:
                     check()
                     value = await client.import_result(owner, ident, transport, config=config, ensure_current=check,
                         commit_lock=commit_lock, completed_only=True)

@@ -402,6 +402,9 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                     elif kind == "response.completed":
                         response_data = event.get("response")
                         output = response_data.get("output") if isinstance(response_data, dict) else None
+                        usage_callback = options.get("_on_usage")
+                        if callable(usage_callback) and isinstance(response_data, dict):
+                            usage_callback(response_data.get("usage"))
                         # The completed item event is authoritative for encrypted reasoning.
                         items = completed_items or (output if isinstance(output, list) else [])
                         if any(not isinstance(item, dict) for item in items):

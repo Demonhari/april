@@ -15,7 +15,7 @@ from space_workspace import validate_content
 
 
 def invitation(value):
-    if not isinstance(value,str) or len(value)>2100 or not re.fullmatch(r"https://[^/#?]+/#[A-Za-z0-9_-]{43}",value):
+    if not isinstance(value,str) or len(value)>2100 or not re.fullmatch(r"https://[^/#?]+/#(?:team\.)?[A-Za-z0-9_-]{43}",value):
         raise ChatError("Use the full HTTPS invitation from your sharing host.")
     try:
         base,key=value.split("#")
@@ -24,14 +24,19 @@ def invitation(value):
         raise ChatError("Use a public HTTPS sharing origin.") from None
 
 
-async def exchange(origin,key,op,data,transport=None):
+async def exchange(origin,key,op,data,transport=None,*,account_key=None):
     if op not in ("read","update","team"):
         raise ChatError("Unknown sharing action.")
+    headers={"Authorization":"Bearer "+key}
+    if account_key is not None:
+        if not re.fullmatch("[A-Za-z0-9_-]{43}",account_key):
+            raise ChatError("Check the team account key.")
+        headers["X-April-Account"]=account_key
     try:
         if transport is None:
             await public_host(urlsplit(origin).hostname)
         async with httpx.AsyncClient(timeout=15,transport=transport,trust_env=False,follow_redirects=False) as client:
-            async with client.stream("POST",origin+"/"+op,json=data,headers={"Authorization":"Bearer "+key}) as response:
+            async with client.stream("POST",origin+"/"+op,json=data,headers=headers) as response:
                 if response.status_code==409:
                     raise ChatError("A collaborator saved another revision. Load it before publishing again.")
                 if response.status_code!=200:
@@ -43,7 +48,7 @@ async def exchange(origin,key,op,data,transport=None):
                     raw.extend(chunk)
                 result=json.loads(raw,object_pairs_hook=_unique_object)
                 if (not isinstance(result,dict) or type(result.get("version")) is not int or result["version"]<1
-                        or key in str(result)):
+                        or key in str(result) or (account_key and account_key in str(result))):
                     raise ValueError()
                 return result
     except ChatError:
@@ -83,8 +88,14 @@ def sync_item(bridge,chat,ident,revision,direction):
     origin,key=invitation(link)
     if not bridge._confirm_native("Read shared revision?",origin+"\nFetch this invitation’s text and discussion. No local files are uploaded."):
         return False
+    account_key=None
+    if key.startswith("team."):
+        key=key[5:]
+        account_key=secret_prompt("Team invitation",origin+"\nOnly enter a team key issued by this host. It will be sent to this host for this exchange.")
+        if not account_key:
+            return False
     current()
-    remote=asyncio.run(exchange(origin,key,"read",{}))
+    remote=asyncio.run(exchange(origin,key,"read",{},account_key=account_key))
     body=remote.get("body")
     incoming=parse_copy(row,body)
     version=remote["version"]
@@ -105,7 +116,7 @@ def sync_item(bridge,chat,ident,revision,direction):
             "\n\nPrevious text\n"+body+"\n\nReplacement\n"+text):
         return False
     current()
-    saved=asyncio.run(exchange(origin,key,"update",{"body":text,"version":version}))
+    saved=asyncio.run(exchange(origin,key,"update",{"body":text,"version":version},account_key=account_key))
     if saved["version"]!=version+1:
         raise ChatError("The resulting revision was not confirmed. Inspect the server before another change.")
     return {"version":saved["version"]}

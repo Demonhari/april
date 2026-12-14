@@ -226,6 +226,31 @@ class MemoryWorkCapabilitiesMixin:
             return True
         return self._action(action)
 
+    def preview_context_sources(self, chat_id, text, connector=""):
+        """Preview the current draft locally without creating a chat or invoking an app."""
+        def action():
+            import context_sources
+            from connections import selected_providers
+            from memory_autosave import memory_opted_out
+
+            owner = self._require()
+            if not isinstance(text,str) or not text.strip() or len(text)>12000:
+                raise ChatError("Write a draft of up to 12,000 characters to preview sources.")
+            if (not isinstance(chat_id,str) or not chat_id or getattr(self,"_private_view_chat",None)
+                    or self._chat_store(owner,chat_id) is not self.store):
+                return {"sources":[], "reason":"Use an ordinary saved chat for combined context."}
+            if memory_opted_out(text):
+                return {"sources":[], "reason":"This draft asks APRIL not to remember it."}
+            if not context_sources.enabled(self.store,owner) or not self.store.settings(owner)["recall"]:
+                return {"sources":[], "reason":"Enable conversation recall and combined context first."}
+            providers = selected_providers(connector,self.connection_state)
+            grants = context_sources.scope(self.store,owner,chat_id,self.connections,providers)
+            if not grants:
+                return {"sources":[], "reason":"Choose an active saved chat."}
+            sources = context_sources.preview(self.store,grants,text)
+            return {"sources":sources, "reason":"" if sources else "No matching sources in the current scope."}
+        return self._action(action)
+
     def preview_memory_context(self, chat_id, query):
         def action():
             owner=self._require()

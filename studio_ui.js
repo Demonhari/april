@@ -110,7 +110,12 @@
       const token=seq;
       if(id==="dev-report"&&!active){note.textContent="Open a preview first.";return;}
       const r=await action(()=>api().development_report(id==="dev-report"?active.session_id:"",id==="dev-open"?$("dev-url").value.trim():""));
-      if(r&&token===seq)$("dev-output").textContent=[...Object.entries(r.metrics).map(([k,v])=>k+" "+v),...r.events.map(e=>e.ms+"ms · "+e.kind+" · "+e.detail)].join("\n")||"No measurements yet.";
+      if(r&&token===seq)$("dev-output").textContent=[
+        ...Object.entries(r.metrics).map(([k,v])=>k+" "+v),
+        ...(r.layout?.length?["", "Visible layout and computed styles",...r.layout]:[]),
+        ...(r.profile?["", "CPU samples over 500 ms",...(r.profile.length?r.profile:["No active scripts sampled."])]:[]),
+        ...(r.events.length?["", "Console and network",...r.events.map(e=>e.ms+"ms · "+e.kind+" · "+e.detail)]:[])
+      ].join("\n")||"No measurements yet.";
     };
   }
   $("studio-forget").onclick=async()=>{

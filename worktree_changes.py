@@ -1,33 +1,97 @@
-"""Compare two checkouts on one base. All destination changes require native review."""
+"""Compare related checkouts. All destination changes require native review."""
 import difflib
 import hashlib
 import os
+import re
+import shutil
 import unicodedata
 import uuid
 
 from chat import ChatError
-from git_workspace import capture_source, _read_source
-from code_workspace import MAX_FILE
+from git_workspace import capture_source, _read_source, _run
+from code_workspace import MAX_FILE, OMIT
+from coding_paths import reviewable_path
+
+
+def branch(workspace, owner):
+    code, raw, limited = _run(shutil.which("git"), workspace._require(owner),
+                              ["symbolic-ref", "-q", "--short", "HEAD"], limit=512)
+    if code == 1:
+        return "(detached)"
+    if code or limited:
+        raise ChatError("Could not pin the current branch.")
+    return raw.decode("utf8").strip()
+
+
+def _committed(source, target, owner, left, right):
+    if left == right:
+        return left, {}, set()
+    # A linked worktree shares objects. Separate clones need the commits
+    # already available locally in at least one checkout. Never fetch here.
+    git = shutil.which("git")
+    for ws in (source, target):
+        root = ws._require(owner)
+        code, raw, limited = _run(git, root, ["merge-base", "--all", left, right], limit=256)
+        if not code and not limited and re.fullmatch(rb"[0-9a-f]{40}\n", raw):
+            break
+    else:
+        raise ChatError("Both commits and a unique common base must be available together. Fetch or resolve the history in Git first.")
+    base = raw.decode().strip()
+
+    def delta(head):
+        if head == base:
+            return {}
+        code, raw, limited = _run(git, root, ["diff-tree", "-r", "--no-renames",
+            "--no-textconv", "--no-ext-diff", "--raw", "-z", base, head, "--"], limit=2000000)
+        if code or limited:
+            raise ChatError("Could not compare the complete branch history.")
+        parts = raw.split(b"\0")
+        changes = {}
+        for meta, name in zip(parts[::2], parts[1::2]):
+            before, after = meta[1:].decode("ascii").split()[:2]
+            path = name.decode("utf8")
+            if not reviewable_path(path) or OMIT.intersection(path.split("/")):
+                continue
+            changes[path] = (before, after)
+        return changes
+
+    return base, delta(left), set(delta(right))
 
 
 def compare(source, target, owner):
     if source.identity == target.identity:
         raise ChatError("Choose a separate worktree.")
     a, b = [capture_source(w, owner) for w in (source, target)]
-    if a["head"] != b["head"]:
-        raise ChatError("Choose checkouts at the same commit. Merge different commits in Git.")
-    modified = {c["path"] for c in b["changes"]}
+    base, committed, modified = _committed(source, target, owner, a["head"], b["head"])
+    modified.update(c["path"] for c in b["changes"])
+    dirty = {c["path"]: c for c in a["changes"]}
     changes = []
-    for c in a["changes"]:
-        path = c["path"]
-        if a["files"].get(path) == b["files"].get(path):
+    for path in sorted(set(dirty) | set(committed)):
+        new, old = a["files"].get(path), b["files"].get(path)
+        if old == new:
             continue
-        blocked = (c.get("content_kind", "text") != "text" or
-                   c.get("mode") == "100755" and c.get("base_mode") != "100755" or
-                   c.get("mode") and c.get("base_mode") and c["mode"] != c["base_mode"])
-        changes.append(dict(path=path, operation=c["operation"], conflict=path in modified,
-                            blocked=bool(blocked)))
-    return dict(source=a["digest"], destination=b["digest"], base=a["head"], changes=changes)
+        modes = committed.get(path, ())
+        blocked = (any(m not in {"000000", "100644", "100755"} for m in modes)
+                   or dirty.get(path, {}).get("content_kind", "text") != "text"
+                   or any(row and row["bytes"] > MAX_FILE for row in (old, new))
+                   or bool(new and new["mode"] != (old["mode"] if old else "100644")))
+        if not blocked:
+            # Committed blobs don't have a content_kind in the source manifest.
+            try:
+                for ws, entry in ((source, new), (target, old)):
+                    actual = _read(ws, owner, path)
+                    if bool(actual) != bool(entry):
+                        blocked = True  # Ignored or otherwise unlisted file on disk.
+                    elif actual and actual[1:] != (entry["sha256"], entry["mode"]):
+                        blocked = True
+            except ChatError:
+                blocked = True
+        operation = "delete" if not new else "replace" if old else "create"
+        changes.append(dict(path=path, operation=operation, conflict=path in modified,
+                            committed=bool(modes), blocked=blocked))
+    return dict(source=a["digest"], destination=b["digest"], base=base, changes=changes,
+                source_head=a["head"], target_head=b["head"],
+                source_branch=branch(source, owner), target_branch=branch(target, owner))
 
 
 def _read(ws, owner, path):
@@ -53,6 +117,19 @@ def _folders(ws, owner, path):
                 pass
 
 
+def describe(path, old, new, conflict=False):
+    diff = []
+    action = "Archive" if not new else ("Add" if not old else "Replace")
+    diff.append(("\nCONFLICT — take source. " if conflict else "\n") +
+                action + " " + path + "\n")
+    # Keep missing final newlines visible in the approval diff.
+    before, after = (item[0] if item else "" for item in (old, new))
+    diff.extend(line if line.endswith("\n") else line + "\n\\ No final newline\n"
+                for line in difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                               fromfile="old/"+path, tofile="new/"+path))
+    return "".join(diff)
+
+
 def transfer(source, target, owner, selection, confirm, check):
     plan = compare(source, target, owner)
     choices = {r["path"]: r for r in plan["changes"]}
@@ -69,31 +146,30 @@ def transfer(source, target, owner, selection, confirm, check):
             raise ChatError("Duplicate or case-conflicting paths need manual review.")
         seen.add(key)
         old, new = _read(target, owner, path), _read(source, owner, path)
-        if not choices[path]["conflict"] and choices[path]["operation"] == "create" and old:
-            raise ChatError("The destination already has an unlisted file at " + path)
+        actual = "delete" if not new else "replace" if old else "create"
+        if choices[path]["operation"] != actual:
+            raise ChatError("A file changed or was not listed at " + path)
         if not new and not old or new and new[2] == "100755" and not old:
             raise ChatError("The selected path or its permissions changed.")
         if old and new and old[2] != new[2]:
             raise ChatError("Resolve file mode differences in Git.")
-        action = "Archive" if not new else ("Add" if not old else "Replace")
-        diff.append(("\nCONFLICT — take source. " if choices[path]["conflict"] else "\n") +
-                    action + " " + path + "\n")
-        # Keep missing final newlines visible in the approval diff.
-        before, after = (item[0] if item else "" for item in (old, new))
-        diff.extend(line if line.endswith("\n") else line + "\n\\ No final newline\n"
-                    for line in difflib.unified_diff(before.splitlines(True), after.splitlines(True),
-                                                   fromfile="old/"+path, tofile="new/"+path))
+        diff.append(describe(path, old, new, choices[path]["conflict"]))
         rows.append((path, old, new))
     diff = "".join(diff)
     if len(diff) > 39000 or sum(len(o[0].encode()) for _, o, _ in rows if o) > 8000000:
         raise ChatError("Choose fewer files for a complete review.")
-    if not confirm(f"{source.folder} → {target.folder}\nBase {plan['base']}\n"
+    if not confirm(f"{source.folder} [{plan['source_branch']} @ {plan['source_head']}] → "
+                   f"{target.folder} [{plan['target_branch']} @ {plan['target_head']}]\nBase {plan['base']}\n"
                    "Only selected paths change. Removed files move to hidden sibling backups. "
                    "The checkpoint restores previous text and keeps new files.\n" + diff):
         return False
     check()
     if compare(source, target, owner) != plan:
         raise ChatError("Source or destination changed. Refresh the comparison.")
+    return apply_rows(target, owner, rows, check, source)
+
+
+def apply_rows(target, owner, rows, check, source=None):
     paths = [p for p, old, _ in rows if old]
     cp = target.checkpoint(owner, "Before worktree transfer", paths)
     if cp["limited"] or cp["files"] != len(paths):
@@ -103,7 +179,7 @@ def transfer(source, target, owner, selection, confirm, check):
         # Add and replace before retiring old names, including both sides of a rename.
         for path, old, new in sorted(rows, key=lambda row: row[2] is None):
             check()
-            if _read(source, owner, path) != new or _read(target, owner, path) != old:
+            if (source is not None and _read(source, owner, path) != new) or _read(target, owner, path) != old:
                 raise ChatError("Files changed during transfer.")
             if new:
                 _folders(target, owner, path)

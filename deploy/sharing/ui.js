@@ -1,11 +1,12 @@
 "use strict";
 const by=id=>document.getElementById(id);
-const share=location.hash.slice(1), status=text=>by("status").textContent=text;
-let version=0, changed=false, pending=null, working=false, ended=false;
+const named=location.hash.startsWith("#team.");
+const share=location.hash.slice(named?6:1), status=text=>by("status").textContent=text;
+let identityKey="",version=0, changed=false, pending=null, working=false, ended=false;
 if(share)history.replaceState(null,"","/");
 async function post(op, data={}, secret=share||by("key").value){
   const r=await fetch("/"+op,{method:"POST",credentials:"omit",redirect:"error",
-    headers:{"Content-Type":"application/json","Authorization":"Bearer "+secret},body:JSON.stringify(data)});
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+secret,...(identityKey?{"X-April-Account":identityKey}:{})},body:JSON.stringify(data)});
   const value=await r.json();
   if(!r.ok){if(r.status===404&&share){ended=true;by("save").disabled=true;}throw Object.assign(Error(value.error||"Request failed"),{code:r.status});}
   return value;
@@ -25,10 +26,12 @@ by("file").onchange=async()=>{
   if(text.length>120000||text.includes("\0")){status("Keep the file under 120,000 text characters.");return;}
   by("source").value=text;by("title").value=file.name.slice(0,180);
 };
+by("restricted").onchange=()=>{by("edit").disabled=by("restricted").checked;};
 run("create",async()=>{
-  const data={title:by("title").value,body:by("source").value,hours:Number(by("hours").value),edit:by("edit").checked};
-  if(!confirm("Publish this text as a copy on this server? Anyone with the link can read it."))return;
+  const data={title:by("title").value,body:by("source").value,hours:Number(by("hours").value),restricted:by("restricted").checked,edit:by("edit").checked};
+  if(!confirm(data.restricted?"Save this copy for individual team invitations?":"Publish this text as a copy on this server? Anyone with the link can read it."))return;
   const r=await post("create",data);by("links").replaceChildren();
+  if(r.restricted){await list();status("Open Sharing permissions and invite a team account.");return;}
   for(const role of ["view","edit"])if(r[role]){
     const a=document.createElement("a");a.target="_blank";a.rel="noreferrer";
     a.href=location.origin+"/#"+r[role];a.textContent=role.toUpperCase()+" · "+a.href;
@@ -40,7 +43,7 @@ async function list(){
   const {pages}=await post("list");by("pages").replaceChildren();
   for(const row of pages){
     const p=document.createElement("p"), revoke=document.createElement("button");
-    p.textContent=row.title+" · "+new Date(row.expires*1000).toLocaleString()+" ";
+    p.textContent=row.title+(row.restricted?" · Team accounts only · ":" · ")+new Date(row.expires*1000).toLocaleString()+" ";
     revoke.textContent="Revoke";
     revoke.onclick=async()=>{
       if(!confirm("Delete this shared copy and invalidate both links?"))return;
@@ -59,13 +62,13 @@ async function list(){
           line.append(remove);box.append(line);
         }
         const name=document.createElement("input"),role=document.createElement("select"),invite=document.createElement("button");
-        name.maxLength=64;name.placeholder="Invitation label";role.append(...["view","comment","edit"].map(r=>new Option(r,r)));
+        name.maxLength=64;name.placeholder=row.restricted?"Exact team account name":"Invitation label";role.append(...["view","comment","edit"].map(r=>new Option(r,r)));
         invite.textContent="Create individual link";
         invite.onclick=async()=>{
           invite.disabled=true;
           try{
             const data=await post("invite",{id:row.id,role:role.value,name:name.value});
-            const link=document.createElement("p");link.textContent="Keep this private. Anyone holding the link has this role. "+location.origin+"/#"+data.token;
+            const link=document.createElement("p");link.textContent=(row.restricted?"Requires this team account. ":"Keep this private. Anyone holding the link has this role. ")+location.origin+"/#"+(row.restricted?"team.":"")+data.token;
             box.append(link);name.value="";
           }catch(e){status(e.message);}finally{invite.disabled=false;}
         };
@@ -229,7 +232,7 @@ async function save(){
 }
 let expiry=0;
 async function sync(){
-  if(ended||working||composing||document.hidden||pending||(!changed&&by("structure").contains(document.activeElement)))return;
+  if((named&&!identityKey)||ended||working||composing||document.hidden||pending||(!changed&&by("structure").contains(document.activeElement)))return;
   working=true;
   try{
     if(live.checked&&changed){await save();return;}
@@ -282,7 +285,19 @@ by("download").onclick=()=>{
   a.download="shared-revision.md";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 if(share){
-  by("page").hidden=false;sync();
+  if(named){
+    by("identity").hidden=false;
+    by("identify").onclick=async()=>{
+      if(working)return;
+      const key=by("identity-key").value;by("identity-key").value="";
+      if(!/^[A-Za-z0-9_-]{43}$/.test(key)){status("Check your team account key.");return;}
+      identityKey=key;
+      await sync();
+      if(!version){identityKey="";return;}
+      by("identity").hidden=true;by("page").hidden=false;status("Invitation opened.");
+    };
+    window.addEventListener("pagehide",()=>{identityKey="";ended=true;by("page").remove();});
+  }else{by("page").hidden=false;sync();}
   setInterval(()=>{if(Date.now()-lastRead>=(live.checked||editor.hidden?800:5000))sync();},900);
   document.addEventListener("visibilitychange",sync);
   window.addEventListener("beforeunload",event=>{

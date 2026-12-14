@@ -21,6 +21,8 @@ from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionE
 from chat import ToolBudgetReached, ChatError, Store, discover, render, chat_with_tools, external_url
 from clipboard import copy_text
 from workspace import WorkspaceStore
+from infinity_capabilities import InfinityCapabilitiesMixin
+from smart_work_capabilities import SmartWorkMixin, record_usage
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
 from local_tools import calculate, ToolError, _function
 from speech import Speaker
@@ -143,7 +145,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -897,6 +899,12 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                     raise ChatError("Choose an available model.")
                 selected_model=next(row for row in self.models if row["slug"]==model)
                 options=generation_options(options,model=selected_model)
+                if options.pop("guided_auto", False):
+                    if (not options.get("auto_route") or _automation is not None or resume_run_id is not None
+                            or _turn_materials is not None or not isinstance(text, str) or work_id is not None
+                            or self._chat_store(owner, chat_id) is not self.store):
+                        raise ChatError("Guided Auto is available for new messages in saved chats.")
+                    options=self._guided_request(owner, text, options)
                 if options.get("long_session") and _automation is None:
                     if (not self._confirm_native("Allow an extended local task?",
                             f"Use up to {options.get('max_segments',4)} segments over {options.get('max_minutes',20)} minutes. "
@@ -1024,6 +1032,10 @@ class Bridge(PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, 
                 ledger=self._ledger_for(selected)
                 options["personalization"]=options.get("personalization","")+"\n"+ledger.context(owner,chat_id)
                 run_id=ledger.begin(owner,chat_id,work_id)
+                if grants.get("sources"):
+                    ledger.step(owner,run_id,"Context sources",{"sources":grants["sources"]},kind="configuration")
+                if selected is self.store:
+                    options["_on_usage"]=lambda usage: record_usage(selected,owner,model,usage)
                 if routed:
                     ledger.step(owner,run_id,"Matched skills",{"skills":routed},kind="configuration")
                 if options.get("auto_route"):

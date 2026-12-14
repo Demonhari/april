@@ -212,3 +212,55 @@ class CodingAgentCapabilitiesMixin:
             return worktree_changes.transfer(source, target, owner, selection,
                 lambda diff: self._confirm_native("Apply the selected worktree changes?", diff), check)
         return self._action(action)
+
+    def export_git_handoff(self, chat_id, staged=False):
+        def action():
+            from native_secrets import secret_prompt
+            import git_handoff
+            owner, workspace = self._require(), self.code_workspace
+            if self._chat_store(owner, chat_id) is not self.store:
+                raise ChatError("Select an ordinary saved conversation.")
+            password = secret_prompt("Encrypt coding handoff", "Choose a passphrase of at least 12 characters.")
+            if not password:
+                return False
+            data = git_handoff.export(self.store, workspace, owner, chat_id, password, staged,
+                lambda info: self._confirm_native("Save encrypted chat and code?", info))
+            if not data:
+                return False
+            path = self._pick("SAVE", save_filename="coding.aprilhandoff")
+            if not path or self._require() != owner:
+                return False
+            return self._save_bytes(path, data)
+        return self._action(action)
+
+    def import_git_handoff(self):
+        def action():
+            from native_secrets import secret_prompt
+            import git_handoff
+            import os
+            import stat
+            owner, workspace = self._require(), self.code_workspace
+            workspace._require(owner)
+            identity = workspace.identity
+
+            def check():
+                if (self._require() != owner or self.code_workspace is not workspace
+                        or workspace.identity != identity or self.execution.status().get("running")):
+                    raise ChatError("The workspace changed or is busy.")
+                workspace._require(owner)
+
+            check()
+            path = self._pick("OPEN", allow_multiple=False)
+            if not path:
+                return False
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ChatError("Choose an ordinary handoff file.")
+                data = stream.read(48 * 1024 * 1024 + 100)
+            password = secret_prompt("Open coding handoff", "Enter the passphrase you used to export this conversation.")
+            if not password:
+                return False
+            check()
+            return git_handoff.restore(self.store, workspace, owner, data, password,
+                lambda info: self._confirm_native("Import conversation and apply changes?", info), check)
+        return self._action(action)

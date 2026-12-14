@@ -27,13 +27,19 @@
 <input type="file" id="file" accept=".txt,.md,.json">
 <label>Text to publish<textarea id="source" maxlength="120000"></textarea></label>
 <label>Lifetime in hours<input id="hours" type="number" min="1" max="720" value="24"></label>
+<label><input id="restricted" type="checkbox"> Require a named team account for each reader or editor</label>
 <label><input id="edit" type="checkbox"> Create a separate editing link</label>
 <button id="create">Publish this copy</button><div id="links"></div></section>
+<section id="identity" hidden>
+<label>Team account key<input type="password" id="identity-key" autocomplete="off"></label>
+<button id="identify">Open invitation</button>
+<p>Only enter a key issued by this sharing host. Close the tab to sign out.</p>
+</section>
 <section id="page" hidden><h1 id="heading"></h1><p id="meta"></p><pre id="view"></pre>
 <div id="live-controls" hidden><label><input type="checkbox" id="live"> Share my edits as I type</label>
 <p id="activity" role="status"></p>
 <p class="hint">Live edits reach everyone with a link. Separate changes merge automatically. Overlapping changes pause for comparison. Keep a copy before closing.</p></div>
-<details id="discussion" hidden><summary>Discussion</summary><div id="comments"></div><div id="reply" hidden><label>Note on this revision<textarea id="note" maxlength="1000"></textarea></label><button id="comment">Comment</button></div></details>
+<details id="discussion" hidden><summary>Discussion</summary><div id="comments"></div><div id="reply" hidden><label>Note on this revision · use @APRIL to suggest a change for desktop review<textarea id="note" maxlength="1000"></textarea></label><button id="comment">Comment</button></div></details>
 <div id="structure" hidden></div>
 <textarea id="editor" aria-label="Shared text" hidden maxlength="120000"></textarea>
 <button id="save" hidden>Save for everyone</button><button id="download">Download displayed text</button>

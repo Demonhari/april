@@ -8,14 +8,20 @@
 <label>Office key<input id="key" type="password" autocomplete="off"></label>
 <button id="read" disabled>Read selection</button>
 <section id="workbook" hidden><h2>Workbook edits</h2>
-<p>Select a rectangle and add it below. Repeat on up to six worksheets. Only values, formulas and addresses shown below go to the worker. Check sensitive data first.</p>
+<p>Select a rectangle and add it below. Repeat for up to twelve ranges, 1,000 cells per range, 2,500 cells and 12,000 characters total. Only values, formulas and addresses shown below go to the worker. Check sensitive data first.</p>
 <button id="addRange">Add selected range</button><button id="resetRanges">Clear ranges</button>
 <p>Describe your changes or supply a JSON array in the draft. Range, row and column numbers start at zero.</p>
-<code>[{"range":0,"cell":[2,0],"aggregate":"SUM","from":[0,0],"to":[1,0]}]</code></section>
+<code>[{"range":0,"cell":[2,0],"aggregate":"SUM","from":[0,0],"to":[1,0]}]</code>
+<details><summary>Local profit sensitivity</summary>
+<p>Start range 0 with unit price, units sold and unit cost in the first three cells across. Vary price and units by two steps each way. Profit = (price − cost) × units.</p>
+<label>Step (%)<input id="step" type="number" min="0.01" max="50" value="10"></label>
+<button id="scenario">Calculate locally</button><div><table id="grid"></table></div>
+<p>Add a blank 6 × 6 range as range 1 to save these values. This replaces any draft.</p>
+<button id="insertScenario">Prepare grid as draft</button></details></section>
 <label>Selection<textarea readonly id="selection" rows="5"></textarea></label>
 <label>Instructions<textarea maxlength="1500" id="prompt" rows="3">Make this clearer and shorter.</textarea></label>
 <button id="send" disabled>Send reviewed text</button><button id="poll" disabled>Check draft</button>
-<label>Review replacement<textarea id="draft" rows="7" maxlength="6000"></textarea></label>
+<label>Review replacement<textarea id="draft" rows="7" maxlength="24000"></textarea></label>
 <p>Only replace the same selection. Replacement uses plain text and can remove formatting.</p>
 <button id="apply" disabled>Replace selection</button><p id="status" role="status"></p>
 </main></body></html>

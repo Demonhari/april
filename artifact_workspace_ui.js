@@ -128,3 +128,94 @@
   }
   document.addEventListener("april:state",paint);paint();
 })();
+
+/* The existing document editor owns revisions. The article editor holds a local copy until accepted. */
+(() => {
+  "use strict";
+  const body=$("document-body");
+  if(!body)return;
+  const start=el("button","","Edit LaTeX");start.id="latex-open";
+  $("document-export").before(start);
+  const dialog=el("dialog","workspace-dialog");dialog.id="latex-article";
+  dialog.innerHTML=`<div class="dialog-head"><h2>LaTeX article</h2><button id="latex-close">Cancel</button></div>
+    <div class="dialog-body">
+      <p class="caption">Local article subset. Use title, author, sections, bold, italic and basic math. Keep headings and display equations on separate lines. Fractions render inline. Packages, macros and file access are disabled.</p>
+      <div class="document-preview-grid show-preview">
+        <textarea id="latex-source" aria-label="LaTeX source" spellcheck="false" maxlength="32000" rows="22"></textarea>
+        <div class="document-rendered"><img id="latex-picture" alt="PDF page preview" hidden></div>
+      </div>
+      <div class="section-row"><button id="latex-back">Previous</button><span id="latex-page"></span><button id="latex-next">Next</button></div>
+      <p id="latex-status" role="status"></p>
+      <div class="dialog-actions"><button id="latex-tex">Save .tex</button><button id="latex-pdf">Save PDF</button><button id="latex-use" class="primary">Use source in document</button></div>
+    </div>`;
+  const css=el("style");
+  css.textContent="#latex-article{width:min(1120px,96vw)}#latex-source{width:100%;font:14px/1.5 ui-monospace,monospace;resize:vertical}#latex-picture{width:100%}";
+  document.head.append(css);document.body.append(dialog);
+  const sample=String.raw`\documentclass{article}
+\title{A short article}
+\author{Author}
+\begin{document}
+\maketitle
+\section{Introduction}
+Write here. Use \textbf{bold}, \emph{emphasis} or inline math like $x^2$.
+
+\[ a^2 + b^2 = c^2 \]
+\end{document}`;
+  const source=$("latex-source"),picture=$("latex-picture"),note=$("latex-status");
+  const scope=()=>state.connected?[who(),current,editor?.id,editor?.revision]:[];
+  const who=()=>capabilities().account_scope||state.email;
+  let owner=null,original="",generation=0,timer=null,page=1;
+  const active=()=>dialog.open&&owner===JSON.stringify(scope())&&original===body.value;
+  function invalidate(){
+    clearTimeout(timer);++generation;
+    picture.hidden=true;picture.removeAttribute("src");
+    $("latex-page").textContent="";
+    for(const id of ["latex-back","latex-next","latex-pdf","latex-tex"])$(id).disabled=true;
+  }
+  async function preview(target=1){
+    invalidate();
+    const id=generation;
+    note.textContent="Preparing PDF…";
+    try{
+      const result=await api().latex_preview(source.value,target);
+      if(id!==generation||!active())return;
+      if(!result?.value){note.textContent=result?.error||"The preview is unavailable.";return;}
+      const value=result.value;
+      picture.src=value.image;picture.hidden=false;
+      page=value.page;
+      $("latex-page").textContent="Page "+page+" of "+value.count;
+      $("latex-back").disabled=page===1;
+      $("latex-next").disabled=page===value.count;
+      $("latex-pdf").disabled=$("latex-tex").disabled=false;
+      note.textContent="Preview ready. Use the source in your document to keep a revision.";
+    }catch{
+      if(id===generation&&active())note.textContent="The preview is unavailable.";
+    }
+  }
+  start.onclick=()=>{
+    if(!state.connected)return;
+    owner=JSON.stringify(scope());original=body.value;source.value=original||sample;
+    dialog.showModal();preview();
+  };
+  source.oninput=()=>{invalidate();note.textContent="Editing…";timer=setTimeout(()=>preview(),550);};
+  $("latex-next").onclick=()=>preview(page+1);
+  $("latex-back").onclick=()=>preview(page-1);
+  $("latex-close").onclick=()=>dialog.close();
+  dialog.onclose=()=>{invalidate();owner=null;source.value=original=note.textContent="";};
+  $("latex-use").onclick=()=>{
+    if(!active())return;
+    body.value=source.value;body.dispatchEvent(new Event("input"));dialog.close();
+  };
+  for(const fmt of ["pdf","tex"]){
+    $("latex-"+fmt).onclick=async()=>{
+      if(!active()||localBusy||state.busy)return;
+      const id=generation;
+      const result=await action(()=>api().latex_export(source.value,fmt));
+      if(active()&&generation===id)note.textContent=result?"Article saved.":uiError||"Save cancelled.";
+    };
+  }
+  document.addEventListener("april:state",()=>{
+    start.disabled=!state.connected||localBusy||state.busy;
+    if(dialog.open&&!active())dialog.close();
+  });
+})();

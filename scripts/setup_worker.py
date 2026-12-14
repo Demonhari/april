@@ -50,7 +50,7 @@ WantedBy=default.target
 """
 
 
-def configure(directory, start):
+def configure(directory, start, owner=None, model=None):
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise ValueError("Run in a private interactive terminal.")
     if start and (sys.platform!="linux" or os.geteuid()==0 or not shutil.which("systemctl")):
@@ -63,8 +63,8 @@ def configure(directory, start):
     where=Path.home()/".config/systemd/user/april-worker.service"
     if start and where.exists():
         raise ValueError("An existing user service is already installed.")
-    owner=input("Owner namespace shown in APRIL > Hosted read-only work > ").strip()
-    models=input("Enabled model IDs, separated by spaces > ").split()
+    owner=owner or input("Owner namespace shown in APRIL > Hosted read-only work > ").strip()
+    models=[model] if model else input("Enabled model IDs, separated by spaces > ").split()
     key=getpass.getpass("New independent worker API key (32–256 random URL-safe characters) > ")
     token=getpass.getpass("Authorized server-side ChatGPT plan token > ")
     github=getpass.getpass("Read-only GitHub token (empty to skip) > ")
@@ -104,9 +104,11 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory",type=Path,default=Path.home()/".local/share/april-worker")
     parser.add_argument("--start",action="store_true",help="Install and start a Linux systemd user service")
+    parser.add_argument("--owner",help="Reviewed owner namespace from APRIL")
+    parser.add_argument("--model",help="Reviewed model ID")
     args=parser.parse_args()
     os.umask(0o077)
     try:
-        configure(args.directory,args.start)
+        configure(args.directory,args.start,args.owner,args.model)
     except (ValueError,OSError,RemoteError,subprocess.CalledProcessError) as exc:
         raise SystemExit(str(exc)) from None

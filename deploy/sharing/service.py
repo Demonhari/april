@@ -36,7 +36,7 @@ def content(data):
     return text
 
 
-def execute(db, op, data, token, admin, now):
+def execute(db, op, data, token, admin, now, account_key=None):
     if not isinstance(data,dict) or not isinstance(admin,str) or len(admin)<32:
         raise Invalid()
     if op=="team":
@@ -46,6 +46,8 @@ def execute(db, op, data, token, admin, now):
         id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
         view_hash TEXT NOT NULL UNIQUE, edit_hash TEXT UNIQUE,
         expires INTEGER NOT NULL, version INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS account_pages(
+        doc TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE)""")
     live.setup(db,now)
     members.setup(db)
     db.execute("DELETE FROM documents WHERE expires<=?", (now,))
@@ -53,10 +55,15 @@ def execute(db, op, data, token, admin, now):
         if not isinstance(token,str) or not hmac.compare_digest(token.encode(),admin.encode()):
             return 403, {"error":"Owner key required."}
         if op in ("invite","members","remove"):
+            if op=="invite" and isinstance(data.get("id"),str) and db.execute(
+                    "SELECT 1 FROM account_pages WHERE doc=?",(data["id"],)).fetchone():
+                name=team.label(data.get("name"))
+                if name not in json.loads(os.getenv("APRIL_TEAM_ACCOUNTS","{}")):
+                    return 409,{"error":"Choose a configured team account."}
             return members.manage(db,op,data,fingerprint)
         if op=="list":
-            rows = db.execute("SELECT id,title,expires,version FROM documents ORDER BY expires")
-            return 200, {"pages":[dict(row) for row in rows]}
+            rows = db.execute("SELECT id,title,expires,version,doc IS NOT NULL AS restricted FROM documents LEFT JOIN account_pages ON doc=id ORDER BY expires")
+            return 200, {"pages":[{k:row[k] for k in row.keys() if k!="restricted" or row[k]} for row in rows]}
         if op=="revoke":
             if not isinstance(data.get("id"),str):
                 raise Invalid()
@@ -67,10 +74,18 @@ def execute(db, op, data, token, admin, now):
             raise Invalid()
         if db.execute("SELECT count(*) FROM documents").fetchone()[0]>=100:
             return 409, {"error":"Revoke an existing link first."}
+        restricted=data.get("restricted",False)
+        if type(restricted) is not bool:
+            raise Invalid()
+        if restricted:
+            edit=False
         view, editor = secrets.token_urlsafe(32), secrets.token_urlsafe(32) if edit else None
         ident, expires = secrets.token_hex(16), now+hours*3600
         db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,1)",
                    (ident,title,content(data),fingerprint(view),fingerprint(editor) if edit else None,expires))
+        if restricted:
+            db.execute("INSERT INTO account_pages VALUES(?)",(ident,))
+            return 201,{"id":ident,"restricted":True,"expires":expires}
         return 201, {"id":ident,"view":view,"edit":editor,"expires":expires}
     key = fingerprint(token)
     member=db.execute("SELECT * FROM invitations WHERE hashed=?",(key,)).fetchone()
@@ -80,6 +95,10 @@ def execute(db, op, data, token, admin, now):
         row = db.execute("SELECT * FROM documents WHERE view_hash=? OR edit_hash=?", (key,key)).fetchone()
     if not row:
         return 404, {"error":"Invalid, expired or revoked link."}
+    if db.execute("SELECT 1 FROM account_pages WHERE doc=?",(row["id"],)).fetchone():
+        identity=team.account(account_key)
+        if not member or not identity or identity[0]!=member["name"]:
+            return 403,{"error":"Use the team key assigned to this invitation."}
     editable = member["role"]=="edit" if member else row["edit_hash"] == key
     if op=="comment":
         return members.comment(db,row,member,data,now)
@@ -167,7 +186,8 @@ def application(environ, start_response):
             db.execute("PRAGMA foreign_keys=ON")
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                result = execute(db,path[1:],data,environ["HTTP_AUTHORIZATION"][7:],key,int(time.time()))
+                result = execute(db,path[1:],data,environ["HTTP_AUTHORIZATION"][7:],key,int(time.time()),
+                                 environ.get("HTTP_X_APRIL_ACCOUNT"))
         finally:
             db.close()
         return send(*result)

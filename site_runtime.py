@@ -3,7 +3,9 @@ import base64
 import hashlib
 import hmac
 import http.client
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode
+from http.cookies import CookieError, SimpleCookie
+import secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -48,6 +50,24 @@ async function refresh(){
       if(!confirm("Fetch up to ten titles from your "+app+" account through this site?"))return;
       const result=await call('read',{app});
       $('result').textContent=result.titles.join('\n')||'No matches.';
+    });
+    $('connections').append(button);
+  }
+  for(const app of v.oauth||[]){
+    const button=document.createElement('button'), connected=v.connections?.includes(app);
+    const label=app==='calendar'?'Google Calendar':'GitHub';
+    button.textContent=(connected?'Disconnect ':'Connect ')+label;
+    button.onclick=guard(async()=>{
+      if(connected){
+        if(!confirm('Forget this connection and request revocation at '+label+'? This can affect other sessions using this app.'))return;
+        const reply=await call('disconnect',{app});
+        await refresh();
+        if(!reply.revoked)$('result').textContent='Disconnected here. Check revocation in your provider settings.';
+      }else{
+        if(!confirm('Allow this host to read '+label+' for this member for up to one hour? You will need your member code after returning.'))return;
+        const start=await call('authorize',{app});
+        location.assign(start.url);
+      }
     });
     $('connections').append(button);
   }
@@ -105,8 +125,142 @@ def connections(user):
             if app in ("github","calendar") and isinstance(key,str) and re.fullmatch(r"[!-~]{10,4096}",key)}
 
 
+# The exported storage service is a single HTTPServer. Keep grants and pending
+# flows out of SQLite, page scripts, exported files and operator logs.
+PROVIDERS = {
+    "github": ("GITHUB", "https://github.com/login/oauth/authorize",
+               "github.com", "/login/oauth/access_token"),
+    "calendar": ("GOOGLE", "https://accounts.google.com/o/oauth2/v2/auth",
+                 "oauth2.googleapis.com", "/token"),
+}
+CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly"
+FLOW_COOKIE = "__Host-april-flow"
+pending = {}
+grants = {}
+
+
+def expire():
+    now = time.monotonic()
+    for table in (pending, grants):
+        for key, row in list(table.items()):
+            if row[0] <= now:
+                del table[key]
+
+
+def client(app):
+    prefix = "SITE_" + PROVIDERS[app][0] + "_CLIENT_"
+    return os.getenv(prefix+"ID"), os.getenv(prefix+"SECRET")
+
+
+def options(user):
+    managed = connections(user)
+    return [app for app in PROVIDERS if app not in managed and all(client(app))]
+
+
+def callback(app):
+    origin = os.environ["SITE_ORIGIN"]
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+", origin):
+        raise ValueError()
+    return origin + "/_april/oauth/" + app
+
+
+def authorize(user, app):
+    expire()
+    if app not in options(user):
+        raise PermissionError()
+    state, proof, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    fields = dict(client_id=client(app)[0], redirect_uri=callback(app),
+                  state=state, code_challenge_method="S256", code_challenge=challenge)
+    if app == "calendar":
+        fields.update(response_type="code", scope=CALENDAR_SCOPE, access_type="online")
+    pending[user,app] = time.monotonic()+300, state, proof, verifier
+    return {"url": PROVIDERS[app][1] + "?" + urlencode(fields)}, proof
+
+
+def provider_request(host, path, fields, *, basic=None):
+    headers = {"Accept":"application/json", "User-Agent":"APRIL member site"}
+    if basic:
+        headers["Authorization"] = "Basic " + base64.b64encode(":".join(basic).encode()).decode()
+        headers["Content-Type"] = "application/json"
+        method, body = "DELETE", json.dumps(fields)
+    else:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        method, body = "POST", urlencode(fields)
+    conn = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        if response.status not in (200,204):
+            raise ValueError()
+        raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError()
+        return json.loads(raw) if raw else {}
+    except http.client.HTTPException:
+        raise ValueError() from None
+    finally:
+        conn.close()
+
+
+def finish(path, cookie):
+    expire()
+    route, _, query = path.partition("?")
+    app = route.removeprefix("/_april/oauth/")
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=20)
+    jar = SimpleCookie(cookie or "")
+    if (app not in PROVIDERS or FLOW_COOKIE not in jar or "error" in params
+            or len(params.get("state",[])) != 1 or len(params.get("code",[])) != 1):
+        raise PermissionError()
+    state, code = params["state"][0], params["code"][0]
+    if not re.fullmatch("[A-Za-z0-9_-]{43}", state) or not 1 <= len(code) <= 2048:
+        raise ValueError()
+    for key, (_, expected, proof, verifier) in pending.items():
+        if (key[1] == app and hmac.compare_digest(expected,state)
+                and hmac.compare_digest(proof.encode(),jar[FLOW_COOKIE].value.encode())):
+            break
+    else:
+        raise PermissionError()
+    del pending[key]
+    ident, secret = client(app)
+    fields = dict(client_id=ident, client_secret=secret, code=code,
+                  code_verifier=verifier, redirect_uri=callback(app))
+    if app == "calendar":
+        fields["grant_type"] = "authorization_code"
+    result = provider_request(*PROVIDERS[app][2:], fields)
+    if not isinstance(result,dict):
+        raise ValueError()
+    token, ttl = result.get("access_token"), result.get("expires_in",3600)
+    if (type(ttl) is not int or ttl <= 0 or not isinstance(token,str)
+            or not re.fullmatch("[!-~]{10,4096}", token)
+            or str(result.get("token_type")).lower() != "bearer"
+            or (app == "github" and not token.startswith("ghu_"))
+            or (app == "calendar" and result.get("scope") != CALENDAR_SCOPE)):
+        raise ValueError()
+    grants[key] = time.monotonic()+min(ttl,3600), token
+
+
+def disconnect(user, app):
+    if app not in options(user):
+        raise PermissionError()
+    pending.pop((user,app),None)
+    row = grants.pop((user,app),None)
+    if not row:
+        return {"revoked":False}
+    try:
+        if app == "calendar":
+            provider_request("oauth2.googleapis.com","/revoke",{"token":row[1]})
+        else:
+            path = "/applications/" + quote(client(app)[0],safe="") + "/token"
+            provider_request("api.github.com",path,{"access_token":row[1]}, basic=client(app))
+    except (OSError, ValueError, RecursionError):
+        return {"revoked":False}
+    return {"revoked":True}
+
+
 def member_read(user, app):
-    token = connections(user).get(app)
+    expire()
+    token = connections(user).get(app) or grants.get((user,app),(None,None))[1]
     if not token:
         raise PermissionError()
     if app=="github":
@@ -145,10 +299,17 @@ def process(db,user,request,admin):
     op=request.get("op")
     if op=="read" and set(request)=={"op","app"}:
         return member_read(user,request["app"])
+    if op=="disconnect" and set(request)=={"op","app"}:
+        return disconnect(user,request["app"])
     if op=="list":
+        expire()
         items=db.execute("SELECT id,content,name,size,created FROM entries WHERE user=? ORDER BY created DESC",(user,))
         result={"user":user,"items":[dict(row) for row in items]}
-        available=connections(user)
+        available=set(connections(user))
+        apps=options(user)
+        if apps:
+            result["oauth"]=apps
+            available.update(app for app in apps if (user,app) in grants)
         if available:
             result["connections"]=sorted(available)
         if user==admin:
@@ -194,11 +355,17 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(8)
 
-    def reply(self,status,body="",mime="application/json"):
+    def reply(self,status,body="",mime="application/json",flow=None):
         raw=body.encode()
         self.send_response(status)
         self.send_header("Content-Type",mime+"; charset=utf-8")
         self.send_header("Content-Length",str(len(raw)))
+        self.send_header("Referrer-Policy","no-referrer")
+        if flow is not None:
+            ttl = 300 if flow else 0
+            self.send_header("Set-Cookie",f"{FLOW_COOKIE}={flow}; Path=/; Max-Age={ttl}; HttpOnly; Secure; SameSite=Lax")
+        if status==303:
+            self.send_header("Location","/_april/")
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
@@ -206,6 +373,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path.startswith("/_april/oauth/"):
+            try:
+                finish(self.path,self.headers.get("Cookie"))
+            except (CookieError, KeyError, ValueError, TypeError, OSError, RecursionError):
+                return self.reply(400,"Connection failed. Return to /_april/ to try again.","text/plain")
+            return self.reply(303,flow="")
         if self.path=="/_april/":
             return self.reply(200,PAGE,"text/html")
         if self.path=="/_april/client.js":
@@ -226,6 +399,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 1<=size<=2800000:
                 raise ValueError()
             request=json.loads(self.rfile.read(size))
+            if isinstance(request,dict) and request.get("op")=="authorize" and set(request)=={"op","app"}:
+                value,proof=authorize(user,request["app"])
+                return self.reply(200,json.dumps(value),flow=proof)
             with self.server.db as db:
                 result=process(db,user,request,os.environ.get("SITE_ADMIN"))
         except PermissionError:
@@ -243,4 +419,5 @@ if __name__=="__main__":
         raise SystemExit("Configure member account digests.")
     server.db=sqlite3.connect("/data/site.db")
     setup(server.db)
+    server.service_actions=expire
     server.serve_forever()

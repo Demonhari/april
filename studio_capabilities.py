@@ -375,7 +375,7 @@ class StudioMixin:
             from dev_inspection import inspect_local
             if not isinstance(url,str) or len(url)>2048:
                 raise ChatError("Choose a local development URL.")
-            if not self._confirm_native("Inspect local app?", "Read performance metrics, console message types and request statuses in the approved localhost tab. No request bodies, cookies, headers or console text."):
+            if not self._confirm_native("Inspect local app?", "Measure visible layout, computed styles, performance metrics, a half-second CPU profile, console message types and request statuses and timings in the approved localhost tab. No request bodies, cookies, headers or console text."):
                 return False
             return asyncio.run(inspect_local(self.browser,owner,url))
         return self._action(action)

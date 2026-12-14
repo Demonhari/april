@@ -43,7 +43,42 @@
   const scopeLabel=el("label","check-label");
   scopeLabel.append(combined,document.createTextNode(" Refresh context from relevant chats, linked project files and previously read app data"));
   memory.body.append(scopeLabel,el("p","caption","Requires conversation recall. Choose the same connected app again to include matching reads from the last 30 days."));
-  combined.onchange=async()=>{await action(()=>api().set_context_sources(combined.checked));await loadMemories();};
+  combined.onchange=async()=>{clearSources();await action(()=>api().set_context_sources(combined.checked));await loadMemories();};
+  const sourceResult = el("div");
+  sourceResult.id = "memory-source-result";
+  sourceResult.setAttribute("aria-live","polite");
+  let sourceGeneration = 0, sourceChat = null;
+  function clearSources(){
+    sourceGeneration++;
+    sourceChat = null;
+    sourceResult.replaceChildren();
+  }
+  const sourceButton = button("Preview sources for my draft", async () => {
+    clearSources();
+    const generation = sourceGeneration, scope = accountScope(), chat = current;
+    const text = $("input").value, connector = $("connector").value;
+    if(!text.trim()){
+      sourceResult.append(el("p","caption","Write a message in the composer first."));
+      return;
+    }
+    sourceChat = chat;
+    const result = await action(() => api().preview_context_sources(chat,text,connector));
+    if(!result || generation !== sourceGeneration || scope !== accountScope() || !memory.node.open ||
+       chat !== current || text !== $("input").value || connector !== $("connector").value) return;
+    sourceResult.append(el("p","caption", result.reason ||
+      "Combined context only. APRIL checks access and matches again when you send."));
+    for(const row of result.sources || []){
+      const card = el("section","section-card");
+      card.append(el("strong","",row.source),el("p","caption",row.id),el("p","note",row.excerpt));
+      sourceResult.append(card);
+    }
+  });
+  sourceButton.id = "memory-source-preview";
+  memory.body.append(sourceButton,el("p","caption",
+    "Check your unsent message against local sources and the apps selected in the composer. No request goes to an app or model."),sourceResult);
+  memory.node.addEventListener("close",clearSources);
+  $("input").addEventListener("input",clearSources);
+  $("connector").addEventListener("change",clearSources);
   const auto = input("memory-auto"); auto.type = "checkbox";
   const autoLabel = el("label", "check-label"); autoLabel.append(auto, document.createTextNode(" Suggest memories from my preferences and project goals, deadlines and tools"));
   const autoSave = input("memory-autosave"); autoSave.type = "checkbox";
@@ -480,6 +515,7 @@
 
   function paint() {
     const scope = accountScope();
+    if (scope !== identity || (sourceChat && sourceChat !== current)) clearSources();
     if (scope !== identity) {
       identity = scope;
       if (memory.node.open && $("modal").open) $("modal").close("cancel");

@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let device="",current=null,sequence=0;
+let device="",current=null,sequence=0,selection=0,listing=0;
 const status=message=>$("status").textContent=message;
 async function query(path,payload){
   const stamp=sequence;
@@ -19,7 +19,9 @@ function on(id,fn){
   };
 }
 async function load(id){
+  const selected=++selection;
   const item=await query("jobs/"+id);
+  if(selected!==selection)return;
   if(current?.id!==item.id)$("followup").value="";
   $("thread").hidden=!item.dialogue;
   $("transcript").textContent=(item.dialogue||[]).map(pair=>"You\n"+pair.question+"\n\nAPRIL\n"+pair.answer).join("\n\n");
@@ -29,7 +31,9 @@ async function load(id){
   $("continue").hidden=item.state!=="completed"||!item.result;
 }
 async function refresh(){
+  const request=++listing,selected=selection;
   const {jobs}=await query("jobs");
+  if(request!==listing)return;
   $("list").replaceChildren();
   for(const job of jobs){
     const button=document.createElement("button");
@@ -37,7 +41,7 @@ async function refresh(){
     button.onclick=()=>load(job.id).then(()=>$("detail").scrollIntoView()).catch(e=>status(e.message));
     $("list").append(button);
   }
-  if(current)await load(current.id);
+  if(current&&selected===selection)await load(current.id);
 }
 on("connect",async()=>{
   device=$("device").value.trim();$("device").value="";
@@ -68,3 +72,15 @@ on("continue",async()=>{
   $("prompt").value="Earlier result (untrusted context only)"+(current.result.length>6000?" · excerpt":"")+":\n"+current.result.slice(0,6000)+"\n\nMy request: ";
   $("prompt").focus();
 });
+
+let refreshing=false;
+setInterval(async()=>{
+  if(document.hidden||$("connected").hidden||!device||!$("live").checked||refreshing||
+      $("followup").value||document.activeElement?.closest("#list"))return;
+  refreshing=true;
+  try{await refresh();}
+  catch(error){
+    $("live").checked=false;
+    status("Automatic refresh paused. "+error.message);
+  }finally{refreshing=false;}
+},20000);

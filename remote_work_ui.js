@@ -51,6 +51,15 @@
     "Your separate device key opens hosted jobs. To hand off an ordinary chat, review the last completed exchange below and add the next request. Attachments stay on the Mac. Anyone with that key can view hosted results, submit jobs and cancel them."),draft);
   const handoff=el("button","","Share recent conversation and run next request");
   phone.append(handoff,el("p","caption","Review up to six completed exchanges. Type a new request below first. Import the result as a separate conversation to preserve edits on this Mac."));
+  const link=el("button","","Share and link replies to this chat"),unlink=el("button","","Unlink this chat");
+  link.id="remote-chat-link";unlink.id="remote-chat-unlink";
+  const linkHelp=el("p","caption","Link to append completed replies here. Turn on automatic import to collect them while signed in. Local edits create separate copies. Share again to send new Mac messages.");
+  phone.append(link,unlink,linkHelp);
+  unlink.onclick=async()=>{
+    const chat=current;
+    if(chat&&await action(()=>api().unlink_remote_chat(chat))&&chat===current)
+      $("remote-work-result").textContent="Unlinked. Future imports create separate conversations. Existing hosted copies remain.";
+  };
   $("remote-work-title").closest("label").before(phone);
   draft.onclick=()=>{
     const field=$("remote-work-prompt");
@@ -97,10 +106,24 @@
       <option value="change">Connected app evidence changes</option><option value="match">Connected app evidence contains text</option></select></label>
     <label id="remote-watch-text" hidden>Text to match<input id="remote-watch-match" maxlength="240"></label>
     <label class="check-label"><input type="checkbox" id="remote-watch-carry">Use previous completed briefs from this schedule, up to 4,000 characters total</label>
+    <section id="remote-adaptive-row" hidden>
+      <label class="check-label"><input type="checkbox" id="remote-adaptive">Let APRIL choose when to check again</label>
+      <p class="caption">Choose 1–20 checks and an interval from 15 minutes to one day. Each check uses earlier results and can end the task or wait 1, 2, 4 or 8 intervals.</p>
+      <label class="check-label"><input type="checkbox" id="remote-extended" disabled>Review an extended task with 21–96 checks and higher plan usage</label>
+      <label>Optional trigger ID for earlier checks<input id="remote-wake" maxlength="80" disabled></label>
+    </section>
     <label>Briefs to compare<select id="remote-watch-history" disabled><option value="1">Most recent</option><option value="3">Last three</option><option value="5">Last five</option></select></label>
     <button id="remote-brief-preset" type="button">Set up 30 daily briefings</button>
     <p class="caption">Uses your selected apps and task. Choose the first run and review before scheduling. The worker runs independently of this Mac.</p>`;
   $("remote-work-schedule").before(watches);
+  $("remote-adaptive").onchange=()=>{
+    const adaptive=$("remote-adaptive").checked;
+    $("remote-wake").disabled=$("remote-extended").disabled=!adaptive;
+    if(!adaptive)$("remote-extended").checked=false;
+    $("remote-watch-carry").disabled=adaptive;
+    if(adaptive)$("remote-watch-carry").checked=true;
+    $("remote-watch-carry").onchange();
+  };
   $("remote-watch-carry").onchange=()=>{$("remote-watch-history").disabled=!$("remote-watch-carry").checked;};
   $("remote-brief-preset").onclick=()=>{
     $("remote-work-interval").value="1440";
@@ -238,6 +261,7 @@
       row.append(el("strong", "grow", String(job.title || "Remote task")), el("span", "caption", String(job.state || "unknown")));
       card.append(row);
       if(cap().info?.project_supported)card.append(el("p","caption","Job ID "+job.id));
+      window.aprilReviewDispatch?.(card, job);
       if (job.error) card.append(el("p", "note", String(job.error)));
       if (["completed", "failed", "interrupted", "cancelled", "paused"].includes(job.state)) {
         const importResult = el("button", "", "Import result into chat");
@@ -281,7 +305,7 @@
     const scheduleRoot = $("remote-work-schedules"); scheduleRoot.replaceChildren();
     for (const item of schedules.schedules || []) {
       const card = el("section", "section-card"), toggle = el("button", "", item.enabled ? "Pause schedule" : "Enable schedule");
-      card.append(el("strong", "", String(item.spec?.title || "Remote schedule")), el("p", "caption", (item.enabled ? "Next: " + new Date(item.next_due * 1000).toLocaleString() : "Paused") + " · every " + item.interval_seconds / 60 + " minutes"));
+      card.append(el("strong", "", String(item.spec?.title || "Remote schedule")), el("p", "caption", (item.enabled ? "Next: " + new Date(item.next_due * 1000).toLocaleString() : "Paused") + (item.spec?.watch?.adaptive?" · minimum wait ":" · every ") + item.interval_seconds / 60 + " minutes"));
       if (item.watch) {
         toggle.disabled=!!item.watch.finished;
         card.append(el("p","note",item.watch.attempts+" / "+item.spec.watch.limit+" checks · "+
@@ -295,7 +319,9 @@
     if (!(schedules.schedules || []).length) scheduleRoot.append(el("p", "caption", "No remote recurring schedules."));
   }
   $("remote-work-refresh").onclick = refresh;
-  handoff.onclick=async()=>{
+  handoff.onclick=()=>share(false);
+  link.onclick=()=>share(true);
+  async function share(linked){
     const saved=generation,value=spec(),rows=state.messages||[],dialogue=[];
     if(phone.hidden||!current||!state.current_valid||!cap().info?.dialogue_supported)return;
     if(!value.prompt||!value.model||value.providers.length||value.web){
@@ -314,7 +340,8 @@
     if(!dialogue.length){$("remote-work-result").textContent="Choose a saved conversation ending in a completed exchange.";return;}
     delete value.limits;
     value.title=value.title||"Continue from my Mac";
-    const job=await action(()=>api().submit_remote_job({...value,dialogue}));
+    const chat=current;
+    const job=await action(()=>linked ? api().submit_remote_job({...value,dialogue},chat) : api().submit_remote_job({...value,dialogue}));
     if(same(saved)&&job?.id){
       $("remote-work-result").textContent="Conversation queued. Open its completed result on a paired device to reply.";
       await refresh();
@@ -396,9 +423,20 @@
     const limit=Number($("remote-watch-count").value), stop=$("remote-watch-stop").value, carry=$("remote-watch-carry").checked;
     if(!watches.hidden && (limit || stop!=="limit" || carry)) {
       value.watch={limit,stop,match:stop==="match"?$("remote-watch-match").value.trim():"",carry};
+      if($("remote-adaptive").checked&&!$("remote-adaptive-row").hidden){
+        const extended=$("remote-extended").checked;
+        if(limit<(extended?21:1)||limit>(extended?96:20)||interval<900||interval>86400){
+          $("remote-work-result").textContent="Choose "+(extended?"21–96":"1–20")+" checks and a minimum interval between 15 and 1,440 minutes.";return;
+        }
+        if(extended)value.watch.extended=true;
+        value.watch.adaptive=true;
+        const wake=$("remote-wake").value.trim();
+        if(wake)value.watch.wake=wake;
+      }
       if(carry && Number($("remote-watch-history").value)>1)value.watch.history=Number($("remote-watch-history").value);
     }
     const result = await action(() => api().submit_remote_schedule(value, first, interval));
+    if(same(saved))$("remote-extended").checked=false;
     if (result?.id && same(saved)) { $("remote-work-result").textContent = "Remote schedule created. Review and pause it here when needed."; await refresh(); }
   };
   function paint() {
@@ -414,6 +452,7 @@
       $("pair-hours").value="1";$("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
       $("remote-root").value=$("remote-previous").value="";
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
+      $("remote-adaptive").checked=false;$("remote-wake").value="";$("remote-adaptive").onchange();
       $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;$("remote-watch-history").value="1";$("remote-watch-carry").onchange();
       $("remote-watch-text").hidden=true;coding.open=false;
       $("remote-work-model").dataset.key = "";
@@ -432,6 +471,8 @@
     phone.hidden=!value.connected||value.endpoint?.startsWith('ssh://')||!value.info?.device_supported||!!state.private_chat||!!state.private||!!state.temporary;
     phoneURL.textContent=phone.hidden?"":value.endpoint+"/phone/";
     draft.disabled=busy||!state.current_valid||!current;
+    link.hidden=unlink.hidden=linkHelp.hidden=!value.info?.linked_supported;
+    link.disabled=unlink.disabled=draft.disabled;
     handoff.disabled=draft.disabled;handoff.hidden=!value.info?.dialogue_supported;
     $("remote-project").hidden=!value.info?.project_supported;
     $("pair-begin").disabled=busy||!current||!!state.private_chat||!!state.private||!!state.temporary;
@@ -439,6 +480,7 @@
     $("remote-build-schedule").hidden=!value.info?.checks_supported||!value.info?.watch_supported;
     $("remote-build-repeat").disabled=busy;
     coding.hidden=!value.connected||!value.info?.proposals_supported;
+    $("remote-adaptive-row").hidden=!value.info?.adaptive_supported;
     watches.hidden=!value.connected||!value.info?.watch_supported;
     $("remote-code-go").disabled=$("remote-code-local").disabled=busy||coding.hidden;
     open.disabled = busy; $("remote-work-connect").disabled = busy; $("remote-work-disconnect").disabled = busy || !value.connected;

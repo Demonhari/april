@@ -4,7 +4,11 @@ This is a standalone, single-owner web application for publishing a reviewed tex
 
 ## Sharing permissions
 
-Open **Manage existing links** and expand **Sharing permissions** for the document. Create a unique label and a view, comment or edit link. Record the link when shown. The host stores a token hash. Anyone holding the link inherits its role, so use labels that are safe to show in the discussion. A label is not proof of identity. **Remove** revokes one invitation. Revoking the copy invalidates all links and deletes associated discussions.
+For account-only sharing, first configure `APRIL_TEAM_ACCOUNTS` on this host. Generate a separate high-entropy code per person in a private terminal with `python3 -c 'import secrets,hashlib; key=secrets.token_urlsafe(32); print(key,hashlib.sha256(key.encode()).hexdigest())'`. Give the first value only to the account holder. Use the second value in the host setting, for example `{"alex":{"sha256":"<64 lowercase hex characters>","projects":{}}}`. Preserve existing accounts and project memberships. Restart the service after changing its environment. Never reassign account names while invitations are active.
+
+Select **Require a named team account** when creating the copy. Under **Sharing permissions** invite the exact account name and select a role. Each request requires both the invitation and a current team key for the named person. The host issues no general reading or editing link for these copies. The [site and Space guide](../../docs/SITE_AND_SPACE_UPGRADE.md) explains how to review an @APRIL suggestion.
+
+For ordinary sharing, open **Manage existing links** and expand **Sharing permissions** for the document. Create a unique label and a view, comment or edit link. Record the link when shown. The host stores a token hash. Anyone holding the link inherits its role, so use labels that are safe to show in the discussion. A label is not proof of identity. **Remove** revokes one invitation. Revoking the copy invalidates all links and deletes associated discussions.
 
 Up to 50 named invitations can exist on one active document. Named commenters and editors can submit notes on the current version. Named viewers and holders of the original edit link can read the discussion. Notes are limited to 1,000 characters and 200 per document. The latest 50 appear in the interface. Earlier comments remain attributed to their original labels after link removal.
 
@@ -12,10 +16,10 @@ Workbook and presentation JSON can expose up to 250 supported fields. The full t
 
 ## Before using real content
 
-- Use a dedicated HTTPS origin. Disable request body, authorization header and browser telemetry capture at the proxy. Configure rate limits and a 500,000-byte maximum body. The app serves its own HTML, CSS and JavaScript. Rebuild the image regularly and review pinned dependencies for updates. Keep the browser and reverse proxy on one origin.
+- Use a dedicated HTTPS origin. Disable request body, authorization header, `X-April-Account` header and browser telemetry capture at the proxy. Configure rate limits and a 500,000-byte maximum body. The app serves its own HTML, CSS and JavaScript. Rebuild the image regularly and review pinned dependencies for updates. Keep the browser and reverse proxy on one origin.
 - Set a random, unique `APRIL_PUBLISH_KEY` of at least 32 characters through the hosting provider's secret configuration. A 32-byte URL-safe random value works. Do not reuse a provider token or put a secret in a URL. Anyone with the publisher key can create, list and revoke shared copies.
 - Use one application instance with a private persistent disk writable by UID 10001. Set `APRIL_SHARE_DB` to an absolute path on this volume. The container default is `/data/shared.sqlite3`. The database stores the title and text in plaintext. Select a hosting, disk encryption and backup policy suitable for the data. Anyone with access to the service or disk may be able to read the material.
-- Treat viewer and editor links as credentials. URLs contain high-entropy tokens in the fragment. The page clears that fragment after loading and uses the token for same-origin requests. The database stores token digests. Anyone with a valid link can read or copy the text. An editor can also replace the shared body. Identity verification, per-user invitations and an audit trail are outside this service.
+- Treat viewer and editor links as credentials. URLs contain high-entropy tokens in the fragment. The page clears that fragment after loading and uses the token for same-origin requests. The database stores token digests. Ordinary link holders can read or copy the text. An editor can also replace the shared body. A full audit trail is outside this service.
 
 ## Run an isolated smoke check
 

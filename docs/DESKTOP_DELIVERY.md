@@ -58,7 +58,7 @@ python3 scripts/install_sidechat.py edge EXTENSION_ID
 4. On an HTTPS page select text, click APRIL's toolbar button, then choose **Use tab selection**. Review the origin and edit the excerpt, which is limited to 5,000 characters. Enter a question and click **Review in APRIL**. You can also ask a question without including the tab.
 5. Approve the prompt in APRIL. Use **Check reply** and review release of up to 12,000 characters in a second native dialog. A pending reply expires after 30 minutes. The saved conversation remains available in APRIL. **New chat** clears the panel.
 
-The host is bound to the chosen extension ID and a same-user session socket. It has no HTTP listener. No browser cookies, passwords or browsing history are imported. Text copied from a signed-in page may contain private information. Remove it before approval. The extension cannot interact with websites on your behalf.
+The host is bound to the chosen extension ID and a same-user session socket. It has no HTTP listener. No browser cookies, passwords or browsing history are imported. Text copied from a signed-in page may contain private information. Remove it before approval. For individually approved active-tab navigation, see [Browser controls](BROWSER_UPGRADE.md).
 
 To uninstall, disable side chat, repeat your install command with `--remove` appended, then remove the browser extension. Remove the old registration before changing the extension ID.
 

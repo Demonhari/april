@@ -3,13 +3,13 @@ from pathlib import Path
 
 MODULES = (
     "extension_ui.js", "memory_work_ui.js", "artifact_workspace_ui.js", "desktop_ui.js", "native_voice_ui.js", "production_ui.js",
-    "coding_workflow_ui.js", "integration_ui.js", "coding_lifecycle_ui.js", "remote_work_ui.js",
+    "coding_workflow_ui.js", "integration_ui.js", "coding_lifecycle_ui.js", "remote_work_ui.js", "infinity_ui.js",
     "media_workflow_ui.js", "recording_analysis_ui.js", "memory_profile_ui.js", "preview_ui.js", "task_ui.js", "parallel_tasks_ui.js", "followup_ui.js", "reasoning_ui.js",
     "coding_acceptance_ui.js", "research_ui.js", "response_evaluation_ui.js", "experience_ui.js", "analytics_ui.js",
     "intelligence_ui.js", "workspace_hub_ui.js", "realtime_voice_ui.js", "information_ui.js", "task_assistance_ui.js",
     "output_workflows_ui.js", "space_ui.js", "scientific_ui.js",
     "intelligence_experience_ui.js", "plugin_packages_ui.js", "personal_agent_ui.js", "responsibility_monitor_ui.js", "daily_briefing_ui.js",
-    "coding_agent_ui.js", "code_projects_ui.js", "turn_assistance_ui.js", "private_chats_ui.js", "assistant_desktop_ui.js", "build_ui.js", "capture_ui.js", "studio_ui.js", "persistent_ui.js", "activity_ui.js", "team_ui.js",
+    "coding_agent_ui.js", "code_projects_ui.js", "turn_assistance_ui.js", "smart_work_ui.js", "private_chats_ui.js", "assistant_desktop_ui.js", "build_ui.js", "capture_ui.js", "studio_ui.js", "persistent_ui.js", "activity_ui.js", "team_ui.js",
 )
 
 

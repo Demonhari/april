@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:14px/1.45 system-ui;color:#1a3732;padding:10px}
+button{background:#126653;color:white;cursor:pointer;border:none;border-radius:7px;padding:9px}
+button:disabled{opacity:.45}textarea{width:100%;box-sizing:border-box;margin:4px 0 12px}
+</style></head><body>
+<button id="read">Read selected range</button>
+<p>Review the cells and formulas below. Sending shares them with your worker and chat model. The worker retains the job.</p>
+<textarea id="data" readonly rows="5" aria-label="Selection"></textarea>
+<label>Instructions<textarea id="prompt" maxlength="1500" rows="3"></textarea></label>
+<button id="send" disabled>Send for drafting</button> <button id="poll" disabled>Check draft</button>
+<p>Edit the JSON below. Range, row and column numbers start at zero.</p>
+<label>Draft<textarea id="draft" maxlength="24000" rows="7"></textarea></label>
+<button id="apply" disabled>Review and apply</button>
+<p id="note" role="status"></p>
+<script>
+const by=id=>document.getElementById(id);
+let digest="",job="",busy=false;
+function controls(){
+  by("read").disabled=busy;
+  by("send").disabled=busy||!digest||!!job;
+  by("poll").disabled=busy||!job;
+  by("apply").disabled=busy||!!job||!digest||!by("draft").value.trim();
+  by("prompt").disabled=by("draft").disabled=busy;
+}
+function clear(){
+  by("data").value=by("draft").value=digest=job="";
+}
+function run(id,start,finish){
+  by(id).onclick=()=>{
+    busy=true;controls();by("note").textContent="Working…";
+    start(google.script.run.withSuccessHandler(result=>{
+      by("note").textContent=finish(result);
+      busy=false;controls();
+    }).withFailureHandler(error=>{
+      if(id==="apply")clear();
+      by("note").textContent=error.message+(id==="apply"?" Check the workbook before retrying.":"");
+      busy=false;controls();
+    }));
+  };
+}
+by("draft").oninput=controls;
+run("read",s=>{clear();s.readApril();},result=>{
+  digest=result.digest;by("data").value=result.text;return "Review the selection.";
+});
+run("send",s=>s.sendApril(digest,by("prompt").value),id=>{job=id;return "Submitted. Check the draft when ready.";});
+run("poll",s=>s.checkApril(job),result=>{
+  if(result.state==="completed"){job="";by("draft").value=result.text;}
+  return result.state;
+});
+run("apply",s=>s.applyApril(digest,by("draft").value),applied=>{
+  if(!applied)return "Cancelled.";
+  clear();return "Applied. Check the workbook.";
+});
+</script></body></html>

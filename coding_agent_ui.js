@@ -23,6 +23,10 @@
     <hr><button id="tree-scan">Compare all changes</button>
     <p class="caption">Select both paths for a rename. Conflicts default to keeping the destination. Select a conflict to take the source instead. Archived files are kept in hidden sibling backups.</p>
     <div id="tree-list"></div><button id="tree-apply" hidden>Review selected changes</button></details>
+    <details><summary>Continue this chat on another Mac</summary>
+    <p class="caption">Export the full saved conversation and its attachments with text edits from the primary checkout. On your other Mac, sign in to the same account and select a checkout at the same commit. Import creates an independent chat and applies reviewed edits without switching branches or staging changes.</p>
+    <label>Git changes<select id="tree-scope"><option value="working">Working tree</option><option value="index">Staged snapshot</option></select></label>
+    <div class="section-row"><button id="tree-export">Save encrypted handoff</button><button id="tree-import">Review handoff file</button></div></details>
     <p id="coding-worktree-result" class="note" role="status"></p>`;
   body.append(isolation);
   const review = el("dialog", "workspace-dialog"); review.id = "coding-repair-dialog";
@@ -45,10 +49,11 @@
     const data=await action(()=>api().worktree_changes(id,dir));
     if(!data||!valid(token)||id!==$("tree-repo").value||dir!==$("tree-direction").value)return;
     comparison={id,dir,source:data.source,destination:data.destination};
+    $("tree-list").append(el("p","note",data.source_branch+" @ "+data.source_head.slice(0,10)+" → "+data.target_branch+" @ "+data.target_head.slice(0,10)+". Includes committed paths since the common base and current edits. Applies unstaged text only. Both branch tips stay in place."));
     for(const item of data.changes){
       const row=el("label","stack-field"), box=el("input");box.type="checkbox";box.value=item.path;
       box.checked=!item.conflict&&!item.blocked;box.disabled=item.blocked;
-      row.append(box,document.createTextNode((item.blocked?"Use Git · ":item.conflict?"Conflict · ":"")+item.operation+" "+item.path));
+      row.append(box,document.createTextNode((item.blocked?"Use Git · ":item.conflict?"Conflict · ":"")+(item.committed?"Branch · ":"")+item.operation+" "+item.path));
       $("tree-list").append(row);
     }
     $("tree-apply").hidden=!data.changes.length;
@@ -64,16 +69,32 @@
       $("coding-worktree-result").textContent="Applied "+result.count+" changes. Checkpoint "+result.checkpoint+" "+result.backups.join(" ");
     }
   };
+  $("tree-export").onclick=async()=>{
+    const token=generation, chat=current;
+    const ok=await action(()=>api().export_git_handoff(chat,$("tree-scope").value==="index"));
+    if(valid(token)&&ok&&current===chat)$("coding-worktree-result").textContent="Encrypted handoff saved.";
+  };
+  $("tree-import").onclick=async()=>{
+    const token=generation;
+    const result=await action(()=>api().import_git_handoff());
+    if(valid(token)&&result?.chat_id){
+      resetComparison();
+      $("coding-dialog").close();
+      select(result.chat_id);
+    }
+  };
   function paint() {
     const cap = capabilities(), code = cap.coding || {}, who = state.connected ? cap.account_scope || state.email : null;
     if (who !== identity || code.folder !== folder) {
-      resetComparison();$("tree-repo").replaceChildren();$("tree-file").value="";$("tree-direction").value="back";$("tree-count").value="1";
+      $("tree-scope").value="working";resetComparison();$("tree-repo").replaceChildren();$("tree-file").value="";$("tree-direction").value="back";$("tree-count").value="1";
       generation++; identity = who; folder = code.folder; pending = null; review.close();
       for (const id of ["coding-source-note", "coding-failures-note", "coding-worktree-result", "coding-repair-note", "coding-repair-prompt"]) $(id).textContent = "";
       $("coding-source-matches").replaceChildren(); $("coding-failures-list").replaceChildren(); $("coding-repair-history").replaceChildren();
       $("coding-source-query").value = $("coding-worktree-name").value = ""; $("coding-source-semantic").checked = false;
     }
     const busy = localBusy || state.busy || !state.connected || !code.enabled;
+    $("tree-export").disabled=busy||!current||state.temporary||state.private_chat||state.private;
+    $("tree-import").disabled=busy;
     for (const id of ["coding-source-search", "coding-failures-refresh", "coding-worktree-export","tree-create","tree-copy","tree-scan","tree-apply"]) $(id).disabled = busy;
     for (const button of [...$("coding-source-matches").querySelectorAll("button"), ...$("coding-failures-list").querySelectorAll("button")]) button.disabled = busy || button.dataset.blocked === "true";
     $("coding-repair-run").disabled = busy || !pending || state.temporary || !cap.execution?.enabled || cap.execution.workspace !== folder || !state.models?.length;
@@ -146,4 +167,69 @@
     $("coding-worktree-result").textContent = "Saved " + result.name + " for " + result.destination + " · commit " + result.head + ". " + result.next_step;
   };
   document.addEventListener("april:state", paint); paint();
+})();
+
+// Mac only. Watch a single webhook review until its exact comment can be
+// approved. The worker has no publishing capability or GitHub write token.
+(() => {
+  "use strict";
+  const watches=new Map();
+  const scope=()=>{
+    const worker=capabilities().remote_worker;
+    return state.connected && worker?.connected && state.write_connections?.github
+      ? JSON.stringify([accountGeneration,worker.endpoint,worker.connection_id]) : null;
+  };
+  function finish(watch,message){
+    clearTimeout(watch.timer);
+    watches.delete(watch.id);
+    watch.button.remove();
+    watch.note.textContent=message;
+  }
+  const valid=w=>watches.get(w.id)===w && w.scope===scope();
+  async function poll(w){
+    if(!valid(w))return;
+    if(Date.now()>=w.until)return finish(w,"Watch expired. Review this job manually.");
+    const later=()=>{w.timer=setTimeout(()=>poll(w),30000);};
+    if(localBusy||state.busy)return later();
+    const jobs=await readAction(()=>api().remote_worker_jobs());
+    if(!valid(w))return;
+    const job=jobs?.jobs?.find(j=>j.id===w.id && j.pull_review);
+    if(!job)return finish(w,"Review unavailable. No publication attempted.");
+    if(["queued","running"].includes(job.state))return later();
+    if(job.state!=="completed")return finish(w,"Review did not complete.");
+    const spec=await action(()=>api().remote_pull_draft(w.id));
+    if(!valid(w))return;
+    if(spec?.provider!=="github"||spec.action!=="submit_review"||spec.arguments?.event!=="COMMENT")
+      return finish(w,"No reviewable comment. Inspect this job manually.");
+    const review=await action(()=>api().prepare_external_action(spec));
+    if(!valid(w))return;
+    if(!review?.id)return finish(w,"Cannot prepare this comment. Check your GitHub connection.");
+    // Remove the watch before consuming the exact native approval. Never retry a write.
+    finish(w,"Reviewing one pinned comment…");
+    const sent=await action(()=>api().approve_external_action(review.id));
+    if(scope()===w.scope)w.note.textContent=sent?"GitHub accepted this comment.":"No confirmed post. Check GitHub before trying again.";
+  }
+  document.addEventListener("april:state",()=>{
+    for(const w of watches.values())if(!valid(w))finish(w,"Review watch stopped.");
+  });
+  window.aprilReviewDispatch=(card,job)=>{
+    const id=job.id;
+    if(!job.pull_review||!scope()||!["queued","running","completed"].includes(job.state))return;
+    const button=el("button"), note=el("p","caption","Post this job’s first 12,000 characters as a comment after one native approval. Watches for up to an hour while APRIL is open.");
+    const bind=w=>{
+      w.button=button; w.note=note;
+      button.textContent="Stop watching this review";
+      button.onclick=()=>finish(w,"Review watch stopped.");
+    };
+    if(watches.has(id))bind(watches.get(id));
+    else{
+      button.textContent=job.state==="completed"?"Approve and post original review":"Prompt to post when ready";
+      button.onclick=()=>{
+        if(!scope()||watches.has(id))return;
+        const w={id,scope:scope(),until:Date.now()+3600000};
+        watches.set(id,w);bind(w);poll(w);
+      };
+    }
+    card.append(button,note);
+  };
 })();

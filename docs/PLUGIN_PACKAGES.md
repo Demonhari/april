@@ -83,6 +83,16 @@ Use **Discover workflows → Community marketplace** to open an operator's
 HTTPS origin in your browser. Loading a downloaded file and installing a
 reviewed skill remain separate steps.
 
+## Save a workflow directory
+
+1. Open **Capabilities → Manage plugin packages → Discover workflows → Community marketplace**.
+2. Enter the public HTTPS origin without a path, query or credentials. For signed catalogs enter the 64-character SHA-256 fingerprint of the publisher's public key. Obtain it independently. A blank fingerprint means the publisher is unverified.
+3. Choose **Save directory** and confirm. This saves one origin and optional fingerprint per account on this Mac without contacting the host.
+4. Choose **Check for updates** and review the URL. APRIL fetches one public `/catalog.json` snapshot, rejects redirects and checks the configured signature. The snapshot is limited to 512 KB and 50 instruction packages.
+5. Filter by **Show updates and changed packages only**. Review the version, instructions, signing status, integrations and new providers. Select **Review catalog package** and approve an installation only if you trust it. Connections and tool grants remain separate.
+
+**Forget directory** removes the saved origin and fingerprint and clears the current snapshot and pending review. Installed workflows remain available. **Open marketplace in browser** only opens the address. The environment setting below remains an independent way to load a catalog.
+
 ## In-app discovery and built-in integrations
 
 Set `APRIL_MARKETPLACE_ORIGIN` in the desktop app's environment to a trusted

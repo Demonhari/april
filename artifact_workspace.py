@@ -67,3 +67,24 @@ class ArtifactWorkspaceMixin:
             if path.suffix.lower()!=".xlsx":path=path.with_name(path.name+".xlsx")
             return self._save_bytes(path,row["data"])
         return self._action(action)
+
+    def latex_preview(self,source,page=1):
+        def action():
+            from latex_article import render_page
+            self._require()
+            return render_page(source,page)
+        return self._action(action)
+
+    def latex_export(self,source,fmt):
+        def action():
+            from latex_article import compile_article
+            owner=self._require()
+            if fmt not in ("tex","pdf"):
+                raise ArtifactError("Choose a PDF or TeX document.")
+            pdf,_=compile_article(source)
+            path=self._pick("SAVE",save_filename="article."+fmt)
+            if path is None:return False
+            if self._require()!=owner:raise ArtifactError("The account changed. Review this article again.")
+            if path.suffix.lower()!="."+fmt:path=path.with_name(path.name+"."+fmt)
+            return self._save_bytes(path,pdf if fmt=="pdf" else source.encode("utf-8"))
+        return self._action(action)

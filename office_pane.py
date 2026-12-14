@@ -53,16 +53,18 @@ def request(worker,method,parts,headers,payload,error):
         payload={k:v for k,v in payload.items() if k!="workbook"}
     if method=="POST" and parts==["draft"] and isinstance(payload,dict) and set(payload)=={"selection","prompt","id"}:
         text,question=payload["selection"],payload["prompt"]
-        if not isinstance(text,str) or not 1<=len(text)<=6000 or not isinstance(question,str) or not 1<=len(question.strip())<=1500:
+        if not isinstance(text,str) or not 1<=len(text)<=(12000 if workbook else 6000) or not isinstance(question,str) or not 1<=len(question.strip())<=1500:
             raise error("Choose a shorter selection and instruction.")
         if token[7:] in text+question:
             raise error("Remove the Office key from your selection.")
-        instruction=("Return only a JSON array of up to 100 edits under 6000 characters. "
+        instruction=("Return only a JSON array of up to 250 edits under 24000 characters. "
             'Use zero-based range numbers and relative [row,column] coordinates. Examples: '
             '[{"range":0,"cell":[0,0],"value":"Total"},{"range":0,"cell":[2,0],"aggregate":"SUM","from":[0,0],"to":[1,0]},'
             '{"range":0,"cell":[0,1],"style":{"bold":true,"fill":"#135789","format":"0.00"}},{"range":0,"chart":"Line"}]. '
-            "Each edit must be in a reviewed range. Only SUM/AVERAGE/COUNT/MIN/MAX of preceding rows. "
-            "No literal formula strings. One optional Line, Pie or ColumnClustered chart. "
+            "Each edit must be in a reviewed range. Formulas in the input are [row,column,formula] triples. "
+            "Aggregate only preceding rows using SUM/AVERAGE/COUNT/MIN/MAX/COUNTA/MEDIAN/PRODUCT/STDEV/VAR/SUMSQ or "
+            'COUNTIF/SUMIF/AVERAGEIF with extra fields "operator":">=","threshold":0. '
+            "No literal formula strings. One optional Line, Pie or ColumnClustered chart per range. "
             if workbook else "Return only replacement text, with no formatting commands. ")
         job=worker.submit(owner,dict(title="Office selection",providers=[],web=False,model=worker.account(owner)["models"][0],
             prompt=instruction+question+
@@ -75,12 +77,30 @@ def request(worker,method,parts,headers,payload,error):
     raise error("Office draft unavailable.",404)
 
 
+def sheets_sidebar(origin,output):
+    """Generate the bound Apps Script project with the same strict planner as Excel."""
+    manifest(origin)
+    deploy=Path(__file__).resolve().parent/"deploy"
+    excel=(deploy/"remote-worker"/"excel.js").read_text(encoding="utf-8")
+    planner=excel[excel.index("  // BEGIN SHARED WORKBOOK PLANNER"):excel.index("  // END SHARED WORKBOOK PLANNER")]
+    script="function aprilPlan_(input,items){\n"+planner+"  return plan(input,items);\n}\n"
+    output.mkdir()
+    (output/"Planner.gs").write_text(script,encoding="utf-8")
+    for name in ("Sidebar.html","Code.gs","appsscript.json"):
+        data=(deploy/"google-sheets"/name).read_text(encoding="utf-8")
+        (output/name).write_text(data.replace("WORKER_ORIGIN",origin),encoding="utf-8")
+
+
 if __name__=="__main__":
     import argparse
     parser=argparse.ArgumentParser(description="Write an APRIL Office XML manifest to a new file.")
     parser.add_argument("origin")
     parser.add_argument("output",type=Path)
+    parser.add_argument("--sheets",action="store_true",help="Generate a Google Sheets sidebar in a new directory.")
     options=parser.parse_args()
+    if options.sheets:
+        sheets_sidebar(options.origin,options.output)
+        raise SystemExit
     data=manifest(options.origin)
     with options.output.open("x",encoding="utf-8") as file:
         file.write(data)

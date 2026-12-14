@@ -11,6 +11,84 @@ METRICS = {"ScriptDuration", "LayoutDuration", "TaskDuration", "RecalcStyleDurat
            "JSHeapUsedSize", "Nodes", "Documents", "LayoutCount"}
 
 
+# Execute this fixed probe only in an isolated world. Return a bounded numeric
+# sample. Page globals, node text, attributes and CSS strings never cross CDP.
+_LAYOUT = """(() => {
+  const tags = ['body','main','nav','header','footer','article','section','aside',
+                'div','p','h1','h2','h3','ul','ol','li','img','canvas','table','button'];
+  const displays = ['block','inline','inline-block','flex','grid','inline-flex','table'];
+  const positions = ['static','relative','absolute','fixed','sticky'];
+  const nodes = document.getElementsByTagName('*'), result = [];
+  for(let i=0; i<Math.min(nodes.length,500) && result.length<35; i++){
+    const node=nodes[i], tag=tags.indexOf(node.localName);
+    if(tag<0 || node.closest('form,[contenteditable],[role=textbox],[hidden],[aria-hidden=true]'))continue;
+    const rect=node.getBoundingClientRect(), css=getComputedStyle(node);
+    if(!rect.width || !rect.height || rect.bottom<=0 || rect.right<=0 ||
+       rect.x>=innerWidth || rect.y>=innerHeight || css.visibility!=='visible')continue;
+    let depth=0, parent=node;
+    while(depth<12 && (parent=parent.parentElement))depth++;
+    result.push([tag,depth,rect.x,rect.y,rect.width,rect.height,displays.indexOf(css.display),
+      positions.indexOf(css.position),parseFloat(css.fontSize),parseFloat(css.paddingTop),
+      parseFloat(css.paddingRight),parseFloat(css.paddingBottom),parseFloat(css.paddingLeft),
+      Math.max(0,node.scrollWidth-node.clientWidth)].map(Math.round));
+  }
+  return result;
+})()"""
+_TAGS = "body main nav header footer article section aside div p h1 h2 h3 ul ol li img canvas table button".split()
+_DISPLAYS = "block inline inline-block flex grid inline-flex table".split()
+_POSITIONS = "static relative absolute fixed sticky".split()
+
+
+def _probe(context):
+    return {"contextId":context["executionContextId"], "expression":_LAYOUT,
+            "returnByValue":True, "timeout":500, "silent":True}
+
+
+def _layout(response):
+    rows = []
+    for row in response.get("result",{}).get("value",[])[:35]:
+        if (not isinstance(row,list) or len(row)!=14
+                or any(type(x) is not int or abs(x)>1_000_000 for x in row)):
+            continue
+        tag, depth, x, y, w, h, display, position, font, *padding, overflow = row
+        if not (0 <= tag < len(_TAGS) and 0 <= depth <= 12):
+            continue
+        mode = _DISPLAYS[display] if 0 <= display < len(_DISPLAYS) else "other"
+        pos = _POSITIONS[position] if 0 <= position < len(_POSITIONS) else "other"
+        rows.append("  "*depth + f"{_TAGS[tag]}  {w}×{h} at {x},{y} · {mode} {pos} · "
+                    f"font {font}px · padding {' '.join(map(str,padding))}px"
+                    + (f" · horizontal overflow {overflow}px" if overflow else ""))
+    return rows
+
+
+def preview_layout(cdp):
+    """Probe only the opaque srcdoc child of the local preview shell."""
+    try:
+        frame, = cdp.send("Page.getFrameTree")["frameTree"]["childFrames"]
+        if frame["frame"]["url"] != "about:srcdoc":
+            return []
+        context = cdp.send("Page.createIsolatedWorld", {"frameId":frame["frame"]["id"], "worldName":"april-layout"})
+        return _layout(cdp.send("Runtime.evaluate", _probe(context)))
+    except Exception:
+        # Layout can disappear mid-refresh. Keep the other measurements.
+        return []
+
+
+def _hotspots(profile):
+    samples = []
+    for node in profile.get("nodes",[])[:10000]:
+        hits = node.get("hitCount")
+        frame = node.get("callFrame",{})
+        line, column = frame.get("lineNumber"), frame.get("columnNumber")
+        script = frame.get("scriptId")
+        if (type(hits) is int and 0 < hits <= 100000 and type(line) is int and 0 <= line <= 10**8
+                and type(column) is int and 0 <= column <= 10**8
+                and isinstance(script,str) and re.fullmatch("[0-9]{1,12}",script)):
+            samples.append((hits,script,line+1,column+1))
+    return [f"{hits} samples · script {script} · line {line} · column {column}"
+            for hits,script,line,column in sorted(samples,reverse=True)[:10]]
+
+
 class Inspector:
     def __init__(self):
         self.events = deque(maxlen=80)
@@ -39,7 +117,12 @@ class Inspector:
             method = "other"
         if kind not in ("document","stylesheet","script","image","fetch","xhr","font","media"):
             kind = "other"
-        self.event("request", f"{method} {kind} · {status}")
+        if type(status) is not int or not 100 <= status <= 599:
+            status = "failed"
+        timing = getattr(request, "timing", None) or {}
+        first = timing.get("responseStart")
+        wait = f" · first byte {first:.1f} ms" if type(first) in (int,float) and 0 <= first <= 3600000 else ""
+        self.event("request", f"{method} {kind} · {status}{wait}")
 
     def attach(self, page, enabled=lambda:True):
         page.on("console", lambda m: enabled() and self.console(m))
@@ -105,9 +188,20 @@ async def inspect_local(session, owner, url):
             try:
                 await cdp.send("Performance.enable")
                 metrics = await cdp.send("Performance.getMetrics")
-                if not allowed() or inspector.origin!=_origin(page.url):
+                frame = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]
+                if not allowed() or _origin(frame["url"]) != inspector.origin:
                     raise ChatError("This tab changed. Discarded measurements.")
-                return inspector.report(metrics)
+                context = await cdp.send("Page.createIsolatedWorld", {"frameId":frame["id"], "worldName":"april-layout"})
+                layout = _layout(await cdp.send("Runtime.evaluate", _probe(context)))
+                await cdp.send("Profiler.enable")
+                await cdp.send("Profiler.start")
+                await asyncio.sleep(0.5)
+                profile = (await cdp.send("Profiler.stop"))["profile"]
+                after = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]
+                if (not allowed() or inspector.origin!=_origin(page.url)
+                        or after["loaderId"] != frame["loaderId"] or after["url"] != frame["url"]):
+                    raise ChatError("This tab changed. Discarded measurements.")
+                return dict(inspector.report(metrics), layout=layout, profile=_hotspots(profile))
             finally:
                 await cdp.detach()
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(collect(), session.loop))

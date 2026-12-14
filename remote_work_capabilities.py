@@ -1,5 +1,6 @@
 """Native owner-reviewed controls for an optional independently hosted worker."""
 import asyncio
+import remote_threads
 import json
 import threading
 import time
@@ -139,7 +140,16 @@ class RemoteWorkCapabilitiesMixin:
             return asyncio.run(self.remote_work.resume(owner,ident,plan["digest"]))
         return self._remote_action(action)
 
-    def submit_remote_job(self,spec):
+    def unlink_remote_chat(self,chat_id):
+        def action():
+            owner=self._require()
+            with self.store.lock,self.store.db:
+                self.store._require(owner,chat_id)
+                self.store.db.execute("DELETE FROM remote_thread_links WHERE owner=? AND chat_id=?",(owner,chat_id))
+            return True
+        return self._remote_action(action)
+
+    def submit_remote_job(self,spec,linked_chat_id=None):
         def action():
             owner=self._require();checked=validate_job(spec);endpoint=self.remote_work.config(owner)["endpoint"]
             connection=self.remote_work.connection_identity(owner)
@@ -149,6 +159,14 @@ class RemoteWorkCapabilitiesMixin:
             if "dialogue" in checked:
                 notice=("Send these exact plain-text exchanges and the new request to your worker and paired devices. "
                         "They remain in hosted job receipts. No files or app permissions transfer. Uses worker plan allowance.")
+            linked=None
+            if linked_chat_id is not None:
+                if not isinstance(linked_chat_id,str) or self._chat_store(owner,linked_chat_id) is not self.store:
+                    raise ChatError("Only saved conversations can be linked.")
+                linked=remote_threads.prepare(self.store,owner,linked_chat_id,checked)
+                notice+=(" Append the completed response and future paired-device replies to this chat on import. "
+                         "Automatic import follows your worker settings. Concurrent edits create separate copies. "
+                         "Later Mac messages stay local until you share them again. Unlink to stop appending.")
             if "check" in checked.get("code",{}):
                 notice=("Use server plan allowance for up to two restricted Codex turns on a disposable copy of these GitHub paths. "
                         "Builds and tests may run in that copy. No external writes, network from commands, publication or extra approvals. "
@@ -158,7 +176,7 @@ class RemoteWorkCapabilitiesMixin:
                 raise ChatError("The account or worker changed. Review the task again.")
             if "project" in checked.get("code",{}):
                 self._environment_table()
-            result=asyncio.run(self.remote_work.submit(owner,checked))
+            result=asyncio.run(self.remote_work.submit(owner,checked,**({"linked":linked} if linked else {})))
             if "project" in checked.get("code",{}):
                 with self.store.lock,self.store.db:
                     self.store.db.execute("""UPDATE worker_environments SET pending=?
@@ -177,11 +195,24 @@ class RemoteWorkCapabilitiesMixin:
                     (f"Include up to 4,000 characters across the previous {watch['history']} completed results on each check. "
                      if "history" in watch else "Include up to 4,000 characters of the previous completed result on each check. " if watch["carry"] else "")
                     if watch else "This repeats on the server until paused. ")
+            if watch and watch.get("adaptive"):
+                notice+=("The worker can stop or wait 1, 2, 4 or 8 times the interval after each completed check. "
+                         "A selected authenticated trigger may advance a later check to the minimum interval. ")
             if "code" in checked:
                 if not watch or type(interval_seconds) is not int or interval_seconds<900:
                     raise ChatError("Choose a finite isolated check every 15 minutes or more.")
                 notice+=( "Each run uses up to two restricted Codex turns and can execute code in a disposable copy of the "
                     "same pinned files. No command network, publication or extra approvals. A patch or unconfirmed check ends the schedule. ")
+            if watch and watch.get("extended"):
+                if type(interval_seconds) is not int or not 900<=interval_seconds<=86400:
+                    raise ChatError("Choose an interval between 15 minutes and one day.")
+                if not self._confirm_native("Approve extended background work?",
+                    f"Allow up to {watch['limit']} attempts on {endpoint}, beyond the ordinary limit of 20 adaptive checks. "
+                    f"Each can consume plan allowance and read selected sources while this Mac sleeps. "
+                    f"The minimum wait is {interval_seconds/60:g} minutes. Review exact permissions next."):
+                    return False
+                if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
+                    raise ChatError("The account or worker changed. Review the schedule again.")
             if not self._confirm_native("Schedule this read-only remote job?",endpoint+"\n\n"+json.dumps({"job":checked,**schedule},ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)+"Each run uses the server account's plan allowance. Failed or interrupted runs pause the schedule."):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the schedule again.")
@@ -255,9 +286,9 @@ class RemoteWorkCapabilitiesMixin:
             if enabled:
                 endpoint = self.remote_work.config(owner)["endpoint"]
                 if not self._confirm_native("Collect completed remote results automatically?",
-                        endpoint + "\n\nWhile APRIL is open and this account is signed in, check the latest 100 jobs every "
+                        endpoint + "\n\nWhile APRIL is open and this account is signed in, check up to 1,000 jobs every "
                         + str(interval_seconds) + " seconds and import up to five completed results per check. "
-                        "Imported prompts and answers become local conversations for this account. Failed or partial results still need manual review. "
+                        "Linked device replies append to unchanged chats. Other results create local conversations for this account. Failed or partial results still need manual review. "
                         "This does not submit new jobs, retry remote work or upload credentials. The existing worker API key authorizes only these reads."):
                     return False
             self._remote_poll_generation += 1

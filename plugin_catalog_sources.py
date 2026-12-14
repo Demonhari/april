@@ -129,3 +129,42 @@ async def _download(url, transport, request_guard, pin):
         return decode_catalog(bytes(raw),pin)
     except httpx.HTTPError:
         raise ChatError("The catalog source could not be reached. No packages were installed.") from None
+
+
+def directory_origin(origin, pin=None):
+    from remote_client import endpoint_url, RemoteError
+    try:
+        source = endpoint_url(origin)
+    except RemoteError:
+        raise ChatError("Choose a public HTTPS directory origin without a path or credentials.") from None
+    if pin is not None and (not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin)):
+        raise ChatError("Enter the publisher's 64 character SHA-256 fingerprint or leave it blank.")
+    return {"origin": source, "pin": pin}
+
+
+def directory_config(store, owner):
+    with store.lock, store.db:
+        store.db.execute("""CREATE TABLE IF NOT EXISTS plugin_directory(
+                         owner TEXT PRIMARY KEY, origin TEXT NOT NULL, pin TEXT)""")
+        row = store.db.execute("SELECT origin,pin FROM plugin_directory WHERE owner=?", (owner,)).fetchone()
+        return directory_origin(*row) if row else None
+
+
+def set_directory(store, owner, config):
+    with store.lock, store.db:
+        if config is None:
+            store.db.execute("DELETE FROM plugin_directory WHERE owner=?", (owner,))
+        else:
+            store.db.execute("INSERT OR REPLACE INTO plugin_directory VALUES(?,?,?)",
+                             (owner, config["origin"], config["pin"]))
+
+
+async def load_directory(config, request_guard, transport=None):
+    from remote_client import public_host, RemoteError
+    source = directory_origin(**config)
+    request_guard()
+    try:
+        await public_host(urlsplit(source["origin"]).hostname)
+    except RemoteError:
+        raise ChatError("The workflow directory must resolve to a public host.") from None
+    return await _download(source["origin"]+"/catalog.json", transport, request_guard, source["pin"])

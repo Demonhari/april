@@ -143,6 +143,51 @@ class PluginCapabilitiesMixin:
             return self._set_catalog_snapshot(owner, catalog, checked,fingerprint)
         return self._action(action)
 
+    def plugin_directory(self, operation="inspect", origin=None, pin=None):
+        """Manage one reviewed directory per account. Never fetch on application start."""
+        from plugin_catalog_sources import directory_config, set_directory, directory_origin, load_directory
+
+        def action():
+            owner = self._require()
+            existing = directory_config(self.store, owner)
+            if operation == "inspect":
+                return existing
+            if operation == "refresh":
+                if not existing:
+                    raise ChatError("Save a marketplace origin first.")
+                def current():
+                    if self._require() != owner or existing != directory_config(self.store, owner):
+                        raise ChatError("The account or directory changed. Refresh again.")
+                url = existing["origin"] + "/catalog.json"
+                if not self._confirm_native("Check for workflow updates?",
+                        url+"\\n\\nOne public download without credentials. Publisher fingerprint: "
+                        +(existing["pin"] or "unverified")+". Each install needs separate approval."):
+                    return None
+                current()
+                data = asyncio.run(load_directory(existing, current))
+                current()
+                return self._set_catalog_snapshot(owner, data, url, existing["pin"])
+            if operation == "save":
+                new = directory_origin(origin, pin)
+                title = "Save this workflow directory?"
+                details = (new["origin"] + "\\nPublisher fingerprint: " + (new["pin"] or "unverified") +
+                           "\\nConfirm the origin and publisher independently. Saving replaces the previous directory. "
+                           "Only explicit refreshes download a catalog.")
+            elif operation == "forget":
+                new = None
+                title = "Forget the workflow directory?"
+                details = "This clears the loaded catalog and pending review. Installed packages are kept."
+            else:
+                raise ChatError("Choose a directory action.")
+            if not self._confirm_native(title, details) or self._require() != owner:
+                return None
+            if existing != directory_config(self.store, owner):
+                raise ChatError("The directory changed. Review your selection again.")
+            set_directory(self.store, owner, new)
+            self._plugin_catalog_snapshot = self._plugin_review = None
+            return {"notice": "Directory saved. Refresh to check available workflows." if new else "Directory removed."}
+        return self._action(action)
+
     def plugin_marketplace(self, pin=None):
         def action():
             from plugin_catalog_sources import read_marketplace, marketplace_url

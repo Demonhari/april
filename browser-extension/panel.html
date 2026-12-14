@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><title>APRIL</title>
 <style>
 :root{color-scheme:light dark;font:14px/1.5 system-ui}body{margin:18px}h1{font-size:20px;letter-spacing:.07em}
-textarea,button{box-sizing:border-box;padding:10px;border:1px solid #8886;border-radius:10px;font:inherit}
+textarea,button,select{box-sizing:border-box;padding:10px;border:1px solid #8886;border-radius:10px;font:inherit}
 textarea{width:100%;resize:vertical;margin:6px 0}button{cursor:pointer}button:disabled{opacity:.5}
 main{white-space:pre-wrap;overflow-wrap:anywhere}article{padding:12px 0;border-bottom:1px solid #8886}
 #ask{background:#3868cd;color:white}p{font-size:13px}label{display:block;margin-top:12px}
@@ -9,6 +9,13 @@ main{white-space:pre-wrap;overflow-wrap:anywhere}article{padding:12px 0;border-b
 <h1>APRIL</h1><main></main>
 <p>Open from the toolbar on a public HTTPS page. Review selected text or element details and the page origin before sharing. Keep private details out of the selection.</p>
 <button id="mark">Annotate an element</button> <button id="read">Use tab selection</button> <button id="clear">New chat</button>
+<details>
+<summary>Navigate this tab</summary>
+<p>Find visible navigation buttons on a trusted HTTPS page. The site decides what each button does. Review one action at a time on your Mac.</p>
+<button id="scan">Find actions</button>
+<div id="choices" hidden><label>Action <select id="control"></select></label>
+<button id="activate">Review tab action</button></div>
+</details>
 <label id="source" hidden>Selected text<textarea id="excerpt" rows="5" maxlength="5000"></textarea></label>
 <label>Optional installed plugin ID<input id="plugin" maxlength="80"></label>
 <label>Message<textarea id="question" rows="4" maxlength="2000"></textarea></label>

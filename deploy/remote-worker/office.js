@@ -6,6 +6,7 @@ function controls(){
   by("key").disabled=busy;
   by("read").disabled=busy||!!job;
   by("addRange").disabled=busy||!!job;
+  by("scenario").disabled=by("insertScenario").disabled=busy||!!job||!selected?.workbook;
   by("resetRanges").disabled=busy;
   by("send").disabled=busy||!selected||!!job;
   by("poll").disabled=busy||!job;
@@ -55,7 +56,7 @@ async function call(path,body){
   if(!res.ok)throw Error("Request unconfirmed. Check access and the worker queue before retrying.");
   return res.json();
 }
-function clear(){window.aprilWorkbook?.reset();selected=null;job="";by("draft").value=by("selection").value="";controls();}
+function clear(){window.aprilWorkbook?.reset();by("grid").replaceChildren();selected=null;job="";by("draft").value=by("selection").value="";controls();}
 Office.onReady(info=>{
   excel=info.host===Office.HostType.Excel;
   if(![Office.HostType.Excel,Office.HostType.Word,Office.HostType.PowerPoint].includes(info.host))return;
@@ -69,6 +70,23 @@ Office.onReady(info=>{
     by("selection").value=selected.text;
     by("draft").value="";
     status("Add another range or describe the edits.");
+  });
+  const grid=()=>{
+    const step=by("step").valueAsNumber;
+    const rows=window.aprilWorkbook.scenarios(step,false);
+    by("grid").replaceChildren();
+    rows.forEach((values,i)=>{
+      const row=by("grid").insertRow();
+      values.forEach(v=>{row.insertCell().textContent=String(v);});
+    });
+    status("Local scenarios shown. Columns vary price and rows vary units.");
+    return step;
+  };
+  by("step").oninput=()=>by("grid").replaceChildren();
+  click("scenario",grid);
+  click("insertScenario",async()=>{
+    by("draft").value=JSON.stringify(window.aprilWorkbook.scenarios(grid(),true));
+    status("Review the draft before applying the grid.");
   });
   by("draft").oninput=controls;
   by("key").oninput=()=>{if(!busy)clear();};
@@ -89,7 +107,7 @@ Office.onReady(info=>{
   });
   click("apply",async()=>{
     const value=by("draft").value;
-    if(value.length>6000)throw Error("Shorten the replacement before applying.");
+    if(value.length>(selected.workbook?24000:6000))throw Error("Shorten the replacement before applying.");
     if(selected.workbook){
       try{if(!await window.aprilWorkbook.apply(value))return;}
       catch(error){if(error.message.startsWith("Outcome uncertain"))clear();throw error;}

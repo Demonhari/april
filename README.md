@@ -1,5 +1,7 @@
 # APRIL 2.8 — personal macOS work assistant
 
+The [Guided Auto and connected workflows guide](docs/SMART_WORK.md) covers usage tracking, context previews, browser and Office tools, Git handoffs, linked conversations and optional setup on a private Linux host such as Project Infinity.
+
 The [review and continuity guide](docs/REVIEW_AND_CONTINUITY.md) covers batch worktree transfers, signed PR reviews, preview diagnostics, hosted browser sign-in, adaptive follow-ups, project recall, worker provisioning, device handoff, Excel, site publishing and plugin integrations.
 
 The [connected workspace guide](docs/CONNECTED_WORKSPACE.md) covers visual preview edits, SQLite, private links, parallel worktrees, Python dependencies, recurring briefings, encrypted worker sync, collaboration, Office, hosted browsing, signed catalogs and mailbox setup.

@@ -1,8 +1,8 @@
 {
   "name": "APRIL Side Chat",
-  "version": "1.0",
+  "version": "1.1",
   "manifest_version": 3,
-  "description": "Review selected text from a tab and discuss it with APRIL on this Mac.",
+  "description": "Discuss selected text and review individual navigation actions in the active tab with APRIL on this Mac.",
   "permissions": ["activeTab", "scripting", "sidePanel", "nativeMessaging"],
   "action": {"default_title":"Open APRIL"},
   "background": {"service_worker":"open.js"},

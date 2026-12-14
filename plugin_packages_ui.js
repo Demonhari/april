@@ -26,7 +26,20 @@
     "Use an independently hosted marketplace you trust. Download a package for Import package, or a complete snapshot for Load catalog file. No account information is forwarded."),label,marketOpen);
   const marketLoad=el("button","","Browse configured marketplace in APRIL");
   marketLoad.onclick=()=>loadCatalog(()=>api().plugin_marketplace(publisher()||null));
-  marketplace.append(marketLoad,el("p","caption","Uses APRIL_MARKETPLACE_ORIGIN. The URL field above only opens your browser."));
+  const directoryNote=el("p","caption"),directorySave=el("button","","Save directory"),directoryRefresh=el("button","primary","Check for updates"),directoryForget=el("button","","Forget directory");
+  const pinField=el("input"),pinLabel=el("label","stack-field","Publisher SHA-256 fingerprint (optional)");
+  pinField.id="directory-pin";pinField.maxLength=64;pinField.autocomplete="off";pinField.placeholder="Required for signed catalogs";pinLabel.append(pinField);
+  directorySave.id="directory-save";directoryRefresh.id="directory-refresh";directoryForget.id="directory-forget";
+  directorySave.onclick=()=>loadCatalog(()=>api().plugin_directory("save",marketURL.value.trim(),pinField.value.trim().toLowerCase()||null));
+  directoryRefresh.onclick=()=>loadCatalog(()=>api().plugin_directory("refresh"));
+  directoryForget.onclick=()=>loadCatalog(()=>api().plugin_directory("forget"));
+  marketplace.append(pinLabel,directorySave,directoryNote,directoryRefresh,directoryForget,
+    el("p","caption","Save one directory per account. Check its signing key independently. Refreshes download a public catalog. Each installation needs your approval."),
+    marketLoad,el("p","caption","The configured marketplace uses APRIL_MARKETPLACE_ORIGIN independently of your saved directory."));
+  const changes=el("input"),changeLabel=el("label","check-row");
+  changes.type="checkbox";changes.onchange=()=>renderDiscovery();
+  changeLabel.append(changes,document.createTextNode("Show updates and changed packages only"));
+  $("plugin-discovery-count").before(changeLabel);
   discovery.querySelector("h3").after(marketplace,catalogControls);
   const hookFields=new Map();
   for(const [name,description] of [["require_connections","Before sending, require the recommended connections"],["count_links","After completion, record the number of unique HTTPS links"],["browser_panel","Make this skill available by ID in the browser panel"]]){
@@ -48,6 +61,7 @@
     const root=$("plugin-discovery-list"),terms=$("plugin-discovery-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),category=$("plugin-discovery-category").value;
     root.replaceChildren();
     const matching=discoveryRows.filter(row=>{
+      if(changes.checked&&!["Update available","Changed at same version"].includes(row.comparison))return false;
       const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLocaleLowerCase();
       return (category==="all"||row.category===category)&&terms.every(term=>haystack.includes(term));
     });
@@ -87,6 +101,11 @@
     const result=await readAction(()=>api().plugin_packages_discover());
     if(!valid(saved)||request!==discoveryRequest||!dialog.open)return;
     if(!result||!Array.isArray(result.items)){$("plugin-discovery-count").textContent=uiError||"Bundled workflows are unavailable.";return;}
+    const config=await readAction(()=>api().plugin_directory("inspect"));
+    if(!valid(saved)||request!==discoveryRequest||!dialog.open)return;
+    directoryNote.textContent=config?.origin?"Saved directory · "+config.origin+" · "+(config.pin||"Unverified publisher"):"No saved directory.";
+    directoryRefresh.hidden=directoryForget.hidden=!config?.origin;
+    marketURL.value=config?.origin||"";pinField.value=config?.pin||"";
     discoveryRows=result.items;$("plugin-discovery-notice").textContent=result.notice;
     const category=$("plugin-discovery-category"),selected=category.value;category.replaceChildren();
     for(const value of ["all",...(result.categories||[])]){const option=el("option","",value==="all"?"All categories":value);option.value=value;category.append(option);}
@@ -235,10 +254,10 @@
   $("plugin-package-template").onclick=()=>action(()=>api().export_plugin_package());
   dialog.addEventListener("cancel",event=>{if(!canLeaveDraft())event.preventDefault();});
   dialog.addEventListener("close",()=>{discoveryRequest++;draftsRequest++;clearDraft();review(null);});
-  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value=$("plugin-pin").value="";marketURL.value="";if(dialog.open)dialog.close();}
+  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value=$("plugin-pin").value="";marketURL.value=pinField.value="";directoryNote.textContent="";changes.checked=false;if(dialog.open)dialog.close();}
     const busy=!who||localBusy||state.busy||draftBusy;
     if(!who||!dialog.open){discoveryRows=[];discovery.hidden=true;$("plugin-discovery-list").replaceChildren();$("plugin-discovery-search").value="";}
-    discoverButton.disabled=busy;
+    discoverButton.disabled=busy;directorySave.disabled=directoryRefresh.disabled=directoryForget.disabled=pinField.disabled=busy;
     for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review","plugin-draft-save","plugin-draft-cancel","plugin-catalog-url","plugin-catalog-fetch","plugin-catalog-import","plugin-catalog-export","plugin-catalog-clear","plugin-market-url","plugin-market-open"])$(id).disabled=busy;
     for(const button of $("plugin-saved-draft-list").querySelectorAll("button"))button.disabled=busy;
     $("plugin-draft-add-connection").disabled=busy||$("plugin-draft-extensions").children.length>=6;

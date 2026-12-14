@@ -422,7 +422,7 @@ class InteractivePreview:
                             source=ProjectHTML(source.replace(slot,api.markup,1),source.modules,source.handler,source.viewport)
                     context.set_default_timeout(2500)
                     page = context.new_page()
-                    from dev_inspection import Inspector
+                    from dev_inspection import Inspector, preview_layout
                     inspector = Inspector()
                     inspector.attach(page)
                     cdp = None
@@ -472,6 +472,8 @@ class InteractivePreview:
                             measured=time.monotonic()
                             try:
                                 report=inspector.report(cdp.send("Performance.getMetrics") if cdp else {})
+                                if cdp:
+                                    report["layout"]=preview_layout(cdp)
                                 with self._lock:
                                     self._report=report
                             except Exception:

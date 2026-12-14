@@ -85,7 +85,12 @@ keep its settings and use the same compose files on every restart.
                     "      - ./published:/srv:ro\n      - ./Caddyfile.releases:/etc/caddy/Caddyfile:ro\n")}
     if not backend:
         return {"Caddyfile":server,"compose.yaml":compose,"HOSTING.md":instructions,**managed()}
-    server=server.replace("    file_server\n", """    handle /_april/* {
+    server=server.replace("    file_server\n", """    handle /_april/oauth/* {
+        reverse_proxy storage:8080 {
+            header_up -Authorization
+        }
+    }
+    handle /_april/* {
         reverse_proxy storage:8080 {
             header_up -Authorization
             header_up -Cookie
@@ -116,6 +121,10 @@ keep its settings and use the same compose files on every restart.
     environment:
       SITE_ORIGIN: "https://"""+host+""""
       SITE_ACCOUNTS: "${SITE_ACCOUNTS:?Set the member digest mapping}"
+      SITE_GITHUB_CLIENT_ID: "${SITE_GITHUB_CLIENT_ID:-}"
+      SITE_GITHUB_CLIENT_SECRET: "${SITE_GITHUB_CLIENT_SECRET:-}"
+      SITE_GOOGLE_CLIENT_ID: "${SITE_GOOGLE_CLIENT_ID:-}"
+      SITE_GOOGLE_CLIENT_SECRET: "${SITE_GOOGLE_CLIENT_SECRET:-}"
       SITE_ADMIN: "${SITE_ADMIN:-}"
       SITE_CONNECTIONS_JSON: "${SITE_CONNECTIONS_JSON:-}"
     volumes:
@@ -142,6 +151,18 @@ Never reuse APRIL credentials. The host operator controls these credentials.
 Rotate expired tokens or remove entries and recreate storage to revoke access.
 Members choose a source at /_april/ to fetch up to ten titles. Only serve trusted
 site code because all pages on this origin can access the member API.
+
+For member-managed sign-in, use dedicated provider apps. Configure a GitHub App
+with read-only issues permissions and its callback at /_april/oauth/github,
+or enable Google Calendar API and use a web OAuth client with the redirect
+/_april/oauth/calendar. Register the full HTTPS URL at this host in either case.
+Set SITE_GITHUB_CLIENT_ID and SITE_GITHUB_CLIENT_SECRET or SITE_GOOGLE_CLIENT_ID
+and SITE_GOOGLE_CLIENT_SECRET in the private host environment. Omit the matching
+per-user entries from SITE_CONNECTIONS_JSON. Never log callback queries or cookies.
+Connect under /_april/ and sign back in after consent. Grants belong to the
+member across sessions until disconnect, expiration (at most one hour) or
+service restart. Disconnect before signing out to request provider revocation.
+Remove app access in provider settings if disconnected by expiry or restart.
 
 To switch versions, copy only the new exported site folder into a new directory such as releases/v2 alongside compose.yaml. Set SITE_RELEASE=releases/v2 and run docker compose up -d --force-recreate site. Keep earlier release folders and their manifests. To roll back set SITE_RELEASE=site or a previous release directory and recreate site. Use only trusted public build directories. Application data persists across static releases.
 """

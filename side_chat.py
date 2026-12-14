@@ -16,6 +16,28 @@ from chat import ChatError
 HOST = re.compile(r"https://(?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}(?::[0-9]{1,5})?")
 
 
+# Restrict activations to navigation/disclosure labels. Keep arbitrary page data,
+# selectors, form fields and links out of the native messaging protocol.
+NAV_LABEL = re.compile(r"(?:next|previous|back|menu|(?:open|close) menu|expand|collapse|show more|show less|load more|more results|next page|previous page)", re.ASCII | re.I)
+
+
+def tab_action(payload):
+    if (set(payload) != {"op", "origin", "nonce", "action", "label", "position"}
+            or any(not isinstance(value, str) for value in payload.values())
+            or payload["op"] != "tab_action"
+            or not re.fullmatch("[0-9a-f]{32}", payload["nonce"])
+            or len(payload["origin"]) > 300 or not HOST.fullmatch(payload["origin"])
+            or payload["action"] not in ("scroll down", "scroll up", "click")
+            or (payload["action"] == "click" and (not NAV_LABEL.fullmatch(payload["label"])
+                or not re.fullmatch("[0-9]{1,6}, [0-9]{1,6}", payload["position"])))
+            or (payload["action"] != "click" and (payload["label"] or payload["position"]))):
+        raise ChatError("Choose a supported action on an HTTPS tab.")
+    return "Active tab on " + payload["origin"] + "\nAction: " + payload["action"] + (
+        ' button labelled "' + payload["label"] + '" at ' + payload["position"] + ' px.\nThe site controls what this button does. '
+        'This can change data in your signed-in session. Only approve on a trusted site.'
+        if payload["action"] == "click" else " one viewport.")
+
+
 def question(payload):
     if set(payload) != {"op","prompt","excerpt","origin","thread"} or payload["op"] != "ask":
         raise ChatError("Unsupported side panel request.")
@@ -53,6 +75,16 @@ class SideChat:
             self._current()
             now = time.monotonic()
             self.pending = {k:v for k,v in self.pending.items() if now-v[0] < 1800}
+            if payload.get("op") == "tab_action":
+                payload = dict(payload)
+                detail = tab_action(payload)
+                if not app._confirm_native("Allow this tab action once?", detail):
+                    raise ChatError("Tab action cancelled.")
+                self._current()
+                if time.monotonic() - now >= 60:
+                    raise ChatError("Tab review expired. Choose the action again.")
+                # The isolated extension world consumes this nonce on the first attempt.
+                return {"approved": payload["nonce"]}
             if payload.get("op") == "reply":
                 key = payload.get("ticket")
                 if set(payload) != {"op","ticket"} or not isinstance(key,str) or key not in self.pending:

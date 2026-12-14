@@ -1,5 +1,7 @@
 # Optional hosted read-only work
 
+See [linked conversations and adaptive jobs](docs/WORKER_UPGRADE.md) for automatic imports, conflict handling, event wakes and the opt-in extended limit of 96 attempts. Use the [Linux setup guide](docs/INFINITY_UPGRADE.md) for an existing private server.
+
 APRIL includes a runnable, independently hosted worker for research and connected
 app reads while your Mac is asleep. This repository does not deploy or subscribe
 to a service. The worker runs only after you provision a server, credentials and
