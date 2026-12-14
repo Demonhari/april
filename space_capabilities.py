@@ -201,6 +201,11 @@ class SpaceCapabilitiesMixin:
     def space_sources(self, chat_id):
         return self._action(lambda: self.space_workspace.source_options(self._require(), chat_id), allow_during_work=True)
 
+    def space_updates(self, chat_id, ident, revision, action=None):
+        from space_updates import manage
+        return self._action(lambda: manage(self, chat_id, ident, revision, action),
+                            allow_during_work=action is None)
+
     def space_check_sources(self, ident):
         return self._action(lambda: self.space_workspace.check_sources(self._require(), ident), allow_during_work=True)
 

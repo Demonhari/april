@@ -1,7 +1,7 @@
-"""Short-lived collaboration sessions for native Space workbooks and slides.
+"""Short-lived collaboration sessions for native Space pages, workbooks and slides.
 
 The WebView only gets a local handle. A session permits conditional reads.
-Each upload requires separate native confirmation of the exact replacement.
+Each upload requires separate native confirmation of the exact replacement or note.
 """
 import asyncio
 from dataclasses import dataclass
@@ -27,6 +27,7 @@ class _Session:
     editor: bool
     presence: str
     reads: int = 0
+    commenter: str = ""
 
 
 def _close(bridge, handle):
@@ -43,8 +44,8 @@ def _current(bridge, scope):
     row = space.get(owner, ident)
     space._context(owner, row, chat)
     if (type(revision) is not int or revision != row["revision"] or
-            row["kind"] not in ("workbook", "presentation") or row["content"].get("assets")):
-        raise ChatError("Open a current saved workbook or presentation without embedded images.")
+            "blocks" in row["content"] or row["content"].get("assets")):
+        raise ChatError("Open a saved Markdown page, workbook or presentation without embedded images.")
     return row
 
 
@@ -68,6 +69,10 @@ def _view(row, remote, previous=0):
     if version < previous or version > 2**53-1:
         raise ChatError("The shared version changed unexpectedly. Reopen the invitation.")
     result = {"version": version, "editable": remote.get("editable") is True, "notes": []}
+    name = remote.get("member")
+    if (remote.get("can_comment") is True and isinstance(name, str)
+            and name.isprintable() and 1 <= len(name.strip()) <= len(name) <= 64):
+        result["commenter"] = name
     if version != previous:
         result["content"] = parse_copy(row, remote.get("body"))
     count = remote.get("editors")
@@ -84,7 +89,7 @@ def _view(row, remote, previous=0):
 
 def _join(bridge, scope):
     row = _current(bridge, scope)
-    link = secret_prompt("Join a shared Space item", "Enter the HTTPS invitation for this workbook or deck.")
+    link = secret_prompt("Join a shared Space item", "Enter the HTTPS invitation for this page, workbook or deck.")
     if not link:
         return False
     origin, key = invitation(link)
@@ -107,6 +112,7 @@ def _join(bridge, scope):
     result = _view(row, _read(session, {}))
     _current(bridge, scope)
     session.editor = result["editable"]
+    session.commenter = result.get("commenter","")
     bridge._space_live = session
 
     def expire():
@@ -143,6 +149,35 @@ def poll(bridge, chat, ident, revision, data):
         return {"error": "Live checks stopped. Check access and reopen the invitation. Your draft stays here."}
 
 
+def _publish_note(bridge, session, scope, data):
+    """A note posts only to the exact named invitation, version and host."""
+    note = data.get("note")
+    version = data.get("version")
+    if (not session.commenter or set(data) != {"action","handle","version","note"}
+            or type(version) is not int or not isinstance(note,str)
+            or not 1 <= len(note.strip()) <= len(note) <= 1000
+            or any(not c.isprintable() and c not in "\n\t" for c in note)):
+        raise ChatError("Use a named comment or edit invitation and up to 1,000 characters.")
+    item = _current(bridge, scope)
+    latest = _view(item, _read(session, {}))
+    if latest["version"]!=version or latest.get("commenter")!=session.commenter:
+        raise ChatError("The invitation or revision changed. Check the shared copy before commenting.")
+    payload = {"version":version,"note":note.strip()}
+    if not bridge._confirm_native("Post this shared comment?",
+            session.origin+"\nShared revision "+str(version)+" · invitation label "+session.commenter+
+            "\nThis comment will be visible to readers with discussion access. It can contain private information."+
+            "\n\n"+payload["note"]):
+        return False
+    _active(bridge,scope,session.handle)
+    try:
+        asyncio.run(exchange(session.origin,session.key,"comment",payload,account_key=session.account_key))
+        _active(bridge,scope,session.handle)
+        return {"posted":True,"version":version}
+    except Exception:
+        _close(bridge,session.handle)
+        raise ChatError("Posting was not confirmed. Check the discussion before trying again.") from None
+
+
 def live_action(bridge, chat, ident, revision, data):
     scope = (bridge._require(), chat, ident, revision)
     if data == {"action": "join"}:
@@ -152,13 +187,17 @@ def live_action(bridge, chat, ident, revision, data):
         _close(bridge, handle)
         return True
     session = _active(bridge, scope, handle)
+    if data.get("action") == "comment":
+        return _publish_note(bridge,session,scope,data)
     if (data.get("action") != "publish" or set(data) != {"action", "handle", "version", "content"}
             or type(data["version"]) is not int or not session.editor):
         raise ChatError("Use an edit invitation to publish a reviewed draft.")
     row = _current(bridge, scope)
     content = validate_content(row["kind"], row["title"], data["content"])
-    text = json.dumps(content, ensure_ascii=False, indent=2)
-    if content.get("assets") or len(text) > 120000 or len(text.encode()) > 480000:
+    if row["kind"] == "page" and set(content) != {"body"}:
+        raise ChatError("Use a Markdown page.")
+    text = content["body"] if row["kind"] == "page" else json.dumps(content, ensure_ascii=False, indent=2)
+    if content.get("assets") or not text or len(text) > 120000 or len(text.encode()) > 480000:
         raise ChatError("Choose a draft without images within the sharing limit.")
     current = _read(session, {})
     prior = _view(row, current)
@@ -182,26 +221,89 @@ def live_action(bridge, chat, ident, revision, data):
         raise ChatError("Publication was not confirmed. Inspect the shared copy before trying again.") from None
 
 
+def _merge_page(title, base, mine, remote):
+    """Merge disjoint line edits. An ambiguous overlap stays in review."""
+    from difflib import SequenceMatcher
+    original = base["body"].splitlines(keepends=True)
+
+    def edits(doc):
+        lines = doc["body"].splitlines(keepends=True)
+        if max(len(original), len(lines)) > 2000:
+            raise ChatError("Compare concurrent edits manually for pages over 2,000 lines.")
+        matcher = SequenceMatcher(None, original, lines, autojunk=False)
+        return [(i, j, lines[x:y]) for tag, i, j, x, y in matcher.get_opcodes() if tag != "equal"]
+
+    local = edits(mine)
+    combined = list(local)
+    conflicts = []
+    for start, stop, replacement in edits(remote):
+        if (start, stop, replacement) in local:
+            continue
+        # Distinct replacements can touch, while two insertions at one
+        # boundary have no unambiguous order.
+        overlaps = [(a,b,lines) for a,b,lines in local
+                    if (a < stop and start < b) or a == start]
+        if overlaps:
+            if len(conflicts)>=50:
+                raise ChatError("Compare the shared page manually when more than 50 edits overlap.")
+            def excerpt(lines):
+                text = "".join(lines)
+                return text if len(text)<=2000 else text[:2000]+"… [excerpt]"
+            conflicts.append({"target":f"Page · shared edit at line {start+1}",
+                              "mine":excerpt(line for _,_,lines in overlaps for line in lines),
+                              "shared":excerpt(replacement)})
+        else:
+            combined.append((start, stop, replacement))
+    for start, stop, replacement in sorted(combined,reverse=True):
+        original[start:stop] = replacement
+    return {"content":validate_content("page",title,{"body":"".join(original)}),
+            "saved":False, "conflicts":conflicts}
+
+
+def _slide_values(group, prefix, output):
+    """Record individual validated data fields, leaving types and counts fixed."""
+    for key in list(group) if isinstance(group,dict) else range(len(group)):
+        if key in ("type","shape","layout"):
+            continue
+        value = group[key]
+        path = (*prefix,key)
+        if isinstance(value,(dict,list)):
+            _slide_values(value,path,output)
+        else:
+            output[path] = value
+            group[key] = None
+
+
 def merge_draft(kind, title, draft, operation):
-    """Three-way merge by literal cell or slide field, never by byte offset."""
+    """Three-way merge by Markdown line, workbook cell or validated slide field."""
     from copy import deepcopy
     from space_editing import _workbook
     from space_workspace import encoded
-    if kind not in ("workbook", "presentation") or set(operation) != {"type", "base", "incoming"}:
-        raise ChatError("Choose a shared workbook or deck.")
+    if not isinstance(operation,dict):
+        raise ChatError("Choose a shared page, workbook or deck.")
+    chosen = operation.get("shared_conflicts", [])
+    if (kind not in ("page", "workbook", "presentation") or set(operation)-{"shared_conflicts"} != {"type","base","incoming"}
+            or not isinstance(chosen, list) or len(chosen)>50 or kind=="page" and chosen
+            or any(type(n) is not int or not 0<=n<50 for n in chosen) or len(chosen)!=len(set(chosen))):
+        raise ChatError("Choose a shared page, workbook or deck and valid conflict decisions.")
 
     def checked(data):
         doc = validate_content(kind, title, data)
-        if doc.get("assets"):
-            raise ChatError("Live sessions do not include images.")
+        if doc.get("assets") or "blocks" in doc:
+            raise ChatError("Live sessions do not include embedded images or structured documents.")
         return _workbook(doc) if kind == "workbook" else doc
 
     base, mine, incoming = map(checked, (operation["base"], draft, operation["incoming"]))
     same = lambda a, b: encoded(a) == encoded(b)
+    if chosen and (same(base,mine) or same(mine,incoming) or same(base,incoming)):
+        raise ChatError("Check the conflicting fields again.")
     if same(base, mine) or same(mine, incoming):
         return {"content": incoming, "saved": False}
     if same(base, incoming):
         return {"content": mine, "saved": False}
+
+    if kind == "page":
+        return _merge_page(title,base,mine,incoming)
 
     # Only stable rows/sheets and fixed slide layouts can be merged by field.
     def split(doc):
@@ -215,14 +317,8 @@ def merge_draft(kind, title, draft, operation):
                         row[col] = None
         else:
             for index, slide in enumerate(skeleton["slides"]):
-                for key in ("title", "subtitle", "notes", "insight"):
-                    if key in slide or key == "notes":
-                        fields[("slides", index, key)] = slide.get(key, "")
-                        slide[key] = ""
-                for key in ("bullets", "left", "right"):
-                    for slot, value in enumerate(slide.get(key, ())):
-                        fields[("slides", index, key, slot)] = value
-                        slide[key][slot] = ""
+                slide.setdefault("notes","")
+                _slide_values(slide,("slides",index),fields)
         return skeleton, fields
 
     layout, old = split(base)
@@ -236,6 +332,15 @@ def merge_draft(kind, title, draft, operation):
                 if slide["title"] != candidate["slides"][i]["title"] and any(
                         other["title"] == slide["title"] for other in candidate["slides"]):
                     raise ChatError("The slide order may have changed. Compare the new shared copy.")
+                # A moved element could receive an edit meant for its old
+                # position. Reject recognizable reorders rather than guessing.
+                other = candidate["slides"][i]
+                for key in ("elements","metrics","headers","rows"):
+                    if key in slide:
+                        before = {encoded(value):n for n,value in enumerate(slide[key])}
+                        if any(old != new and before.get(encoded(new),n) != n
+                               for n,(old,new) in enumerate(zip(slide[key],other[key]))):
+                            raise ChatError("The order of slide data may have changed. Compare the shared copy.")
     draft = deepcopy(mine)
     conflicts = []
     for path, value in old.items():
@@ -246,12 +351,15 @@ def merge_draft(kind, title, draft, operation):
                 _, tab, _, r, c = path
                 label = f"{base['sheets'][tab]['name']} · row {r+1}, column {c+1}"
             else:
-                label = f"Slide {path[1]+1} · {path[2]}" + (f" {path[3]+1}" if len(path)>3 else "")
+                label = f"Slide {path[1]+1} · " + " ".join(str(part+1) if type(part) is int else part for part in path[2:])
             conflicts.append({"target":label, "mine":local[path], "shared":remote[path]})
-            continue
+            if len(conflicts)-1 not in chosen:
+                continue
         target = draft
         for step in path[:-1]:
             target = target[step]
         target[path[-1]] = remote[path]
+    if chosen and max(chosen) >= len(conflicts):
+        raise ChatError("Check the conflicting fields again.")
     # Even disjoint edits might jointly create a formula cycle.
     return {"content": checked(draft), "conflicts": conflicts, "saved": False}

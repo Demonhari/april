@@ -338,6 +338,9 @@ def _sha(row):
 async def apply_change(prepared,token,transport=None,validate_local=None):
     """Called only after the bridge consumes an exact, user-confirmed proposal."""
     native=prepared.get("source_capture") is True
+    worker="_worker_scope" in prepared
+    if worker and validate_local is None:
+        raise ChangeError("Worker publication needs a live connection check.")
     if native:
         if validate_local is None:raise ChangeError("Native source publication needs a live workspace identity check.")
         total=0
@@ -359,7 +362,7 @@ async def apply_change(prepared,token,transport=None,validate_local=None):
             raw=_source_bytes(row) if native else row["body"].encode("utf-8")
             blob=_sha(await api.request("POST","/git/blobs",
                 {"content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}))
-            if native and blob!=row["blob_sha"]:
+            if (native and blob!=row["blob_sha"]) or (worker and blob!=_blob_sha(raw)):
                 raise ChangeError("GitHub did not confirm the exact captured blob. No branch was published.")
             entries.append({"path":row.get("new_path",row["path"]),"mode":row["mode"],"type":"blob","sha":blob})
         tree=_sha(await api.request("POST","/git/trees",{"base_tree":prepared["tree"],"tree":entries}))

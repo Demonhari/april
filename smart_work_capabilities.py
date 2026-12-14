@@ -106,6 +106,11 @@ def overview(store, owner, settings=None, now=None):
 
 
 class SmartWorkMixin:
+    def set_model_pair(self, everyday, complex_model):
+        from model_routing import configure
+        return self._action(lambda: configure(self.store, self._require(), self.models,
+                            everyday, complex_model, self._confirm_native, self._require))
+
     def _guided_default(self):
         if not self.owner:
             return False
@@ -137,10 +142,11 @@ class SmartWorkMixin:
         return self._action(action)
 
     def usage_overview(self, settings=None):
-        from usage_signals import latest
+        from usage_signals import latest, recent_rates
         def read():
             owner = self._require()
-            return {**overview(self.store,owner,settings), "signals":latest(self.store,owner)}
+            return {**overview(self.store,owner,settings), "signals":latest(self.store,owner),
+                    "rates":recent_rates(self.store,owner)}
         return self._action(read)
 
     def _guided_request(self, owner, text, options):

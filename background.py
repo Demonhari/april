@@ -4,7 +4,7 @@ from contextlib import ExitStack
 import threading
 import time
 
-from chat import chat_with_tools, stream
+from chat import chat_with_tools, stream as text_stream
 from connections import SCHEMAS, dispatch_many
 from github_read import GITHUB_READ_NAMES
 from local_tools import LOCAL_TOOLS
@@ -14,6 +14,14 @@ from work_engine import proposal_status
 
 MAX_RUN_SECONDS = 15*60
 _LOCAL_READS = frozenset(tool["name"] for group in LOCAL_TOOLS for tool in group["tools"])
+
+
+async def stream(account, model, prompt, delta, *, options, on_activity):
+    """Only local reporting callbacks may accompany a scheduled text-only request."""
+    if options != {"web": False}:
+        raise ScheduleError("The text-only scheduled step cannot use tools or web search.")
+    await text_stream(account, model, prompt, delta, on_activity=on_activity,
+                      options={"web": False, **account.usage_callbacks()})
 
 
 def _read_authorized(call, providers):
@@ -100,10 +108,23 @@ def run_job(bridge, job):
                 profiles.scheduled_context(owner, ident, profile_scope)
 
     class ScopedAccount:
+        @staticmethod
+        def usage_callbacks():
+            from smart_work_capabilities import record_usage
+            from usage_signals import observe, observe_rates
+            model = job["model"]
+            return {
+                "_on_usage": lambda usage: record_usage(store, owner, model, usage),
+                "_on_rate_windows": lambda windows: observe_rates(store, owner, model, windows),
+                "_on_plan_signal": lambda event, retry: observe(store, owner, model, event, retry),
+            }
+
         async def access_token(self):
             current_owner()
             token = await account.access_token()
             current_owner()
+            if rule:
+                rules.check_connections(rule, owner, providers, bridge.connections)
             return token
 
     try:
@@ -117,6 +138,11 @@ def run_job(bridge, job):
             with store.lock:
                 rule = rules.get(store.db, owner, ident)
                 rules.check(monitors, owner, ident, rule)
+                if rule:
+                    approved = monitors._control(owner, ident)
+                    if (approved["state"] != "running" or approved["last_run"] != job["last_run"]
+                            or any(approved[k] != job[k] for k in ("model", "providers", "web", "prompt"))):
+                        raise ScheduleError("The claimed check differs from the reviewed schedule.")
             if rule:
                 rules.check_connections(rule, owner, providers, bridge.connections)
         if monitor_context and monitor_context.get("observation"):
@@ -140,16 +166,22 @@ def run_job(bridge, job):
                 raise ScheduleError("Profile refreshes use only selected approved memories. Review a new profile schedule.")
             observations.append(profile_context["observation"])
             task_prompt += profile_context["prompt"]
-        chat_id = store.create(owner, profile_context["sources"]["scope_project"] if profile_context else "")
-        if running is not None:
-            with bridge.guard:running.chat_id=chat_id
-        store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
-        schedules.attach_result(owner, ident, chat_id)
-        if profile_context:
-            profiles.register_scheduled(owner, ident, chat_id, job["model"], task_prompt, profile_scope)
-        mid, prompt, _ = store.begin_turn(owner, chat_id, task_prompt)
-        run_id = ledger.begin(owner, chat_id)
-        options = {"mode": "research" if job["web"] else "work", "web": bool(job["web"]),
+        def start_chat(text):
+            nonlocal chat_id, mid, run_id
+            current_owner()
+            chat_id = store.create(owner, profile_context["sources"]["scope_project"] if profile_context else "")
+            if running is not None:
+                with bridge.guard:running.chat_id=chat_id
+            store.rename(owner, chat_id, "Scheduled · "+job["title"][:140])
+            schedules.attach_result(owner, ident, chat_id)
+            if profile_context:
+                profiles.register_scheduled(owner, ident, chat_id, job["model"], text, profile_scope)
+            mid, prompt, _ = store.begin_turn(owner, chat_id, text)
+            run_id = ledger.begin(owner, chat_id)
+            return prompt
+
+        options = {**ScopedAccount.usage_callbacks(),
+                   "mode": "research" if job["web"] else "work", "web": bool(job["web"]),
                    "providers": providers, "write_providers": (),
                    "personalization": "This is explicitly scheduled read-only work. Report evidence and uncertainties. No external actions, code execution, browser, images or extension calls are authorized. Do not promise future work beyond this run."}
         def delta(value):
@@ -189,6 +221,24 @@ def run_job(bridge, job):
         options["_on_tool_result"] = tool_result
         async def monitored_work():
             nonlocal reaction, pause
+            arrival_context = ""
+            if rule and rule["event"] == "gmail":
+                import responsibility_arrivals as arrivals
+                activity("Checking for new Gmail inbox messages")
+                cursor, messages = await arrivals.poll(rule["mail_cursor"], token)
+                rules.check_connections(rule, owner, providers, bridge.connections)
+                with bridge.guard, store.lock:
+                    current_owner()
+                    if messages:
+                        arrival_context = arrivals.arrival_prompt(messages)
+                        prompt = start_chat(task_prompt + arrival_context)
+                    reaction = arrivals.save(monitors, owner, ident, rule, cursor, messages, chat_id)
+                if not messages:
+                    return
+                ledger.step(owner, run_id, "New Gmail inbox messages",
+                            {"count": len(messages), "ids_in_prompt": min(30, len(messages))}, kind="configuration")
+            else:
+                prompt = start_chat(task_prompt)
             await chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
                                   execute=execute, on_activity=activity, options=options)
             if not rule:
@@ -196,14 +246,28 @@ def run_job(bridge, job):
             rules.check_connections(rule, owner, providers, bridge.connections)
             with bridge.guard, store.lock:
                 current_owner()
-                reaction = schedules.observe(owner, ident, observations, chat_id)
+                reaction = reaction or schedules.observe(owner, ident, observations, chat_id)
                 action = rules.consume(monitors, owner, ident, rule, reaction, chat_id, "".join(chunks))
                 if not action:
                     return
                 pause = not action["remaining"]
                 request = action.pop("prompt", None)
                 ledger.step(owner, run_id, "Responsibility rule triggered", action, kind="configuration")
-            if request:
+            if request and action["effect"] == "investigate":
+                from responsibility_investigation import investigate
+
+                def validate():
+                    current_owner()
+                    rules.check_connections(rule, owner, providers, bridge.connections)
+
+                def record(phase, state, evidence):
+                    ledger.step(owner, run_id, "Follow-up · " + phase, evidence, state, "configuration")
+
+                await investigate(chat=chat_with_tools, account=ScopedAccount(), model=job["model"],
+                                  instruction=rule["instruction"], report=request + arrival_context, providers=providers,
+                                  web=bool(job["web"]), execute=execute, activity=activity, delta=delta,
+                                  tool_result=tool_result, record=record, check=validate)
+            elif request:
                 activity("Preparing reviewed follow-up analysis")
                 delta("\n\n### Follow-up analysis\n\n")
                 await stream(ScopedAccount(), job["model"],
@@ -220,6 +284,7 @@ def run_job(bridge, job):
                 current_owner()
             try:
                 if profile_scope is not None:
+                    prompt = start_chat(task_prompt)
                     await asyncio.wait_for(stream(ScopedAccount(), job["model"], prompt, delta,
                         options={"web": False}, on_activity=activity), min(MAX_RUN_SECONDS, 180))
                 else:
@@ -267,10 +332,19 @@ def run_job(bridge, job):
                         should_notify = (reaction or schedules.observe(owner, ident, observations, chat_id))["notify"]
                     if pause:
                         schedules.finish(owner, ident, chat_id, error, pause=True)
+                    elif reaction and not chat_id and not error:
+                        schedules.finish(owner, ident, None, keep_previous_chat=True)
                     else:
                         schedules.finish(owner, ident, chat_id, error)
                 except Exception:
                     error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
+            if not error and status == "complete" and chat_id and mid:
+                try:
+                    from space_updates import capture
+                    capture(bridge, owner, ident, chat_id, mid)
+                except Exception:
+                    # A local draft issue must never retry a completed model request.
+                    error = "The scheduled task completed. Check its conversation because the Space update was unavailable."
         finally:
             _clear_busy(bridge, error, running, status)
         if error or should_notify:

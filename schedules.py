@@ -209,7 +209,7 @@ class Schedules:
             if not changed:
                 raise ScheduleError("Scheduled task is not running.")
 
-    def finish(self, owner, ident, chat_id, error="", now=None, *, pause=False):
+    def finish(self, owner, ident, chat_id, error="", now=None, *, pause=False, keep_previous_chat=False):
         _owner(owner)
         now = _now(now)
         if not isinstance(error, str):
@@ -220,6 +220,9 @@ class Schedules:
                 raise ScheduleError("Scheduled task is not running.")
             if chat_id is not None:
                 self.store._require(owner, chat_id)
+            elif keep_previous_chat and not error:
+                # A successful inbox poll with no arrival has no new chat.
+                chat_id = row["chat_id"]
             interval = row["interval_seconds"]
             # Failed/uncertain runs pause instead of silently spending allowance on retries.
             enabled = bool(interval and not error and not pause)

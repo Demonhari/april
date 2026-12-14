@@ -116,12 +116,13 @@ class MemoryWorkCapabilitiesMixin:
         def action():
             owner = self._require()
             from memory_overview import memory_overview
-            from context_sources import enabled, expanded
+            from context_sources import enabled, expanded, history_enabled
             records = self.store.memory_list(owner)
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "auto_save_preferences": self.store.memory_autosave_enabled(owner),
                     "combined_context": enabled(self.store,owner),
                     "expanded_context": expanded(self.store,owner),
+                    "history_context": history_enabled(self.store,owner),
                     "records": records, "summary": memory_overview(records), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
                     "review_groups": self.store.memory_review_groups(owner),
@@ -169,6 +170,27 @@ class MemoryWorkCapabilitiesMixin:
                 return False
             context_sources.set_depth(self.store,owner,enabled)
             return True
+        return self._action(action)
+
+    def set_context_history(self, enabled):
+        def action():
+            import context_sources
+            owner = self._require()
+            if type(enabled) is not bool or getattr(self, "_private_view_chat", None):
+                raise ChatError("Review your history setting in an ordinary saved conversation.")
+            if enabled:
+                if (not context_sources.enabled(self.store, owner) or not context_sources.expanded(self.store, owner)
+                        or not self.store.settings(owner)["recall"]):
+                    raise ChatError("Enable conversation recall, combined context and expanded recall first.")
+                if not self._confirm_native("Search older messages and APRIL replies?",
+                        "In combined context, search up to 10,000 saved messages in this account and the same project. "
+                        "Unfiled chats are grouped together. Matching excerpts can be sent to the model with your "
+                        "message. Replies may contain mistakes or private details from past work. This setting "
+                        "does not connect to apps. Preview the sources in Memory before sending."):
+                    return False
+            if owner != self._require() or getattr(self, "_private_view_chat", None):
+                return False
+            return context_sources.set_history(self.store, owner, enabled)
         return self._action(action)
 
     def rank_context_source(self, chat_id, text, connector, digest, weight):

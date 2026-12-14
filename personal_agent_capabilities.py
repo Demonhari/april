@@ -236,11 +236,11 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
             owner = self._require()
             if model not in {row["slug"] for row in self.models}:
                 raise ChatError("Choose an available model.")
-            from connections import selected_providers
+            from connections import turn_providers
             from responsibility_monitors import ResponsibilityMonitors
             monitors = ResponsibilityMonitors(self.store)
             prepared = monitors.prepare(owner, ident, revision, review_digest, model,
-                selected_providers(connector, self.connection_state), web, when)
+                turn_providers(connector, self.connection_state), web, when)
             if not self._confirm_native("Schedule this responsibility check?", json.dumps(prepared["schedule"], ensure_ascii=False, indent=2) +
                     "\n\nEach run can use the selected read-only apps, web setting and fresh saved evidence from " +
                     str(prepared["source_counts"]["work"]) + " work item(s) and " + str(prepared["source_counts"]["schedules"]) +

@@ -39,6 +39,10 @@
         <label>Total minutes<input id="remote-session-minutes" type="number" min="1" max="60" value="15"></label>
       </div>
       <label id="remote-wait-row"><input type="checkbox" id="remote-wait">Wait for phone approval before starting. The device key holder can inspect the task, start it once within 24 hours and view its check results.</label>
+      <label id="remote-followups-row" hidden>Extra runs the phone can request after completion
+        <select id="remote-followups"><option value="0">None</option><option value="1">1 extra run</option><option value="2">2 extra runs</option><option value="3">3 extra runs</option></select>
+        <span class="caption">The device key holder can give new instructions within 24 hours of each completion. Every run uses the same commit, model, check and limits. Changes remain proposals.</span>
+      </label>
       <p class="caption">Each repair uses plan allowance. Work stops after a confirmed check, the selected limits or an interruption. A completed job can be continued from its receipt.</p>
     </div></fieldset>
     <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
@@ -64,7 +68,10 @@
   const link=el("button","","Share and link replies to this chat"),unlink=el("button","","Unlink this chat");
   link.id="remote-chat-link";unlink.id="remote-chat-unlink";
   const linkHelp=el("p","caption","Link to append completed replies here. Turn on automatic import to collect them while signed in. Local edits create separate copies. Share again to send new Mac messages.");
-  phone.append(link,unlink,linkHelp);
+  const referenceRow=el("label","stack-field","Include a saved text excerpt with linked replies");
+  const reference=el("select");reference.id="remote-chat-reference";
+  referenceRow.append(reference,el("span","caption","The Mac will show up to 4,000 stored characters before sending. Each reply keeps a copy on the worker."));
+  phone.append(referenceRow,link,unlink,linkHelp);
   unlink.onclick=async()=>{
     const chat=current;
     if(chat&&await action(()=>api().unlink_remote_chat(chat))&&chat===current)
@@ -262,9 +269,14 @@
   $("remote-service-refresh").onclick = refreshService;
   function clearRunOptions(){
     $("remote-session-enable").checked=$("remote-wait").checked=false;
+    $("remote-followups").value="0";$("remote-followups-row").hidden=true;
     $("remote-session-options").hidden=true;
     $("remote-attempts").value="2";$("remote-session-minutes").value="15";
   }
+  $("remote-wait").onchange=()=>{
+    $("remote-followups").value="0";
+    $("remote-followups-row").hidden=!$("remote-wait").checked||!cap().info?.project_followups_supported;
+  };
   $("remote-session-enable").onchange=()=>{
     if($("remote-session-enable").checked)$("remote-session-options").hidden=false;
     else clearRunOptions();
@@ -305,6 +317,49 @@
         $("remote-work-prompt").focus();
       };
       details.append(resume);
+      if(!data.events.some(e=>e.observed_zero_exit===true&&e.changed_files>0))return;
+      const chat=current;
+      if(!chat||state.temporary||!state.write_connections?.github){
+        details.append(el("p","caption","Open a saved chat and enable GitHub reviewed actions on this Mac to publish a new review branch."));
+        return;
+      }
+      const title=el("label","stack-field","Commit message"), message=el("input");
+      message.maxLength=180;message.placeholder="Describe the project changes";
+      title.append(message);
+      const prepare=el("button","","Compare with GitHub"), review=el("div");
+      const valid=()=>same(stamp)&&chat===current&&card.isConnected&&panel.open;
+      details.append(title,prepare,review);
+      message.oninput=()=>review.replaceChildren();
+      prepare.onclick=async()=>{
+        if(!valid())return;
+        review.replaceChildren();
+        const proposed=message.value.trim();
+        const r=await action(()=>api().prepare_worker_publication(job.id,chat,proposed));
+        if(!valid()||message.value.trim()!==proposed)return;
+        if(!r){review.append(el("p","note",uiError||"Review cancelled."));return;}
+        const proof=r.verification, approve=el("button","primary","Approve new review branch");
+        review.append(el("h4","",r.repository+" → "+r.branch),el("p","",r.message),
+          el("p","caption","Base "+r.base_sha+" · "+proof.check+" returned zero on the worker. "+
+          proof.omitted+" files omitted from the project snapshot. Compare these changes with the full project."),
+          el("pre","evidence-json",r.diff),approve);
+        approve.onclick=async()=>{
+          if(!valid()||!approve.isConnected||message.value.trim()!==proposed)return;
+          approve.remove();message.disabled=prepare.disabled=true;
+          const receipt=await action(()=>api().approve_worker_publication(r.id));
+          if(!valid())return;
+          if(!receipt){
+            review.append(el("p","note",uiError||"Publication cancelled. Prepare a new review to continue."));
+            message.disabled=prepare.disabled=false;return;
+          }
+          const next=el("button","","Check CI and prepare PR");
+          review.append(el("p","note","Published "+receipt.branch+" · "+receipt.commit),next);
+          next.onclick=async()=>{
+            if(!valid())return;
+            const started=await action(()=>api().code_publish_followup(receipt.id,model(),chat));
+            if(started&&valid()){panel.close();select(chat);}
+          };
+        };
+      };
     };
   }
   async function refresh() {
@@ -319,6 +374,13 @@
       card.append(row);
       if(cap().info?.project_supported)card.append(el("p","caption","Job ID "+job.id));
       if(job.project_check)projectReceipt(card,job,saved);
+      if(job.phone_followups&&cap().info?.project_followups_supported){
+        const end=el("button","","End remaining phone runs ("+job.phone_followups+")");
+        end.onclick=async()=>{
+          if(same(saved)&&await action(()=>api().worker_environment("endPhone",job.id))&&same(saved))await refresh();
+        };
+        card.append(end);
+      }
       window.aprilReviewDispatch?.(card, job);
       if (job.error) card.append(el("p", "note", String(job.error)));
       if (["completed", "failed", "interrupted", "cancelled", "paused"].includes(job.state)) {
@@ -399,8 +461,11 @@
     delete value.limits;
     value.title=value.title||"Continue from my Mac";
     const chat=current;
-    const job=await action(()=>linked ? api().submit_remote_job({...value,dialogue},chat) : api().submit_remote_job({...value,dialogue}));
+    const file=linked&&!referenceRow.hidden?reference.value:"";
+    const job=await action(()=>file ? api().submit_remote_job({...value,dialogue},chat,file) :
+      linked ? api().submit_remote_job({...value,dialogue},chat) : api().submit_remote_job({...value,dialogue}));
     if(same(saved)&&job?.id){
+      if(file)reference.value="";
       $("remote-work-result").textContent="Conversation queued. Open its completed result on a paired device to reply.";
       await refresh();
     }
@@ -456,6 +521,8 @@
       }
       value.session={attempts:$("remote-attempts").valueAsNumber,minutes:$("remote-session-minutes").valueAsNumber,
         phone:$("remote-wait").checked};
+      if(value.session.phone&&!$("remote-followups-row").hidden&&Number($("remote-followups").value))
+        value.session.followups=Number($("remote-followups").value);
     }
     if(schedule){
       const first=new Date($("remote-work-first").value).getTime()/1000;
@@ -473,6 +540,7 @@
     }
     const result=await action(()=>api().submit_remote_job(value));
     if(!same(stamp))return;
+    if(value.session?.followups)$("remote-followups").value="0";
     $("remote-work-result").textContent=result?.id?(result.state==="waiting_device"?
       "Waiting for device approval · "+result.id:"Queued proposal "+result.id+". Import the completed result to review the proposed changes."):uiError||"No confirmed submission.";
     if(result?.id)await refresh();
@@ -535,6 +603,14 @@
     phoneURL.textContent=phone.hidden?"":value.endpoint+"/phone/";
     draft.disabled=busy||!state.current_valid||!current;
     link.hidden=unlink.hidden=linkHelp.hidden=!value.info?.linked_supported;
+    referenceRow.hidden=phone.hidden||link.hidden||!value.info?.reference_supported;
+    const choicesForChat=referenceRow.hidden?[]:(state.library||[]).map(file=>[file.id,file.name]);
+    const referenceScope=JSON.stringify([generation,current,choicesForChat]);
+    if(reference.dataset.scope!==referenceScope){
+      reference.replaceChildren(new Option("No excerpt",""),...choicesForChat.map(([id,name])=>new Option(name,id)));
+      reference.dataset.scope=referenceScope;
+    }
+    reference.disabled=draft.disabled;
     link.disabled=unlink.disabled=draft.disabled;
     handoff.disabled=draft.disabled;handoff.hidden=!value.info?.dialogue_supported;
     $("remote-project").hidden=!value.info?.project_supported;

@@ -4,7 +4,7 @@ Rebuild APRIL on your Mac with `./install.sh` from the updated checkout. The des
 
 ## Start in one conversation
 
-Choose **Auto** and open **Tools for the next message**. Turn on **Guided Auto for this chat**. Submit a new message in a regular saved chat. APRIL selects a workflow and, when effort is Auto, chooses a supported thinking level up to High. A manual thinking level takes precedence. The selected model stays the same.
+Choose **Auto** and open **Tools for the next message**. Turn on **Guided Auto for this chat**. Submit a new message in a regular saved chat. APRIL selects a workflow and, when effort is Auto, chooses a supported thinking level up to High. A manual thinking level takes precedence. The selected model stays the same unless you separately enable [automatic model switching](UNIFIED_DESKTOP.md#use-two-models-in-one-conversation).
 
 For example, a request to check Gmail can trigger a native prompt to add the connected Gmail account. You can decline and edit the draft. Web search, an enabled browser session, the connected image service and an enabled local workspace can also be suggested. No unavailable service is connected for you. For example, asking to compare a GitHub issue with a Gmail thread can propose the two accounts together. All named apps must be connected. If you have manually selected an app, APRIL keeps that selection. The review lists the exact proposed accounts and does not authorize external writes. Adding local work allows restricted operations within the selected folder. Images may incur separate charges.
 
@@ -16,11 +16,13 @@ To inspect prior material before sending, choose **Memory → Preview sources fo
 
 ## Track usage
 
-Open **Usage** in the account menu. The dashboard summarizes completed model requests from saved desktop chats for today and the last seven and thirty UTC days. Each tool round can require a separate model request. Totals include only reported input and output tokens. Requests with missing counts are identified separately. The dashboard does not count worker requests, private or temporary chats, or charges for separate services.
+Open **Usage** in the account menu. The dashboard summarizes completed model requests from saved desktop chats and supported local schedules for today and the last seven and thirty UTC days. Each tool round can require a separate model request. Totals include only reported input and output tokens. Requests with missing counts are identified separately. The dashboard does not count worker requests, private or temporary chats, or charges for separate services.
 
 Set a personal daily token target to show a remaining balance and the next midnight UTC reset. This changes neither your plan nor the model's ability to respond. APRIL keeps counters by account, model and day on this Mac. Opening the dashboard or recording a request removes older counters. Deleting an individual chat leaves the aggregate counts intact.
 
-Under **ChatGPT plan**, check the latest saved-chat request status for each model. A response can indicate an integration limit, a request rate limit or an unavailable allowance. If the provider supplies a valid Retry-After value, the panel shows when to try again. A successful request replaces that model's earlier signal. This is a record of requests made in the last 30 days. It does not infer a subscription reset time or retry a request.
+Under **ChatGPT plan**, check the latest observed request status for each model. A response can indicate an integration limit, a request rate limit or an unavailable allowance. If the provider supplies a valid Retry-After value, the panel shows when to try again. A successful request replaces that model's earlier signal. This is a record of requests made in the last 30 days. It does not infer a subscription reset time or retry a request.
+
+When the provider supplies request or token rate windows, [dated readings](UNIFIED_DESKTOP.md#read-the-usage-dashboard) appear until the indicated reset.
 
 Use **Manage usage in ChatGPT** to see your plan. APRIL cannot retrieve a live remaining balance through its sign-in integration. You can enter a percentage and local reset time from ChatGPT. APRIL displays your entry with its timestamp and drops it at the recorded reset. It never infers the plan balance from tokens.
 

@@ -178,8 +178,16 @@ class SpaceWorkspace:
                 "SELECT " + fields + " FROM space_items WHERE owner=? AND project=? ORDER BY updated DESC LIMIT 200",
                 (owner, chat["project"])).fetchall()
             items = []
+            updates = {}
+            if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='space_updates'").fetchone():
+                updates = dict(self.store.db.execute("""SELECT u.item,u.status FROM space_updates u
+                    JOIN space_items i ON i.id=u.item AND i.revision=u.revision
+                    WHERE u.owner=? AND i.owner=? AND i.project=? AND u.message IS NOT NULL""",
+                    (owner,owner,chat["project"])))
             for row in rows:
                 item = dict(row)
+                if updates.get(row["id"]) == "ready":
+                    item["scheduled_draft"] = True
                 if needle:
                     payload = item.pop("payload")
                     if needle in item["title"].casefold():

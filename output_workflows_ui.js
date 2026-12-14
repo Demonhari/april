@@ -94,7 +94,27 @@
 
   const banner=el("section","browser-handoff-banner"),bannerTitle=el("strong","","Browser waiting for you"),bannerReason=el("p"),bannerNote=el("p","caption"),resume=el("button","primary","Resume browser");
   banner.id="browser-handoff-banner";resume.id="browser-handoff-resume";banner.setAttribute("aria-live","polite");banner.hidden=true;
-  banner.append(bannerTitle,bannerReason,bannerNote,resume);$("scroll").before(banner);
+  const managers=el("div","section-row");
+  managers.id="browser-managers";
+  let launching=false;
+  for(const [id,title] of [["passwords","Open Apple Passwords"],["1password","Open 1Password"],["keepassxc","Open KeePassXC"]]){
+    const button=el("button","",title);
+    button.dataset.manager=id;
+    button.onclick=async()=>{
+      if(launching||resuming||!handoff||handoff.owner!==who())return;
+      const active=handoff;
+      launching=true;paint();
+      try{
+        const result=await api().open_browser_password_manager(active.id,id);
+        if(active.owner!==who()||handoff?.id!==active.id)return;
+        bannerNote.textContent=result?.error||result?.value?.note||"Check the manager on your private desktop.";
+        await refreshState();
+      }catch(_){if(active.owner===who()&&handoff?.id===active.id)bannerNote.textContent="Check your desktop before trying again.";}
+      finally{launching=false;paint();}
+    };
+    managers.append(button);
+  }
+  banner.append(bannerTitle,bannerReason,bannerNote,managers,resume);$("scroll").before(banner);
   let handoff=null,resuming=false;
   resume.onclick=async()=>{
     if(!handoff||resuming||handoff.owner!==who())return;
@@ -143,7 +163,14 @@
       handoff={id:row.handoff_id,owner};banner.hidden=false;
       bannerReason.textContent=row.reason+(row.origin?" · "+row.origin:"");
       if(changed)bannerNote.textContent="Complete the manual step in APRIL's visible browser. APRIL cannot read or act on its pages until you resume.";
-      resume.disabled=resuming||localBusy;
+      const session=capabilities().browser_session;
+      managers.hidden=!!row.manager_used||!row.origin?.startsWith("https://")||
+        (session.hosted&&!(session.interactive&&session.managed_host&&session.host_connected));
+      for(const button of managers.children){
+        button.hidden=button.dataset.manager===(session.hosted?"passwords":"keepassxc");
+        button.disabled=launching||resuming||localBusy;
+      }
+      resume.disabled=resuming||localBusy||launching;
     }else{handoff=null;banner.hidden=true;bannerReason.textContent=bannerNote.textContent="";}
   }
   document.addEventListener("april:state",paint);paint();

@@ -120,3 +120,81 @@ def predict_completions(draft, messages=(), *, enabled=False, limit=3):
             break
     result["suggestions"] = result["suggestions"][:limit]
     return result
+
+
+# Only these fixed drafts can follow an answer. Never re-issue a command,
+# URL, contact, suggested action or other wording supplied by the model.
+_FOLLOW_UPS = {
+    "failure": (
+        "Which check failed first, and how can I verify the fix?",
+        "ആദ്യം പരാജയപ്പെട്ട പരിശോധന ഏതാണ്? പരിഹാരം എങ്ങനെ ഉറപ്പാക്കാം?",
+        "முதலில் தோல்வியடைந்த சோதனை எது? திருத்தத்தை எப்படி உறுதிப்படுத்தலாம்?",
+        "सबसे पहले कौन सी जाँच विफल हुई और सुधार की पुष्टि कैसे करूँ?",
+    ),
+    "choice": (
+        "Which option best fits my requirements, and why?",
+        "എന്റെ ആവശ്യങ്ങൾക്ക് ഏറ്റവും യോജിക്കുന്ന മാർഗം ഏതാണ്? എന്തുകൊണ്ട്?",
+        "எனது தேவைகளுக்கு எந்தத் தேர்வு பொருத்தமானது? ஏன்?",
+        "मेरी ज़रूरतों के हिसाब से कौन सा विकल्प बेहतर है और क्यों?",
+    ),
+    "calculation": (
+        "Show the calculation and explain which assumptions affect it most.",
+        "കണക്ക് കാണിക്കൂ. ഏതെല്ലാം അനുമാനങ്ങളാണ് ഫലത്തെ ഏറ്റവും കൂടുതൽ ബാധിക്കുന്നത്?",
+        "கணக்கைக் காட்டி, எந்த அனுமானங்கள் முடிவை அதிகம் பாதிக்கின்றன என்பதை விளக்கவும்.",
+        "गणना दिखाइए और बताइए कि किन मान्यताओं से नतीजे पर सबसे ज़्यादा असर पड़ता है।",
+    ),
+    "code": (
+        "What edge cases should I test for this change?",
+        "ഈ മാറ്റം പരിശോധിക്കുമ്പോൾ ഏതെല്ലാം പ്രത്യേക സാഹചര്യങ്ങൾ ശ്രദ്ധിക്കണം?",
+        "இந்த மாற்றத்திற்கு எந்தச் சிறப்பு நிலைகளைச் சோதிக்க வேண்டும்?",
+        "इस बदलाव के लिए किन असामान्य स्थितियों की जाँच करनी चाहिए?",
+    ),
+    "evidence": (
+        "Which conclusions have the strongest evidence, and what remains uncertain?",
+        "ഏത് നിഗമനങ്ങൾക്കാണ് ഉറച്ച തെളിവുള്ളത്? ഇനി എന്താണ് ഉറപ്പാക്കേണ്ടത്?",
+        "எந்த முடிவுகளுக்கு வலுவான ஆதாரம் உள்ளது? எது இன்னும் தெளிவாகவில்லை?",
+        "किन निष्कर्षों के पक्ष में ठोस सबूत हैं और क्या अभी अनिश्चित है?",
+    ),
+    "draft": (
+        "Make the draft more concise while keeping the main points.",
+        "പ്രധാന കാര്യങ്ങൾ നിലനിർത്തി കരട് ചുരുക്കൂ.",
+        "முக்கியக் கருத்துகளைத் தக்கவைத்துக் கொண்டு வரைவைக் சுருக்கவும்.",
+        "मुख्य बातें बनाए रखते हुए मसौदा छोटा कीजिए।",
+    ),
+    "example": (
+        "Walk me through a practical example.",
+        "ഒരു പ്രായോഗിക ഉദാഹരണത്തിലൂടെ വിശദീകരിക്കൂ.",
+        "நடைமுறை உதாரணத்துடன் விளக்கவும்.",
+        "एक व्यावहारिक उदाहरण से समझाइए।",
+    ),
+}
+
+
+def predict_after_reply(question, response):
+    """Locally select one editable question from the last complete exchange."""
+    from context_sources import eligible_exchange
+    from task_intelligence import classify_task
+
+    if not eligible_exchange(question) or not eligible_exchange(response):
+        return ""
+    request = classify_task(question)
+    language = ("en", "ml", "ta", "hi").index(request["example_language"])
+    kinds = set(request["intents"])
+    if re.search(r"\b(?:failure|failed|failing|traceback|exception|regression|error)\b|പരാജയ|தோல்வி|विफल", response, re.I):
+        topic = "failure"
+    elif re.search(r"\b(?:options|alternatives|trade[- ]?offs|pros and cons|option [12ab])\b|വികല്പ|தேர்வுகள்|विकल्प", response, re.I):
+        topic = "choice"
+    elif "code" in kinds or re.search(r"```|\b(?:implementation|codebase|unit tests?)\b", response, re.I):
+        topic = "code"
+    elif "data" in kinds or re.search(r"\d[\d,.]*\s*(?:%|percent\b)|[₹$£€]\s*[0-9]", response, re.I):
+        topic = "calculation"
+    elif "research" in kinds or "https://" in response:
+        topic = "evidence"
+    elif "write" in kinds:
+        topic = "draft"
+    elif "learn" in kinds or len(response) > 350:
+        topic = "example"
+    else:
+        return ""
+    prompt = _FOLLOW_UPS[topic][language]
+    return "" if question.strip().casefold() == prompt.casefold() else prompt

@@ -56,7 +56,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 <main id="main">
  <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
  <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
- <div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption">APRIL can make mistakes. Check important information.</div></div>
+ <div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
+ <button id="pair-adjust" type="button" class="tiny">Adjust thinking</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption"><span id="plan-label" hidden>Using ChatGPT plan · <button id="plan-link" class="tiny" type="button">Manage usage</button> · </span>APRIL can make mistakes. Check important information.</div></div>
 </main>
 <dialog id="modal"><form method="dialog"><h3 id="modal-title"></h3><p id="modal-note"></p><input id="modal-input" maxlength="160"><div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary" id="modal-confirm">Confirm</button></div></form></dialog>
 <dialog id="settings-dialog"><form method="dialog" class="settings-form"><strong>Personalization</strong><label>Custom instructions<textarea id="pref-instructions" maxlength="8000"></textarea></label><label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label><label style="display:block"><input id="pref-recall" type="checkbox"> Recall relevant previous messages in this project</label><label class="check-label"><input id="pref-semantic" type="checkbox"> Use on-device semantic recall when available</label><label class="check-label"><input id="pref-indexed-recall" type="checkbox"> Keep a local semantic recall index (derived vectors, up to 2,048 message prefixes; turning this off removes the index)</label><div id="recall-status" class="note"></div><div class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</div><label>Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
@@ -72,9 +73,9 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div class="dialog-head"><h2 id="usage-heading">Usage</h2><button data-close="usage-detail">Done</button></div>
  <div class="dialog-body">
   <section class="section-card">
-   <h3>Saved chats on this Mac</h3>
+   <h3>Saved chats and schedules on this Mac</h3>
    <div id="usage-counts" aria-live="polite"></div>
-   <p class="caption">Each completed model request counts once. A single reply can take several requests. Tokens include only reported input and output. Private chats, temporary chats, remote workers and separate services are excluded.</p>
+   <p class="caption">Counts include completed requests in saved chats and local scheduled checks. A reply or investigation can take several requests. Tokens include only reported input and output. Private chats, temporary chats, remote workers and separate services are excluded.</p>
   </section>
   <form id="usage-edit">
    <label class="stack-field">Daily token target · 0 to disable<input id="usage-target" type="number" min="0" max="1000000000" step="1" required></label>
@@ -82,9 +83,10 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
    <p class="caption">This target is for tracking only. Days start at midnight UTC. The last 30 calendar days are shown.</p>
    <section class="section-card">
     <h3>ChatGPT plan</h3>
-    <p>Sign-in does not provide APRIL with a live allowance. You can record the figure shown in ChatGPT and its reset time here.</p>
+    <p>Sign-in does not provide APRIL with a live subscription balance. You can record the figure shown in ChatGPT and its reset time here.</p>
     <button id="usage-provider" type="button">Manage usage in ChatGPT</button>
     <p id="usage-signal" class="note" role="status"></p>
+    <div id="usage-rates"></div>
     <p id="usage-snapshot" class="note"></p>
     <div class="field-grid">
      <label class="stack-field">Remaining (%)<input id="usage-remaining" type="number" min="0" max="100" step="1"></label>
@@ -100,6 +102,16 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 <dialog id="turn-options-dialog" class="workspace-dialog" aria-labelledby="turn-options-title"><div class="dialog-head"><h2 id="turn-options-title">Tools for the next message</h2><button data-close="turn-options-dialog">Done</button></div><div class="dialog-body">
  <div class="field-grid"><label>Thinking effort<select id="effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select></label><label>Connected apps<select id="connector"><option value="">No connected app</option></select></label></div>
  <label class="check-label"><input id="web" type="checkbox"> Search the web</label>
+ <details id="pair-options">
+  <summary>Automatic model switching</summary>
+  <p class="caption">Choose two models for Auto in regular saved chats. More involved work can use more of your plan. Selecting a different model or manual effort pauses switching.</p>
+  <div class="field-grid">
+   <label>Everyday<select id="pair-everyday"></select></label>
+   <label>More involved tasks<select id="pair-complex"></select></label>
+  </div>
+  <div class="section-row"><button id="pair-save">Review and enable</button><button id="pair-clear">Turn off</button></div>
+  <p id="model-pair-status" class="caption" role="status"></p>
+ </details>
  <label class="check-label"><input id="guided-auto" type="checkbox"> Guided Auto for this chat</label>
  <p class="caption">Adjust thinking as the request progresses. APRIL can suggest multiple named apps together. Review the exact tools before granting access for a task. Manual choices take priority.</p>
  <label class="check-label"><input id="guided-default" type="checkbox"> Start with Guided Auto when opening a saved chat on this Mac</label>
@@ -413,7 +425,10 @@ async function send(){
  await action(async()=>{if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
   const options=genOptions();
   if(text&&options.auto_route&&$("guided-auto").checked&&!state.temporary&&!state.private_chat&&!state.private)options.guided_auto=true;
-  const result=await api().send(current,text,model(),options);if(!result.error){$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
+  const sending=current, generation=accountGeneration;
+  const result=await api().send(current,text,model(),options);
+  if(current!==sending||accountGeneration!==generation)return result;
+  if(!result.error){window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }
 document.addEventListener("keydown",e=>{
  if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="c")return;

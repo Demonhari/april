@@ -147,7 +147,8 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
-        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported","dialogue_supported","adaptive_supported","linked_supported","session_supported"):
+        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported","dialogue_supported","adaptive_supported","linked_supported","session_supported",
+                        "project_followups_supported","reference_supported"):
             if info.get(feature) is True:config["info"][feature]=True
         if info.get("recovery_supported") is True:
             config["info"]["recovery_supported"]=True
@@ -168,7 +169,12 @@ class RemoteClient:
 
     async def submit(self,owner,spec,*,schedule=None,transport=None,linked=None):
         config=copy.deepcopy(self.config(owner));info=config["info"]
-        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False),"dialogue_supported":info.get("dialogue_supported",False),"phone_launch_supported":info.get("device_supported",False)})
+        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),
+            "allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False),
+            "dialogue_supported":info.get("dialogue_supported",False),"phone_launch_supported":info.get("device_supported",False),
+            "reference_supported":info.get("reference_supported",False)})
+        if checked.get("session",{}).get("followups") and not info.get("project_followups_supported"):
+            raise RemoteError("Upgrade and reconnect your worker to continue coding from your phone.")
         if "session" in checked and not info.get("session_supported"):
             raise RemoteError("Upgrade and reconnect the worker before choosing a project session.")
         if linked:
@@ -191,6 +197,10 @@ class RemoteClient:
             raise RemoteError("Choose work limits within this worker's advertised time and segment bounds.")
         key=uuid.uuid4().hex
         payload={"job":checked,"request_key":key}
+        if "dialogue" in checked:
+            from remote_worker import MAX_REQUEST
+            if len(json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode())>MAX_REQUEST:
+                raise RemoteError("This handoff exceeds 32 KB. Shorten the request or omit the file excerpt.")
         kind="job"
         if schedule is not None:
             if not isinstance(schedule,dict) or set(schedule)!={"first_run","interval_seconds"}:raise RemoteError("Invalid schedule options.")
@@ -348,6 +358,10 @@ class RemoteClient:
         if result["state"] == "completed" and not text.strip():raise RemoteError("The worker reported completion without a result.")
         status="complete" if result["state"]=="completed" else "failed"
         note=("Remote read-only task · "+endpoint+"\nJob: "+ident+" · "+result["state"]+"\n\n")
+        if "reference" in spec:
+            ref=spec["reference"]
+            note+="Shared file excerpt · "+str(len(ref["text"]))+" characters · SHA-256 "+hashlib.sha256(
+                ref["text"].encode()).hexdigest()+"\n\n"
         if status!="complete":note+="This result is incomplete. Review it before continuing.\n\n"
         # Acquire the bridge account guard before the database lock, matching
         # normal UI writes. Account switches cannot race the final import.

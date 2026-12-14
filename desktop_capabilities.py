@@ -99,29 +99,45 @@ class DesktopCapabilitiesMixin:
     def enable_desktop(self, application_id):
         return self.enable_desktop_apps([application_id])
 
-    def enable_desktop_apps(self, application_ids):
+    def enable_desktop_apps(self, application_ids, visual_guide=False):
         def action():
             from desktop_workspace import DesktopWorkspace
             owner = self._require()
-            if (not isinstance(application_ids, list) or not 1 <= len(application_ids) <= 4
+            if (type(visual_guide) is not bool or not isinstance(application_ids, list) or not 1 <= len(application_ids) <= 4
                     or any(not isinstance(ident, str) or ident not in self._desktop_candidates for ident in application_ids)
                     or len(set(application_ids)) != len(application_ids)
                     or time.monotonic() - self._desktop_candidates_at > 120):
                 raise ChatError("Refresh the list and choose one to four running apps.")
             applications = [self._desktop_candidates[ident] for ident in application_ids]
+            guide = None
+            if visual_guide:
+                from desktop_guide import MacGuide
+                guide = MacGuide()
             if not self._confirm_native("Enable selected app access?",
                 "\n".join(app["name"] for app in applications) +
-                "\nAPRIL may inspect these selected apps when Desktop is selected for a message. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."):
+                "\nAPRIL may inspect these selected apps when Desktop is selected for a message. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."
+                + ("\nAllow temporary visual guides for these apps. APRIL can outline a visible control and check its position for up to 10 seconds. Clicks pass through to the app." if guide else "")):
                 return False
             adapter = AppleAccessibility()
             if not adapter.trusted(prompt=True):
                 raise ChatError("Enable APRIL in macOS Privacy & Security > Accessibility, then select the apps again.")
-            workspace = DesktopWorkspace(owner, applications, self._confirm_native, adapter)
+            workspace = DesktopWorkspace(owner, applications, self._confirm_native, adapter, guide=guide)
             if self.desktop:
                 self.desktop.close()
             self.desktop = workspace
             return self.desktop.status()
         return self._action(action)
+
+    def clear_desktop_guide(self):
+        # This only dismisses an overlay. It remains available during tool use.
+        with self.guard:
+            workspace = self.desktop
+            if not workspace or workspace.owner != self.owner or not self.owner:
+                return {"value": False}
+            guide = workspace.sessions[workspace.active].guide
+            if guide:
+                guide.clear()
+            return {"value": bool(guide)}
 
     def capture_appshot(self):
         """Stage both attachments together. This never starts a turn."""
@@ -226,6 +242,47 @@ class DesktopCapabilitiesMixin:
             self.browser=session
             return True
         return self._action(action)
+
+    def connect_browser_host(self, endpoint, interactive=False):
+        def action():
+            from browser_host import BrowserHost, destination
+            owner=self._require()
+            target=destination(endpoint)
+            if type(interactive) is not bool or self.browser or not BrowserSession.available():
+                raise ChatError("Install Playwright and disconnect the current browser before connecting.")
+            mode=("Interactive browser. Use the host's private desktop for sign-in. The host can see your "
+                  "forms, sign-ins and approved files." if interactive else
+                  "Read-only browser. Use public pages only. Sign-ins, forms and files are disabled.")
+            if not self._confirm_native("Start a temporary browser over SSH?",
+                    target+"\nRun node april-browser/host_browser.cjs on the trusted host, with a private "
+                    "SSH tunnel to its loopback port 18768 for up to an hour. "+mode+
+                    " Pages and images can be shared with the selected model. Site and action approvals still apply. "
+                    "This connection does not save a sign-in profile."):
+                return False
+            if owner!=self.owner:
+                raise ChatError("Account changed. Reconnect the browser.")
+            host=BrowserHost(endpoint,interactive)
+            try:
+                if self.owner!=owner or self.browser:
+                    raise ChatError("The active account or browser changed.")
+                self.browser=BrowserSession(owner,self._confirm_native,host_key=host.key,
+                    managed_host=host,interactive=interactive,
+                    pick_upload=(lambda: self._pick("OPEN")) if interactive else None,
+                    pick_download=(lambda filename:self._pick("SAVE",save_filename=filename)) if interactive else None)
+            except Exception:
+                host.close()
+                raise
+            return True
+        return self._action(action)
+
+    def open_browser_password_manager(self, ident, manager):
+        def action():
+            import asyncio
+            owner=self._require()
+            if not self.browser or self.browser.owner!=owner:
+                raise ChatError("Pause the current browser for sign-in first.")
+            return asyncio.run(self.browser.open_manager(owner,ident,manager))
+        return self._action(action,allow_during_work=True)
 
     def manual_browser_signin(self):
         def action():
@@ -333,7 +390,7 @@ class DesktopCapabilitiesMixin:
         return bool((capture and capture.mode=="meeting" and not capture.closed)
                     or getattr(self,"_dictation",None) and self._dictation.active())
 
-    def start_dictation(self, chat_id=None, locale="en-US"):
+    def start_dictation(self, chat_id=None, locale="en-US", continuous=False):
         def action():
             owner=self._require()
             if chat_id is not None:
@@ -342,13 +399,19 @@ class DesktopCapabilitiesMixin:
                 raise ChatError("End the current microphone session first.")
             if self._speaker.speaking():
                 raise ChatError("Stop read-aloud before dictating.")
-            if not self._confirm_native("Dictate a local message?",
-                "Speech recognition stays on this Mac. The microphone is used only for this bounded session (up to 50 seconds of speech). Nothing is sent to a model. Finish and review the transcript before adding it to your composer."):
+            if type(continuous) is not bool:
+                raise ChatError("Choose short or continuous dictation.")
+            limit = ("The microphone can stay on through pauses for up to 20 minutes. "
+                     "Apple Speech starts new local segments automatically. Words at boundaries may need correction."
+                     if continuous else "The microphone captures one utterance of up to 50 seconds.")
+            if not self._confirm_native("Start continuous dictation?" if continuous else "Dictate a local message?",
+                limit + " Speech recognition stays on this Mac. Nothing is sent to a model. "
+                "Finish and review the transcript before adding it to your composer, or discard to stop."):
                 return False
             if self._require()!=owner:
                 raise ChatError("The account changed. Start dictation again.")
             preferences=self._voice_preferences()
-            return self._dictation.start(owner,chat_id,locale,silence=preferences["silence_seconds"],
+            return self._dictation.start(owner,chat_id,locale,continuous=continuous,silence=preferences["silence_seconds"],
                                          initial_timeout=preferences["initial_timeout"])
         return self._action(action)
 

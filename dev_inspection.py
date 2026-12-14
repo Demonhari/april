@@ -1,5 +1,6 @@
 """Ephemeral, content-free telemetry for the owner-selected local development page."""
 import asyncio
+import json
 from collections import deque
 import re
 import time
@@ -61,14 +62,69 @@ def _layout(response):
     return rows
 
 
+def _child_layout(send, frame, parent):
+    if (frame.get("url") != "about:srcdoc" or frame.get("parentId") != parent
+            or frame.get("securityOrigin") not in ("://", "null")):
+        return []
+    context = send("Page.createIsolatedWorld", {"frameId":frame["id"], "worldName":"april-layout"})
+    return _layout(send("Runtime.evaluate", _probe(context)))
+
+
+def _separate_frame_layout(cdp, parent):
+    # Chromium site isolation can put the sandbox in another renderer.
+    # Enumerate only frame targets and attach only to the single direct
+    # srcdoc child, never to an arbitrary page or nested frame.
+    targets = cdp.send("Target.getTargets", {"filter":[{"type":"iframe"}]})["targetInfos"]
+    target, = (t for t in targets if t.get("type")=="iframe" and t.get("parentFrameId")==parent)
+    if target.get("url") != "about:srcdoc":
+        return []
+    ident = target["targetId"]
+    session = cdp.send("Target.attachToTarget", {"targetId":ident,"flatten":False})["sessionId"]
+    replies = {}
+    sequence = 0
+
+    def received(event):
+        if event.get("sessionId")==session:
+            message = json.loads(event["message"])
+            if message.get("id")==sequence:
+                replies[sequence] = message
+
+    def send(method, params):
+        nonlocal sequence
+        sequence += 1
+        message = json.dumps({"id":sequence,"method":method,"params":params})
+        cdp.send("Target.sendMessageToTarget", {"sessionId":session,"message":message})
+        # Playwright delivers nested CDP events while servicing a command.
+        # A bounded parent round trip drains an outstanding child response.
+        deadline = time.monotonic()+0.6
+        while sequence not in replies:
+            if time.monotonic()>=deadline:
+                raise TimeoutError()
+            if cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"] != parent:
+                return {}
+        return replies.pop(sequence)["result"]
+
+    event = "Target.receivedMessageFromTarget"
+    cdp.on(event,received)
+    try:
+        frame = send("Page.getFrameTree", {})["frameTree"]["frame"]
+        if frame["id"] != ident:
+            return []
+        return _child_layout(send, frame, parent)
+    finally:
+        cdp.remove_listener(event,received)
+        cdp.send("Target.detachFromTarget", {"sessionId":session})
+
+
 def preview_layout(cdp):
     """Probe only the opaque srcdoc child of the local preview shell."""
     try:
-        frame, = cdp.send("Page.getFrameTree")["frameTree"]["childFrames"]
-        if frame["frame"]["url"] != "about:srcdoc":
-            return []
-        context = cdp.send("Page.createIsolatedWorld", {"frameId":frame["frame"]["id"], "worldName":"april-layout"})
-        return _layout(cdp.send("Runtime.evaluate", _probe(context)))
+        tree = cdp.send("Page.getFrameTree")["frameTree"]
+        parent = tree["frame"]["id"]
+        if not tree.get("childFrames"):
+            return _separate_frame_layout(cdp, parent)
+        child, = tree["childFrames"]
+        return _child_layout(cdp.send, child["frame"], parent)
     except Exception:
         # Layout can disappear mid-refresh. Keep the other measurements.
         return []

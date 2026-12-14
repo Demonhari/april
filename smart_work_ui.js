@@ -5,7 +5,10 @@
   const autoDefault=$("guided-default");
   const number=n=>n.toLocaleString(), date=n=>new Date(n*1000).toLocaleString();
   let scope=null, account=null;
+  $("plan-link").onclick=()=>api().manage_usage();
   function refresh(){
+    $("plan-label").hidden=!state.connected||!!state.private_chat||!!state.private;
+
     const nextAccount=state.connected?(capabilities().account_scope||state.email||accountGeneration):null;
     const blocked=!state.connected||state.private_chat||state.private||state.temporary;
     const next=JSON.stringify([nextAccount,current,!!blocked]);
@@ -17,7 +20,7 @@
       account=nextAccount;
       if(dialog.open)dialog.close();
       form.reset();
-      for(const id of ["usage-counts","usage-balance","usage-snapshot","usage-signal","usage-status"])$(id).replaceChildren();
+      for(const id of ["usage-counts","usage-balance","usage-snapshot","usage-signal","usage-status","usage-rates"])$(id).replaceChildren();
     }
   }
   function show(data){
@@ -38,12 +41,34 @@
       const retry=item.retry_at>Date.now()/1000?" · Provider suggests retrying after "+date(item.retry_at):"";
       signals.append(el("span","",item.model+" · "+labels[item.status]+" · "+date(item.observed)+retry),el("br"));
     }
+    const rates=$("usage-rates");
+    rates.replaceChildren();
+    for(const r of data.rates||[]){
+      if(r.reset<=Date.now()/1000)continue;
+      const item=el("div","note");
+      item.dataset.expires=r.reset;
+      item.append(el("strong","","API "+r.kind+" · "+r.model),el("br"),
+        el("span","",number(r.remaining)+" of "+number(r.capacity)+" left ("+
+          Math.floor(r.remaining*100/r.capacity)+"%) at "+date(r.observed)+". Resets "+date(r.reset)+"."));
+      const meter=el("meter");meter.max=r.capacity;meter.value=r.remaining;
+      meter.style.width="100%";meter.setAttribute("aria-label",r.kind+" available in this API rate window");
+      item.append(meter);rates.append(item);
+    }
+    if(rates.childElementCount)rates.prepend(el("p","caption","Provider rate windows apply to API traffic. Your subscription allowance is separate."));
     const item=data.snapshot;
     $("usage-snapshot").textContent=item?item.remaining+"% remaining when you recorded it on "+date(item.recorded)+". Resets "+date(item.reset)+".":"No current entry.";
     $("usage-remaining").value=item?.remaining??"";
     const reset=item?new Date(item.reset*1000):null;
     $("usage-reset").value=reset?new Date(reset.getTime()-reset.getTimezoneOffset()*60000).toISOString().slice(0,16):"";
   }
+  setInterval(()=>{
+    if(!dialog.open)return;
+    const root=$("usage-rates");
+    for(const item of root.querySelectorAll("[data-expires]")){
+      if(Number(item.dataset.expires)<=Date.now()/1000)item.remove();
+    }
+    if(!root.querySelector("[data-expires]"))root.replaceChildren();
+  },1000);
   $("usage").onclick=async()=>{
     const data=await action(()=>api().usage_overview());
     if(!data||!state.connected)return;

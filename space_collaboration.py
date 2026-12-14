@@ -25,7 +25,7 @@ def invitation(value):
 
 
 async def exchange(origin,key,op,data,transport=None,*,account_key=None):
-    if op not in ("read","update","team"):
+    if op not in ("read","update","team","comment"):
         raise ChatError("Unknown sharing action.")
     headers={"Authorization":"Bearer "+key}
     if account_key is not None:
@@ -39,7 +39,7 @@ async def exchange(origin,key,op,data,transport=None,*,account_key=None):
             async with client.stream("POST",origin+"/"+op,json=data,headers=headers) as response:
                 if response.status_code==409:
                     raise ChatError("A collaborator saved another revision. Load it before publishing again.")
-                if response.status_code!=200:
+                if response.status_code!=(201 if op=="comment" else 200):
                     raise ValueError()
                 raw=bytearray()
                 async for chunk in response.aiter_bytes():
@@ -47,6 +47,10 @@ async def exchange(origin,key,op,data,transport=None,*,account_key=None):
                         raise ValueError()
                     raw.extend(chunk)
                 result=json.loads(raw,object_pairs_hook=_unique_object)
+                if op=="comment":
+                    if not isinstance(result,dict) or set(result)!={"saved"} or result["saved"] is not True:
+                        raise ValueError()
+                    return result
                 if (not isinstance(result,dict) or type(result.get("version")) is not int or result["version"]<1
                         or key in str(result) or (account_key and account_key in str(result))):
                     raise ValueError()

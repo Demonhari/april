@@ -187,7 +187,7 @@ def proposal(target, inputs, output, *, secrets=()):
             "\n\n```april-github-edit\n"+encoded+"\n```"), checks
 
 
-async def project_inputs(worker,owner,spec,token,secrets):
+async def project_inputs(worker,owner,spec,token,secrets,*,reviewed_revision=None):
     from repo_snapshot import checkout
     from chat import ChatError
     target=spec["code"]
@@ -201,6 +201,11 @@ async def project_inputs(worker,owner,spec,token,secrets):
     original=dict(files)
     if options["previous"]:
         parent=worker.detail(owner,options["previous"])
+        if reviewed_revision is not None:
+            from device_jobs import launch_seal, proposal_revision
+            seal=launch_seal(worker.account(owner),owner,parent["id"],parent["created"],parent["spec"])
+            if proposal_revision(parent,seal)!=reviewed_revision:
+                raise ProposalError("The reviewed phone proposal changed. Review a fresh project.")
         prior=parent["spec"].get("code",{})
         if (parent["state"]!="completed" or "project" not in prior or prior["project"]["track_branch"]
                 or prior["project"]["root"]!=options["root"] or prior["paths"]!=target["paths"]

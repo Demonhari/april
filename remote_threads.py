@@ -19,6 +19,11 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 
+def context_digest(pairs,spec):
+    """Keep existing links valid and bind new file-bearing replies to the approved excerpt."""
+    return digest([pairs,spec["reference"]] if "reference" in spec else pairs)
+
+
 def snapshot(db, owner, chat_id, reviewed=None):
     row = db.execute("SELECT * FROM chats WHERE owner=? AND id=?", (owner,chat_id)).fetchone()
     if not row or dict(row).get("archived"):
@@ -71,7 +76,8 @@ def destination(db, owner, connection, result):
         (owner,connection,parent,int(not mobile))).fetchone()
     if not row:
         return None
-    expected = digest(result["spec"]["dialogue"] if mobile else result["spec"])
+    spec=result["spec"]
+    expected = context_digest(spec["dialogue"],spec) if mobile else digest(spec)
     if row["expected"]!=expected or snapshot(db,owner,row["chat_id"])!=row["snapshot"]:
         return None
     return row["chat_id"]
@@ -82,7 +88,7 @@ def advance(db, owner, connection, chat, result):
     pairs = dialogue(result)["dialogue"]
     cleaned = [{k:v.strip() for k,v in pair.items()} for pair in pairs]
     db.execute("""INSERT OR REPLACE INTO remote_thread_links VALUES(?,?,?,?,?,?,0)""",
-        (owner,connection,result["id"],chat,snapshot(db,owner,chat),digest(cleaned)))
+        (owner,connection,result["id"],chat,snapshot(db,owner,chat),context_digest(cleaned,result["spec"])))
 
 
 def ordered(candidates, parents):

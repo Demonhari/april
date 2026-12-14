@@ -8,7 +8,7 @@ from desktop_tools import DesktopError, DesktopSession
 
 
 class DesktopWorkspace:
-    def __init__(self, owner, applications, approve, adapter):
+    def __init__(self, owner, applications, approve, adapter, *, guide=None):
         if not isinstance(applications, list) or not 1 <= len(applications) <= 4:
             raise DesktopError("Select one to four applications.")
         if len({item["pid"] for item in applications}) != len(applications):
@@ -17,7 +17,7 @@ class DesktopWorkspace:
         self.sessions = {}
         try:
             for app in applications:
-                self.sessions[uuid.uuid4().hex] = DesktopSession(owner, app, approve, adapter=adapter)
+                self.sessions[uuid.uuid4().hex] = DesktopSession(owner, app, approve, adapter=adapter, guide=guide)
         except Exception:
             self.close()
             raise
@@ -87,6 +87,8 @@ class DesktopWorkspace:
             await asyncio.to_thread(selected._confirm, "Switch selected application?", selected.application["name"])
             if self._closed:
                 raise DesktopError("Desktop access ended during approval.")
+            if selected.guide:
+                selected.guide.clear()
             for session in self.sessions.values():
                 session._elements = {}
                 session._snapshot_id = ""

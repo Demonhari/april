@@ -15,10 +15,10 @@
   const input = $("input");
   const panel = el("section", "section-card"); panel.id = "intelligence-experience-options";
   const toggle = el("input"); toggle.id = "composer-predictions-enabled"; toggle.type = "checkbox";
-  const label = el("label", "check-label"); label.append(toggle, document.createTextNode("Suggest local completions while I type"));
+  const label = el("label", "check-label"); label.append(toggle, document.createTextNode("Suggest completions and follow-up questions locally"));
   const preferenceStatus = el("p", "caption"); preferenceStatus.id = "composer-preference-status";
   panel.append(el("h3", "", "Composer and context"), label,
-    el("p", "caption", "Predictions use local writing suggestions and completed user wording from this chat. Tab accepts the visible completion; Escape dismisses it. They never send a message or enable a tool."), preferenceStatus);
+    el("p", "caption", "Completions can reuse wording from your messages here. After a reply in a saved chat, APRIL can suggest a next question based on the last exchange. Press Tab to edit the suggestion or Escape to dismiss it. Nothing is sent automatically."), preferenceStatus);
   $("turn-options-dialog").querySelector(".dialog-body").append(panel);
 
   const prediction = el("div", "caption"); prediction.id = "composer-prediction"; prediction.hidden = true;
@@ -28,6 +28,45 @@
   let preferenceRequest = 0, predictionRequest = 0, timer = null, composing = false, offered = null;
   let contextRequest = 0, timelineRequest = 0, timelineCursor = null;
   const fingerprint = () => JSON.stringify([scope(), current, $("model").value, $("experience").value]);
+  const next = el("div", "caption"); next.id = "composer-next-message"; next.hidden = true;
+  next.setAttribute("aria-live", "polite");
+  input.closest(".composer").insertAdjacentElement("beforebegin", next);
+  let nextKey = null, dismissed = null, nextRequest = 0;
+  const latest = () => state.messages?.[state.messages.length - 1];
+  const eligibleReply = () => {
+    const row = latest();
+    if (!enabled || busy() || preferenceSaving || composing || input.value || !current ||
+        state.private || state.private_chat || state.temporary || state.pending_files?.length || state.pending_workspace ||
+        row?.role !== "assistant" || row.status !== "complete" || !Number.isSafeInteger(row.id)) return null;
+    return JSON.stringify([fingerprint(), row.id, accountGeneration, version]);
+  };
+  const hideNext = () => {
+    nextRequest++; nextKey = null; next.replaceChildren(); next.hidden = true;
+  };
+  const dismissNext = () => { dismissed = nextKey; hideNext(); };
+  async function offerNext() {
+    const key = eligibleReply();
+    if (key === nextKey) return;
+    hideNext();
+    if (!key || key === dismissed) return;
+    nextKey = key;
+    const request = nextRequest, message = latest().id;
+    try {
+      const value = (await api().predict_next_message(current, message))?.value;
+      if (request !== nextRequest || key !== eligibleReply() || value?.message_id !== message ||
+          typeof value.text !== "string" || !value.text.trim() || value.text.length > 300) return;
+      const apply = button(value.text + "  · Tab", () => {
+        if (request !== nextRequest || key !== eligibleReply()) return;
+        dismissNext();
+        input.value = value.text;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        input.focus();
+      });
+      apply.title = "Edit this suggested question";
+      next.append(apply, button("Dismiss", dismissNext));
+      next.hidden = false;
+    } catch (_) { /* An unavailable suggestion must never interrupt the conversation. */ }
+  }
   const clearPrediction = () => { predictionRequest++; clearTimeout(timer); timer = null; offered = null; prediction.replaceChildren(); prediction.hidden = true; };
   const eligible = () => enabled && !preferenceSaving && !busy() && !composing && document.activeElement === input &&
     input.selectionStart === input.value.length && input.selectionEnd === input.value.length && input.value.trim().length >= 3 && input.value.length <= 400 && !input.value.includes("\n");
@@ -60,15 +99,21 @@
       } catch (_) { if (request === predictionRequest) clearPrediction(); }
     }, 240);
   }
-  input.addEventListener("input", () => { schedule(); contextRequest++; context.body.replaceChildren(); });
+  input.addEventListener("input", () => { schedule(); offerNext(); contextRequest++; context.body.replaceChildren(); });
   input.addEventListener("focus", schedule);
   input.addEventListener("click", () => { if (!eligible()) clearPrediction(); });
   input.addEventListener("select", () => { if (!eligible()) clearPrediction(); });
   input.addEventListener("keyup", () => { if (!eligible()) clearPrediction(); });
-  input.addEventListener("compositionstart", () => { composing = true; clearPrediction(); });
-  input.addEventListener("compositionend", () => { composing = false; schedule(); });
+  input.addEventListener("compositionstart", () => { composing = true; clearPrediction(); hideNext(); });
+  input.addEventListener("compositionend", () => { composing = false; schedule(); offerNext(); });
   input.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== input) clearPrediction(); }, 0); });
   input.addEventListener("keydown", event => {
+    if (!next.hidden && nextKey && nextKey === eligibleReply()) {
+      if (event.key === "Escape") { event.preventDefault(); dismissNext(); return; }
+      if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+        event.preventDefault(); next.firstElementChild.click(); return;
+      }
+    }
     if (event.key === "Escape") { if (offered) event.preventDefault(); clearPrediction(); }
     if (event.key === "Tab" && offered && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && eligible()) {
       event.preventDefault(); accept();
@@ -78,7 +123,7 @@
 
   toggle.onchange = async () => {
     const owner = identity, request = ++preferenceRequest, desired = toggle.checked;
-    preferenceSaving = true; clearPrediction(); toggle.disabled = true;
+    preferenceSaving = true; clearPrediction(); hideNext(); toggle.disabled = true;
     const value = await readAction(() => api().set_composer_predictions(desired, preferenceRevision));
     if (owner !== identity || request !== preferenceRequest) return;
     preferenceSaving = false;
@@ -87,6 +132,7 @@
     }
     toggle.checked = enabled; toggle.disabled = busy();
     preferenceStatus.textContent = enabled ? "Local predictions are enabled for this account." : "Local predictions are off.";
+    offerNext();
   };
 
   const context = makeDialog("request-context-dialog", "Request and context");
@@ -154,7 +200,7 @@
     const owner = scope();
     if (owner !== identity) {
       identity = owner; chat = current; preferenceRequest++; enabled = false; preferenceRevision = 0; preferenceLoaded = false; preferenceSaving = false;
-      toggle.checked = false; preferenceStatus.textContent = ""; clearPrediction(); contextRequest++; timelineRequest++;
+      toggle.checked = false; preferenceStatus.textContent = ""; clearPrediction(); dismissed = null; hideNext(); contextRequest++; timelineRequest++;
       context.node.close(); timeline.node.close(); context.body.replaceChildren(); timelineList.replaceChildren(); timelineMeta.textContent = "";
       if (owner) {
         const request = preferenceRequest;
@@ -163,12 +209,13 @@
           preferenceLoaded = true; enabled = value?.composer_predictions === true; preferenceRevision = Number.isInteger(value?.revision) ? value.revision : 0;
           toggle.checked = enabled; toggle.disabled = busy();
           preferenceStatus.textContent = enabled ? "Local predictions are enabled for this account." : "Local predictions are off.";
-          schedule();
+          schedule(); offerNext();
         });
       }
     }
     if (current !== chat) { chat = current; clearPrediction(); contextRequest++; context.node.close(); context.body.replaceChildren(); }
     if (busy()) clearPrediction();
+    offerNext();
     toggle.disabled = busy() || !preferenceLoaded || preferenceSaving; contextOpen.disabled = busy(); timelineOpen.disabled = busy();
     for (const node of timelineList.querySelectorAll("button[data-restore-memory]")) node.disabled = busy();
   }

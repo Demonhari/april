@@ -17,6 +17,15 @@
 <details id="instructions"><summary>Approved task and scope</summary><pre id="spec"></pre></details>
 <button id="launch" class="primary" hidden>Start approved run</button>
 <p id="coverage"></p><div id="checks"></div>
+<div id="files"></div>
+<p id="run-status"></p><button hidden id="successor">Open next run</button>
+<section id="revision" hidden>
+<h3>Continue from this proposal</h3>
+<p>The worker restores the proposed files on the same commit. Check the model, paths, command and limits above. No Git push.</p>
+<label>Next instructions<textarea id="next-instructions" maxlength="8000" rows="4"></textarea></label>
+<button id="repair">Draft a repair request</button>
+<button id="run-next" class="primary">Review and run follow-up</button>
+</section>
 </section>
 <pre id="result"></pre><details hidden id="thread"><summary>Shared conversation</summary><pre id="transcript"></pre><label>Continue this conversation<textarea id="followup" rows="4" maxlength="8000"></textarea></label><button id="reply">Review and reply</button></details><button hidden id="cancel">Stop job</button><button hidden id="continue">Use result in a follow-up</button></article>
 </section><p role="status" id="status"></p></main><script src="/phone/app.js"></script></html>

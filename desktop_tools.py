@@ -19,6 +19,7 @@ import time
 import uuid
 
 from local_tools import _function
+from desktop_guide import CAPTIONS, SECONDS as GUIDE_SECONDS
 
 
 class DesktopError(RuntimeError):
@@ -27,7 +28,7 @@ class DesktopError(RuntimeError):
 
 _BLOCKED_BUNDLES = frozenset({
     "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable",
-    "com.apple.keychainaccess", "com.apple.systempreferences", "com.apple.loginwindow",
+    "com.apple.keychainaccess", "com.apple.Passwords", "com.apple.systempreferences", "com.apple.loginwindow",
     "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
     "local.april.chat",
 })
@@ -57,6 +58,9 @@ DESKTOP_TOOLS = [{"type": "namespace", "name": "desktop", "description":
     _function("recover", "Read fresh selected-window evidence after a stale or uncertain action. Invalidates old controls, never retries an action and preserves uncertainty.", {}),
     _function("windows", "List windows in the selected application only.", {}),
     _function("select_window", "Ask the owner to switch the selected application window.", {"window": {"type": "integer"}}),
+    _function("point_at", "When the owner asks where a control is, show a brief click-through Mac highlight on one visible, unambiguous control. Requires visual guide opt-in and a fresh snapshot. No cursor motion or click.", {
+        "snapshot": {"type": "string"}, "element": {"type": "integer"},
+        "cue": {"type": "string", "enum": list(CAPTIONS)}}),
     _function("act", "Request a reviewed action on a current Accessibility control.", {
         "snapshot": {"type": "string"}, "element": {"type": "integer"},
         "action": {"type": "string", "enum": list(_ACTIONS)}}),
@@ -67,7 +71,7 @@ DESKTOP_TOOLS = [{"type": "namespace", "name": "desktop", "description":
 
 
 class DesktopSession:
-    def __init__(self, owner, application, approve, *, adapter=None, clock=time.monotonic):
+    def __init__(self, owner, application, approve, *, adapter=None, clock=time.monotonic, guide=None):
         if not isinstance(owner, str) or not owner or not isinstance(application, dict):
             raise DesktopError("Choose an application for the signed-in account first.")
         self.owner = owner
@@ -75,6 +79,7 @@ class DesktopSession:
         self.approve = approve
         self.adapter = adapter or AppleAccessibility()
         self.clock = clock
+        self.guide = guide
         self._lock = threading.RLock()
         self._closed = False
         self._windows = {}
@@ -90,6 +95,7 @@ class DesktopSession:
             "application": self.application.get("name", ""),
             "bundle_id": self.application.get("bundle_id", ""),
             "window": self._window[1].get("label", "") if self._window else "",
+            "guide_enabled": self.guide is not None, "guide_visible": bool(self.guide and self.guide.visible),
             "review_required": True, "recovery": dict(self._recovery) if self._recovery else None}
 
     def _assert_live(self):
@@ -173,8 +179,9 @@ class DesktopSession:
         if terms:
             phrase = " ".join(terms)
             nodes.sort(key=lambda row: (" ".join(row.get("label", "").casefold().split()) != phrase, row.get("enabled") is False))
+        self._ambiguous = {row["id"] for row in nodes if row["ambiguous"]}
         return {"application": self.application["name"], "window": self._window[1].get("label", ""),
-            "snapshot": self._snapshot_id, "controls": nodes, "truncated": bool(queue),
+            "guide_enabled": self.guide is not None, "snapshot": self._snapshot_id, "controls": nodes, "truncated": bool(queue),
             "coverage": {"offset": offset, "examined": max(0, visited - offset),
                 "next_offset": visited if queue and offset < visited <= 2000 else None},
             **({"query": query, "matches_in_range": len(nodes)} if query is not None else {}),
@@ -243,9 +250,44 @@ class DesktopSession:
             raise DesktopError("The control changed or is unavailable. Take a new desktop snapshot.")
         return ref, info
 
+    def _point_at(self, args):
+        if self.guide is None:
+            raise DesktopError("Enable the visual guide when selecting Mac apps first.")
+        ref, info = self._target(args)
+        if (not isinstance(args["cue"], str) or args["cue"] not in CAPTIONS or
+                args["element"] in self._ambiguous or info.get("role") not in {
+                    "AXButton", "AXCheckBox", "AXComboBox", "AXDisclosureTriangle", "AXTextField",
+                    "AXTextArea", "AXSlider", "AXPopUpButton", "AXRadioButton", "AXTab", "AXLink",
+                    "AXMenuButton", "AXSearchField", "AXSwitch"}):
+            raise DesktopError("Choose an unambiguous standard control to highlight.")
+        owner, window, signature = self.owner, self._window[0], _signature(info)
+        def locate():
+            if (self._closed or owner != self.owner or not self._window or self._window[0] != window
+                    or args["snapshot"] != self._snapshot_id or self.clock() - self._snapshot_time > 120
+                    or not self.adapter.trusted() or not self.adapter.belongs(ref, self.application)
+                    or not self.adapter.belongs(window, self.application)):
+                return None
+            live = self.adapter.describe(ref)
+            if _sensitive(live) or _signature(live) != signature:
+                return None
+            return self.adapter.guide_bounds(window, ref)
+
+        try:
+            box = locate()
+            if box is not None and self.guide.show(box, args["cue"], lambda: locate() == box):
+                return {"status": "highlighted", "max_seconds": GUIDE_SECONDS, "app_changed": False,
+                        "notice": "Only a visual guide was shown. No click or text change was performed."}
+        except Exception:
+            self.guide.clear()
+        raise DesktopError("The control is hidden, moved or unavailable for highlighting. Expose it and take a fresh snapshot.")
+
     def _perform(self, name, args):
         with self._lock:
             self._assert_live()
+            if name == "point_at":
+                return self._point_at(args)
+            if self.guide and name in {"act", "set_text", "select_window", "screenshot"}:
+                self.guide.clear()
             if name == "windows":
                 return self._list_windows()
             if name == "snapshot":
@@ -334,6 +376,7 @@ class DesktopSession:
             name = str(call.get("name", "")).removeprefix("desktop.")
             args = json.loads(call.get("arguments", "{}"))
             allowed = {"snapshot": set(), "recover": set(), "find_controls": {"query", "offset"}, "windows": set(), "select_window": {"window"},
+                "point_at": {"snapshot", "element", "cue"},
                 "act": {"snapshot", "element", "action"}, "set_text": {"snapshot", "element", "text"}, "screenshot": set()}
             if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
                 raise DesktopError("Invalid desktop tool arguments.")
@@ -355,6 +398,8 @@ class DesktopSession:
     def close(self):
         # Revoke immediately even while an approval dialog is open.
         self._closed = True
+        if self.guide:
+            self.guide.clear()
         self._elements = {}
         self._windows = {}
         self._window = None
@@ -452,6 +497,10 @@ class AppleAccessibility:
 
     def raise_window(self, ref):
         self.act(ref, "AXRaise")
+
+    def guide_bounds(self, window, ref):
+        from desktop_guide import visible_bounds
+        return visible_bounds(self, window, ref)
 
     def screenshot(self, application, title):
         import Quartz

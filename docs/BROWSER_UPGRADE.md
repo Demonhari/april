@@ -26,3 +26,27 @@ Enable localhost access in APRIL’s local Browser. In Studio, open **Developer 
 - The last 80 events include console severity and source position, exception categories and request method, resource type, status and time to first byte when available.
 
 These measurements stay in the current session. Reports omit page text, attributes, URLs, function names, console arguments, headers and request bodies. The panel accepts no JavaScript or inspector commands.
+
+## Connect a temporary browser over SSH
+
+A dedicated Linux host such as Project Infinity can run a private browser. It needs a non-root account, SSH public-key access, Node.js, compatible Playwright and a working Chromium sandbox. Restrict the host’s outbound access to appropriate public sites. The host can see browser data. Use a machine and account you trust.
+
+1. Verify the SSH host key independently and add it to your Mac’s known hosts. The connection uses the default SSH port and ignores SSH config aliases. APRIL does not forward your agent.
+2. On the host, copy the current [host script](../scripts/host_browser.cjs) to `~/april-browser/host_browser.cjs`. From that directory install the Playwright version in [requirements.txt](../requirements.txt) with `npm install --save-exact playwright@1.65.2` and install Chromium with `npx playwright install chromium`. Keep the host’s loopback port 18768 private and free. No browser daemon needs to be running.
+3. Open **Capabilities → Browser → Start a private browser over SSH**, enter an address such as `ssh://april@infinity` and choose **Review and start browser**. Check the host, command and mode before confirming. Leave interactive mode off on a headless host. Read-only mode is for public pages.
+4. Select Browser for your message. Approve the site and review any requested interactions. Disable Browser to disconnect. The SSH process owns a temporary forward and the host closes the session after one hour. A disconnected session requires a fresh connection.
+
+Interactive mode needs an existing private graphical desktop accessible to the SSH account. APRIL does not forward a display or install remote desktop software. If your SSH environment lacks a display, use [manual interactive hosting](REVIEW_AND_CONTINUITY.md#use-a-private-hosted-browser) from a terminal on the host desktop. The SSH start option always uses a fresh browser profile. Use the separately reviewed manual hosting option for saved sessions.
+
+## Open a password manager during sign-in
+
+On an approved HTTPS site, choose **Pause for password manager**. A browser task can also pause for help. During the pause, browser tools cannot inspect the page or act on it.
+
+- On the Mac, choose **Open Apple Passwords** or **Open 1Password** for the local APRIL browser.
+- In an interactive SSH browser, choose **Open 1Password** or **Open KeePassXC** for the private host desktop. This needs an installed application at `/usr/bin/1password` or `/usr/bin/keepassxc`. On a manually connected host, open your manager on the host yourself.
+
+Check the website address in the browser and confirmation dialog. Only one launch is available per pause, for five minutes. A changed origin or closed tab blocks it. The launch opens the selected app without passing the website URL, credentials or vault data. Select and use the login yourself. Never paste passwords or codes in the conversation. Close or lock the manager, hide sensitive details, then choose **Resume browser**. APRIL requests a fresh review before inspecting the page. Closing the SSH browser does not lock a separately opened password manager.
+
+## Test responsive previews
+
+Open a project in Phone preview and use **Inspect preview**. A project’s first script sees the selected width even when Chromium starts the sandbox in another renderer. Layout measurements work across that renderer boundary without returning page text or weakening the frame sandbox.

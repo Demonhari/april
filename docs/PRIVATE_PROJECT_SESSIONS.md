@@ -19,3 +19,24 @@ Configure the [independent device key](DECEMBER_14_DESKTOP.md#hosted-checks-and-
 Open `/phone/`, enter the device key and select the waiting job. Review **Approved task and scope**. **Start approved run** releases that request once. You can stop a job from either device. A waiting request expires after 24 hours. Phone approval cannot change the prompt, model, command, repository or time limit. A changed device key invalidates pending approvals. This key also grants access to other hosted results. Use a separate worker account if those must stay private.
 
 Refresh for progress during the job. If launch or cancellation appears uncertain, inspect the current status before acting again. A failed review, expired credential, missing runtime or moved commit can stop execution. Deleting a finished worker receipt does not remove previously imported local copies.
+
+## Continue coding from the phone
+
+Update both the worker and the Mac, then reconnect. A project still allows a single run by default. If you want to request more changes while away from the Mac, enable **Wait for phone approval** and choose one to three extra runs before reviewing the project. The Mac confirmation includes the total possible coding turns and minutes. Anyone with the device key can give new instructions within that scope and spend the corresponding plan allowance.
+
+1. On the phone, open the completed run. Inspect the check output, diff and proposed file contents. A completed run may still have failing tests.
+2. Under **Continue from this proposal**, enter your instructions or choose **Draft a repair request** and edit the draft. Include all additional requirements. The new run restores the proposed files and takes the new instructions. It does not inherit the previous conversation or a running process.
+3. Select **Review and run follow-up**. Check the model, commit, repository path, dependency options, test command and time limits before confirming. The worker uses the same settings and verifies the restored files against the previous result. A moved branch or changed receipt stops execution.
+4. Each completed proposal allows one next run within 24 hours of completion, subject to the remaining count. If confirmation is interrupted, refresh the job and look for **Open next run**. Removing or cancelling the next run does not restore the grant. Keep the parent receipt until the child finishes.
+5. To stop further requests, refresh **Remote jobs and receipts** on the Mac. Choose **End remaining phone runs** on the latest completed job. This retains the proposal. Cancel any job already in progress separately. The device key still grants access to other worker features. Rotate it on the worker to revoke that access.
+
+GitHub writes require separate review on the Mac. A device approval cannot publish a branch, edit a remote file or authorize a new repository.
+
+## Publish a completed project from the Mac
+
+1. Connect GitHub on the Mac, enable reviewed writes and open a regular saved chat. In **Remote jobs and receipts**, open a completed one-time project run pinned to a commit. The final worker command must have returned zero on a project with changes.
+2. Enter a commit message, choose **Compare with GitHub** and approve downloading the pinned source. APRIL reconstructs the eligible files and checks their digest against the final worker receipt. If the base moved, review a fresh run.
+3. Inspect the repository, branch, base commit, command, omitted file count and exact diff. A successful worker check covers only the selected snapshot and command. The Mac has not rerun that command.
+4. Choose **Approve new review branch** and confirm on the Mac. This creates a new `april/review-*` branch. Use **Check CI and prepare PR** to continue. Opening or merging a pull request is a separate decision.
+
+A review expires after ten minutes and can be used once. Changing the worker or GitHub connection requires a new review. If publication cannot be confirmed, check GitHub for the exact branch before trying again. The worker and phone never receive the Mac's GitHub credential.

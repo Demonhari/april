@@ -1,5 +1,6 @@
 """Owner-only browser handoff, with no page reads until explicit resumption."""
 import secrets
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -8,7 +9,10 @@ def handoff_status(session):
     if not row:
         return None
     # Do not inspect page state while the owner is completing a sensitive step.
-    return {key: row[key] for key in ("handoff_id", "reason", "origin", "status")}
+    status = {key: row[key] for key in ("handoff_id", "reason", "origin", "status")}
+    if row.get("manager_used"):
+        status["manager_used"] = True
+    return status
 
 
 def invalidate_controls(session):
@@ -35,7 +39,7 @@ async def begin_handoff(session, reason):
     parts = urlsplit(url)
     origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
     row = {"handoff_id": secrets.token_urlsafe(24), "owner": session.owner, "page": page,
-           "origin": origin, "reason": reason.strip(), "status": "awaiting_user"}
+           "origin": origin, "reason": reason.strip(), "status": "awaiting_user", "created": time.monotonic()}
     session._handoff = row
     invalidate_controls(session)
     try:
@@ -75,3 +79,59 @@ async def resume_handoff(session, owner, ident):
     session._handoff = None
     return {"status": "resumed", "origin": urlunsplit((urlsplit(url).scheme, urlsplit(url).netloc, "", "", "")),
             "note": "Browser assistance is enabled again. Submit a follow-up to continue; APRIL will take a fresh snapshot. No action was replayed and sign-in success has not been inferred."}
+
+
+_MANAGERS = {"passwords":"Apple Passwords", "1password":"1Password", "keepassxc":"KeePassXC"}
+
+
+def _open_local_manager(manager):
+    import subprocess
+    import sys
+    from browser_tools import BrowserError
+    path = {"passwords":"/System/Applications/Passwords.app","1password":"/Applications/1Password.app"}.get(manager)
+    if sys.platform!="darwin" or not path:
+        raise BrowserError("Choose an installed Mac password manager.")
+    try:
+        subprocess.run(["/usr/bin/open",path], check=True, timeout=5, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except (OSError,subprocess.SubprocessError):
+        raise BrowserError("Could not open the password manager. Open it yourself and finish signing in.") from None
+
+
+async def open_manager(session, owner, ident, manager):
+    """Open a fixed native app while paused. Never pass page data to it or read its contents."""
+    import asyncio
+    from browser_tools import BrowserError, _origin, browser_url
+    if not isinstance(ident,str) or not isinstance(manager,str) or manager not in _MANAGERS:
+        raise BrowserError("Choose a password manager from the current browser pause.")
+    row = session._handoff
+    host = getattr(session,"_managed_host",None)
+    remote = bool(getattr(session,"_host_key",None))
+
+    def check():
+        if (session._closed or session.owner!=owner or not row or row is not session._handoff
+                or row["owner"]!=owner or row["handoff_id"]!=ident or row.get("manager_used")
+                or time.monotonic()-row["created"]>300 or row["page"] is not session._page
+                or row["page"] not in session._tabs.values() or row["page"].is_closed()):
+            raise BrowserError("Start a fresh browser pause for this account.")
+        # Only an explicit request to open a manager checks the tab origin.
+        # Do not inspect its DOM, read field values or return the full URL.
+        origin = _origin(browser_url(row["page"].url,False))
+        if (origin[0]!="https" or origin!=_origin(row["origin"]) or origin not in session._domains
+                or origin[1] in {"localhost","127.0.0.1","::1"}):
+            raise BrowserError("The website changed. Check the address and sign in manually.")
+        if remote and (not host or not session.interactive or host is not session._managed_host
+                       or manager=="passwords" or not host.alive()):
+            raise BrowserError("Open the password manager manually on this browser host.")
+        if not remote and manager=="keepassxc":
+            raise BrowserError("Choose an installed Mac password manager.")
+
+    check()
+    await session._confirm("Open "+_MANAGERS[manager]+"?",
+        "Open the app on "+("your private SSH desktop" if remote else "this Mac")+" for "+row["origin"]+"? "
+        "Verify the address in the browser and choose the login yourself. APRIL does not read your vault, fill a form or submit it. "
+        "Close the manager and hide sensitive details before resuming.")
+    check()
+    row["manager_used"] = True
+    await asyncio.to_thread(host.open_manager if remote else _open_local_manager,manager)
+    return {"note":"Manager launch requested. Verify the site, complete sign-in and close your vault before resuming."}

@@ -11,6 +11,14 @@
   const desktop = node("section", "section-card");
   desktop.innerHTML = '<div class="section-row"><h3 class="grow">Selected Mac apps</h3><button id="desktop-disable" hidden>Disconnect apps</button></div><p id="desktop-status" class="note"></p><div class="field-grid"><label>Running applications · select up to four<select id="desktop-app" multiple size="5"><option value="">Refresh to list running apps</option></select></label><div class="section-row"><button id="desktop-refresh">Refresh apps</button><button id="desktop-enable" class="primary">Enable selected apps</button></div></div><p class="caption">Select Desktop for a message to discover the selected apps and inspect the active window’s Accessibility text. APRIL can search current controls and recover fresh evidence after an uncertain action. Switching apps or windows, changing controls and sharing window images each require review. macOS Accessibility permission is required. Terminal, password managers and security settings use their own explicit workflows.</p>';
   body.prepend(desktop);
+  const guideLabel=node("label","check-label"), guide=node("input");
+  guide.id="desktop-guide";guide.type="checkbox";
+  guideLabel.append(guide,document.createTextNode("Allow ten-second visual guides when enabling these apps"));
+  desktop.append(guideLabel,node("p","caption","Keep the control visible and ask APRIL to point it out. The blue outline allows clicks to pass through to the app."));
+  const hideGuide=node("button","","Clear visual guide");
+  hideGuide.id="desktop-guide-clear";hideGuide.hidden=true;
+  hideGuide.onclick=()=>directAction(()=>api().clear_desktop_guide());
+  $("turn-summary").after(hideGuide);
   const shot=node("button","","Attach app window + text"), preview=node("pre","evidence-json");
   shot.id="desktop-appshot";preview.style.maxHeight="180px";preview.style.overflow="auto";
   desktop.append(shot,preview);
@@ -68,7 +76,11 @@
   browserCard.append(forget,manual,host,hostNote);
   const modes=node("details");
   modes.innerHTML='<summary>Interactive hosting</summary><p class="caption">Requires --interactive on your dedicated graphical browser host. Take over in its private desktop. Forms and files require review.</p><label><input id="host-interact" type="checkbox"> Allow interactive hosting</label><label><input id="host-remember" type="checkbox"> Remember remote sign-ins for this host</label><input id="host-name" placeholder="Verified SSH hostname"><button id="host-forget">Forget remote sign-ins</button>';
+  const ssh=node("details");
+  ssh.innerHTML='<summary>Start a private browser over SSH</summary><p class="caption">Requires node and the APRIL browser script in ~/april-browser on your trusted host. The browser and its private tunnel run for up to one hour. No saved profile.</p><label class="stack-field">SSH destination<input id="browser-ssh-address" placeholder="ssh://user@hostname" autocomplete="off" spellcheck="false"></label><label class="check-label"><input id="browser-ssh-interactive" type="checkbox"> Interactive mode on a private graphical desktop</label><button id="browser-ssh-connect">Review and start browser</button>';
+  browserCard.insertBefore(ssh,host);
   browserCard.insertBefore(modes,host);
+  $("browser-ssh-connect").onclick=()=>action(()=>api().connect_browser_host($("browser-ssh-address").value.trim(),$("browser-ssh-interactive").checked));
   const hostName=()=>$("host-name").value.trim().toLowerCase();
   $("host-forget").onclick=()=>action(()=>api().forget_hosted_profile(hostName()));
   host.onclick=()=>action(()=>api().enable_hosted_browser($("host-interact").checked,$("host-remember").checked,hostName()));
@@ -78,7 +90,12 @@
   const renderBrowserMode=()=>{
     const session=capabilities().browser_session;
     host.disabled=!!capabilities().browser||!state.connected||localBusy||state.busy;
+    $("browser-ssh-connect").disabled=host.disabled;
     manual.disabled=!session?.tabs||(session.hosted&&!session.interactive)||!!session.handoff;
+    if(session?.managed_host){
+      hostNote.textContent=!session.host_connected?"SSH browser disconnected. Disable Browser and reconnect.":session.interactive?"Private SSH session · complete sign-in on your trusted desktop.":"Private SSH session · public pages only.";
+      return;
+    }
     hostNote.textContent=session?.interactive?"Interactive hosting · take over in the host desktop during a pause.":session?.hosted?"Hosted session · public pages only. Disable Browser to disconnect.":"Hosted browsing requires your own isolated Chromium server and private SSH tunnel.";
   };
   $("browser-toggle").onclick = () => action(() => capabilities().browser ? api().disable_browser() :
@@ -102,7 +119,12 @@
     paint();
   };
   $("desktop-app").onchange = () => paint();
-  $("desktop-enable").onclick = () => action(() => api().enable_desktop_apps([...$("desktop-app").selectedOptions].map(option => option.value).filter(Boolean)));
+  $("desktop-enable").onclick = () => {
+    const apps=[...$("desktop-app").selectedOptions].map(option => option.value).filter(Boolean);
+    const requested=guide.checked;
+    guide.checked=false;
+    return action(() => requested ? api().enable_desktop_apps(apps,true) : api().enable_desktop_apps(apps));
+  };
   $("desktop-disable").onclick = () => action(() => api().disable_desktop());
 
   const voiceActions = $("voice-dialog").querySelector(".dialog-actions");
@@ -116,7 +138,8 @@
   tune.id = "voice-tune";
   transcribe.id = "voice-transcribe";
   const dictate=node("button","","Dictate a message");dictate.id="voice-dictate";
-  voiceExtras.append(tune, transcribe,dictate);
+  const longDictate=node("button","","Continuous dictation · 20 min");longDictate.id="voice-dictate-long";
+  voiceExtras.append(tune, transcribe,dictate,longDictate);
   const clip=node("details","section-card");
   clip.innerHTML=`<summary>Transcribe part of a video or audio file on this Mac</summary>
     <p class="caption">Choose up to five minutes of speech. Video up to 10 minutes or audio up to 20 minutes. Requires FFmpeg, FFprobe and an installed on-device speech language. Only reviewed text can be added to your message.</p>
@@ -224,6 +247,14 @@
 
   const dictationDialog=node("dialog","workspace-dialog");dictationDialog.id="dictation-dialog";
   dictationDialog.innerHTML='<div class="dialog-head"><h2>Dictate a message</h2><button id="dictation-close">Discard</button></div><div class="dialog-body"><p id="dictation-status" role="status" class="note"></p><div id="dictation-text" class="voice-transcript" aria-live="polite"></div><p class="caption">Speech stays on your Mac. Finish recording and review before adding the text to the composer.</p><div class="dialog-actions"><button id="dictation-finish">Finish recording</button><button id="dictation-use" class="primary">Use transcript</button></div></div>';
+  const transcript=dictationDialog.querySelector("#dictation-text");
+  transcript.style.maxHeight="38vh";transcript.style.overflow="auto";transcript.style.overflowWrap="anywhere";
+  const showTranscript=node("button","","Hide live text");showTranscript.id="dictation-visibility";
+  showTranscript.onclick=()=>{
+    transcript.hidden=!transcript.hidden;
+    showTranscript.textContent=transcript.hidden?"Show live text":"Hide live text";
+  };
+  transcript.before(showTranscript);
   document.body.append(dictationDialog);
   let dictationReview=null;
   function cancelDictation(review){if(review?.id&&state.connected)api().cancel_dictation(review.id).catch(()=>{});}
@@ -231,11 +262,14 @@
   $("dictation-close").onclick=()=>{discardDictation();dictationDialog.close();};
   dictationDialog.addEventListener("cancel",discardDictation);
   dictationDialog.addEventListener("close",()=>{if(!dictationDialog.open)discardDictation();});
-  dictate.onclick=async()=>{
+  dictate.onclick=()=>startDictation(false);
+  longDictate.onclick=()=>startDictation(true);
+  async function startDictation(continuous){
+    transcript.hidden=false;showTranscript.textContent="Hide live text";
     const review={generation:interfaceGeneration,chat:current,id:null};
     dictationReview=review;$("voice-dialog").close();dictationDialog.showModal();$("dictation-status").textContent="Review native microphone permission.";
     $("dictation-finish").disabled=$("dictation-use").disabled=true;
-    const value=await action(()=>api().start_dictation(review.chat,$("voice-locale").value));
+    const value=await action(()=>api().start_dictation(review.chat,$("voice-locale").value,continuous));
     if(value?.id)review.id=value.id;
     if(dictationReview!==review||review.generation!==interfaceGeneration||review.chat!==current||!dictationDialog.open){cancelDictation(review);return;}
     if(!value?.id){$("dictation-status").textContent=uiError||"Dictation was not started.";return;}
@@ -263,7 +297,11 @@
       option.value = "";
       $("desktop-app").replaceChildren(option);
       $("tool-desktop").checked = false;
+      guide.checked=false;
       remember.checked = live.checked = false;
+      $("browser-ssh-address").value=$("host-name").value="";
+      $("browser-ssh-interactive").checked=$("host-interact").checked=$("host-remember").checked=false;
+      modes.open=ssh.open=false;
       if (settings.open) settings.close();
       discardAudioReview();if(transcriptDialog.open)transcriptDialog.close();
       discardDictation();if(dictationDialog.open)dictationDialog.close();
@@ -272,6 +310,9 @@
     $("desktop-status").textContent = info.enabled ? "Connected · " + info.application + (info.applications?.length > 1 ? " · " + info.applications.length + " granted apps" : "") + (info.window ? " · " + info.window : "") :
       info.available ? "Choose up to four running apps for this session." : "Desktop control requires APRIL on macOS.";
     if(info.enabled&&info.recovery?.requires_inspection)$("desktop-status").textContent+=" · Inspect the application's current state before another action";
+    if(info.guide_enabled)$("desktop-status").textContent+=" · Visual guides enabled";
+    hideGuide.hidden=!state.connected||!info.guide_visible;
+    guide.disabled=busy||!state.connected||!info.available;
     $("desktop-disable").hidden = !info.enabled;
     for (const id of ["desktop-refresh", "desktop-app", "desktop-disable"])
       $(id).disabled = busy || !state.connected || !info.available;
@@ -290,13 +331,25 @@
     const voice = cap.voice || {};
     sendSpeech.disabled = !voice.active || !["listening","holding"].includes(voice.state) || !voice.text;
     const dictation=cap.dictation||{};
-    $("clip-select").disabled = tune.disabled = transcribe.disabled = dictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
+    $("clip-select").disabled = tune.disabled = transcribe.disabled = dictate.disabled = longDictate.disabled = busy || !state.connected || !!voice.active || !!cap.realtime_voice?.active || !!dictation.active;
     if(audioReview&&audioReview.chat!==current){discardAudioReview();if(transcriptDialog.open)transcriptDialog.close();}
     $("audio-transcript-use").disabled=busy||!audioReview||!$("audio-transcript-text").value.trim();
     if(dictationReview&&dictationReview.chat!==current){discardDictation();if(dictationDialog.open)dictationDialog.close();}
     if(dictationReview?.id&&dictation.id===dictationReview.id){
-      $("dictation-text").textContent=dictation.text||"";
-      $("dictation-status").textContent=dictation.error||(dictation.ready?"Transcript ready for review.":dictation.state==="holding"?"Speech captured; finish recording to review.":dictation.state==="listening"?"Listening on this Mac…":dictation.state==="finalizing"?"Finishing transcript…":"Preparing on-device recognition…");
+      if(transcript.textContent!==(dictation.text||"")){
+        const following=transcript.scrollTop+transcript.clientHeight+30>=transcript.scrollHeight;
+        transcript.textContent=dictation.text||"";
+        if(following)transcript.scrollTop=transcript.scrollHeight;
+      }
+      $("dictation-status").textContent=dictation.error||(dictation.ready?"Transcript ready for review.":dictation.state==="holding"?"Speech captured. Finish recording to review.":dictation.state==="listening"?"Listening on this Mac…":dictation.state==="finalizing"?"Finishing transcript…":"Preparing on-device recognition…");
+      if(dictation.continuous){
+        const secs=Math.max(0,dictation.elapsed_seconds||0);
+        $("dictation-status").textContent+=" · "+Math.floor(secs/60)+":"+String(secs%60).padStart(2,"0")+" / 20:00";
+      }
+      if(dictation.ready){
+        transcript.hidden=false;
+        showTranscript.hidden=true;
+      }else showTranscript.hidden=false;
       $("dictation-finish").disabled=busy||!["listening","holding"].includes(dictation.state)||!dictation.text;
       $("dictation-use").disabled=busy||!dictation.ready;
     }

@@ -182,6 +182,18 @@ def preview_document(source):
     host=_API_HOST if isinstance(source,ProjectHTML) and source.handler else ""
     inner=('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+
            escape(_policy(source),quote=True)+'"><script>'+LOCKDOWN_SCRIPT+'</script>'+_local_bootstrap(source)+source)
+    if isinstance(source,ProjectHTML):
+        # An out-of-process sandboxed frame starts at 0×0 until Chromium
+        # delivers its first layout. Keep *all* project code (including
+        # synchronous scripts, module imports and server markup) behind the
+        # same size barrier, inside that very frame. Never reload an app or
+        # replay its initial API requests on a resize.
+        payload=json.dumps(inner,ensure_ascii=False).replace("<",r"\u003c")
+        inner=('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+
+               escape(_policy(source),quote=True)+'"><script>'+LOCKDOWN_SCRIPT+
+               '(() => {const start=()=>{if(innerWidth!=='+str(width)+'||innerHeight<=0)return;'
+               'removeEventListener("resize",start);document.open();document.write('+payload+');document.close()};'
+               'addEventListener("resize",start);start()})();</script>')
     return ('<!doctype html><html><head><meta charset="utf-8"><title>APRIL · Offline preview</title>'
             '<meta http-equiv="Content-Security-Policy" content="'+escape(_policy(source,True),quote=True)+'">'
             '<style>html,body{height:100%;margin:0;background:#fff;color:#17211f;font:14px system-ui}header{height:40px;box-sizing:border-box;padding:10px 16px;background:#eef3f0}iframe{display:block;margin:auto;width:'+str(width)+'px;height:calc(100% - 40px);border:0}</style>'

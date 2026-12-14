@@ -95,16 +95,36 @@
         if (check.enabled && check.scope_current) {
           const ruleBox = el("details");
           const rule = check.rule;
-          ruleBox.append(el("summary", "", rule ? "Follow-up rule · " + rule.effect + " · " + rule.remaining + " left" : "Add a follow-up rule"));
+          const gmail = (check.providers || []).includes("gmail");
+          const mailStatus = rule?.event === "gmail" ? (rule.baseline_ready ? " · Gmail inbox" : " · Gmail baseline pending") : "";
+          ruleBox.append(el("summary", "", rule ? "Follow-up rule · " + rule.effect + mailStatus + " · " + rule.remaining + " left" : "Add a follow-up rule"));
           const trigger = check.notify_mode === "match" ? "When this text first appears in structured results: " + check.match_text
             : check.notify_mode === "change" ? "When structured evidence changes after the first check" : "";
-          ruleBox.append(el("p", "caption", trigger || "Select change or match under Notification rule in Schedules."));
+          const condition = el("p", "caption", trigger || "Select change or match under Notification rule in Schedules.");
+          ruleBox.append(condition);
           if (trigger) {
+            const source = el("select");
+            if (gmail) {
+              source.setAttribute("aria-label", "Follow-up trigger");
+              source.add(new Option("Use the schedule notification rule", "evidence"));
+              source.add(new Option("Only when new Gmail inbox messages arrive", "gmail"));
+              source.value = rule?.event || "evidence";
+              source.onchange = () => {
+                condition.textContent = source.value === "gmail"
+                  ? "On approval the next poll skips existing messages. Each later poll runs the check once per new batch. Removing the rule restores ordinary scheduled runs."
+                  : trigger;
+              };
+              source.onchange();
+              condition.before(source);
+            }
             const effect = el("select"), limit = el("input"), instruction = el("textarea");
             effect.setAttribute("aria-label", "Follow-up action");
             effect.add(new Option("Pause and notify me", "pause"));
             effect.add(new Option("Queue a work item for review, then pause", "review"));
             effect.add(new Option("Analyze the report without tools", "analyze"));
+            if (check.web || check.providers?.length) {
+              effect.add(new Option("Investigate, verify and prepare next steps", "investigate"));
+            }
             effect.value = rule?.effect || "pause";
             instruction.maxLength = 1500; instruction.rows = 3; instruction.value = rule?.instruction || "";
             instruction.placeholder = "What should happen when the condition is met?";
@@ -112,9 +132,18 @@
             limit.type = "number"; limit.min = "1"; limit.max = "20"; limit.value = String(rule?.remaining || 1);
             const count = el("label", "stack-field", "Additional requests before pausing (1–20)");
             count.append(limit);
-            effect.onchange = () => { instruction.hidden = effect.value === "pause"; count.hidden = effect.value !== "analyze"; };
+            const helper = el("p", "caption");
+            const repeat = () => ["analyze", "investigate"].includes(effect.value);
+            effect.onchange = () => {
+              instruction.hidden = effect.value === "pause";
+              count.hidden = !repeat();
+              count.firstChild.textContent = effect.value === "investigate" ? "Triggers before pausing (1–20)" : "Additional requests before pausing (1–20)";
+              helper.textContent = effect.value === "investigate"
+                ? "Each trigger allows two more passes with the same read-only apps and web setting, up to 12 extra model rounds total. No external changes."
+                : effect.value === "analyze" ? "Analysis uses one extra text-only model request per trigger." : "";
+            };
             effect.onchange();
-            ruleBox.append(effect, instruction, count, el("p", "caption", "Analysis uses one extra model request per trigger. Pausing, reviewing or changing the responsibility or notification rule clears this permission."));
+            ruleBox.append(effect, instruction, count, helper, el("p", "caption", "Pausing, reviewing or changing the responsibility or notification rule clears this permission."));
             const status = el("p", "note");
             async function saveRule(spec) {
               const token = generation;
@@ -126,7 +155,7 @@
             const apply = el("button", "", "Review rule");
             apply.dataset.unavailable = String(check.state === "running");
             apply.onclick = () => saveRule({effect: effect.value, instruction: effect.value === "pause" ? "" : instruction.value,
-              limit: effect.value === "analyze" ? limit.valueAsNumber : 1});
+              limit: repeat() ? limit.valueAsNumber : 1, ...(source.value === "gmail" ? {event: "gmail"} : {})});
             ruleBox.append(apply);
             if (rule) {
               const revoke = el("button", "", "Remove follow-up rule");

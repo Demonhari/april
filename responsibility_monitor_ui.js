@@ -7,7 +7,8 @@
     <div class="dialog-body"><p id="responsibility-monitor-objective" class="note"></p>
     <p id="responsibility-monitor-cadence" class="caption"></p>
     <label class="stack-field">Model<select id="responsibility-monitor-model"></select></label>
-    <label class="stack-field">Read-only apps<select id="responsibility-monitor-apps"></select></label>
+    <label class="stack-field">Read-only apps<select id="responsibility-monitor-apps" multiple size="4"></select></label>
+    <p class="caption">Select one app or hold Command to select several. Include Gmail to enable an inbox arrival rule after scheduling.</p>
     <label class="check-label"><input id="responsibility-monitor-web" type="checkbox">Allow web search for each check</label>
     <label class="stack-field">First check (your local time)<input id="responsibility-monitor-when" type="datetime-local"></label>
     <p class="caption">Each run uses current saved evidence from the approved links. Objective, cadence, or source changes pause the schedule. Your Mac must be awake and signed in. Review the exact setup in the native confirmation.</p>
@@ -43,9 +44,15 @@
     if (!pending) return;
     const date = new Date($("responsibility-monitor-when").value);
     if (!Number.isFinite(date.getTime())) { $("responsibility-monitor-result").textContent = "Choose a valid first check time."; return; }
+    const selected = [...$("responsibility-monitor-apps").selectedOptions].map(option => option.value).sort();
+    if (selected.length > 1 && (selected.includes("") || selected.includes("all"))) {
+      $("responsibility-monitor-result").textContent = "Choose specific apps, all apps or no apps separately.";
+      return;
+    }
+    const connector = selected.length > 1 ? "apps:" + selected.join(",") : selected[0] || "";
     const row = pending, token = generation;
     const result = await action(() => api().monitor_responsibility(row.id, row.revision, row.review_digest,
-      $("responsibility-monitor-model").value, $("responsibility-monitor-apps").value,
+      $("responsibility-monitor-model").value, connector,
       $("responsibility-monitor-web").checked, date.toISOString()));
     if (!result || token !== generation || !state.connected) return;
     pending = null; $("responsibility-monitor-result").textContent = result.note;

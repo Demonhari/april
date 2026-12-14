@@ -45,3 +45,29 @@ class RuleUITests(BrowserHarness):
         page.wait_for_function("uiCalls.some(c=>c.name==='set_responsibility_rule')")
         request = page.evaluate("uiCalls.find(c=>c.name==='set_responsibility_rule').args")
         self.assertEqual(request, ["check", "current", {"effect": "analyze", "instruction": "Draft a response", "limit": 2}])
+
+    def test_gmail_arrivals_and_investigation_require_explicit_review(self):
+        page = self.page
+        page.evaluate("personalData.items[0].monitors[0].providers=['gmail','slack']")
+        page.locator("#responsibilities-open").click()
+        page.get_by_text("Add a follow-up rule").click()
+        source = page.get_by_label("Follow-up trigger")
+        self.assertEqual(source.input_value(), "evidence")
+        source.select_option("gmail")
+        page.get_by_label("Follow-up action", exact=True).select_option("investigate")
+        page.get_by_label("Follow-up instruction", exact=True).fill("Verify launch dates")
+        page.get_by_label("Triggers before pausing").fill("3")
+        self.assertIn("next poll skips", page.locator(".responsibility-check").inner_text())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='set_responsibility_rule')"))
+        page.get_by_role("button", name="Review rule", exact=True).click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='set_responsibility_rule')")
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='set_responsibility_rule').args"),
+                         ["check", "current", {"event": "gmail", "effect": "investigate",
+                          "instruction": "Verify launch dates", "limit": 3}])
+
+    def test_gmail_and_connected_followups_hidden_on_local_only_checks(self):
+        page = self.page
+        page.locator("#responsibilities-open").click()
+        page.get_by_text("Add a follow-up rule").click()
+        self.assertEqual(page.get_by_label("Follow-up trigger").count(), 0)
+        self.assertEqual(page.locator('.responsibility-check option[value="investigate"]').count(), 0)

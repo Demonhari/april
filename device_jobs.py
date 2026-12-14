@@ -34,14 +34,26 @@ def dialogue(row):
     pairs=[*spec.get("dialogue",[]),{"question":excerpt(spec["prompt"]),"answer":excerpt(row["result"])}]
     while len(pairs)>6 or sum(len(x) for pair in pairs for x in pair.values())>18000:
         pairs.pop(0)
-    digest=hashlib.sha256(json.dumps([row["id"],pairs],sort_keys=True).encode()).hexdigest()
-    return {"dialogue":pairs,"revision":digest}
+    reference={"reference":spec["reference"]} if "reference" in spec else {}
+    digest=hashlib.sha256(json.dumps([row["id"],pairs,reference],sort_keys=True).encode()).hexdigest()
+    return {"dialogue":pairs,"revision":digest,**reference}
 
 
 def launch_seal(account, owner, ident, created, spec):
     """Bind the reviewed instructions to this worker, owner, job and device configuration."""
     raw=json.dumps([owner,ident,created,spec],sort_keys=True).encode()
     return hmac.new(account["device_key_sha256"].encode(),raw,hashlib.sha256).hexdigest()
+
+
+def proposal_revision(row,seal):
+    """Identify exactly the finished proposal and verified source the phone reviewed."""
+    if row["state"]!="completed" or not row["result"].strip():
+        return None
+    receipt=next((e["result"] for e in reversed(row["evidence"]) if
+                  e.get("namespace")=="worker" and e.get("tool")=="isolated_check"),None)
+    if not isinstance(receipt,dict) or not re.fullmatch("[a-f0-9]{64}",str(receipt.get("final"))):
+        return None
+    return hashlib.sha256(json.dumps([seal,row["result"],receipt["final"]]).encode()).hexdigest()
 
 
 def project_view(worker, owner, row):
@@ -68,7 +80,70 @@ def project_view(worker, owner, row):
     view={"review":review,"expires":expires,"events":events,"omitted":row["evidence_omitted"]}
     if row["state"]=="waiting_device" and row["created"]<=worker.clock()<expires:
         view["revision"]=hashlib.sha256(seal.encode()).hexdigest()
+    if spec["session"].get("followups") and row["state"]=="completed":
+        with worker.lock:
+            child=worker.db.execute("""SELECT c.child_id,j.state FROM continuation_receipts c
+                LEFT JOIN jobs j ON j.owner=c.owner AND j.id=c.child_id
+                WHERE c.owner=? AND c.parent_id=?""",(owner,row["id"])).fetchone()
+        if child:
+            view["successor"]={"id":child[0],"state":child[1] or "removed"}
+        elif (account.get("allow_isolated_checks") and "github" in account["providers"]
+              and row["finished"] is not None and row["finished"]<=worker.clock()<row["finished"]+86400):
+            revision=proposal_revision(row,seal)
+            if revision:
+                view["next"]={"revision":revision,"remaining":spec["session"]["followups"],
+                              "expires":row["finished"]+86400}
     return {"project":view}
+
+
+def continue_project(worker,owner,ident,payload,error):
+    """The phone can supply instructions only. Consume the parent grant once, atomically."""
+    from remote_worker import validate_job
+    if (not isinstance(payload,dict) or set(payload)!={"revision","prompt"}
+            or not isinstance(payload["prompt"],str) or not 1<=len(payload["prompt"])<=8000):
+        raise error("Review the project and enter up to 8,000 characters.")
+    with worker.lock,worker.db:
+        parent=worker.detail(owner,ident)
+        account=worker.account(owner)
+        prior=validate_job(parent["spec"],account)
+        grant=project_view(worker,owner,parent).get("project",{}).get("next")
+        if not grant or payload["revision"]!=grant["revision"]:
+            raise error("This review expired, changed or was used. Refresh the project.",409)
+        from work_engine import _redact_text
+        secrets=(account["api_key"],account["chatgpt_access_token"],*account["providers"].values())
+        if _redact_text(payload["prompt"],secrets)!=payload["prompt"]:
+            raise error("Remove credentials from the instructions.")
+        session=prior["session"].copy()
+        remaining=session.pop("followups")-1
+        if remaining:
+            session["followups"]=remaining
+        code=prior["code"]
+        child=prior|{"title":"Phone follow-up · "+code["repository"][:120],"prompt":payload["prompt"],
+                     "code":code|{"project":code["project"]|{"previous":ident}},"session":session}
+        key="phone-project:"+grant["revision"]
+        job=worker.submit(owner,child,key,parent_id=ident,commit=False)
+        if job["state"]!="waiting_device":
+            raise error("Refresh the project before continuing.",409)
+        worker.db.execute("""INSERT INTO continuation_receipts(owner,parent_id,child_id,request_key,created)
+                            VALUES(?,?,?,?,?)""",(owner,ident,job["id"],key,job["created"]))
+        # The explicit phone confirmation covered this child. No second device release.
+        worker.db.execute("UPDATE jobs SET state='queued' WHERE owner=? AND id=?",(owner,job["id"]))
+        return {"id":job["id"],"state":"queued"}
+
+
+def end_project(worker,owner,ident,error):
+    """An owner can revoke an unused grant without deleting the completed proposal."""
+    with worker.lock,worker.db:
+        row=worker.detail(owner,ident)
+        if not row["spec"].get("session",{}).get("followups"):
+            raise error("Choose a project with unused phone runs.",409)
+        updated=worker.db.execute("""UPDATE jobs SET device_seal='' WHERE owner=? AND id=?
+            AND state='completed' AND device_seal<>'' AND NOT EXISTS
+            (SELECT 1 FROM continuation_receipts WHERE owner=? AND parent_id=?)""",
+            (owner,ident,owner,ident))
+        if not updated.rowcount:
+            raise error("This grant ended or the next run has already started. Refresh your jobs.",409)
+        return {"id":ident,"ended":True}
 
 
 def launch(worker, owner, ident, payload, error):
@@ -114,6 +189,8 @@ def request(worker,method,parts,headers,payload,error):
                     |{"title":row["spec"]["title"]}|dialogue(row)|project_view(worker,owner,row))
         if method=="POST" and parts[2:]==["launch"]:
             return launch(worker,owner,parts[1],payload,error)
+        if method=="POST" and parts[2:]==["project"]:
+            return continue_project(worker,owner,parts[1],payload,error)
         if (method=="POST" and parts[2:]==["reply"] and isinstance(payload,dict) and
                 set(payload)=={"prompt","model","revision","request_key"}):
             with worker.lock:
@@ -124,7 +201,8 @@ def request(worker,method,parts,headers,payload,error):
                 if not isinstance(prompt,str) or not 1<=len(prompt.strip())<=8000:
                     raise error("Enter a follow-up question.")
                 return worker.submit(owner,{"model":payload["model"],"providers":[],"web":False,
-                    "title":"Conversation · "+prompt.strip()[:90],"prompt":prompt,"dialogue":previous["dialogue"]},
+                    "title":"Conversation · "+prompt.strip()[:90],"prompt":prompt,"dialogue":previous["dialogue"],
+                    **({"reference":previous["reference"]} if "reference" in previous else {})},
                     payload["request_key"],source="mobile",parent_id=parts[1])
         if method=="POST" and parts[2:]==["cancel"] and payload=={}:
             row=worker.cancel(owner,parts[1])

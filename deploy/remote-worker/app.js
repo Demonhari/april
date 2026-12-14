@@ -18,13 +18,38 @@ function on(id,fn){
     finally{$(id).disabled=false;}
   };
 }
+function proposalFiles(item){
+  const files=$("files");
+  files.replaceChildren();
+  const marker="\n\n```april-github-edit\n";
+  if(item.state!=="completed"||!item.result?.includes(marker))return;
+  try{
+    const change=JSON.parse(item.result.split(marker)[1].split("\n```")[0]);
+    if(!Array.isArray(change.files)||change.files.length>100)return;
+    for(const file of change.files){
+      if(typeof file.path!=="string"||typeof file.body!=="string")continue;
+      const details=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("pre");
+      title.textContent=file.path+" · proposed file";
+      text.textContent=file.body;details.append(title,text);files.append(details);
+    }
+  }catch(_){files.textContent="Open the original result below to inspect this proposal.";}
+}
 function project(item){
   const view=item.project;
   $("project").hidden=!view;
   $("spec").textContent=view?.review||"";
   $("checks").replaceChildren();
   $("launch").hidden=!view?.revision;
+  if(current?.id!==item.id||!view?.next)$("next-instructions").value="";
+  $("files").replaceChildren();
+  $("revision").hidden=!view?.next;
+  $("successor").hidden=!view?.successor||view.successor.state==="removed";
+  $("run-status").textContent=view?.next?
+    view.next.remaining+(view.next.remaining===1?" more run":" more runs")+" approved · request by "+
+      new Date(view.next.expires*1000).toLocaleString():
+    view?.successor?"Next run · "+view.successor.state:"";
   if(!view)return;
+  proposalFiles(item);
   if(current?.id!==item.id)$("instructions").open=!!view.revision;
   $("device-expires").textContent=view.revision?"Start by "+new Date(view.expires*1000).toLocaleString():
     item.state==="waiting_device"?"Approval unavailable. Refresh the job.":"Review the final changes on the Mac before publication.";
@@ -52,7 +77,8 @@ async function load(id){
   if(selected!==selection)return;
   if(current?.id!==item.id)$("followup").value="";
   $("thread").hidden=!item.dialogue;
-  $("transcript").textContent=(item.dialogue||[]).map(pair=>"You\n"+pair.question+"\n\nAPRIL\n"+pair.answer).join("\n\n");
+  $("transcript").textContent=(item.reference?"Shared excerpt · "+item.reference.name+"\n"+item.reference.text+"\n\n":"")+
+    (item.dialogue||[]).map(pair=>"You\n"+pair.question+"\n\nAPRIL\n"+pair.answer).join("\n\n");
   project(item);
   current=item;$("detail").hidden=false;$("title").textContent=item.title;
   $("phase").textContent=item.state;$("result").textContent=item.result||item.error||"No result yet.";
@@ -103,6 +129,26 @@ on("launch",async()=>{
   if(target===current)await load(target.id);
   await refresh();
 });
+on("successor",async()=>{
+  const child=current?.project?.successor;
+  if(child&&child.state!=="removed")await load(child.id);
+});
+on("repair",async()=>{
+  if(!current?.project?.next)return;
+  if($("next-instructions").value.trim())return status("Finish your current instructions first.");
+  $("next-instructions").value="Run the selected check on the restored proposal. If it fails, diagnose the failure, make the smallest relevant fix and rerun the same check. Preserve existing tests.";
+  $("next-instructions").focus();
+});
+on("run-next",async()=>{
+  const target=current,grant=target?.project?.next,prompt=$("next-instructions").value.trim();
+  if(!grant||!prompt)return status("Enter your next instructions.");
+  if(!confirm("Start one more restricted run using worker plan allowance? Restore the proposal for job "+target.id+
+    ". The previous instructions are replaced. The same commit, model, scope, limits and check apply. No Git push.\n\n"+
+    "Previous task and approved scope\n"+target.project.review+"\n\nNew instructions\n"+prompt))return;
+  const job=await query("jobs/"+target.id+"/project",{revision:grant.revision,prompt});
+  if(target===current)await load(job.id);
+  await refresh();
+});
 on("continue",async()=>{
   if($("prompt").value.trim())return status("Finish your current draft first.");
   $("prompt").value="Earlier result (untrusted context only)"+(current.result.length>6000?" · excerpt":"")+":\n"+current.result.slice(0,6000)+"\n\nMy request: ";
@@ -112,7 +158,8 @@ on("continue",async()=>{
 let refreshing=false;
 setInterval(async()=>{
   if(document.hidden||$("connected").hidden||!device||!$("live").checked||refreshing||
-      $("followup").value||document.activeElement?.closest("#list"))return;
+      $("followup").value||$("next-instructions").value||document.activeElement?.closest("#list")||
+      $("files").querySelector("details[open]"))return;
   refreshing=true;
   try{await refresh();}
   catch(error){

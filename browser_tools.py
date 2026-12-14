@@ -274,7 +274,7 @@ class HostedProfile(BrowserProfile):
 
 
 class BrowserSession:
-    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False, host_key=None, interactive=False):
+    def __init__(self, owner, approve, allow_local=False, *, profile=None, pick_upload=None, pick_download=None, allow_websockets=False, host_key=None, interactive=False, managed_host=None):
         if type(interactive) is not bool or interactive and host_key is None:
             raise BrowserError("Interactive hosting requires an explicit private connection.")
         if interactive and profile is not None and not isinstance(profile, HostedProfile):
@@ -283,6 +283,12 @@ class BrowserSession:
         if host_key is not None and (not isinstance(host_key,str) or not re.fullmatch("[a-f0-9]{64}",host_key)
                 or allow_local or allow_websockets or not interactive and (profile or pick_upload or pick_download)):
             raise BrowserError("Hosted browsing requires a fresh session without local access, files or sign-ins.")
+        if managed_host is not None:
+            from browser_host import BrowserHost
+            if (not isinstance(managed_host,BrowserHost) or not host_key or managed_host.key != host_key
+                    or managed_host.interactive!=interactive or not managed_host.alive() or profile is not None):
+                raise BrowserError("Use a fresh temporary SSH browser.")
+        self._managed_host = managed_host
         self._host_key=host_key
         self.owner, self.approve, self.allow_local = owner, approve, allow_local
         self.profile, self.pick_upload, self.pick_download = profile, pick_upload, pick_download
@@ -331,7 +337,9 @@ class BrowserSession:
         from browser_handoff import handoff_status
         from browser_recovery import recovery_status
         from browser_dialogs import dialog_status
-        return {"enabled": not self._closed, "hosted":bool(getattr(self,"_host_key",None)), "interactive":getattr(self,"interactive",False), "remember_signins": self.profile is not None,
+        host = getattr(self,"_managed_host",None)
+        return {"managed_host":bool(host), "host_connected":bool(host and host.alive()),
+                "enabled": not self._closed, "hosted":bool(getattr(self,"_host_key",None)), "interactive":getattr(self,"interactive",False), "remember_signins": self.profile is not None,
             "tabs": len(self._tabs), "downloads": len(self._downloads),
             "live_websites": self.allow_websockets,
             "persistence_error": self._persistence_error, "handoff": handoff_status(self),
@@ -349,8 +357,12 @@ class BrowserSession:
                 self._driver = await async_playwright().start()
                 if self._host_key:
                     # Only an owner-established loopback tunnel. Never expose the Mac network to the server.
+                    host = getattr(self,"_managed_host",None)
+                    if host and not host.alive():
+                        raise BrowserError("Private browser disconnected. Close it and reconnect.")
+                    port = host.port if host else 18768
                     self._browser=await self._driver.chromium.connect(
-                        "ws://127.0.0.1:18768/"+("interactive/" if self.interactive else "")+self._host_key, timeout=12000)
+                        f"ws://127.0.0.1:{port}/"+("interactive/" if self.interactive else "")+self._host_key, timeout=12000)
                 else:
                     self._browser = await self._driver.chromium.launch(headless=False)
                 storage = await asyncio.to_thread(self.profile.load) if self.profile else None
@@ -884,6 +896,15 @@ class BrowserSession:
         except Exception:
             return {"error": self._last_network_error or "Browser action failed. Take a new snapshot or reconnect Browser."}
 
+    async def open_manager(self, owner, ident, manager):
+        from browser_handoff import open_manager
+        if self._closed or self.owner!=owner or not self._handoff:
+            raise BrowserError("Pause the browser for sign-in first.")
+        async def launch():
+            async with self._operation_lock:
+                return await open_manager(self, owner, ident, manager)
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(launch(), self.loop))
+
     async def resume_handoff(self, owner, ident):
         if self._closed or owner != self.owner or not isinstance(ident, str) or len(ident) > 100:
             raise BrowserError("This browser handoff is no longer available for this account.")
@@ -912,6 +933,9 @@ class BrowserSession:
             except Exception:
                 pass
         self._page = self._context = self._browser = self._driver = None
+        self._handoff = None
+        if getattr(self,"_managed_host",None):
+            await asyncio.to_thread(self._managed_host.close)
         self._tabs = {}
         self._dialogs = {}
 
@@ -920,8 +944,11 @@ class BrowserSession:
             return
         self._closed = True
         self._host_key = None
-        self._handoff = None
+        # Keep a handoff paused through shutdown. Never persist a partially
+        # completed sign-in when the owner chooses Disconnect.
         if self.loop.is_closed() or not self.loop.is_running():
+            if getattr(self, "_managed_host", None):
+                self._managed_host.close()
             return
         future = asyncio.run_coroutine_threadsafe(self._shutdown(), self.loop)
         future.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self.loop.stop))

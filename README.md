@@ -2,6 +2,8 @@
 
 ## December 14 update
 
+The [desktop setup guide](docs/UNIFIED_DESKTOP.md) covers automatic model switching, provider rate windows, Gmail arrival checks, scheduled Space drafts and longer dictation. You can also [continue coding from a phone and publish a reviewed branch on the Mac](docs/PRIVATE_PROJECT_SESSIONS.md#continue-coding-from-the-phone).
+
 Use [Guided Auto](docs/SMART_WORK.md) for reviewed multi-app requests and adaptive thinking. [Expanded recall](docs/CONTEXT_UPGRADE.md) adds current project recaps and lets you prioritize sources. [Conversation controls](PRIVATE_CHATS.md#move-one-conversation) cover edited versions, saving temporary chats and moving eligible saved chats into or out of the encrypted vault.
 
 | Workflow | Where to start |

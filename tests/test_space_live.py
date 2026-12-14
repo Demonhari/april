@@ -136,6 +136,31 @@ class NativeSession(unittest.TestCase):
         self.assertIn("error",self.call("poll",handle=handle,version=2))
         self.assertIsNone(self.bridge._space_live)
 
+    def test_markdown_is_shared_as_text_and_named_notes_need_review(self):
+        self.item = self.bridge.space_save(self.chat,"page","Roadmap",{"body":"Local"})["value"]["id"]
+        _, page = self.host("create",dict(title="Roadmap",body="## Prior",hours=1,edit=True))
+        _, invite = self.host("invite",dict(id=page["id"],name="Sam",role="comment"))
+        self.prompt.return_value = "https://example.org/#"+invite["token"]
+        session = self.call("join")["value"]
+        self.assertFalse(session["editable"])
+        args = dict(handle=session["handle"],version=1, note="Keep the milestone")
+        self.assertIn("error",self.call("publish",handle=session["handle"],version=1,content={"body":"changed"}))
+        self.dialog.return_value = False
+        self.assertFalse(self.call("comment",**args)["value"])
+        self.assertNotIn("Keep the milestone",str(self.calls))
+        self.dialog.return_value = True
+        self.assertTrue(self.call("comment",**args)["value"]["posted"])
+        self.assertIn("Keep the milestone",self.dialog.call_args.args[1])
+        self.assertIn("Sam",self.dialog.call_args.args[1])
+        self.assertEqual(self.calls[-1],("comment",{"note":"Keep the milestone","version":1}))
+        self.prompt.return_value = "https://example.org/#"+page["edit"]
+        session = self.call("join")["value"]
+        self.assertEqual(session["notes"][0]["text"],"Keep the milestone")
+        self.assertEqual(session["content"],{"body":"## Prior"})
+        self.assertIn("error",self.call("comment",**{**args,"handle":session["handle"]}))
+        self.assertTrue(self.call("publish",handle=session["handle"],version=1,content={"body":"## Next"}))
+        self.assertEqual(self.calls[-1],("update",{"version":1,"body":"## Next"}))
+
     def test_uncertain_write_invalidates_live_session(self):
         handle = self.call("join")["value"]["handle"]
         def failed(op,data,key):

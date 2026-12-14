@@ -149,16 +149,31 @@ class RemoteWorkCapabilitiesMixin:
             return True
         return self._remote_action(action)
 
-    def submit_remote_job(self,spec,linked_chat_id=None):
+    def submit_remote_job(self,spec,linked_chat_id=None,reference_id=None):
         def action():
             owner=self._require();checked=validate_job(spec);endpoint=self.remote_work.config(owner)["endpoint"]
             connection=self.remote_work.connection_identity(owner)
+            if "reference" in checked:
+                raise ChatError("Select a saved file on this Mac for the handoff.")
+            if reference_id is not None:
+                if not linked_chat_id or not isinstance(reference_id,str) or "dialogue" not in checked:
+                    raise ChatError("File excerpts require a linked, ordinary saved conversation.")
+                def excerpt():
+                    saved=self.store.library_file(owner,reference_id)
+                    text=(saved.get("index") or {}).get("text") or (saved.get("part") or {}).get("text")
+                    if not isinstance(text,str) or not text[:4000].strip():
+                        raise ChatError("Choose a saved file with readable text.")
+                    return {"name":saved["name"],"text":text[:4000].strip()}
+                checked=validate_job(checked|{"reference":excerpt()})
             notice=("The server reads the selected GitHub paths at the pinned commit and sends their text "
                     "to the selected model using plan allowance. Only a draft returns. No command or write runs."
                     if "code" in checked else "The server runs with its configured credentials and plan allowance even when this Mac is asleep.")
             if "dialogue" in checked:
                 notice=("Send these exact plain-text exchanges and the new request to your worker and paired devices. "
-                        "They remain in hosted job receipts. No files or app permissions transfer. Uses worker plan allowance.")
+                        "They remain in hosted job receipts. No original files or app permissions transfer. Uses worker plan allowance.")
+                if reference_id is not None:
+                    notice+=(" The saved file name and text excerpt shown here are included in this request and subsequent "
+                             "phone replies. Each receipt stores its own copy, even after unlinking or deleting the file.")
             linked=None
             if linked_chat_id is not None:
                 if not isinstance(linked_chat_id,str) or self._chat_store(owner,linked_chat_id) is not self.store:
@@ -179,9 +194,18 @@ class RemoteWorkCapabilitiesMixin:
                     if session["phone"]:
                         notice+=(" Share these instructions, check output and changes with the device key holder. "
                                  "They have 24 hours to start this approved task once or cancel it. No automatic start.")
+                        if session.get("followups"):
+                            count=session["followups"]
+                            runs="run" if count==1 else "runs"
+                            notice+=(f" They may also give new instructions for {count} further project {runs}, each within "
+                                f"24 hours of the previous completion. Each uses the same model, commit, scope and check. "
+                                f"The whole chain allows up to {(count+1)*session['attempts']} coding turns "
+                                f"and {(count+1)*session['minutes']} minutes of execution. GitHub publication needs a separate Mac review.")
             if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the task again.")
+            if reference_id is not None and excerpt()!=checked["reference"]:
+                raise ChatError("The file excerpt changed. Review the latest copy.")
             if "project" in checked.get("code",{}):
                 self._environment_table()
             result=asyncio.run(self.remote_work.submit(owner,checked,**({"linked":linked} if linked else {})))
@@ -367,6 +391,19 @@ class RemoteWorkCapabilitiesMixin:
             worker=self.remote_work.connection_identity(owner)
             if operation not in ("list","hostList") and (not isinstance(name,str) or not re.fullmatch(r"[\w .-]{1,60}",name) or not name.strip()):
                 raise ChatError("Give this environment a short name.")
+            if operation=="endPhone":
+                if not re.fullmatch("[a-f0-9]{32}",name):
+                    raise ChatError("Choose a project receipt.")
+                if not self._confirm_native("End remaining phone runs?",self.remote_work.config(owner)["endpoint"]+
+                        "\nJob "+name+"\nKeep the completed proposal. Block additional project requests from this job. "
+                        "This does not cancel queued work or revoke other device access."):
+                    return False
+                if owner!=self.owner or worker!=self.remote_work.connection_identity(owner):
+                    raise ChatError("The account or worker changed. Refresh the job list.")
+                result=asyncio.run(self.remote_work.request(owner,"POST","/v1/jobs/"+name+"/end-phone",{}))
+                if result.get("ended") is not True or result.get("id")!=name:
+                    raise ChatError("Ending phone runs was not confirmed. Refresh the job list.")
+                return True
             if operation=="inspect":
                 if not re.fullmatch("[a-f0-9]{32}",name):
                     raise ChatError("Choose a project receipt.")

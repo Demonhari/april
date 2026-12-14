@@ -72,7 +72,9 @@ class ResponsibilityMonitors:
                 value["notify_mode"] = row["notify_mode"]
                 value["match_text"] = row["match_text"]
                 if row["rule"]:
-                    value["rule"] = {key: row["rule"][key] for key in ("effect", "remaining", "instruction")}
+                    value["rule"] = {key: row["rule"][key] for key in ("effect", "remaining", "instruction", "event")}
+                    if row["rule"]["event"] == "gmail":
+                        value["rule"]["baseline_ready"] = bool(row["rule"]["mail_cursor"])
                 try:
                     self.current(owner, ident)
                     value.update(scope_current=True, scope_note="Uses the reviewed objective and linked source identities.")

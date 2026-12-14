@@ -54,6 +54,20 @@
     await action(()=>api().set_context_depth(depth.checked));
     if(owner===accountScope())await loadMemories();
   };
+  const historyContext = input("memory-history-context");
+  historyContext.type = "checkbox"; historyContext.disabled = true;
+  const historyLabel = el("label", "check-label");
+  historyLabel.append(historyContext, document.createTextNode(" Include older messages and completed APRIL replies"));
+  memory.body.append(historyLabel, el("p", "caption",
+    "Search up to 10,000 messages within this project. Replies may include sensitive or inaccurate information. Check the excerpts before sending. Turning off expanded recall switches this off too."));
+  historyContext.onchange = async () => {
+    const owner = accountScope();
+    clearSources();
+    const saved = await action(() => api().set_context_history(historyContext.checked));
+    if (owner !== accountScope()) return;
+    if (saved) await loadMemories();
+    else historyContext.checked = !!memoryData.history_context;
+  };
   const sourceResult = el("div");
   sourceResult.id = "memory-source-result";
   sourceResult.setAttribute("aria-live","polite");
@@ -258,6 +272,8 @@
       combined.checked=!!result.combined_context;
       depth.disabled=!combined.checked;
       depth.checked=!!result.expanded_context;
+      historyContext.checked = !!result.history_context;
+      historyContext.disabled = !depth.checked || !combined.checked;
       memoryData = result; auto.checked = !!result.auto; autoSave.checked = !!result.auto_save_preferences;
       const preferences = result.response_preferences || state.settings?.response_preferences || {};
       responseDetail.value = preferences.detail || "adaptive"; responseLanguage.value = preferences.language || "auto"; responseTone.value = preferences.tone || "natural";
@@ -548,6 +564,7 @@
       if (memory.node.open && $("modal").open) $("modal").close("cancel");
       for (const view of [memory, summary, dependencies, monitor, evidence, fileReview]) if (view.node.open) view.node.close();
       memoryData = {records: [], auto: false}; resetEditor(); auto.checked = false; autoSave.checked = false; filter.value = "current";
+      historyContext.checked = depth.checked = combined.checked = false;
       responseDetail.value = "adaptive"; responseLanguage.value = "auto"; responseTone.value = "natural";
       duplicates.replaceChildren(); previewQuery.value = ""; previewResult.replaceChildren();
       clearPreparedMemory();
@@ -565,6 +582,8 @@
       if (node.dataset.close) continue;
       node.disabled = busy;
     }
+    depth.disabled = busy || !combined.checked;
+    historyContext.disabled = busy || !depth.checked || !combined.checked;
     continueSaved.disabled = busy || !recoveryPlan?.can_continue || !state.models.length;
     reviewApply.disabled = busy || selectedMemories.size < 2 || selectedMemories.size > 20;
     prepareExactMemory.disabled = busy || selectedMemories.size < 2 || selectedMemories.size > 20;

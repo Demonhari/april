@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 
+from continuous_dictation import MAX_SECONDS as DICTATION_SECONDS, RollingRecognition
+
 
 class VoiceError(Exception):
     pass
@@ -30,7 +32,7 @@ class VoiceSession:
     def __init__(self, on_update=None, on_final=None, on_error=None, *, adapter=None,
                  silence_seconds=1.6, initial_timeout=12, max_seconds=50,
                  finalize_seconds=1.5, clock=time.monotonic, text_filter=None,
-                 on_speech=None, on_empty=None, endpointing="fixed"):
+                 on_speech=None, on_empty=None, endpointing="fixed", continuous=False):
         self._adapter = adapter
         self._on_update = on_update
         self._on_final = on_final
@@ -46,6 +48,12 @@ class VoiceSession:
         if any(not math.isfinite(value) for value in (self._silence, self._initial_timeout, self._max_seconds, self._finalize)) or not (
                 .4 <= self._silence <= 4 and 5 <= self._initial_timeout <= 60 and 10 <= self._max_seconds <= 55 and .25 <= self._finalize <= 3):
             raise VoiceError("Choose bounded voice timing settings: silence 0.4–4 seconds, initial wait 5–60 seconds, utterance 10–55 seconds.")
+        if type(continuous) is not bool or (continuous and endpointing != "manual"):
+            raise VoiceError("Continuous dictation requires manual review.")
+        self._continuous = continuous
+        if continuous:
+            self._max_seconds = DICTATION_SECONDS
+            self._finalize = 3.0
         self._clock = clock
         self._lock = threading.RLock()
         self._state = "idle"
@@ -96,7 +104,7 @@ class VoiceSession:
         if self._adapter is None:
             if sys.platform != "darwin":
                 raise VoiceError("On-device voice is available in the macOS app.")
-            self._adapter = _AppleSpeech()
+            self._adapter = _AppleSpeech(continuous=self._continuous)
         with self._lock:
             if self._state != "idle":
                 raise VoiceError("Voice is already listening. Stop it before starting again.")
@@ -410,7 +418,7 @@ def transcribe_audio_file(path, locale="en-US", *, timeout=180):
 
 class _AppleSpeech:
     """AVAudioEngine and Speech objects are created/cleaned on the AppKit thread."""
-    def __init__(self, *, shared_audio=None):
+    def __init__(self, *, shared_audio=None, continuous=False):
         try:
             import Speech
             import AVFoundation
@@ -421,6 +429,7 @@ class _AppleSpeech:
         self.speech, self.audio = Speech, AVFoundation
         self.locale_class, self.center, self.queue = NSLocale, NSNotificationCenter, NSOperationQueue
         self.dispatch = AppHelper.callAfter
+        self._later = AppHelper.callLater if continuous else None
         self.engine = self.request = self.task = self.recognizer = self.observer = None
         self.tap_installed = False
         self.audio_ended = False
@@ -453,10 +462,13 @@ class _AppleSpeech:
                 if not recognizer.isAvailable():
                     raise VoiceError("Apple's on-device speech recognizer is currently unavailable. Try again shortly.")
                 self.recognizer = recognizer
-                request = self.speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
-                request.setRequiresOnDeviceRecognition_(True)
-                request.setShouldReportPartialResults_(True)
-                self.request = request
+                def make_request():
+                    request = self.speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
+                    request.setRequiresOnDeviceRecognition_(True)
+                    request.setShouldReportPartialResults_(True)
+                    return request
+
+                request = self.request = make_request()
                 self.audio_ended = False
                 if self.shared_audio is None:
                     self.engine = self.audio.AVAudioEngine.alloc().init()
@@ -475,7 +487,14 @@ class _AppleSpeech:
                         # Never echo NSError.userInfo, audio or transcript into logs.
                         self.dispatch(fail, "On-device speech was interrupted. Check your microphone and try again.")
 
-                self.task = recognizer.recognitionTaskWithRequest_resultHandler_(request, result_handler)
+                if self._later is not None:
+                    request = self.request = self.task = RollingRecognition(
+                        recognizer, request, make_request, on_result, fail, valid, self.dispatch, self._later)
+                    if not valid():
+                        request.cancel()
+                        return
+                else:
+                    self.task = recognizer.recognitionTaskWithRequest_resultHandler_(request, result_handler)
 
                 def receive(buffer, _when):
                     if valid() and self.request is not None:

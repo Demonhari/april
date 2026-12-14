@@ -330,10 +330,13 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
             headers={"Authorization": "Bearer " + token,
                      "Accept": "text/event-stream", "Content-Type": "application/json"},
             json=request) as response:
-            from usage_signals import report
+            from usage_signals import report, http_failure, rate_windows
+            on_rates = options.get("_on_rate_windows")
+            if callable(on_rates) and response.status_code in (200, 429):
+                on_rates(rate_windows(response.headers))
             if response.status_code != 200:
-                if response.status_code == 429:
-                    report(options, "rate_limited", response.headers.get("retry-after"))
+                if response.status_code in (429, 503):
+                    await http_failure(response, options)
                 raise ChatError(status_error(response.status_code))
             media = media_label(response)
             # A successful HTTP status alone is not a successful inference.

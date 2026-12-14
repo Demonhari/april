@@ -30,3 +30,19 @@ With combined context and conversation recall enabled, select **Expand recall an
 - Expanded recall examines up to 1,800 eligible user messages with a 720,000-character candidate budget, up to 120 reads from currently selected and unchanged apps over the previous 30 days, and the same linked project files. Older messages are filtered by the terms in the request. Up to 16 excerpts of 400 characters each can be sent. Other personalization and retrieval controls still operate independently.
 - Choose **Preview sources for my draft** and set any match to **Prefer when relevant**, **Default ranking** or **Lower priority**. The preference changes the order of matching excerpts in combined context. It does not exclude a source. Archiving a chat removes it from combined retrieval. Editing a draft or changing an account invalidates a stale preview.
 - The Mac keeps up to 500 source rankings as project-scoped fingerprints and weights. These values stay out of model input. Disabling expanded recall or combined context clears the rankings. No live app query runs as part of the preview.
+
+## Search older exchanges
+
+Under **Memory**, turn on combined context and expanded recall. Select **Include older messages and completed APRIL replies** and review the separate native prompt. This adds a longer search to the combined preview and to new ordinary messages. Your existing expanded recall preference alone leaves this option off.
+
+For example, if a previous answer explained why the Quartz build needed a custom index, try “Why did we need an index for Quartz?” in a different saved conversation in the same project. Choose **Preview sources for my draft**. An identifier beginning with **r** marks an unverified APRIL reply. Review any details from previous work before sending. Prior answers may contain sensitive material, mistakes or stale claims. They never grant tools or create approved memories.
+
+The additional search examines up to 10,000 completed messages of up to 12,000 characters each, with an eight-million-character scan limit. It prioritizes messages matching several query terms. It checks both a reply and its immediately preceding user request for opt-outs and potentially sensitive text. It skips unpaired replies. This screening is imperfect. The limit of 16 combined excerpts still applies. Only source identifiers are recorded in the task history for this selection.
+
+Turning off this option, expanded recall or combined context ends the longer search. Disabling expanded recall or combined context also resets this option. The separate conversation recall feature can still find earlier user and assistant messages. Turn off conversation recall in preferences to stop both paths.
+
+## Get an editable follow-up question
+
+In **Tools & options**, enable **Suggest completions and follow-up questions locally**. When a saved chat ends with a completed reply and the composer is empty, APRIL may suggest a question. For example, a failed check can prompt a question about how to verify a fix. Suggestions use local rules and fixed wording in English, Malayalam, Tamil or Hindi. They do not make a model request or copy instructions from a reply.
+
+Click a suggestion or press Tab in the empty composer to edit it. Press Escape or choose **Dismiss** to hide it. Sending the message remains a separate step. The automatic suggestion skips temporary, private and archived chats, incomplete turns, long exchanges and detected sensitive content.

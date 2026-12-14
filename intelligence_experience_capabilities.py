@@ -1,7 +1,7 @@
 """Local composer, request context review, and revision-bound memory timeline."""
 from chat import ChatError
 from assistant_quality import request_contract
-from composer_predictions import predict_completions
+from composer_predictions import predict_completions, predict_after_reply
 from conversation_context import retrieval_query
 
 
@@ -49,6 +49,30 @@ class IntelligenceExperienceMixin:
             selected = self._chat_store(owner, chat_id) if chat_id is not None else None
             rows = self._experience_rows(selected, owner, chat_id) if selected is not None and enabled else []
             return predict_completions(text, rows, enabled=enabled)
+        return self._action(action, allow_during_work=True)
+
+    def predict_next_message(self, chat_id, message_id):
+        """Never read a different turn or an incomplete response as the source."""
+        def action():
+            owner = self._require()
+            if (not isinstance(chat_id, str) or not chat_id or type(message_id) is not int
+                    or getattr(self, "_private_view_chat", None)
+                    or not self._experience_preferences(owner)["composer_predictions"]
+                    or self._chat_store(owner, chat_id) is not self.store):
+                return None
+            with self.store.lock:
+                if self.store._require(owner, chat_id)["archived"]:
+                    return None
+                rows = self.store.db.execute("""
+                    SELECT id,role,status,substr(body,1,12001) AS body
+                    FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 2""", (chat_id,)).fetchall()
+                if (len(rows) != 2 or rows[0]["id"] != message_id or rows[0]["role"] != "assistant"
+                        or rows[1]["role"] != "user" or any(r["status"] != "complete" for r in rows)):
+                    return None
+                draft = predict_after_reply(rows[1]["body"], rows[0]["body"])
+            if draft:
+                return {"message_id": message_id, "text": draft, "local_only": True, "grants_changed": False}
+            return None
         return self._action(action, allow_during_work=True)
 
     def inspect_request_context(self, chat_id, text):

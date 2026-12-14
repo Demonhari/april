@@ -22,6 +22,7 @@ from chat import ToolBudgetReached, ChatError, Store, discover, render, chat_wit
 from clipboard import copy_text
 from workspace import WorkspaceStore
 from infinity_capabilities import InfinityCapabilitiesMixin
+import model_routing
 from smart_work_capabilities import SmartWorkMixin, record_usage
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
 from local_tools import calculate, ToolError, _function
@@ -54,6 +55,7 @@ from desktop_tools import DesktopError, DESKTOP_TOOLS
 from media_workflow_capabilities import MediaWorkflowMixin, MEDIA_WORKFLOW_INSTRUCTIONS
 from integration_capabilities import IntegrationCapabilitiesMixin
 from artifact_review import ARTIFACT_TOOLS
+from worker_publication_capabilities import WorkerPublicationMixin
 from remote_work_capabilities import RemoteWorkCapabilitiesMixin
 from preview_capabilities import PreviewCapabilitiesMixin
 from parallel_task_capabilities import ParallelTasksMixin, apply_web_updates
@@ -145,7 +147,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -155,6 +157,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
         self._speaker=Speaker()
         self.connections=Connections()
         self.reviews=ReviewQueue()
+        self.worker_reviews=ReviewQueue()
         self.action_reviews=ActionQueue()
         self.pending_workspace=None
         self.write_state={name:False for name in PROVIDERS}
@@ -201,6 +204,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
         self._task_followup_queues = {}
         self.pending_files = []
         self.reviews.clear()
+        self.worker_reviews.clear()
         self.action_reviews.clear()
         self.pending_workspace=None
         self.write_state={name:False for name in PROVIDERS}
@@ -609,6 +613,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                     "settings":self.store.settings(self.owner) if self.owner else None,
                     "connections":dict(self.connection_state),
                     "guided_default":self._guided_default(),
+                    "model_pair":model_routing.preferences(self.store, self.owner),
                     "write_connections":dict(self.write_state),
                     "pending_workspace":snapshot_metadata(self.pending_workspace),
                     "reminders":self.store.reminders(self.owner) if self.owner else [],
@@ -980,6 +985,18 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                 from workflow_router import route_options
                 options=route_options(guidance_request,options,resumed=resume_run_id is not None,
                                       has_materials=bool(turn_files or turn_workspace),current_request=current_request)
+                route = None
+                if (selected is self.store and composer_materials and isinstance(text, str)
+                        and not continue_user and not work_id and not resume_run_id and _automation is None
+                        and options.get("auto_route") and not self._voice_context):
+                    selected_model, route = model_routing.choose(
+                        self.models, selected_model, model_routing.preferences(self.store, owner), options,
+                        guidance_request, bool(turn_files or turn_workspace))
+                    if route:
+                        model = selected_model["slug"]
+                        options["_model_capabilities"] = selected_model
+                        options["adaptive_effort"] = True
+                        options["_workflow_route"]["note"] = "Your saved model pair is active. Tool approvals stay unchanged."
                 from reasoning_profile import choose_effort
                 options["_reasoning_choice"]=choose_effort(selected_model,guidance_request,options)
                 options["_effective_effort"]=options["_reasoning_choice"]["effort"]
@@ -1043,19 +1060,24 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                     ledger.step(owner,run_id,"Context sources",{"sources":grants["sources"]},kind="configuration")
                 if selected is self.store:
                     options["_on_usage"]=lambda usage: record_usage(selected,owner,model,usage)
-                    from usage_signals import observe
+                    from usage_signals import observe, observe_rates
+                    options["_on_rate_windows"]=lambda windows: observe_rates(selected, owner, model, windows)
                     options["_on_plan_signal"]=lambda event, retry: observe(selected, owner, model, event, retry)
                     options["_on_effort_change"]=lambda entry: ledger.step(owner,run_id,"Thinking adjusted",entry,kind="configuration")
                 if routed:
                     ledger.step(owner,run_id,"Matched skills",{"skills":routed},kind="configuration")
                 if options.get("auto_route"):
                     ledger.step(owner,run_id,"Workflow",options["_workflow_route"],kind="configuration")
+                if route:
+                    ledger.step(owner,run_id,"Model selection",route,kind="configuration")
                 if options.get("adaptive_effort"):
                     ledger.step(owner,run_id,"Thinking effort",options["_reasoning_choice"],kind="configuration")
                 options["_run_id"]=run_id
                 self.busy,self.cancel=True,False
                 self.activity="Thinking…"
                 threading.Thread(target=self._worker,args=(selected,owner,chat_id,mid,model,prompt,options),daemon=True).start()
+                if route:
+                    return {"value":True, "selection":{**route, "effort":options["_reasoning_choice"]["effort"]}}
                 return {"value":True}
             except Exception as exc:
                 if resume_run_id is not None and selected is not None:

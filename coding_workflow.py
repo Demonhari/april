@@ -180,13 +180,17 @@ class CodingWorkflow:
             result=await publish_direct(row["prepared"],token,transport,validate)
         else:
             result=await apply_change(row["prepared"],token,transport,validate_local=validate)
+        return self.save_publication(owner,row["chat_id"],row["folder"],result,row["evidence"],
+                                     row["source_digest"],row["staged_only"])
+
+    def save_publication(self, owner, chat_id, folder, result, proof, digest, staged_only):
         ident=uuid.uuid4().hex
-        result={**result,"staged_only":row["staged_only"],"id":ident,"verification":row["evidence"],"source_digest":row["source_digest"],
-            "verification_binding":{"base_sha":result["base_sha"],"published_tree":result["tree"],"commit":result["commit"],"source_digest":row["source_digest"]}}
+        result={**result,"staged_only":staged_only,"id":ident,"verification":proof,"source_digest":digest,
+            "verification_binding":{"base_sha":result["base_sha"],"published_tree":result["tree"],"commit":result["commit"],"source_digest":digest}}
         with self.store.lock,self.store.db:
-            self.store._require(owner,row["chat_id"])
+            self.store._require(owner,chat_id)
             self.store.db.execute("INSERT INTO code_publications VALUES(?,?,?,?,?,?)",
-                (ident,owner,row["folder"],row["chat_id"],time.time(),json.dumps(result)))
+                (ident,owner,folder,chat_id,time.time(),json.dumps(result)))
         return result
 
     def publication(self, owner, ident):
