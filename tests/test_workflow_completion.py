@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock,Mock,patch
 import httpx
@@ -15,7 +16,7 @@ from chat import ChatError
 from deploy.sharing.team import team
 from desktop_workflows import route_skills,set_rule
 from generation import generation_options
-from interactive_preview import configure_context,load_preview_page,preview_document
+from interactive_preview import configure_context,load_preview_page,preview_document,service_preview_api
 from isolated_checks import CHECKS
 from persistent_capabilities import persistent_request
 from pull_desk import fetch,merge_requests
@@ -407,7 +408,7 @@ class BrowserTests(BrowserHarness):
         self.assertEqual(missing,0)
         context=configure_context(self.browser)
         self.addCleanup(context.close)
-        backend=context._april_api=Mock()
+        backend=Mock()
         backend.request.return_value=b'{"ok":true}'
         page=context.new_page()
         requested=[]
@@ -423,8 +424,14 @@ class BrowserTests(BrowserHarness):
         self.assertFalse(any(url.endswith(".js") for url in requested))
         self.assertEqual(frame.evaluate("document.baseURI"),"https://april-preview.invalid/")
         self.assertEqual(frame.evaluate("self.origin"),"null")
-        self.assertTrue(frame.evaluate("""async()=> (await (await fetch('/api/counter',{
-             method:'POST',headers:{'Content-Type':'application/json'}, body:'{"n":1}'})).json()).ok"""))
+        frame.evaluate("""()=>{window.counterResult=fetch('/api/counter',{
+             method:'POST',headers:{'Content-Type':'application/json'}, body:'{"n":1}'}).then(r=>r.json())}""")
+        deadline=time.monotonic()+5
+        while not service_preview_api(page,backend):
+            self.assertLess(time.monotonic(),deadline)
+            page.wait_for_timeout(20)
+        self.assertTrue(frame.evaluate("async()=> (await window.counterResult).ok"))
+        self.assertFalse(any("/api/" in url for url in requested))
         self.assertFalse(frame.evaluate("async()=>fetch('/secrets').then(()=>true,()=>false)"))
         self.assertFalse(frame.evaluate("async()=>fetch('https://example.org/api/').then(()=>true,()=>false)"))
         backend.request.assert_called_once_with("POST","/api/counter",b'{"n":1}')

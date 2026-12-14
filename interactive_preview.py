@@ -24,7 +24,6 @@ import threading
 import time
 import uuid
 from types import MappingProxyType
-from urllib.parse import urlsplit
 
 from chat import ChatError
 
@@ -87,30 +86,74 @@ def _policy(source, outer=False):
             policy = policy.replace("script-src ", "script-src data: ")
         if source.handler:
             policy = policy.replace("base-uri 'none'", "base-uri "+ORIGIN+"/")
-            directive = "connect-src "+ORIGIN+"/api/"
-            policy = (policy+"; "+directive if outer else
-                      policy.replace("connect-src 'none'",directive))
     return policy
 
 
-def _local_asset(route, state):
-    source = state.get("project")
-    req = route.request
-    if (source is None or not state["used"] or not req.url.startswith(ORIGIN+"/")
-            or req.redirected_from or req.is_navigation_request()
-            or req.frame.parent_frame is not state["page"].main_frame):
+# These two scripts run exclusively in the protected Chromium instance. The
+# trusted outer page queues bounded JSON strings for the other container. No
+# exposed Python functions, browser network requests or native app handles.
+_API_HOST = r"""<script>(() => {
+  const queue=[];
+  let port=null;
+  window.addEventListener('message', event => {
+    if(event.origin!=='null'||event.source!==document.querySelector('iframe')?.contentWindow||
+       event.ports.length!==1||typeof event.data!=='string')return;
+    const channel=event.ports[0];
+    if(event.data.length>60000||queue.length>=8){channel.postMessage(null);channel.close();return;}
+    queue.push([channel,event.data]);
+  });
+  Object.defineProperty(window,'takePreviewRequest',{value:()=>{
+    if(port||!queue.length)return null;
+    const [reply,data]=queue.shift();port=reply;return data;
+  }});
+  Object.defineProperty(window,'finishPreviewRequest',{value:body=>{
+    if(port){port.postMessage(body);port.close();port=null;}
+  }});
+})();</script>"""
+
+_API_CLIENT = r"""<script>(() => {
+  const base='https://april-preview.invalid/';
+  const localFetch=async (input,options)=>{
+    const request=new Request(input instanceof Request?input:new URL(input,base),options);
+    const url=new URL(request.url);
+    if(url.origin!==new URL(base).origin||!url.pathname.startsWith('/api/')||
+       !['GET','POST'].includes(request.method))throw new TypeError('Only local API routes are available');
+    const body=await request.text();
+    if(new TextEncoder().encode(body).length>8192)throw new TypeError('Preview request too large');
+    const channel=new MessageChannel();
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{channel.port1.close();reject(new Error('Preview API timed out'));},10000);
+      channel.port1.onmessage=event=>{
+        clearTimeout(timer);channel.port1.close();
+        resolve(new Response(event.data||'{"error":"Preview API unavailable"}',{
+          status:event.data?200:502,headers:{'Content-Type':'application/json'}}));
+      };
+      parent.postMessage(JSON.stringify([request.method,url.pathname+url.search,body]),new URL(base).origin,[channel.port2]);
+    });
+  };
+  Object.defineProperty(window,'fetch',{value:localFetch});
+})();</script>"""
+
+
+def service_preview_api(page,backend):
+    """Relay only a bounded JSON exchange with the disposable preview handler."""
+    raw=page.evaluate("() => window.takePreviewRequest()")
+    if raw is None:
         return False
-    path = urlsplit(req.url).path
-    headers = {"Access-Control-Allow-Origin":"*", "Cache-Control":"no-store",
-               "X-Content-Type-Options":"nosniff"}
-    backend = getattr(state["page"].context, "_april_api", None)
-    if source.handler and backend and path.startswith("/api/") and req.resource_type in ("xhr","fetch"):
-        if req.method in ("GET","POST"):
-            result = backend.request(req.method,req.url[len(ORIGIN):],req.post_data_buffer or b"")
-            route.fulfill(status=200 if result else 502,content_type="application/json",
-                          headers=headers,body=result or b'{"error":"Preview API unavailable"}')
-            return True
-    return False
+    result=None
+    try:
+        if not isinstance(raw,str) or len(raw)>60000:
+            raise ValueError()
+        parts=json.loads(raw)
+        if not isinstance(parts,list) or len(parts)!=3 or any(not isinstance(v,str) for v in parts):
+            raise ValueError()
+        method,path,body=parts
+        if method in ("GET","POST") and path.startswith("/api/") and len(path)<=1024 and len(body.encode())<=8192:
+            result=backend.request(method,path,body.encode())
+    except (ValueError,RecursionError):
+        pass
+    page.evaluate("body => window.finishPreviewRequest(body)",result.decode() if result else None)
+    return True
 
 
 def _local_bootstrap(source):
@@ -118,7 +161,7 @@ def _local_bootstrap(source):
         return ""
     # Avoid depending on a cross-origin srcdoc inheriting the outer page URL
     # or on an offline browser intercepting module subrequests.
-    prefix='<base href="'+ORIGIN+'/">' if source.handler else ""
+    prefix='<base href="'+ORIGIN+'/">'+_API_CLIENT if source.handler else ""
     if source.modules:
         imports={"april-local-"+str(i):"data:text/javascript;base64,"+base64.b64encode(data).decode("ascii")
                  for i,data in enumerate(source.modules.values())}
@@ -132,12 +175,13 @@ def preview_document(source):
     # Chromium does not consistently apply Playwright init scripts to an opaque
     # srcdoc realm. The fixed lockdown therefore precedes every generated byte
     # inside that realm as well as being registered on the browser context.
+    host=_API_HOST if isinstance(source,ProjectHTML) and source.handler else ""
     inner=('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+
            escape(_policy(source),quote=True)+'"><script>'+LOCKDOWN_SCRIPT+'</script>'+_local_bootstrap(source)+source)
     return ('<!doctype html><html><head><meta charset="utf-8"><title>APRIL · Offline preview</title>'
             '<meta http-equiv="Content-Security-Policy" content="'+escape(_policy(source,True),quote=True)+'">'
             '<style>html,body{height:100%;margin:0;background:#fff;color:#17211f;font:14px system-ui}header{height:40px;box-sizing:border-box;padding:10px 16px;background:#eef3f0}iframe{display:block;width:100%;height:calc(100% - 40px);border:0}</style>'
-            '</head><body><header>Offline preview · no network, saved website data or APRIL account access</header>'
+            '</head><body><header>Offline preview · no network, saved website data or APRIL account access</header>'+host+
             '<iframe title="Generated HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="'+
             escape(inner,quote=True)+'"></iframe></body></html>')
 
@@ -284,7 +328,7 @@ def configure_context(browser):
                 route.fulfill(status=200,content_type="text/html; charset=utf-8",body=document,
                     headers={"Content-Security-Policy":_policy(bootstrap.get("project"),True),"Cache-Control":"no-store",
                              "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"})
-            elif not _local_asset(route,bootstrap):
+            else:
                 route.abort("blockedbyclient")
         context.route("**/*",requested)
         if not hasattr(context,"route_web_socket"):

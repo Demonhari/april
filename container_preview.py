@@ -406,7 +406,6 @@ class InteractivePreview:
                     if getattr(source,"handler",None):
                         from preview_api import PreviewAPI
                         api = PreviewAPI(self._runtime_config,directory,source.handler)
-                        context._april_api = api
                     context.set_default_timeout(2500)
                     page = context.new_page()
                     load_preview_page(page, source)
@@ -440,6 +439,9 @@ class InteractivePreview:
                                     command["error"] = "The preview interaction could not finish."
                             command["event"].set()
                         page.wait_for_timeout(200)
+                        if api is not None and not self._stop.is_set():
+                            from interactive_preview import service_preview_api
+                            service_preview_api(page,api)
                         self._capture(page)
                 finally:
                     try:
