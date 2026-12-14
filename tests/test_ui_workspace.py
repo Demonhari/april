@@ -156,6 +156,10 @@ class BrowserHarness(unittest.TestCase):
         self.page.goto(self.ui_file.as_uri())
         self.page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
         self.page.wait_for_function("state.connected && !localBusy")
+        # Exercise legacy feature workflows with the supported expanded shortcut layout.
+        # ChatShellBrowserTests separately exercises the default, compact experience.
+        if getattr(self,"EXPANDED_SHELL",True):
+            self.page.locator("#shell-expanded").click()
         self.page.get_by_role("button",name="Example chat",exact=True).click()
         self.page.wait_for_function("current==='chat1' && state.current_valid")
         ids=self.page.locator("[id]").evaluate_all("nodes=>nodes.map(node=>node.id)")
@@ -306,3 +310,77 @@ class WorkspaceBrowserTests(BrowserHarness):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class ChatShellBrowserTests(BrowserHarness):
+    EXPANDED_SHELL=False
+
+    def test_compact_navigation_and_composer_keep_original_controls(self):
+        page=self.page
+        self.assertFalse(page.locator("#workspace-folder").is_visible())
+        self.assertFalse(page.locator("#capabilities").is_visible())
+        page.locator("#shell-tools-toggle").click()
+        self.assertTrue(page.locator("#workspace-folder").is_visible())
+        self.assertTrue(page.locator("#turn-options").is_visible())
+        page.locator("#turn-options").click()
+        self.assertTrue(page.locator("#turn-options-dialog").evaluate("node=>node.open"))
+        page.locator('[data-close="turn-options-dialog"]').click()
+        page.locator("#shell-account-toggle").click()
+        self.assertTrue(page.locator("#capabilities").is_visible())
+        page.locator("#shell-account-toggle").click()
+        page.locator("#shell-sidebar-toggle").click()
+        self.assertFalse(page.locator("#side").is_visible())
+        page.locator("#shell-sidebar-toggle").click()
+        self.assertTrue(page.locator("#side").is_visible())
+
+    def test_incremental_stream_preserves_completed_turn_and_draft(self):
+        page=self.page
+        page.evaluate("""() => {
+            uiState.messages=[
+                {id:100,role:"assistant",body:"First reply",html:"<p>First reply</p>",status:"complete",attachments:[]},
+                {id:101,role:"assistant",body:"Streaming",html:"<p>Streaming</p>",status:"streaming",attachments:[]}];
+            uiState.busy=true;
+        }""")
+        page.wait_for_function("document.querySelectorAll('#messages .turn').length===2 && state.busy")
+        page.evaluate("window.firstTurn=document.querySelector('#messages .turn')")
+        page.locator("#input").fill("A draft for later")
+        self.assertTrue(page.locator("#send").is_disabled())
+        page.evaluate("uiState.messages[1].body='Streaming more';uiState.messages[1].html='<p>Streaming more</p>'")
+        page.wait_for_function("document.querySelector('#messages').textContent.includes('Streaming more')")
+        self.assertTrue(page.evaluate("window.firstTurn===document.querySelector('#messages .turn')"))
+        self.assertEqual(page.locator("#input").input_value(),"A draft for later")
+        page.locator("#input").press("Enter")
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='send_followup')"))
+        page.evaluate("uiState.busy=false;uiState.messages[1].status='complete'")
+        page.wait_for_function("!state.busy && !document.getElementById('send').disabled")
+
+    def test_empty_layout_and_narrow_sidebar(self):
+        page=self.page
+        page.wait_for_function("document.getElementById('main').classList.contains('shell-empty')")
+        for width,height in [(1100,760),(760,600),(390,700)]:
+            page.set_viewport_size({"width":width,"height":height})
+            box=page.locator(".composer").bounding_box()
+            self.assertGreater(box["width"],220)
+            self.assertGreaterEqual(box["x"],0)
+            self.assertLessEqual(box["x"]+box["width"],width+1)
+            self.assertLess(box["y"],height*.75)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+        self.assertFalse(page.locator("#side").is_visible())
+        page.locator("#shell-sidebar-toggle").click()
+        self.assertTrue(page.locator("#side").is_visible())
+        page.locator("#shell-side-close").click()
+
+    def test_code_viewer_is_text_only_and_docks(self):
+        page=self.page
+        page.evaluate("""() => {
+            uiState.messages=[{id:102,role:"assistant",body:"example",status:"complete",attachments:[],
+            html:'<pre><code class="language-js">const x = "&lt;script&gt;";</code></pre>'}];
+        }""")
+        page.get_by_role("button",name="Open code",exact=True).click()
+        self.assertTrue(page.locator("#shell-code-dialog").evaluate("node=>node.open && node.classList.contains('shell-dock')"))
+        self.assertIn("<script>",page.locator("#shell-code-content").inner_text())
+        self.assertEqual(page.locator("#shell-code-dialog script").count(),0)
+        self.assertTrue(page.locator("#input").is_enabled())
+        page.locator("#shell-code-close").click()
+        self.assertFalse(page.locator("#shell-code-dialog").evaluate("node=>node.open"))
+
