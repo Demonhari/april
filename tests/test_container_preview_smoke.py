@@ -91,7 +91,9 @@ class ContainerPreviewSmokeTests(unittest.TestCase):
             "index.html":b'<body style="background:red"><script type="module" src="/app/main.js"></script>',
             "app/main.js":b'import {run} from "./run.js";run()',
             "app/run.js":b"""export async function run(){
+                document.body.style.background='blue';
                 const r=await fetch('/api/test',{method:'POST',body:'{"test":42}'});
+                document.body.style.background='purple';
                 if((await r.json()).ok)document.body.style.background='lime';
             }""",
         },'def handle(method,path,body):\n    return {"ok": method=="POST" and path=="/api/test" and body=={"test":42}}')

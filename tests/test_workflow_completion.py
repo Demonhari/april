@@ -410,10 +410,14 @@ class BrowserTests(BrowserHarness):
         backend=context._april_api=Mock()
         backend.request.return_value=b'{"ok":true}'
         page=context.new_page()
+        requested=[]
+        page.on("request",lambda req:requested.append(req.url))
         load_preview_page(page,source)
         frame=page.frames[1]
         page.wait_for_load_state("load",timeout=4000)
         self.assertEqual(frame.title(),"nested-module-test")
+        self.assertFalse(any(url.endswith(".js") for url in requested))
+        self.assertEqual(frame.evaluate("document.baseURI"),"https://april-preview.invalid/")
         self.assertEqual(frame.evaluate("self.origin"),"null")
         self.assertTrue(frame.evaluate("""async()=> (await (await fetch('/api/counter',{
              method:'POST',headers:{'Content-Type':'application/json'}, body:'{"n":1}'})).json()).ok"""))

@@ -4,7 +4,7 @@ from html import escape
 from html.parser import HTMLParser
 import posixpath
 import re
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from chat import ChatError
 from interactive_preview import ProjectHTML, validate_html
@@ -21,30 +21,38 @@ class Bundle(HTMLParser):
         self.size = self.assets = 0
         self.missing = set()
         self.modules = {}
+        self.names = {}
         self.script = False
 
     def scan(self, source, parent="", depth=0):
-        # Keep real module URLs so Chromium handles cycles, relative resolution
-        # and import.meta.url. Only statically named local modules are served.
-        for match in re.finditer(r"""\b(?:import\s*(?:\(\s*)?|from\s*)["']([^"'\r\n]{1,1024})["']""",source):
-            name = match[1]
+        # Assign stable import-map names before walking dependencies so cycles
+        # resolve without recursively expanding each dependency into its parent.
+        def resolve(match):
+            name=match[1]
             if not name.startswith(("./", "../", "/")):
                 self.missing.add(name)
-                continue
-            self.module(self.resolve(name, parent), depth+1)
+                return match[0]
+            target=self.module(self.resolve(name,parent),depth+1)
+            if not target:
+                return match[0]
+            start=match.start(1)-match.start()
+            return match[0][:start]+target+match[0][-1]
+        return re.sub(r"""\b(?:import\s*(?:\(\s*)?|from\s*)["']([^"'\r\n]{1,1024})["']""",resolve,source)
 
     def module(self, path, depth=0):
         if path in self.modules:
-            return
+            return self.names[path]
         if not path.endswith((".mjs", ".js")) or path not in self.files:
             self.missing.add(path or "external module")
-            return
+            return None
         if depth > 100 or len(self.modules) >= 500:
             raise ChatError("Module graph exceeds 500 scripts or 100 levels.")
-        raw = self.file(path)
-        self.modules[path] = raw
-        self.scan(raw.decode("utf-8-sig"), posixpath.dirname(path), depth)
-
+        raw=self.file(path)
+        self.names[path]="april-local-"+str(len(self.modules))
+        self.modules[path]=b""
+        rewritten=self.scan(raw.decode("utf-8-sig"),posixpath.dirname(path),depth)
+        self.modules[path]=rewritten.encode()
+        return self.names[path]
 
     def add(self, data):
         self.size += len(data)
@@ -92,11 +100,11 @@ class Bundle(HTMLParser):
             if path.endswith((".ts", ".jsx", ".tsx")):
                 raise ChatError("This project needs a build first. Choose npm run build and its output folder.")
             if (values.get("type") or "").lower() == "module":
-                self.module(path)
-                self.add('<script type="module" src="/'+quote(path)+'">')
+                target=self.module(path)
+                self.add('<script type="module">'+('import "' + target + '";' if target else ''))
                 return
             js = self.file(path).decode()
-            self.scan(js)
+            js = self.scan(js)
             self.add("<script>"+re.sub("</script",r"<\\/script",js,flags=re.I))
         elif tag == "img" and values.get("src"):
             values.pop("srcset", None)
@@ -114,7 +122,7 @@ class Bundle(HTMLParser):
 
     def handle_data(self, data):
         if self.script:
-            self.scan(data)
+            data = self.scan(data)
         self.add(data)
 
     def handle_entityref(self, name):
