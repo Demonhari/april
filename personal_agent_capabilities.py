@@ -251,3 +251,23 @@ class PersonalAgentCapabilitiesMixin(DailyBriefingCapabilitiesMixin):
                 raise ChatError("The account changed. Review the responsibility again.")
             return monitors.create(owner, prepared)
         return self._action(action)
+
+    def set_responsibility_rule(self, ident, control_digest, spec):
+        def action():
+            from responsibility_monitors import ResponsibilityMonitors
+            from responsibility_rules import configure
+            owner = self._require()
+            return configure(ResponsibilityMonitors(self.store), owner, ident, control_digest,
+                             spec, self._confirm_native, lambda: self.owner, self.connections)
+        return self._action(action, allow_during_work=True)
+
+    def schedule_template(self, operation, value):
+        def action():
+            import schedule_templates
+            owner = self._require()
+            if operation == "export":
+                return schedule_templates.export(self.store, owner, value)
+            if operation == "import":
+                return schedule_templates.parse(value)
+            raise ChatError("Choose whether to review or prepare a schedule template.")
+        return self._action(action)

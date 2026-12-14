@@ -55,14 +55,19 @@
   const valid=saved=>saved===generation&&!!account();
   const status=text=>$("plugin-package-status").textContent=text;
   const draftFields=["id","version","name","description","instructions","providers"];
+  const panels=window.aprilPluginPanels({manager:dialog,status,canLeaveDraft,changedDraft,valid,generation:()=>generation});
+  const special=el("select"),typeLabel=el("label","stack-field","Package type");
+  for(const [value,label] of [["","All packages"],["assistant","Assistants"],["panel","Interactive panels"]])special.append(new Option(label,value));
+  typeLabel.append(special);$("plugin-discovery-count").before(typeLabel);special.onchange=renderDiscovery;
   function noteDraft(){draftNote.textContent=draftDirty?"Unsaved changes. Save draft to resume later, or discard changes before closing.":draftId?"Saved draft · Revision "+draftRevision+". Review and install separately when ready.":"This new draft is not saved yet.";}
   function canLeaveDraft(){if(draftDirty&&!$("plugin-draft").hidden){status("Save this draft or choose Discard changes before leaving the editor.");$("plugin-draft").scrollIntoView({block:"nearest"});return false;}return true;}
   function renderDiscovery(){
     const root=$("plugin-discovery-list"),terms=$("plugin-discovery-search").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),category=$("plugin-discovery-category").value;
     root.replaceChildren();
     const matching=discoveryRows.filter(row=>{
+      if(special.value&&!row.manifest[special.value])return false;
       if(changes.checked&&!["Update available","Changed at same version"].includes(row.comparison))return false;
-      const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLocaleLowerCase();
+      const m=row.manifest,haystack=[m.name,m.description,row.category,row.comparison,m.id,...m.providers,...["assistant","panel"].filter(k=>m[k]),...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLocaleLowerCase();
       return (category==="all"||row.category===category)&&terms.every(term=>haystack.includes(term));
     });
     $("plugin-discovery-count").textContent=matching.length+" of "+discoveryRows.length+" available workflows";
@@ -74,7 +79,7 @@
         card.append(el("p","note",(row.comparison||"Installed")+" · candidate "+m.version+
           (row.instructions_changed?" · instructions changed":"")+(row.added_providers?.length?" · new providers "+row.added_providers.join(", "):"")));
       }
-      preview.append(el("summary","","Inspect template instructions"),el("pre","artifact-prose",m.instructions));card.append(preview);
+      preview.append(el("summary","","Inspect template instructions"),el("pre","artifact-prose",m.instructions));panels.describe(preview,m);card.append(preview);
       if(row.origin==="external"){
         card.append(el("p","caption","External catalog: "+row.catalog_title+" · "+row.catalog_source),el("p","caption","Catalog SHA-256: "+row.catalog_digest+(row.signing_fingerprint?" · Matched signing key "+row.signing_fingerprint:" · Contents and publisher identity unverified.")));
         const inspect=el("button","primary","Review catalog package");
@@ -132,7 +137,7 @@
   $("plugin-catalog-fetch").onclick=()=>{const input=$("plugin-catalog-url");if(!input.value.trim()||!input.reportValidity()){status("Enter a complete public raw GitHub or Gist catalog URL.");return;}const url=input.value.trim();return loadCatalog(()=>publisher()?api().plugin_catalog_fetch(url,publisher()):api().plugin_catalog_fetch(url));};
   $("plugin-catalog-clear").onclick=()=>loadCatalog(()=>api().plugin_catalog_clear());
   $("plugin-catalog-export").onclick=()=>action(()=>api().plugin_catalog_export());
-  function clearDraft(){for(const field of hookFields.values())field.checked=false;draftRequest++;draftBusy=false;draftId=null;draftRevision=0;draftDirty=false;$("plugin-draft").hidden=true;for(const key of draftFields)$("plugin-draft-"+key).value="";$("plugin-draft-extensions").replaceChildren();noteDraft();}
+  function clearDraft(){panels.edit();for(const field of hookFields.values())field.checked=false;draftRequest++;draftBusy=false;draftId=null;draftRevision=0;draftDirty=false;$("plugin-draft").hidden=true;for(const key of draftFields)$("plugin-draft-"+key).value="";$("plugin-draft-extensions").replaceChildren();noteDraft();}
   function addConnection(value={}){
     const root=$("plugin-draft-extensions");if(root.children.length>=6)return;
     const card=el("section","section-card");
@@ -153,13 +158,14 @@
     clearDraft();review(null);status("");
     $("plugin-draft").hidden=false;
     for(const key of draftFields)$("plugin-draft-"+key).value=key==="providers"?(manifest.providers||[]).join(", "):key==="version"?(manifest.version||"1.0.0"):(manifest[key]||"");
+    panels.edit(manifest);
     for(const [key,field] of hookFields)field.checked=(manifest.integrations||[]).includes(key);
     for(const connection of manifest.extensions||[])addConnection(connection);
     if(savedDraft){draftId=savedDraft.id;draftRevision=savedDraft.revision;draftDirty=false;}
     noteDraft();$("plugin-draft-id").focus();paint();
   }
   function draftManifest(){
-    const result={schema_version:1};
+    const result={schema_version:1,...panels.draft()};
     for(const key of draftFields)result[key]=key==="providers"?commaList($("plugin-draft-"+key).value):$("plugin-draft-"+key).value;
     const hooks=[...hookFields].filter(([,field])=>field.checked).map(([key])=>key);
     if(hooks.length)result.integrations=hooks;
@@ -206,7 +212,7 @@
     card.append(el("h3","",m.name+" · "+m.version),el("p","caption",m.description),el("p","caption","ID: "+m.id+" · SHA-256: "+value.digest),
       el("p","note",(value.previous_version?"Update from "+value.previous_version:"New installation")+" · Changed: "+(value.changed_fields.join(", ")||"none")));
     const instructions=el("pre","artifact-prose",m.instructions);instructions.style.maxHeight="260px";instructions.style.overflow="auto";
-    card.append(el("strong","","Instructions"),instructions);
+    card.append(el("strong","","Instructions"),instructions);panels.describe(card,m);
     if(value.previous_version&&Array.isArray(value.field_changes)){
       const changes=el("details");changes.append(el("summary","","Inspect exact field changes"));
       for(const change of value.field_changes){const group=el("section","section-card");group.append(el("strong","",change.field));for(const [label,item] of [["Before",change.before],["After",change.after]]){const block=el("pre","artifact-prose",typeof item==="string"?item:JSON.stringify(item,null,2));block.style.maxHeight="220px";block.style.overflow="auto";group.append(el("p","caption",label),block);}changes.append(group);}card.append(changes);
@@ -230,7 +236,7 @@
       const m=row.manifest,card=el("section","section-card"),buttons=el("div","section-row");
       card.append(el("h3","",m.name+" · "+m.version),el("p","caption",m.description),el("p","caption","Revision "+row.revision+" · Skill "+row.skill_status.replaceAll("_"," ")));
       if(row.origin){card.append(el("p","caption","Origin: "+row.origin.kind.replaceAll("_"," ")+(row.origin.source?" · "+row.origin.source:"")+(row.origin.restored_revision?" · restored revision "+row.origin.restored_revision:"")),el("p","caption","Package SHA-256: "+row.digest+(row.origin.signing_fingerprint?" · Matched signing key "+row.origin.signing_fingerprint:" · Publisher identity is unverified.")));if(row.origin.catalog_digest)card.append(el("p","caption","Source catalog SHA-256: "+row.origin.catalog_digest));}
-      const details=el("details"),summary=el("summary","","View installed instructions");details.append(summary,el("pre","artifact-prose",m.instructions));card.append(details);
+      const details=el("details"),summary=el("summary","","View installed instructions");details.append(summary,el("pre","artifact-prose",m.instructions));panels.describe(details,m);card.append(details);panels.installed(row,buttons);
       for(const ext of row.readiness.extensions){
         const line=el("div","section-card");line.append(el("strong","",ext.name),el("p","caption",ext.endpoint),el("p","caption",ext.state.replaceAll("_"," ")+(ext.missing_tools.length?" · Missing tools: "+ext.missing_tools.join(", "):"")+(ext.disabled_tools.length?" · Disabled tools: "+ext.disabled_tools.join(", "):"")));
         const setup=el("button","",ext.connection_id?"Review allowed tools":"Set up connection");
@@ -247,15 +253,24 @@
       const edit=el("button","","Edit plugin");edit.onclick=()=>openDraft(m);buttons.append(edit,history,exporter,remove);card.append(buttons,historyRoot,el("p","caption",row.readiness.notice));root.append(card);
     }
   }
-  $("plugin-packages-open").onclick=()=>{$("capabilities-dialog").close();dialog.showModal();refresh();};
+  const browseAssistants=el("button","","Browse assistant marketplace");
+  document.querySelector("#assistants-dialog .dialog-head").append(browseAssistants);
+  browseAssistants.onclick=()=>{
+    if(!account()||state.busy||localBusy||dialog.open)return;
+    // Keep the assistant editor beneath this dialog so unsaved work survives a visit.
+    special.value="assistant";changes.checked=false;
+    $("plugin-discovery-category").value="all";$("plugin-discovery-search").value="";
+    discovery.hidden=false;dialog.showModal();refresh();
+  };
+  $("plugin-packages-open").onclick=()=>{special.value="";$("capabilities-dialog").close();dialog.showModal();refresh();};
   $("plugin-packages-close").onclick=()=>{if(canLeaveDraft())dialog.close();};
   $("plugin-package-refresh").onclick=refresh;
   $("plugin-package-import").onclick=async()=>{if(!canLeaveDraft())return;clearDraft();review(null);const saved=generation,value=await action(()=>api().review_plugin_package());if(valid(saved)&&dialog.open)review(value||null);};
   $("plugin-package-template").onclick=()=>action(()=>api().export_plugin_package());
   dialog.addEventListener("cancel",event=>{if(!canLeaveDraft())event.preventDefault();});
   dialog.addEventListener("close",()=>{discoveryRequest++;draftsRequest++;clearDraft();review(null);});
-  function paint(){const who=account();if(who!==identity){identity=who;generation++;clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value=$("plugin-pin").value="";marketURL.value=pinField.value="";directoryNote.textContent="";changes.checked=false;if(dialog.open)dialog.close();}
-    const busy=!who||localBusy||state.busy||draftBusy;
+  function paint(){const who=account();if(who!==identity){identity=who;generation++;panels.clearSharing();special.value="";clearDraft();review(null);status("");$("plugin-package-list").replaceChildren();$("plugin-saved-draft-list").replaceChildren();$("plugin-catalog-url").value=$("plugin-pin").value="";marketURL.value=pinField.value="";directoryNote.textContent="";changes.checked=false;if(dialog.open)dialog.close();}
+    const busy=!who||localBusy||state.busy||draftBusy;panels.paint(busy);browseAssistants.disabled=busy;
     if(!who||!dialog.open){discoveryRows=[];discovery.hidden=true;$("plugin-discovery-list").replaceChildren();$("plugin-discovery-search").value="";}
     discoverButton.disabled=busy;directorySave.disabled=directoryRefresh.disabled=directoryForget.disabled=pinField.disabled=busy;
     for(const id of ["plugin-packages-open","plugin-package-create","plugin-package-import","plugin-package-template","plugin-package-refresh","plugin-draft-review","plugin-draft-save","plugin-draft-cancel","plugin-catalog-url","plugin-catalog-fetch","plugin-catalog-import","plugin-catalog-export","plugin-catalog-clear","plugin-market-url","plugin-market-open"])$(id).disabled=busy;

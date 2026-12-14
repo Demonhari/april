@@ -20,6 +20,44 @@
   style.textContent = ".private-chats{border-top:1px solid var(--line);padding-top:7px}.private-chats .section-row{flex-wrap:wrap;gap:2px}.private-chats button{padding:7px;font-size:12px}.private-chat-list{max-height:25vh;overflow:auto}.private-chats p{margin:5px 7px;line-height:1.45}.private-chat-list .chat-row button:first-child{font-size:13px}.private-chats[hidden]{display:none}";
   document.head.append(style);
 
+  const move = el("button", "", "Lock chat");
+  move.id = "move-conversation";
+  move.hidden = true;
+  $("chat-mode").before(move);
+
+  let focusVersion = null;
+  window.aprilMessageVersions = (controls, message) => {
+    const links = message.versions;
+    if (!links) return;
+    const index = state.messages.indexOf(message);
+    const button = (text, label, target) => {
+      const control = el("button", "version-nav", text);
+      control.setAttribute("aria-label", label);
+      control.title = label;
+      control.disabled = !target;
+      control.onclick = () => {
+        if (localBusy || state.busy || !target) return;
+        focusVersion = {chat: target, index};
+        select(target);
+      };
+      return control;
+    };
+    const count = el("span", "caption", links.index + " / " + links.total);
+    count.title = "Edited message versions";
+    const prev = button("‹", "Previous message version", links.previous);
+    const next = button("›", "Next message version", links.next);
+    controls.append(prev, count, next);
+    if (focusVersion?.chat === current && focusVersion.index === index) {
+      focusVersion = null;
+      requestAnimationFrame(() => {
+        if (controls.isConnected) {
+          controls.scrollIntoView({block:"center"});
+          (next.disabled ? prev : next).focus({preventScroll:true});
+        }
+      });
+    }
+  };
+
   let previousPrivate = false;
   let previousUnlocked = false;
   let previousGeneration;
@@ -73,6 +111,12 @@
     if ((previousPrivate !== isPrivate || lostAccess && previousPrivate) && !purging) {
       purgePrivateUI(!!current);
     }
+    move.hidden = !state.connected || !current || !state.current_valid;
+    move.disabled = localBusy || state.global_busy || state.busy;
+    move.textContent = state.temporary ? "Save chat" : isPrivate ? "Move to history" : "Lock chat";
+    move.title = state.temporary ? "Save this temporary conversation in regular history" :
+      isPrivate ? "Remove vault protection and move this conversation to regular history" :
+      "Move this conversation to the private vault and lock the vault";
     previousPrivate = isPrivate;
     previousUnlocked = unlocked;
     previousGeneration = privacy.generation;
@@ -88,7 +132,7 @@
       ? "Encrypted while locked. Locks after 5 minutes of inactivity. " + (privacy.native_relock
           ? "Also locks when you switch apps or lock your Mac."
           : "Use Lock now when leaving APRIL; native session notifications are unavailable.")
-      : "Only new private chats are protected. Existing chats stay unchanged.";
+      : "Existing chats stay unchanged unless you move them into the vault.";
     note.title = (privacy.note || "") + " " + (privacy.native_relock_note || "") +
       " Private chats still send submitted messages and attachments to your selected model. Copied or exported files are outside this protection. There is no passphrase recovery.";
     const key = JSON.stringify([unlocked, state.private_chats, current, localBusy, state.busy]);
@@ -124,6 +168,34 @@
     if (!isPrivate) for (const option of $("experience").options) option.disabled = false;
     restrictControls();
   }
+
+  move.onclick = async () => {
+    const source = current, generation = accountGeneration;
+    const operation = state.temporary ? "save" : state.private_chat ? "restore" : "lock";
+    if (!source || localBusy || state.busy) return;
+    if ($("input").value.trim() || (state.pending_files || []).length || state.pending_workspace) {
+      uiError = "Finish or clear your draft and attachments before moving this chat.";
+      paintControls();
+      return;
+    }
+    if (!(await mayLeaveEditor()) || source !== current || generation !== accountGeneration) return;
+    await action(async () => {
+      const result = await api().move_conversation(source, operation);
+      if (result?.value && source === current && generation === accountGeneration) {
+        // Drop any open snapshots before painting a different privacy scope.
+        purgePrivateUI(false);
+        state.messages = [];
+        state.private_chats = [];
+        state.current_valid = false;
+        state.private_chat = false;
+        state.temporary = false;
+        if (result.value.locked && state.privacy) state.privacy.unlocked = false;
+        list.replaceChildren();
+        current = result.value.chat || null;
+      }
+      return result;
+    });
+  };
 
   open.onclick = () => action(() => api().unlock_private_chats(), true);
   create.onclick = async () => {

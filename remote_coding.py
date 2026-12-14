@@ -219,10 +219,16 @@ async def project_inputs(worker,owner,spec,token,secrets):
                         row["operation"]!=("replace" if files[path] else "create")):
                     raise ProposalError("The previous edit is outside the current source.")
                 files[path]=(row["body"].encode(),files[path][1] if files[path] else "100644")
+        if "session" in parent["spec"]:
+            from isolated_checks import snapshot_digest
+            receipt=next((r["result"] for r in reversed(parent["evidence"])
+                          if r.get("namespace")=="worker" and r.get("tool")=="isolated_check"),{})
+            if receipt.get("final")!=snapshot_digest(files):
+                raise ProposalError("The reconstructed files differ from the completed project. Review a fresh run.")
     return files, original, info
 
 
-async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,authorize,original=None):
+async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,authorize,original=None,progress=None):
     """Only the separate opt-in runtime sees a disposable copy. GitHub stays GET-only."""
     from isolated_checks import run_copy
     target=spec["code"]
@@ -232,9 +238,12 @@ async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,author
     else:
         modes={r["path"]:r.get("mode","100644") for r in receipt}
         data={p:(v.encode(),modes[p]) if v is not None else None for p,v in inputs.items()}
+    extra={}
+    if progress is not None and project and "session" in spec:
+        extra={"progress":progress,"attempt_limit":spec["session"]["attempts"]}
     result=await run_copy(owner,spec["model"],spec["prompt"],target["check"],data,token_supplier,
                           authorize,secrets=secrets,**({"packages":project["packages"]} if project else {}),
-                          **({"wheels":True} if project and project.get("wheels") else {}))
+                          **({"wheels":True} if project and project.get("wheels") else {}),**extra)
     files=result.pop("files")
     if project:
         from isolated_checks import changed_files
@@ -243,6 +252,18 @@ async def build_proposal(owner,spec,inputs,receipt,token_supplier,secrets,author
             path=row["path"]
             after[path]=(row["body"].encode(),data[path][1] if data[path] else "100644")
         files=changed_files(original,after,secrets)
+        if progress is not None and files:
+            from isolated_checks import patch_text
+            from chat import ChatError
+            try:
+                patch=_redact_text(patch_text(original,files),secrets)
+            except (ChatError, UnicodeError):
+                progress({"step":"diff","unavailable":True})
+            else:
+                # The durable evidence budget is per receipt. Split only after redaction.
+                for offset in range(0,min(len(patch),18000),1800):
+                    progress({"step":"diff","patch":patch[offset:offset+1800],
+                              "shortened":len(patch)>18000,"part":offset//1800+1})
         if project["root"]:
             for row in files:
                 row["path"]=project["root"]+"/"+row["path"]

@@ -106,11 +106,59 @@ def overview(store, owner, settings=None, now=None):
 
 
 class SmartWorkMixin:
+    def _guided_default(self):
+        if not self.owner:
+            return False
+        with self.store.lock:
+            db=self.store.db
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guided_defaults'").fetchone():
+                return False
+            return bool(db.execute("SELECT 1 FROM guided_defaults WHERE owner=?",(self.owner,)).fetchone())
+
+    def set_guided_default(self, enabled):
+        def action():
+            owner=self._require()
+            if type(enabled) is not bool:
+                raise ChatError("Choose whether to use Guided Auto by default.")
+            if enabled and not self._confirm_native("Use Guided Auto in saved conversations?",
+                    "When you open a regular chat in Auto, APRIL can adjust reasoning through High during "
+                    "a task. Higher levels can use more plan allowance. Manual settings still apply. "
+                    "Each new request requires separate approval before adding any suggested tools or apps."):
+                return False
+            if self._require()!=owner:
+                return False
+            with self.store.lock, self.store.db:
+                self.store.db.execute("CREATE TABLE IF NOT EXISTS guided_defaults(owner TEXT PRIMARY KEY)")
+                if enabled:
+                    self.store.db.execute("INSERT OR IGNORE INTO guided_defaults VALUES(?)",(owner,))
+                else:
+                    self.store.db.execute("DELETE FROM guided_defaults WHERE owner=?",(owner,))
+            return True
+        return self._action(action)
+
     def usage_overview(self, settings=None):
-        return self._action(lambda: overview(self.store, self._require(), settings))
+        from usage_signals import latest
+        def read():
+            owner = self._require()
+            return {**overview(self.store,owner,settings), "signals":latest(self.store,owner)}
+        return self._action(read)
 
     def _guided_request(self, owner, text, options):
+        from connections import turn_subset
         extra = proposed_tools(text, options, self.connection_state)
+        # Multi-app hints use the current typed message only. Never silently
+        # fall back to "all", or select a partial set if one account is missing.
+        if not options.get("connector") and text and len(text)<=16000 and not _NO_EXTRA.search(text):
+            names = sorted(set(suggestions(text)["apps"]))
+            if len(names)>1 and all(self.connection_state.get(p) for p in names):
+                proposal = "apps:"+",".join(names)
+                if turn_subset(proposal):
+                    extra["connector"] = proposal
+        selection=extra.get("connector","")
+        apps=turn_subset(selection) or ((selection,) if selection else ())
+        def identities():
+            return tuple((self.connections.get(owner,p) or {}).get("connection_id") for p in apps)
+        initial=identities()
         if extra.get("browser") and (not self.browser or self.browser.owner != owner):
             extra.pop("browser")
         if extra.get("execute") and not self.execution.status()["enabled"]:
@@ -120,7 +168,7 @@ class SmartWorkMixin:
         if extra:
             descriptions = {
                 "web": "Search the public web using model-generated queries.",
-                "connector": "Read from " + PROVIDERS.get(extra.get("connector"), "") + " and share results with the model. Opted-in context may include earlier reads.",
+                "connector": "Read from " + ", ".join(PROVIDERS[app] for app in apps) + " and share results with the model. Opted-in context may include earlier reads.",
                 "images": "Use the separately connected image service. Its charges may apply.",
                 "browser": "Use the enabled browser session. Page contents may reach the model.",
                 "execute": "Allow restricted edits and commands in the selected local folder, including running tests.",
@@ -130,4 +178,6 @@ class SmartWorkMixin:
                     detail + "\n\nThis includes follow-up steps of the same task. Existing action approvals still apply. "
                     "Cancel to keep your draft and select tools yourself.") or self._require() != owner:
                 raise ChatError("Guided Auto cancelled. Your draft is still available.")
+            if identities()!=initial or not all(self.connection_state.get(p) for p in apps):
+                raise ChatError("A connection changed. Review the apps again before sending.")
         return {**options, **extra, "adaptive_effort": True}

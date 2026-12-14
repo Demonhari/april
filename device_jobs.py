@@ -38,6 +38,56 @@ def dialogue(row):
     return {"dialogue":pairs,"revision":digest}
 
 
+def launch_seal(account, owner, ident, created, spec):
+    """Bind the reviewed instructions to this worker, owner, job and device configuration."""
+    raw=json.dumps([owner,ident,created,spec],sort_keys=True).encode()
+    return hmac.new(account["device_key_sha256"].encode(),raw,hashlib.sha256).hexdigest()
+
+
+def project_view(worker, owner, row):
+    spec=row["spec"]
+    if not spec.get("session",{}).get("phone"):
+        return {}
+    account=worker.account(owner)
+    with worker.lock:
+        original=worker.db.execute("SELECT device_seal FROM jobs WHERE owner=? AND id=?",
+                                   (owner,row["id"])).fetchone()
+    if not original or not account.get("device_key_sha256"):
+        return {}
+    seal=launch_seal(account,owner,row["id"],row["created"],spec)
+    if not hmac.compare_digest(original[0],seal):
+        return {}
+    from work_engine import _redact_text
+    secrets=(account["api_key"],account["chatgpt_access_token"],*account["providers"].values())
+    review=json.dumps(spec,ensure_ascii=False,indent=2,sort_keys=True)
+    if _redact_text(review,secrets)!=review:
+        return {}
+    expires=row["created"]+86400
+    events=[e["result"] for e in row["evidence"] if e.get("namespace")=="worker"
+            and e.get("tool")=="project_progress" and isinstance(e.get("result"),dict)]
+    view={"review":review,"expires":expires,"events":events,"omitted":row["evidence_omitted"]}
+    if row["state"]=="waiting_device" and row["created"]<=worker.clock()<expires:
+        view["revision"]=hashlib.sha256(seal.encode()).hexdigest()
+    return {"project":view}
+
+
+def launch(worker, owner, ident, payload, error):
+    from remote_worker import validate_job
+    if not isinstance(payload,dict) or set(payload)!={"revision"}:
+        raise error("Review the exact project run.")
+    with worker.lock,worker.db:
+        row=worker.detail(owner,ident)
+        revision=project_view(worker,owner,row).get("project",{}).get("revision")
+        if not revision or payload["revision"]!=revision:
+            raise error("This run is unavailable or has already been decided. Refresh it.",409)
+        validate_job(row["spec"],worker.account(owner))
+        updated=worker.db.execute("""UPDATE jobs SET state='queued'
+                 WHERE owner=? AND id=? AND state='waiting_device' AND source='manual'""",(owner,ident))
+        if updated.rowcount!=1:
+            raise error("Refresh this job before continuing.",409)
+        return {"id":ident,"state":"queued"}
+
+
 def request(worker,method,parts,headers,payload,error):
     auth=headers.get("Authorization","")
     if not isinstance(auth,str) or not re.fullmatch("Device [A-Za-z0-9_-]{43,100}",auth):
@@ -60,7 +110,10 @@ def request(worker,method,parts,headers,payload,error):
     if len(parts) in (2,3) and parts[0]=="jobs" and re.fullmatch("[a-f0-9]{32}",parts[1]):
         if method=="GET" and len(parts)==2:
             row=worker.detail(owner,parts[1])
-            return {key:row[key] for key in ("id","state","result","error")}|{"title":row["spec"]["title"]}|dialogue(row)
+            return ({key:row[key] for key in ("id","state","result","error")}
+                    |{"title":row["spec"]["title"]}|dialogue(row)|project_view(worker,owner,row))
+        if method=="POST" and parts[2:]==["launch"]:
+            return launch(worker,owner,parts[1],payload,error)
         if (method=="POST" and parts[2:]==["reply"] and isinstance(payload,dict) and
                 set(payload)=={"prompt","model","revision","request_key"}):
             with worker.lock:
@@ -74,5 +127,6 @@ def request(worker,method,parts,headers,payload,error):
                     "title":"Conversation · "+prompt.strip()[:90],"prompt":prompt,"dialogue":previous["dialogue"]},
                     payload["request_key"],source="mobile",parent_id=parts[1])
         if method=="POST" and parts[2:]==["cancel"] and payload=={}:
-            return worker.cancel(owner,parts[1])
+            row=worker.cancel(owner,parts[1])
+            return {key:row[key] for key in ("id","state")}
     raise error("Unsupported device operation.",404)

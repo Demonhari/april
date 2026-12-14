@@ -475,6 +475,9 @@ def _import_payload(store, owner, payload, as_shared=False):
     result = {"project": project, "chats_added": 0, "chats_extended": 0, "documents_added": 0, "documents_updated": 0,
               "files_added": 0, "images_added":0, "space_added":0, "space_updated":0, "conflicts": [], "shared_copy": as_shared, "instructions_updated": False, "instructions_preserved_locally": False}
     with store.lock, store.db:
+        if not as_shared:
+            from conversation_moves import sync_filter
+            payload = sync_filter(store.db, owner, payload)
         if as_shared:
             base = project[:70] + " (shared)"
             project = base

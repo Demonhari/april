@@ -123,6 +123,8 @@ class Schedules:
                                       ("watch_stop", "TEXT NOT NULL DEFAULT ''")):
                 if name not in columns:
                     store.db.execute("ALTER TABLE schedules ADD COLUMN "+name+" "+declaration)
+            import responsibility_rules
+            responsibility_rules.schema(store.db)
             store.db.execute("""CREATE TABLE IF NOT EXISTS monitor_events(
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL,
                 schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
@@ -134,6 +136,8 @@ class Schedules:
         if owner is not None:
             _owner(owner)
         with self.store.lock, self.store.db:
+            self.store.db.execute("""DELETE FROM responsibility_rules WHERE (? IS NULL OR owner=?) AND
+                schedule_id IN (SELECT id FROM schedules WHERE state='running')""", (owner, owner))
             query = "UPDATE schedules SET state='interrupted',enabled=0,last_error='Previous run was interrupted. Review its chat before enabling again.' WHERE state='running'"
             self.store.db.execute(query+(" AND owner=?" if owner is not None else ""), (owner,) if owner is not None else ())
 
@@ -169,6 +173,7 @@ class Schedules:
                 raise ScheduleError("Scheduled task not found.")
             if row["state"] == "running":
                 raise ScheduleError("Wait for the running scheduled task to finish.")
+            self.store.db.execute("DELETE FROM responsibility_rules WHERE schedule_id=? AND owner=?", (ident, owner))
             if delete:
                 self.store.db.execute("DELETE FROM schedules WHERE owner=? AND id=?", (owner, ident))
             elif enabled and row["watch_stop"]:
@@ -204,7 +209,7 @@ class Schedules:
             if not changed:
                 raise ScheduleError("Scheduled task is not running.")
 
-    def finish(self, owner, ident, chat_id, error="", now=None):
+    def finish(self, owner, ident, chat_id, error="", now=None, *, pause=False):
         _owner(owner)
         now = _now(now)
         if not isinstance(error, str):
@@ -217,7 +222,9 @@ class Schedules:
                 self.store._require(owner, chat_id)
             interval = row["interval_seconds"]
             # Failed/uncertain runs pause instead of silently spending allowance on retries.
-            enabled = bool(interval and not error)
+            enabled = bool(interval and not error and not pause)
+            if pause or error:
+                self.store.db.execute("DELETE FROM responsibility_rules WHERE schedule_id=? AND owner=?", (ident, owner))
             if row["watch_limit"]:
                 stop = ""
                 if not error and row["monitor_state"] in {"matched", "changed"}:
@@ -245,7 +252,7 @@ class Schedules:
                 else:
                     due += (max(0, int((now-due)//interval))+1)*interval
             self.store.db.execute("UPDATE schedules SET enabled=?,state=?,next_due=?,chat_id=?,last_error=? WHERE owner=? AND id=?",
-                (int(enabled), "queued" if enabled else "failed" if error else "complete", due, chat_id, str(error)[:500], owner, ident))
+                (int(enabled), "queued" if enabled else "failed" if error else "paused" if pause else "complete", due, chat_id, str(error)[:500], owner, ident))
 
     def configure_monitor(self, owner, ident, mode="change", match_text=""):
         """Monitor the actual selected read-tool evidence, not variable model prose."""
@@ -262,6 +269,7 @@ class Schedules:
             if row["state"]=="running":raise ScheduleError("Wait for this scheduled run to finish before changing its monitor.")
             if row["watch_limit"]:
                 raise ScheduleError("Create a new watch to change its reviewed stop condition.")
+            self.store.db.execute("DELETE FROM responsibility_rules WHERE schedule_id=? AND owner=?", (ident,owner))
             self.store.db.execute("UPDATE schedules SET notify_mode=?,match_text=?,evidence_digest='',last_matched=0,monitor_state=? WHERE owner=? AND id=?",
                 (mode,match_text,"off" if mode=="always" else "waiting_for_baseline",owner,ident))
             return True

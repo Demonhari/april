@@ -47,7 +47,7 @@ def integrations(value):
 
 
 def validate_manifest(value):
-    allowed = {"schema_version", "id", "version", "name", "description", "instructions", "extensions", "providers", "integrations"}
+    allowed = {"schema_version", "id", "version", "name", "description", "instructions", "extensions", "providers", "integrations", "panel", "assistant"}
     required = {"schema_version", "id", "version", "name", "instructions"}
     if not isinstance(value, dict) or set(value) - allowed or not required <= set(value):
         raise ChatError("Use the documented data-only plugin schema. Scripts, hooks, credentials and extra fields are not supported.")
@@ -94,6 +94,13 @@ def validate_manifest(value):
     result["providers"] = providers[:]
     if "integrations" in value:
         result["integrations"] = integrations(value["integrations"])
+    if "panel" in value:
+        from plugin_interactions import validate_panel
+        result["panel"] = validate_panel(value["panel"])
+    if "assistant" in value:
+        from plugin_interactions import assistant_data
+        profile = assistant_data({**result, "assistant": value["assistant"]})
+        result["assistant"] = {k: profile[k] for k in ("knowledge", "recommended_tools")}
     if len(_canonical(result).encode("utf-8")) > MAX_BYTES:
         raise ChatError("The package exceeds the 128 KB limit.")
     return result

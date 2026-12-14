@@ -9,13 +9,12 @@ from pathlib import Path
 import secrets
 import sqlite3
 import time
-import unicodedata
 
 from chat import ChatError
 from plugin_catalog import discover
 from plugin_catalog_sources import validate_catalog, catalog_bytes
 from plugin_packages import _unique_object
-from work_engine import _redact_text
+from plugin_interactions import check_public_text
 
 ROOT = Path(__file__).resolve().parent
 TITLE = "APRIL workflow marketplace"
@@ -58,11 +57,7 @@ def submit(db, payload, revision, now):
     package = manifest["id"]
     if package.split(".")[0]=="april" or not allowed(manifest):
         raise ValueError()
-    for field in ("name","instructions","description"):
-        value = manifest[field]
-        if _redact_text(value)!=value or any(unicodedata.bidirectional(c) in
-                {"LRE","RLE","LRO","RLO","PDF","LRI","RLI","FSI","PDI"} for c in value):
-            raise ValueError()
+    check_public_text(manifest)
     existing = db.execute("SELECT version FROM listings WHERE package=?", (package,)).fetchone()
     if revision:
         if not existing or version(manifest["version"])<=version(existing[0]):

@@ -190,6 +190,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
         self._discard_capture()
         self._stop_build()
         self._checkins={}
+        self._space_live=None
         self._follow_permissions={}
         self._lock_private_chats("account changed")
         self._message_render_cache.clear()
@@ -607,6 +608,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                     "projects":self.store.projects(self.owner) if self.owner else [],
                     "settings":self.store.settings(self.owner) if self.owner else None,
                     "connections":dict(self.connection_state),
+                    "guided_default":self._guided_default(),
                     "write_connections":dict(self.write_state),
                     "pending_workspace":snapshot_metadata(self.pending_workspace),
                     "reminders":self.store.reminders(self.owner) if self.owner else [],
@@ -899,6 +901,11 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                     raise ChatError("Choose an available model.")
                 selected_model=next(row for row in self.models if row["slug"]==model)
                 options=generation_options(options,model=selected_model)
+                from connections import turn_providers, turn_subset
+                # A new subset must originate from the native review below. A saved
+                # continuation has to match the exact recorded connection identities.
+                if turn_subset(options.get("connector")) and resume_run_id is None:
+                    raise ChatError("Choose Guided Auto and confirm the named apps for this request.")
                 if options.pop("guided_auto", False):
                     if (not options.get("auto_route") or _automation is not None or resume_run_id is not None
                             or _turn_materials is not None or not isinstance(text, str) or work_id is not None
@@ -912,7 +919,7 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                             or owner!=self.owner):
                         return {"error":"Extended task cancelled."}
                 options["_model_capabilities"]=selected_model
-                options["providers"]=selected_providers(options.get("connector",""),self.connection_state)
+                options["providers"]=turn_providers(options.get("connector",""),self.connection_state)
                 options["write_providers"]=tuple(p for p in options["providers"] if self.write_state.get(p))
                 # Only internal callers can supply separate turn materials.
                 # Quick chat must neither read nor consume the main composer.
@@ -1036,6 +1043,9 @@ class Bridge(SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMix
                     ledger.step(owner,run_id,"Context sources",{"sources":grants["sources"]},kind="configuration")
                 if selected is self.store:
                     options["_on_usage"]=lambda usage: record_usage(selected,owner,model,usage)
+                    from usage_signals import observe
+                    options["_on_plan_signal"]=lambda event, retry: observe(selected, owner, model, event, retry)
+                    options["_on_effort_change"]=lambda entry: ledger.step(owner,run_id,"Thinking adjusted",entry,kind="configuration")
                 if routed:
                     ledger.step(owner,run_id,"Matched skills",{"skills":routed},kind="configuration")
                 if options.get("auto_route"):

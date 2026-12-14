@@ -168,9 +168,17 @@ class RemoteWorkCapabilitiesMixin:
                          "Automatic import follows your worker settings. Concurrent edits create separate copies. "
                          "Later Mac messages stay local until you share them again. Unlink to stop appending.")
             if "check" in checked.get("code",{}):
-                notice=("Use server plan allowance for up to two restricted Codex turns on a disposable copy of these GitHub paths. "
+                session=checked.get("session")
+                limit=(f"{session['attempts']} restricted Codex turns within {session['minutes']} minutes"
+                       if session else "two restricted Codex turns")
+                notice=("Use server plan allowance for up to "+limit+" on a disposable copy of these GitHub paths. "
                         "Builds and tests may run in that copy. No external writes, network from commands, publication or extra approvals. "
                         "Only proposed changes to selected paths can return. Inspect the check receipts and verify the final patch.")
+                if session:
+                    notice+=" The worker will keep bounded command output and a diff excerpt in the job evidence."
+                    if session["phone"]:
+                        notice+=(" Share these instructions, check output and changes with the device key holder. "
+                                 "They have 24 hours to start this approved task once or cancel it. No automatic start.")
             if not self._confirm_native("Submit this read-only remote job?",endpoint+"\n\n"+json.dumps(checked,ensure_ascii=False,indent=2)+"\n\n"+notice+project_notice(checked)):return False
             if self.owner!=owner or connection!=self.remote_work.connection_identity(owner):
                 raise ChatError("The account or worker changed. Review the task again.")
@@ -359,6 +367,24 @@ class RemoteWorkCapabilitiesMixin:
             worker=self.remote_work.connection_identity(owner)
             if operation not in ("list","hostList") and (not isinstance(name,str) or not re.fullmatch(r"[\w .-]{1,60}",name) or not name.strip()):
                 raise ChatError("Give this environment a short name.")
+            if operation=="inspect":
+                if not re.fullmatch("[a-f0-9]{32}",name):
+                    raise ChatError("Choose a project receipt.")
+                row=asyncio.run(self.remote_work.request(owner,"GET","/v1/jobs/"+name))
+                if owner!=self.owner or worker!=self.remote_work.connection_identity(owner) or row.get("id")!=name:
+                    raise ChatError("The worker or account changed. Refresh the job list.")
+                job=validate_job(row.get("spec"))
+                if "project" not in job.get("code",{}) or "watch" in job:
+                    raise ChatError("Choose a one-time project receipt.")
+                evidence=row.get("evidence",[])
+                if not isinstance(evidence,list) or len(evidence)>100:
+                    raise ChatError("This worker returned an invalid receipt.")
+                events=[e["result"] for e in evidence if isinstance(e,dict) and e.get("namespace")=="worker"
+                        and e.get("tool") in ("project_progress","isolated_check") and isinstance(e.get("result"),dict)]
+                result={"events":events,"omitted":bool(row.get("evidence_omitted"))}
+                if row.get("state")=="completed":
+                    result["code"]={**job["code"],"project":{**job["code"]["project"],"previous":name}}
+                return result
             if operation in ("hostList","hostLoad","hostSave","hostRemove"):
                 from worker_environments import validate
                 config=self.remote_work.config(owner)

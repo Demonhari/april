@@ -31,6 +31,16 @@
     <label><input type="checkbox" id="remote-packages">Stage verified public npm lockfile dependencies</label>
     <label><input type="checkbox" id="remote-wheels">Stage Python wheels from my worker using april-wheels.json (Python checks only)</label>
     <label class="stack-field">Continue from completed project job ID<input id="remote-previous" maxlength="32"></label>
+    <fieldset id="remote-session" hidden><legend>One-time project session</legend>
+    <label><input type="checkbox" id="remote-session-enable">Keep check output and a diff preview on the worker</label>
+    <div id="remote-session-options" hidden>
+      <div class="field-grid">
+        <label>Maximum coding turns<input id="remote-attempts" type="number" min="1" max="6" value="2"></label>
+        <label>Total minutes<input id="remote-session-minutes" type="number" min="1" max="60" value="15"></label>
+      </div>
+      <label id="remote-wait-row"><input type="checkbox" id="remote-wait">Wait for phone approval before starting. The device key holder can inspect the task, start it once within 24 hours and view its check results.</label>
+      <p class="caption">Each repair uses plan allowance. Work stops after a confirmed check, the selected limits or an interruption. A completed job can be continued from its receipt.</p>
+    </div></fieldset>
     <label><input type="checkbox" id="remote-track">Scheduled checks only · follow new branch commits</label>
     <label>Save setups on<select id="environment-place"><option value="local">This Mac</option><option value="host">Connected worker</option></select></label>
     <label class="stack-field">Reusable setup<input id="environment-name" maxlength="60" placeholder="e.g. Frontend checks"></label>
@@ -250,6 +260,53 @@
     }
   }
   $("remote-service-refresh").onclick = refreshService;
+  function clearRunOptions(){
+    $("remote-session-enable").checked=$("remote-wait").checked=false;
+    $("remote-session-options").hidden=true;
+    $("remote-attempts").value="2";$("remote-session-minutes").value="15";
+  }
+  $("remote-session-enable").onchange=()=>{
+    if($("remote-session-enable").checked)$("remote-session-options").hidden=false;
+    else clearRunOptions();
+  };
+  function fillProject(c){
+    clearRunOptions();
+    $("remote-code-repo").value=c.repository;$("remote-code-branch").value=c.branch;
+    $("remote-code-sha").value=c.base_sha;$("remote-code-paths").value=c.paths.join("\n");
+    $("remote-check").value=c.check;$("remote-entire").checked=true;$("remote-root").value=c.project.root;
+    $("remote-wheels").checked=c.project.wheels===true;$("remote-packages").checked=c.project.packages;
+    $("remote-previous").value=c.project.previous;$("remote-track").checked=false;
+  }
+  function projectReceipt(card,job,stamp){
+    const inspect=el("button","","Inspect project checks"),details=el("div");
+    card.append(inspect,details);
+    inspect.onclick=async()=>{
+      const data=await action(()=>api().worker_environment("inspect",job.id));
+      if(!same(stamp)||!data)return;
+      details.replaceChildren();
+      if(data.omitted)details.append(el("p","note","Some earlier records were omitted."));
+      if(!data.events.length)details.append(el("p","caption","No check evidence yet."));
+      for(const event of data.events){
+        const value=event.step==="diff"?event.patch:event.output;
+        const label=event.step==="diff"?"Proposed diff · project-relative paths"+(event.part>1?" · part "+event.part:""):event.step==="check"?
+          "Turn "+event.attempt+" · exit "+event.exit:event.step==="start"?
+          "Started turn "+event.attempt+" of "+event.limit:
+          (event.observed_zero_exit?"Confirmed zero exit":"No confirmed zero exit")+" · "+event.final;
+        details.append(el("p","caption",label+(event.shortened?" · excerpt":"")+(event.unavailable?" · unavailable":"")));
+        if(value)details.append(el("pre","evidence-json",value));
+      }
+      if(!data.code)return;
+      const resume=el("button","","Use this project and its proposed changes");
+      resume.onclick=()=>{
+        if(!same(stamp))return;
+        fillProject(data.code);
+        coding.open=true;
+        $("remote-work-result").textContent="Loaded this project. Review the new task, model and prior job before submitting.";
+        $("remote-work-prompt").focus();
+      };
+      details.append(resume);
+    };
+  }
   async function refresh() {
     if (!cap().connected) return;
     const saved = generation;
@@ -261,6 +318,7 @@
       row.append(el("strong", "grow", String(job.title || "Remote task")), el("span", "caption", String(job.state || "unknown")));
       card.append(row);
       if(cap().info?.project_supported)card.append(el("p","caption","Job ID "+job.id));
+      if(job.project_check)projectReceipt(card,job,saved);
       window.aprilReviewDispatch?.(card, job);
       if (job.error) card.append(el("p", "note", String(job.error)));
       if (["completed", "failed", "interrupted", "cancelled", "paused"].includes(job.state)) {
@@ -381,11 +439,7 @@
       if(place!==$("environment-place").value)return;
       if(!same(stamp)||!value)return;
       if(op==="load"){
-        const c=value.code;
-        name.value=id;$("remote-code-repo").value=c.repository;$("remote-code-branch").value=c.branch;
-        $("remote-code-sha").value=c.base_sha;$("remote-code-paths").value=c.paths.join("\n");
-        $("remote-check").value=c.check;$("remote-entire").checked=true;$("remote-root").value=c.project.root;
-        $("remote-wheels").checked=c.project.wheels===true;$("remote-packages").checked=c.project.packages;$("remote-previous").value=c.project.previous;$("remote-track").checked=false;
+        name.value=id;fillProject(value.code);
         $("remote-work-result").textContent=value.pending?"Latest task was not confirmed complete. Check the prior job ID.":"Setup loaded. Review paths and previous job before submitting.";
       }else{
         select.replaceChildren();for(const item of value)select.add(new Option(item,item));
@@ -396,6 +450,13 @@
   async function sourceTask(schedule){
     const stamp=generation, {title,prompt,model}=spec(), code=sourceSettings();
     const value={title,prompt,model,web:false,providers:["github"],code};
+    if(!$("remote-session").hidden&&$("remote-session-enable").checked){
+      if(schedule||!code.project||!code.check||code.project.track_branch){
+        $("remote-work-result").textContent="Use a pinned project, isolated check and one-time review for this session.";return;
+      }
+      value.session={attempts:$("remote-attempts").valueAsNumber,minutes:$("remote-session-minutes").valueAsNumber,
+        phone:$("remote-wait").checked};
+    }
     if(schedule){
       const first=new Date($("remote-work-first").value).getTime()/1000;
       const interval=$("remote-work-interval").valueAsNumber*60;
@@ -412,7 +473,8 @@
     }
     const result=await action(()=>api().submit_remote_job(value));
     if(!same(stamp))return;
-    $("remote-work-result").textContent=result?.id?"Queued proposal "+result.id+". Import the completed result to review the proposed changes.":uiError||"No confirmed submission.";
+    $("remote-work-result").textContent=result?.id?(result.state==="waiting_device"?
+      "Waiting for device approval · "+result.id:"Queued proposal "+result.id+". Import the completed result to review the proposed changes."):uiError||"No confirmed submission.";
     if(result?.id)await refresh();
   };
   $("remote-code-go").onclick=()=>sourceTask(false);
@@ -451,6 +513,7 @@
       $("environment-place").value="local";$("environment-list").replaceChildren();$("environment-name").value="";
       $("pair-hours").value="1";$("pair-status").textContent="";$("pair-turns").value="0";$("pair-all").checked=false;
       $("remote-root").value=$("remote-previous").value="";
+      clearRunOptions();
       $("remote-build-limit").value="1";$("remote-check").value="";$("remote-code-branch").value="main";$("remote-watch-stop").value="limit";
       $("remote-adaptive").checked=false;$("remote-wake").value="";$("remote-adaptive").onchange();
       $("remote-watch-count").value="0";$("remote-watch-carry").checked=false;$("remote-watch-history").value="1";$("remote-watch-carry").onchange();
@@ -475,6 +538,8 @@
     link.disabled=unlink.disabled=draft.disabled;
     handoff.disabled=draft.disabled;handoff.hidden=!value.info?.dialogue_supported;
     $("remote-project").hidden=!value.info?.project_supported;
+    $("remote-session").hidden=!value.info?.session_supported;
+    $("remote-wait-row").hidden=!value.info?.device_supported;
     $("pair-begin").disabled=busy||!current||!!state.private_chat||!!state.private||!!state.temporary;
     $("remote-check-row").hidden=!value.info?.checks_supported;
     $("remote-build-schedule").hidden=!value.info?.checks_supported||!value.info?.watch_supported;

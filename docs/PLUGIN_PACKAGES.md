@@ -83,6 +83,45 @@ Use **Discover workflows → Community marketplace** to open an operator's
 HTTPS origin in your browser. Loading a downloaded file and installing a
 reviewed skill remain separate steps.
 
+## Open a side panel
+
+1. In a regular conversation, open **Capabilities → Manage plugin packages → Discover workflows**. Under **Package type**, choose **Interactive panels** and review the bundled **Writing brief panel**. Install it after checking the instructions and field definitions.
+2. Choose **Open side panel** on the installed package. The controls sit alongside your conversation. Labels and choices come from the package author. Never enter passwords, keys or private details in a form you do not trust.
+3. Enter an editing goal. Optionally open a local TXT, MD or JSON file in the native picker. Files up to 32 KiB open as UTF-8 text. APRIL displays JSON and Markdown as text without rendering, interpreting or validating their contents.
+4. To keep edited text, choose **Review copy** and **Choose new file**, then select a new filename and confirm. Existing files stay unchanged. The text editor may normalize line endings and remove a UTF-8 byte order mark.
+5. **Include this text in the chat draft** starts off. **Review chat draft** shows the exact form data to add. **Add to message** appends that preview to your draft. Select any desired skill and tools separately and check the draft before sending.
+
+Panel contents are temporary. Closing the panel or changing chats or accounts clears them. The panel cannot contact its author, fetch URLs or execute code. A changed package, removed skill or edited skill invalidates the panel. Save a copy before updating the package.
+
+### Create a panel
+
+Choose **Create plugin → Interactive panel**. Add up to twelve fields, choose a file mode and review the resulting package. Each field has a unique lowercase ID starting with a letter, a label, a type and a required checkbox. IDs support digits and underscores. Only choice fields accept an options list. The optional `panel` object in the JSON manifest follows this format.
+
+```json
+{
+  "file": "edit",
+  "fields": [
+    {"id": "goal", "type": "paragraph", "label": "What should change?", "required": true},
+    {"id": "style", "type": "choice", "label": "Style", "required": false, "choices": ["Brief", "Detailed"]}
+  ]
+}
+```
+
+File modes are `none`, `view` and `edit`. Supported field types are `text` (200 characters), `paragraph` (2,400 characters), `integer` (up to nine digits), `toggle` and `choice` (two to twenty options). The total chat draft from a panel is limited to 32,000 characters. File-only panels are supported. Settings define controls and never contain completed form values.
+
+## Browse and share assistants
+
+Open **Assistants → Browse assistant marketplace** or filter **Package type** to **Assistants** in **Discover workflows**. Try **Study guide** offline or load a community directory. Review the instructions, knowledge notes and recommended tools. After installing a template, choose **Create local assistant** and approve the copy. You can select or edit it under **Assistants**. Changing or removing the package later leaves this independent profile unchanged. No default or access permissions change.
+
+Follow these steps to contribute your own assistant.
+
+1. Save its current profile in **Assistants**. Use a public-facing name of up to 80 characters.
+2. Open **Capabilities → Manage plugin packages → Share an assistant**. Choose the assistant, enter a unique public ID such as `personal.tutor`, and set the package version. Keep the knowledge checkbox off unless every note is intended for publication.
+3. Choose **Review public package**. Examine all text for sensitive content. Only the name, description, instructions, suggested tool names, optional notes and package metadata belong in the export. The package contains no automatic account or chat history export. Saving the unencrypted JSON requires a native confirmation and a new filename. A changed profile requires a fresh review.
+4. To publish, open the [community marketplace](../deploy/marketplace/README.md) in your browser, choose **Submit a package**, select the exported JSON, enter a category such as `assistants`, review the full text and confirm submission. A curator must approve it. Anyone who can access a published listing can save a copy.
+
+The optional `assistant` manifest field contains `knowledge` and `recommended_tools`. It uses the package name, description and instructions for the other profile fields. Assistant instructions and knowledge are each limited to 12,000 characters. Upgrade both the marketplace and desktop clients before distributing packages with new fields. Older clients reject catalogs with unfamiliar fields.
+
 ## Save a workflow directory
 
 1. Open **Capabilities → Manage plugin packages → Discover workflows → Community marketplace**.

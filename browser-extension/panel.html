@@ -1,20 +1,27 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><title>APRIL</title>
 <style>
 :root{color-scheme:light dark;font:14px/1.5 system-ui}body{margin:18px}h1{font-size:20px;letter-spacing:.07em}
-textarea,button,select{box-sizing:border-box;padding:10px;border:1px solid #8886;border-radius:10px;font:inherit}
+textarea,button,select,input{box-sizing:border-box;padding:10px;border:1px solid #8886;border-radius:10px;font:inherit;max-width:100%}
 textarea{width:100%;resize:vertical;margin:6px 0}button{cursor:pointer}button:disabled{opacity:.5}
 main{white-space:pre-wrap;overflow-wrap:anywhere}article{padding:12px 0;border-bottom:1px solid #8886}
 #ask{background:#3868cd;color:white}p{font-size:13px}label{display:block;margin-top:12px}
+details{margin-top:16px}summary{cursor:pointer;font-weight:600}select,input{display:block;width:100%;margin:4px 0 10px}
+[hidden]{display:none!important}#choices button{margin:2px 0}#notice{overflow-wrap:anywhere}
 </style>
 <h1>APRIL</h1><main></main>
-<p>Open from the toolbar on a public HTTPS page. Review selected text or element details and the page origin before sharing. Keep private details out of the selection.</p>
+<p>Open from the toolbar on a trusted HTTPS page. Review selected text or element details and the page origin before sharing. Keep private details out of the selection.</p>
 <button id="mark">Annotate an element</button> <button id="read">Use tab selection</button> <button id="clear">New chat</button>
 <details>
 <summary>Navigate this tab</summary>
-<p>Find visible navigation buttons on a trusted HTTPS page. The site decides what each button does. Review one action at a time on your Mac.</p>
+<p>Find visible buttons, tabs, empty search and title fields, and filters. Changes on signed-in sites may be saved immediately. Review each action on your Mac.</p>
 <button id="scan">Find actions</button>
-<div id="choices" hidden><label>Action <select id="control"></select></label>
-<button id="activate">Review tab action</button></div>
+<div id="choices" hidden><p id="scope"></p><label>Action <select id="control"></select></label>
+<label id="entry" hidden>Text to enter <input id="draft" maxlength="180" autocomplete="off" placeholder="Keep sensitive details out"></label>
+<button id="from-reply" hidden>Copy last reply to field draft</button>
+<label id="selection" hidden>Option <select id="option"></select></label>
+<button id="activate">Review tab action</button>
+<button id="describe">Use controls as chat context</button>
+<p>Context replaces the selected text with a draft list of controls and filter choices. It excludes field contents. Review before sending.</p></div>
 </details>
 <label id="source" hidden>Selected text<textarea id="excerpt" rows="5" maxlength="5000"></textarea></label>
 <label>Optional installed plugin ID<input id="plugin" maxlength="80"></label>

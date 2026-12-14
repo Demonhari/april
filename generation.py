@@ -25,9 +25,9 @@ def generation_options(value, model=None):
     mode = value.get("mode", "chat")
     if not isinstance(mode, str) or mode not in {"chat", "work", "code", "research"}:
         raise ChatError("Invalid experience.")
-    from connections import PROVIDERS
+    from connections import PROVIDERS, turn_subset
     connector = value.get("connector", "")
-    if not isinstance(connector, str) or connector not in {"", "all", *PROVIDERS}:
+    if not isinstance(connector, str) or (connector not in {"", "all", *PROVIDERS} and not turn_subset(connector)):
         raise ChatError("Invalid connected-app selection.")
     extensions = value.get("extensions", [])
     if (not isinstance(extensions, list) or len(extensions) > 12

@@ -12,7 +12,7 @@ The preview runs locally. It does not send the draft, invoke the model or query 
 
 Combined context uses the signed-in account and the current project. Ungrouped chats share an ungrouped scope. Temporary chats, private chats, archived chats and the current chat are excluded as source chats. This preview covers only the additional combined context. Custom instructions, reviewed memories, conversation history and independent project retrieval have separate controls.
 
-Each match contains up to 400 characters. APRIL selects up to six distinct excerpts by relevance, reserving space for each source type with a match. It applies the local sensitivity and memory opt-out filters. These filters cannot detect every private detail.
+Each match contains up to 400 characters. By default APRIL selects up to six distinct excerpts by relevance, reserving space for each source type with a match. It applies the local sensitivity and memory opt-out filters. These filters cannot detect every private detail.
 
 | Identifier | Source and bound |
 | --- | --- |
@@ -21,3 +21,12 @@ Each match contains up to 400 characters. APRIL selects up to six distinct excer
 | f followed by a file ID and @offset | Up to eight matched passages from linked files with retrieval enabled for this project |
 
 The **Context sources** work step stores identifiers for the excerpts selected at send time. It does not store a second copy of the excerpts. Turning off combined context clears the app-read index. Existing work records, saved chats and linked files retain their own histories.
+
+## Expand recall and rank sources
+
+With combined context and conversation recall enabled, select **Expand recall and refresh project recaps** in Memory and approve the expanded scope. This setting applies separately to each account on this Mac.
+
+- Ask “Catch me up” or “Give me a project overview” to include recent user statements about goals, deadlines, decisions and progress. The list is rebuilt when you preview or send. Treat earlier statements as historical context.
+- Expanded recall examines up to 1,800 eligible user messages with a 720,000-character candidate budget, up to 120 reads from currently selected and unchanged apps over the previous 30 days, and the same linked project files. Older messages are filtered by the terms in the request. Up to 16 excerpts of 400 characters each can be sent. Other personalization and retrieval controls still operate independently.
+- Choose **Preview sources for my draft** and set any match to **Prefer when relevant**, **Default ranking** or **Lower priority**. The preference changes the order of matching excerpts in combined context. It does not exclude a source. Archiving a chat removes it from combined retrieval. Editing a draft or changing an account invalidates a stale preview.
+- The Mac keeps up to 500 source rankings as project-scoped fingerprints and weights. These values stay out of model input. Disabling expanded recall or combined context clears the rankings. No live app query runs as part of the preview.

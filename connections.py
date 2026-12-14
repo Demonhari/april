@@ -602,6 +602,26 @@ async def dispatch(call,provider,token_supplier=None):
         return {"error":"Connected-app read failed or was not authorized. Check the connection and requested resource."}
 
 # Multi-app reads are explicitly selected for each turn; each uses its own token.
+def turn_subset(selection):
+    """Canonical multi-app selection for a reviewed Auto turn and its checkpoint."""
+    if not isinstance(selection, str) or not selection.startswith("apps:") or len(selection)>160:
+        return ()
+    names = selection[5:].split(",")
+    if (not 2 <= len(names) <= len(PROVIDERS) or names != sorted(set(names))
+            or any(name not in SCHEMAS for name in names)):
+        return ()
+    return tuple(names)
+
+
+def turn_providers(selection, connected):
+    subset = turn_subset(selection)
+    if not subset:
+        return selected_providers(selection, connected)
+    if not all(connected.get(name) for name in subset):
+        raise ConnectionError("A selected app is disconnected. Review the task again.")
+    return subset
+
+
 def selected_providers(selection, connected):
     if not isinstance(selection, str):
         raise ConnectionError("Invalid connected-app selection.")

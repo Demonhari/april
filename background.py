@@ -69,6 +69,8 @@ def run_job(bridge, job):
     chunks = []
     observations = []
     should_notify = True
+    reaction = rule = None
+    pause = False
     error = ""
     status = "failed"
     account, store, ledger, schedules = bridge.account, bridge.store, bridge.ledger, bridge.schedules
@@ -89,6 +91,9 @@ def run_job(bridge, job):
                 raise asyncio.CancelledError()
             if monitors is not None and monitor_scope is not None:
                 monitors.current(owner, ident, monitor_scope)
+                if rule:
+                    with store.lock:
+                        rules.check(monitors, owner, ident, rule)
             if briefings is not None and briefing_scope is not None:
                 briefings.current(owner, ident, briefing_scope)
             if profiles is not None and profile_scope is not None:
@@ -103,10 +108,17 @@ def run_job(bridge, job):
 
     try:
         current_owner()
+        import responsibility_rules as rules
         from responsibility_monitors import ResponsibilityMonitors
         monitors = ResponsibilityMonitors(store)
         monitor_context = monitors.context(owner, ident)
         monitor_scope = monitor_context["scope_digest"] if monitor_context else None
+        if monitor_context:
+            with store.lock:
+                rule = rules.get(store.db, owner, ident)
+                rules.check(monitors, owner, ident, rule)
+            if rule:
+                rules.check_connections(rule, owner, providers, bridge.connections)
         if monitor_context and monitor_context.get("observation"):
             # Locally linked saved evidence is a real read source even when no
             # provider tool is needed. Its digest excludes clock/event churn.
@@ -157,6 +169,8 @@ def run_job(bridge, job):
                 raise ScheduleError("This app was not authorized for the scheduled task.")
             value = await asyncio.to_thread(bridge.connections.token, owner, provider)
             current_owner()
+            if rule:
+                rules.check_connections(rule, owner, providers, bridge.connections)
             return value
         async def execute(call):
             current_owner()
@@ -173,6 +187,31 @@ def run_job(bridge, job):
                 observations.append(json.loads(bounded({"tool":str(call.get("namespace") or "")+"."+str(call.get("name","")),
                     "arguments":call.get("arguments",""),"result":result},12000)))
         options["_on_tool_result"] = tool_result
+        async def monitored_work():
+            nonlocal reaction, pause
+            await chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
+                                  execute=execute, on_activity=activity, options=options)
+            if not rule:
+                return
+            rules.check_connections(rule, owner, providers, bridge.connections)
+            with bridge.guard, store.lock:
+                current_owner()
+                reaction = schedules.observe(owner, ident, observations, chat_id)
+                action = rules.consume(monitors, owner, ident, rule, reaction, chat_id, "".join(chunks))
+                if not action:
+                    return
+                pause = not action["remaining"]
+                request = action.pop("prompt", None)
+                ledger.step(owner, run_id, "Responsibility rule triggered", action, kind="configuration")
+            if request:
+                activity("Preparing reviewed follow-up analysis")
+                delta("\n\n### Follow-up analysis\n\n")
+                await stream(ScopedAccount(), job["model"],
+                             [{"role": "user", "content": request}], delta,
+                             options={"web": False}, on_activity=activity)
+                current_owner()
+                ledger.step(owner, run_id, "Follow-up analysis completed", action, kind="configuration")
+
         async def work():
             with bridge.guard:
                 bridge.loop = asyncio.get_running_loop()
@@ -184,8 +223,7 @@ def run_job(bridge, job):
                     await asyncio.wait_for(stream(ScopedAccount(), job["model"], prompt, delta,
                         options={"web": False}, on_activity=activity), min(MAX_RUN_SECONDS, 180))
                 else:
-                    await asyncio.wait_for(chat_with_tools(ScopedAccount(), job["model"], prompt, delta,
-                        execute=execute, on_activity=activity, options=options), MAX_RUN_SECONDS)
+                    await asyncio.wait_for(monitored_work(), MAX_RUN_SECONDS)
             except TimeoutError:
                 duration = "three-minute" if profile_scope is not None else "15-minute"
                 raise ScheduleError("The scheduled run reached its " + duration + " limit. Review its result before enabling it again.") from None
@@ -226,8 +264,11 @@ def run_job(bridge, job):
                         error = error or "Could not save the scheduled work record. Review its chat before enabling it again."
                 try:
                     if not error:
-                        should_notify = schedules.observe(owner, ident, observations, chat_id)["notify"]
-                    schedules.finish(owner, ident, chat_id, error)
+                        should_notify = (reaction or schedules.observe(owner, ident, observations, chat_id))["notify"]
+                    if pause:
+                        schedules.finish(owner, ident, chat_id, error, pause=True)
+                    else:
+                        schedules.finish(owner, ident, chat_id, error)
                 except Exception:
                     error = error or "Could not save the schedule's completion. The run will not be retried automatically; reopen APRIL to review it."
         finally:

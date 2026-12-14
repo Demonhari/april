@@ -84,6 +84,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
     <h3>ChatGPT plan</h3>
     <p>Sign-in does not provide APRIL with a live allowance. You can record the figure shown in ChatGPT and its reset time here.</p>
     <button id="usage-provider" type="button">Manage usage in ChatGPT</button>
+    <p id="usage-signal" class="note" role="status"></p>
     <p id="usage-snapshot" class="note"></p>
     <div class="field-grid">
      <label class="stack-field">Remaining (%)<input id="usage-remaining" type="number" min="0" max="100" step="1"></label>
@@ -100,7 +101,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div class="field-grid"><label>Thinking effort<select id="effort"><option value="auto">Auto effort</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select></label><label>Connected apps<select id="connector"><option value="">No connected app</option></select></label></div>
  <label class="check-label"><input id="web" type="checkbox"> Search the web</label>
  <label class="check-label"><input id="guided-auto" type="checkbox"> Guided Auto for this chat</label>
- <p class="caption">Adjust Auto thinking for each message. Ask before adding suggested tools to a task. Keep your model and manual effort choices.</p>
+ <p class="caption">Adjust thinking as the request progresses. APRIL can suggest multiple named apps together. Review the exact tools before granting access for a task. Manual choices take priority.</p>
+ <label class="check-label"><input id="guided-default" type="checkbox"> Start with Guided Auto when opening a saved chat on this Mac</label>
  <label class="check-label"><input id="smart-web" type="checkbox"> Auto mode may search for current facts in this chat</label>
  <details><summary>Search a large file or repository ZIP</summary>
  <p class="caption">Select a file up to 512 MiB. Only the text excerpt is attached. Read from a byte in text, code or CSV, or filter up to 12 PDF pages, 20 slides, 150 Word paragraphs or 40 matching ZIP entries. Document images are omitted.</p>
@@ -356,6 +358,7 @@ function paintMessages(){
    edit.onclick=()=>{const d=$("edit-dialog");$("edit-text").value=m.body;d.returnValue="cancel";d.onclose=async()=>{if(d.returnValue==="save"){const id=await action(()=>api().edit_message(current,m.id,$("edit-text").value,model(),genOptions()));if(id)select(id);}};d.showModal();};
    branch.onclick=async()=>{const id=await action(()=>api().fork_chat(current,m.id));if(id)select(id);};
    controls.append(edit,branch);
+   window.aprilMessageVersions?.(controls,m);
    if(!state.temporary&&!state.private_chat&&m.status==="complete"&&m.body.length<=1200&&m.body.trim()){
     const remember=el("button","","Remember");remember.disabled=localBusy||state.busy;remember.onclick=()=>action(()=>api().remember_message(current,m.id));controls.append(remember);
    }

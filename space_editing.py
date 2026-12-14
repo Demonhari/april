@@ -356,6 +356,54 @@ def _replace(content, operation):
             "note": "Replaced the exact selected passage in this draft. Review the result and save a revision to keep it."}
 
 
+def _mention(content, operation):
+    """Parse one exact, literal suggestion without interpreting prose as code."""
+    _fields(operation, ("type", "text"))
+    text = operation["text"]
+    if not isinstance(text, str) or not 1 <= len(text) <= 1500 or any(c in text for c in "\r\n\t\0"):
+        raise ChatError("Choose one @APRIL edit on a single line.")
+    text = text.strip()
+    result = {"operation": "mention"}
+    if content.get("format") == "xlsx":
+        match = re.fullmatch(r"@APRIL +set +sheet +([1-9]\d?) +([A-Z]{1,3}[1-9]\d{0,4}) *= *(.+)", text, re.I | re.ASCII)
+        if not match:
+            raise ChatError("Try @APRIL set sheet 1 B2 = 42")
+        index, cell, value = int(match[1])-1, match[2].upper(), match[3]
+        sheet = _sheet(content, index)
+        r, c = _coordinate(cell)
+        if r >= len(sheet["rows"]) or c >= len(sheet["rows"][0]):
+            raise ChatError("Choose a cell inside this sheet.")
+        prior = sheet["rows"][r][c]
+        if _formula(prior):
+            raise ChatError("Choose a literal cell. Edit existing formulas in the grid.")
+        # Quote the one field so even quote characters stay part of the value.
+        _paste(content, {"type": "paste", "text": '"' + value.replace('"', '""') + '"',
+                         "sheet": index, "start": cell, "mode": "values"})
+        result.update(target=f"{sheet['name']}!{cell}", before=prior, after=sheet["rows"][r][c],
+                      result_sheet=index, row=r, column=c)
+    else:
+        match = re.fullmatch(r"@APRIL +set +slide +([1-9]\d?) +(title|subtitle|notes|bullet +[1-8]) *= *(.+)", text, re.I | re.ASCII)
+        if not match:
+            raise ChatError("Try @APRIL set slide 1 title = Quarter in review")
+        index, field, value = int(match[1])-1, match[2].lower(), match[3]
+        if index >= len(content["slides"]):
+            raise ChatError("Choose a slide in this presentation.")
+        slide = content["slides"][index]
+        if field.startswith("bullet"):
+            bullet = int(field[-1])-1
+            if bullet >= len(slide.get("bullets", [])):
+                raise ChatError("Choose an existing bullet.")
+            prior = slide["bullets"][bullet]
+            slide["bullets"][bullet] = value
+        else:
+            if field == "subtitle" and field not in slide:
+                raise ChatError("Choose a slide with a subtitle.")
+            prior = slide.get(field, "")
+            slide[field] = value
+        result.update(target=f"Slide {index+1} · {field}", before=prior, after=value, slide=index)
+    return result
+
+
 def transform(kind, title, content, operation):
     """Return a validated draft and provenance; caller must deliberately save."""
     original = validate_content(kind, title, content)
@@ -363,7 +411,11 @@ def transform(kind, title, content, operation):
     if not isinstance(operation, dict):
         raise ChatError("Choose a supported draft operation.")
     op = operation.get("type")
-    if kind == "workbook" and op in ("pivot", "format", "paste", "fill"):
+    if kind in ("workbook", "presentation") and op == "mention":
+        if kind == "workbook":
+            proposed = _workbook(proposed)
+        receipt = _mention(proposed, operation)
+    elif kind == "workbook" and op in ("pivot", "format", "paste", "fill"):
         proposed = _workbook(proposed)
         receipt = {"pivot": _pivot, "format": _format, "paste": _paste, "fill": _fill}[op](proposed, operation)
     elif kind == "presentation" and op == "arrange":

@@ -68,8 +68,13 @@ class BrowserReview(unittest.TestCase):
         self.page = browser.new_page()
 
     def test_preview_styles_without_content(self):
-        self.page.set_content("""<iframe sandbox="allow-scripts"
-          srcdoc="<main style='display:flex;padding:6px'>secret<input value=secret></main>"></iframe>""")
+        # Navigate a local fixture instead of rewriting the initial about:blank
+        # document while Chromium is starting the sandboxed child renderer.
+        self.page.route("**/*",lambda route:route.fulfill(content_type="text/html",body="""
+          <iframe sandbox="allow-scripts"
+          srcdoc="<main style='display:flex;padding:6px'>secret<input value=secret></main>"></iframe>"""))
+        self.page.goto("https://preview.example.org/")
+        self.page.frame_locator("iframe").locator("main").wait_for(state="visible")
         cdp = self.page.context.new_cdp_session(self.page)
         rows = preview_layout(cdp)
         self.assertIn("flex",json.dumps(rows))

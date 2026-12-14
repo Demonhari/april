@@ -147,7 +147,7 @@ class RemoteClient:
         if not isinstance(providers,list) or len(providers)>len(PROVIDERS) or any(not isinstance(p,str) or p not in PROVIDERS for p in providers) or type(info.get("allow_web")) is not bool:
             raise RemoteError("The worker returned invalid provider permissions.")
         config["info"]={"models":models,"providers":providers,"allow_web":info["allow_web"],"read_only":True}
-        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported","dialogue_supported","adaptive_supported","linked_supported"):
+        for feature in ("health_supported","email_supported","watch_supported","proposals_supported","checks_supported","device_supported","project_supported","dialogue_supported","adaptive_supported","linked_supported","session_supported"):
             if info.get(feature) is True:config["info"][feature]=True
         if info.get("recovery_supported") is True:
             config["info"]["recovery_supported"]=True
@@ -168,7 +168,9 @@ class RemoteClient:
 
     async def submit(self,owner,spec,*,schedule=None,transport=None,linked=None):
         config=copy.deepcopy(self.config(owner));info=config["info"]
-        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False),"dialogue_supported":info.get("dialogue_supported",False)})
+        checked=validate_job(spec,{"models":info["models"],"providers":dict.fromkeys(info["providers"]),"allow_web":info["allow_web"],"allow_isolated_checks":info.get("checks_supported",False),"dialogue_supported":info.get("dialogue_supported",False),"phone_launch_supported":info.get("device_supported",False)})
+        if "session" in checked and not info.get("session_supported"):
+            raise RemoteError("Upgrade and reconnect the worker before choosing a project session.")
         if linked:
             if not info.get("linked_supported") or remote_threads.prepare(self.store,owner,linked[0],checked)!=linked:
                 raise RemoteError("Review this conversation on a connected, updated device worker.")

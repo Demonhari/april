@@ -91,7 +91,53 @@
         toggle.onclick = async () => { const token = generation; const value = await action(() => api().set_responsibility_monitor(check.id, check.control_digest, !check.enabled), true); if (value && valid(token)) await refresh(); };
         controls.append(toggle);
         if (check.chat_id) { const result = el("button", "", "Open check result"); result.onclick = () => { dialog.close(); select(check.chat_id); }; controls.append(result); }
-        health.append(controls); card.append(health);
+        health.append(controls);
+        if (check.enabled && check.scope_current) {
+          const ruleBox = el("details");
+          const rule = check.rule;
+          ruleBox.append(el("summary", "", rule ? "Follow-up rule · " + rule.effect + " · " + rule.remaining + " left" : "Add a follow-up rule"));
+          const trigger = check.notify_mode === "match" ? "When this text first appears in structured results: " + check.match_text
+            : check.notify_mode === "change" ? "When structured evidence changes after the first check" : "";
+          ruleBox.append(el("p", "caption", trigger || "Select change or match under Notification rule in Schedules."));
+          if (trigger) {
+            const effect = el("select"), limit = el("input"), instruction = el("textarea");
+            effect.setAttribute("aria-label", "Follow-up action");
+            effect.add(new Option("Pause and notify me", "pause"));
+            effect.add(new Option("Queue a work item for review, then pause", "review"));
+            effect.add(new Option("Analyze the report without tools", "analyze"));
+            effect.value = rule?.effect || "pause";
+            instruction.maxLength = 1500; instruction.rows = 3; instruction.value = rule?.instruction || "";
+            instruction.placeholder = "What should happen when the condition is met?";
+            instruction.setAttribute("aria-label", "Follow-up instruction");
+            limit.type = "number"; limit.min = "1"; limit.max = "20"; limit.value = String(rule?.remaining || 1);
+            const count = el("label", "stack-field", "Additional requests before pausing (1–20)");
+            count.append(limit);
+            effect.onchange = () => { instruction.hidden = effect.value === "pause"; count.hidden = effect.value !== "analyze"; };
+            effect.onchange();
+            ruleBox.append(effect, instruction, count, el("p", "caption", "Analysis uses one extra model request per trigger. Pausing, reviewing or changing the responsibility or notification rule clears this permission."));
+            const status = el("p", "note");
+            async function saveRule(spec) {
+              const token = generation;
+              const saved = await action(() => api().set_responsibility_rule(check.id, check.control_digest, spec), true);
+              if (!valid(token)) return;
+              if (saved) await refresh();
+              else status.textContent = uiError || "Rule unchanged.";
+            }
+            const apply = el("button", "", "Review rule");
+            apply.dataset.unavailable = String(check.state === "running");
+            apply.onclick = () => saveRule({effect: effect.value, instruction: effect.value === "pause" ? "" : instruction.value,
+              limit: effect.value === "analyze" ? limit.valueAsNumber : 1});
+            ruleBox.append(apply);
+            if (rule) {
+              const revoke = el("button", "", "Remove follow-up rule");
+              revoke.dataset.unavailable = apply.dataset.unavailable;
+              revoke.onclick = () => saveRule(null); ruleBox.append(revoke);
+            }
+            ruleBox.append(status);
+          }
+          health.append(ruleBox);
+        }
+        card.append(health);
       }
       const controls = el("div", "section-row"), next = el("button", "", "Prepare next action"), review = el("button", "", "Record review"), timeline = el("button", "", "Activity"), edit = el("button", "", "Edit"), toggle = el("button", "", row.state === "active" ? "Pause" : "Resume"), remove = el("button", "", "Remove");
       const note = el("textarea"); note.maxLength = 2000; note.rows = 2; note.placeholder = "Optional review note"; note.setAttribute("aria-label", "Review note for " + row.title);

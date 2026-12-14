@@ -18,6 +18,34 @@ function on(id,fn){
     finally{$(id).disabled=false;}
   };
 }
+function project(item){
+  const view=item.project;
+  $("project").hidden=!view;
+  $("spec").textContent=view?.review||"";
+  $("checks").replaceChildren();
+  $("launch").hidden=!view?.revision;
+  if(!view)return;
+  if(current?.id!==item.id)$("instructions").open=!!view.revision;
+  $("device-expires").textContent=view.revision?"Start by "+new Date(view.expires*1000).toLocaleString():
+    item.state==="waiting_device"?"Approval unavailable. Refresh the job.":"Review the final changes on the Mac before publication.";
+  $("coverage").textContent="Only completed commands matching the selected check appear here. "+
+    (view.omitted?"Earlier evidence was omitted. ":"")+"Output and diffs may contain untrusted content.";
+  for(const step of view.events){
+    const row=document.createElement("p");
+    if(step.step==="start")row.textContent="Turn "+step.attempt+" of "+step.limit;
+    if(step.step==="check")row.textContent="Check exit "+step.exit;
+    if(step.step==="finish")row.textContent=step.observed_zero_exit?
+      "Observed zero exit on the final files for this turn.":"No confirmed passing check for this turn.";
+    if(step.step==="diff")row.textContent=step.unavailable?"Diff unavailable":"Proposed changes · project-relative paths"+(step.part>1?" · part "+step.part:"");
+    if(step.shortened)row.textContent+=" · excerpt";
+    $("checks").append(row);
+    if(step.output||step.patch){
+      const text=document.createElement("pre");
+      text.textContent=step.output||step.patch;
+      $("checks").append(text);
+    }
+  }
+}
 async function load(id){
   const selected=++selection;
   const item=await query("jobs/"+id);
@@ -25,9 +53,10 @@ async function load(id){
   if(current?.id!==item.id)$("followup").value="";
   $("thread").hidden=!item.dialogue;
   $("transcript").textContent=(item.dialogue||[]).map(pair=>"You\n"+pair.question+"\n\nAPRIL\n"+pair.answer).join("\n\n");
+  project(item);
   current=item;$("detail").hidden=false;$("title").textContent=item.title;
   $("phase").textContent=item.state;$("result").textContent=item.result||item.error||"No result yet.";
-  $("cancel").hidden=!["queued","running"].includes(item.state);
+  $("cancel").hidden=!["waiting_device","queued","running"].includes(item.state);
   $("continue").hidden=item.state!=="completed"||!item.result;
 }
 async function refresh(){
@@ -66,6 +95,13 @@ on("reply",async()=>{
 on("cancel",async()=>{
   if(!current||!confirm("Stop "+current.title+"?"))return;
   await query("jobs/"+current.id+"/cancel",{});await refresh();
+});
+on("launch",async()=>{
+  const target=current;
+  if(!target?.project?.revision||!confirm("Use worker allowance for this exact project run? The worker will use a restricted copy. No Git push.\n\n"+target.project.review))return;
+  await query("jobs/"+target.id+"/launch",{revision:target.project.revision});
+  if(target===current)await load(target.id);
+  await refresh();
 });
 on("continue",async()=>{
   if($("prompt").value.trim())return status("Finish your current draft first.");

@@ -18,7 +18,7 @@ _NAVIGATION = frozenset({
     "end_voice", "end_realtime_voice", "cancel_dictation", "close_interactive_preview",
 })
 _PRIVATE_OPERATIONS = frozenset({
-    "rename_chat", "delete_chat", "fork_chat", "edit_message", "send", "retry",
+    "move_conversation", "rename_chat", "delete_chat", "fork_chat", "edit_message", "send", "retry",
     "send_followup", "task_followups", "discard_followup", "task_progress", "work_details",
     "choose_files", "remove_file", "clear_workspace", "copy_text", "calculate", "open_link",
     "save_document", "get_document", "document_history", "restore_document", "revise_document",
@@ -137,7 +137,7 @@ class PrivateChatsMixin:
             if self.owner != owner:
                 raise PrivateChatError("The account changed. Open private chats again.")
             password = secret_prompt("Create private chats" if creating else "Unlock private chats",
-                ("Choose a passphrase of at least 12 characters. APRIL cannot recover it. Only new private conversations are encrypted by this vault; existing chats stay unchanged. "
+                ("Choose a passphrase of at least 12 characters. APRIL cannot recover it. Existing chats stay unchanged unless you explicitly move one into the vault. "
                  "Private chats lock after five minutes of inactivity and when APRIL or your Mac session becomes inactive. Model requests still go to the selected provider."
                  if creating else "Enter this account's private-chat passphrase. It stays in the native application and is never sent to the model or web page."),
                 button="Create" if creating else "Unlock")
@@ -178,6 +178,48 @@ class PrivateChatsMixin:
             self._private_view_chat = ident
             return ident
         return self._action(action, allow_during_work=True)
+
+    def move_conversation(self, chat_id, operation):
+        """Every privacy boundary crossing needs a new native review."""
+        from conversation_moves import move, review
+
+        def action():
+            owner = self._require()
+            if not isinstance(chat_id, str):
+                raise ChatError("Open a conversation first.")
+            source = self._chat_store(owner, chat_id)
+            expected = ("save" if source is self.temporary else
+                        "lock" if source is self.store else "restore")
+            if operation != expected or (expected == "restore" and self._private_view_chat != chat_id):
+                raise ChatError("Open the conversation and review its current privacy setting.")
+            if self.pending_files or self.pending_workspace or self._voice_context or self._realtime_active():
+                raise ChatError("Remove pending attachments and folders and end voice before moving a chat.")
+            if getattr(self, "_pair", None) is not None:
+                raise ChatError("Stop the paired device session before moving a chat.")
+            title, notice, digest = review(source, owner, chat_id, operation)
+            if not self._confirm_native(title, notice):
+                return False
+            if self.owner != owner:
+                raise ChatError("The account changed. Review the move again.")
+            target = self._authenticate_private_chats() if expected == "lock" else self.store
+            if target is None:
+                return False
+            vault = target if expected == "lock" else source if expected == "restore" else None
+
+            def current():
+                return (owner == self.owner and not self.busy and
+                        (vault is None or vault.private_valid()))
+
+            if not current() or self._chat_store(owner, chat_id) is not source:
+                raise ChatError("The session changed. Open the conversation again.")
+            destination = move(source, target, owner, chat_id, digest, current)
+            self._clear_private_materials()
+            if expected == "lock":
+                self._lock_private_chats("conversation moved to the vault")
+                return {"locked": True}
+            return {"chat": destination}
+
+        return self._action(action)
 
     def unlock_private_chats(self):
         def action():

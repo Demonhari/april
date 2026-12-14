@@ -3,8 +3,8 @@
 Only the salt, format and an account hash are visible on disk. Conversation
 titles, attachments, documents, summaries and work receipts share one encrypted
 SQLite snapshot. The account is also part of key derivation: copying a vault to
-another account cannot unlock it, even with the same passphrase. Existing normal
-conversations are never moved, deleted, or represented as retrospectively private.
+another account cannot unlock it, even with the same passphrase. Moving a saved conversation into the vault
+requires an explicit native review and cannot protect copies made earlier.
 
 This protects a closed vault and APRIL's ordinary history/context surfaces. It
 does not protect against a compromised OS/process, memory inspection while open,
@@ -298,5 +298,5 @@ class PrivateChats:
         with self.guard:
             return {"configured": self.configured(owner), "unlocked": self.current(self.store, owner),
                     "generation": self.generation, "idle_seconds": IDLE_SECONDS,
-                    "new_conversations_only": True,
-                    "note": "New private conversations use passphrase encryption and stay outside normal history, memory, projects and sync. Existing chats are unchanged."}
+                    "new_conversations_only": False,
+                    "note": "Private conversations stay outside normal history, memory, projects and sync. Moving an existing chat does not erase earlier copies."}

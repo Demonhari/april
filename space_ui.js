@@ -12,6 +12,11 @@
       <div class="space-toolbar"><select id="space-new-kind" aria-label="New item type"><option value="page">Page</option><option value="workbook">Workbook</option><option value="presentation">Presentation</option></select><button id="space-new">New</button><button id="space-reload">Refresh list</button></div><div id="space-list" class="space-list"></div></aside>
     <main><p id="space-status" class="caption space-status" role="status"></p><p id="space-empty" class="space-empty">Create a page, workbook or presentation, or open an item from this project.</p>
     <div id="space-editor" hidden><label id="space-import-target-label" class="space-field" hidden>Save this response as<select id="space-import-target"></select></label>
+      <details id="space-live" hidden><summary>Live collaboration</summary>
+        <p class="caption">Join a shared workbook or presentation for 15 minutes. Incoming changes update this draft. Publish individual revisions after review. Saving locally, switching items or closing Space ends the session.</p>
+        <div class="space-toolbar"><button id="space-live-join">Join from invitation</button><button id="space-live-publish" hidden>Review and publish draft</button><button id="space-live-leave" hidden>Disconnect</button></div>
+        <p id="space-live-status" class="caption" role="status"></p><div id="space-live-conflict"></div><div id="space-live-notes"></div>
+      </details>
       <fieldset id="space-fields" class="space-fields"><label>Title<input id="space-title" class="space-title" maxlength="180" required></label><p id="space-version" class="caption"></p>
       <div id="space-content"></div><details id="space-links-section"><summary>Sources and related items</summary><p class="caption space-source-note">Link explicit local files, drafts or Space items. A check compares saved local copies. Remote refreshes use a message with your selected connected-app tools.</p>
         <div class="space-toolbar"><select id="space-source-choice" aria-label="Link a local source"></select><button id="space-source-add">Link source</button></div><div id="space-references"></div></details>
@@ -21,7 +26,7 @@
       <details id="space-history-section"><summary>Version history</summary><div class="space-toolbar"><button id="space-history-load">Load history</button><select id="space-history" aria-label="Saved revision"></select><button id="space-compare">Compare with current</button><button id="space-restore">Restore selected revision</button></div><p class="caption">Restoring appends a revision and preserves its original source snapshots.</p></details>
       <pre id="space-diff" hidden style="white-space:pre-wrap;max-height:360px;overflow:auto"></pre>
       <details id="space-discussion"><summary>Review notes</summary>
-        <p class="caption">Use @APRIL in a note to prepare a revision request. A mention only enters chat when you select it and prepare the message. Project exports exclude notes. Exchange open feedback separately as plaintext with someone who has the same saved title and content. Imports create new discussions.</p>
+        <p class="caption">Try “@APRIL set sheet 1 B2 = 42” or “@APRIL set slide 1 title = Summary” for a local edit preview. Use @APRIL in a note to prepare a revision request. A mention only enters chat when you select it and prepare the message. Project exports exclude notes. Exchange open feedback separately as plaintext with someone who has the same saved title and content. Imports create new discussions.</p>
         <div class="space-toolbar"><button id="space-notes-load">Load discussions</button><button id="space-fetch-link">Load from link</button><button id="space-update-link">Publish to link</button><button id="space-share-copy">Save sharing copy</button><button id="space-shared-draft">Load shared edits</button><button id="space-feedback-export">Export notes</button><button id="space-feedback-import">Import notes</button></div>
         <label class="space-field">New note on the current saved revision<textarea id="space-note" maxlength="1500" rows="2"></textarea></label>
         <button id="space-note-add">Add note</button><div id="space-discussions"></div>
@@ -38,6 +43,7 @@
   let searchSequence = 0, contentMatches = null;
   const status = text => { $("space-status").textContent = text || ""; };
   function clearReviews(){
+    disconnectLive();
     notesFromHost.textContent='';
     $("space-discussions").replaceChildren(); $("space-note").value = ""; $("space-discussion").open = false;
     $("space-diff").textContent = ""; $("space-diff").hidden = true;
@@ -103,7 +109,7 @@
     searchSequence++; contentMatches = null;
     const value = await call(() => api().space_list(chat));
     if (!value || !valid() || sequence !== loadSequence) return;
-    items = value.items || []; $("space-scope").textContent = (value.project ? "Project: " + value.project : "Personal Space") + " · Saved locally in your account. Space does not publish or share items."; paintList();
+    items = value.items || []; $("space-scope").textContent = (value.project ? "Project: " + value.project : "Personal Space") + " · Saved locally in your account. Shared copies require a separate action."; paintList();
     const choices = await call(() => api().space_sources(chat));
     if (choices && valid() && sequence === loadSequence) { sources = choices; paintReferences(); }
   }
@@ -423,7 +429,176 @@
     if(!item?.id||dirty)return;
     if(await call(()=>api().share_text_copy(current,item.id,item.revision)))status("Saved a plaintext copy. Review it before publishing on a configured sharing host.");
   };
-  function offerMention(root, text, active) {
+  let live = null;
+  const liveHint = text => { $("space-live-status").textContent = text; };
+  function disconnectLive(note = "") {
+    const previous = live;
+    live = null;
+    if (previous) {
+      clearInterval(previous.timer);
+      releaseLive(previous);
+    }
+    $("space-live-notes").replaceChildren();
+    $("space-live-conflict").replaceChildren();
+    liveHint(note);
+    paintLive();
+  }
+  async function releaseLive(session) {
+    try { await api().space_exchange(session.chat,session.id,session.revision,{action:"leave",handle:session.handle}); }
+    catch (_) { /* The native expiry also releases the invitation. */ }
+  }
+  panel.addEventListener("close", () => disconnectLive());
+  function paintLive() {
+    const eligible = !!item?.id && !item.content.assets?.length && ["workbook","presentation"].includes(item.kind);
+    $("space-live").hidden = !eligible;
+    $("space-live-join").hidden = !!live;
+    $("space-live-join").disabled = !eligible || localBusy || state.busy || dirty;
+    $("space-live-publish").hidden = !live?.editable;
+    $("space-live-publish").disabled = !live || live.waiting || live.blocked || localBusy || state.busy ||
+      !item || item.title !== baseline?.title || JSON.stringify(item.content) === JSON.stringify(live.base);
+    $("space-live-leave").hidden = !live;
+  }
+  function setLiveContent(content) {
+    item.content = clone(content);
+    sheetIndex = rowStart = columnStart = slideIndex = 0;
+    selectedCell = null;
+    renderEditor();
+    changed();
+  }
+  function incomingNotes(session, row) {
+    const root = $("space-live-notes"), signature = JSON.stringify([row.version,row.notes]);
+    if (session.signature === signature) return;
+    session.signature = signature;
+    root.replaceChildren();
+    for (const note of row.notes || []) {
+      const card = el("section","section-card");
+      card.append(el("p","","Shared · unverified · " + note.name + " · revision " + note.version + " · " + note.text));
+      offerMention(card, note.text, item, note.version === row.version);
+      root.append(card);
+    }
+  }
+  function conflictReview(session, row, merge, snapshot) {
+    session.blocked = true;
+    const root = $("space-live-conflict");
+    root.replaceChildren(el("p","","Updates paused. Compare shared revision "+row.version+" with your draft. No changes were sent."));
+    const details = el("pre","evidence-json",JSON.stringify(merge?.conflicts || row.content,null,2));
+    details.style.cssText = "max-height:250px;overflow:auto;white-space:pre-wrap";
+    root.append(details);
+    function accept(content) {
+      if (live !== session) return;
+      if (!unchanged(snapshot)) {
+        session.blocked = false;
+        root.replaceChildren();
+        liveHint("Draft changed. Checking again before combining edits.");
+        pollLive(session);
+        return;
+      }
+      session.blocked = false;
+      root.replaceChildren();
+      adopt(session,row,content);
+    }
+    if (merge) button(root,"Combine and keep my conflicting values",()=>accept(merge.content));
+    button(root,"Replace draft content with shared version",()=>accept(row.content));
+    button(root,"Keep draft and disconnect",()=>disconnectLive("Disconnected. Your local draft remains open."));
+  }
+  function adopt(session, row, content) {
+    session.version = row.version;
+    session.base = clone(row.content);
+    if (JSON.stringify(content) !== JSON.stringify(item.content)) setLiveContent(content);
+    incomingNotes(session,row);
+    liveHint(session.origin + " · revision " + session.version + (session.editable ? " · editing" : " · viewing") +
+      (row.editors ? " · "+row.editors+" active editors" : "") + " · Draft only until saved or published.");
+    paintLive();
+  }
+  const snapshotDraft = () => JSON.stringify([item.title,item.content]);
+  const unchanged = snapshot => item && snapshot === snapshotDraft() && $("space-fields").checkValidity();
+  async function pollLive(session) {
+    if (live !== session || session.waiting || session.blocked || localBusy || !panel.open || document.hidden) return;
+    session.waiting = true;
+    paintLive();
+    try {
+      const result = await api().space_exchange(session.chat,session.id,session.revision,
+        {action:"poll",handle:session.handle,version:session.version});
+      if (live !== session || !panel.open) return;
+      if (!result?.value) return disconnectLive(result?.error || "Live checks stopped. Your draft is unchanged.");
+      const row = result.value;
+      if (!row.content) {
+        incomingNotes(session,row);
+        liveHint(session.origin+" · revision "+session.version+(row.editors?" · "+row.editors+" active editors":"")+
+          (session.editable?" · Review before publishing.":" · View only."));
+        return;
+      }
+      const editing = () => localBusy || $("space-content").contains(document.activeElement) || !$("space-fields").checkValidity();
+      if (editing()) return liveHint("Shared changes available. Finish editing and move focus outside the grid or slide.");
+      const snapshot = snapshotDraft();
+      const merge = await api().space_transform(item.kind,item.title,clone(item.content),
+        {type:"merge_live",base:session.base,incoming:row.content});
+      if (live !== session || !panel.open || editing() || !unchanged(snapshot)) return;
+      if (!merge?.value?.content || merge.value.conflicts?.length) {
+        conflictReview(session,row,merge?.value,snapshot);
+      } else adopt(session,row,merge.value.content);
+    } catch (_) {
+      if (live === session) disconnectLive("Live checks stopped. Your draft stays here.");
+    } finally {
+      session.waiting = false;
+      paintLive();
+    }
+  }
+  $("space-live-join").onclick = async () => {
+    if (live || dirty || !item?.id || !panel.open) return;
+    const active = item, valid = guarded(), chat = current, id = active.id, revision = active.revision;
+    const value = await call(()=>api().space_exchange(chat,id,revision,{action:"join"}));
+    if (!value) return;
+    const session = {chat,id,revision,handle:value.handle,editable:value.editable,origin:value.origin};
+    if (!valid() || item !== active || dirty || !panel.open) return releaseLive(session);
+    live = session;
+    adopt(session,value,value.content);
+    session.timer = setInterval(()=>pollLive(session),3000);
+  };
+  $("space-live-leave").onclick = () => disconnectLive("Disconnected. Local changes remain in the editor.");
+  $("space-live-publish").onclick = async () => {
+    const session = live;
+    if (!session || session.waiting || session.blocked || !$("space-fields").reportValidity()) return;
+    const snapshot = snapshotDraft();
+    session.waiting = true;
+    paintLive();
+    try {
+      const value = await call(()=>api().space_exchange(session.chat,session.id,session.revision,
+        {action:"publish",handle:session.handle,version:session.version,content:clone(item.content)}));
+      if (session !== live || value === false) return;
+      if (!value) return disconnectLive(uiError || "Check the host before publishing again.");
+      session.version = value.version;
+      session.base = clone(value.content);
+      session.signature = "";
+      $("space-live-notes").replaceChildren();
+      liveHint("Published revision "+value.version+". "+(unchanged(snapshot)?"Save locally to keep a copy.":"Newer edits remain local."));
+    } finally { session.waiting = false; paintLive(); }
+  };
+  function directMention(root,text,active) {
+    if (!["presentation","workbook"].includes(active.kind) || !/^@april +set +(sheet|slide) /i.test(text.trim())) return;
+    const box = el("div");
+    button(root,"Preview suggested edit",async()=>{
+      if (active !== item || !panel.open || !$("space-fields").reportValidity()) return;
+      const snapshot = snapshotDraft();
+      const value = await call(()=>api().space_transform(item.kind,item.title,clone(item.content),{type:"mention",text}));
+      if (!value?.receipt || value.saved !== false || active !== item || !unchanged(snapshot) || !panel.open) return;
+      const result = value.receipt;
+      box.replaceChildren(el("p","",result.target+" · "+JSON.stringify(result.before)+" → "+JSON.stringify(result.after)));
+      button(box,"Apply to local draft",()=>{
+        if (active !== item || !panel.open || !box.isConnected || !unchanged(snapshot)) {
+          box.replaceChildren();
+          return status("Preview the suggestion again against the latest draft.");
+        }
+        item.content = value.content;
+        if (Number.isInteger(result.slide)) slideIndex = result.slide;
+        else {sheetIndex=result.result_sheet;rowStart=Math.floor(result.row/16)*16;columnStart=Math.floor(result.column/10)*10;selectedCell=null;}
+        box.replaceChildren();
+        renderEditor(); changed(); status("Applied one suggestion to this draft. No revision was saved or published.");
+      });
+    });
+    root.append(box);
+  }
+  function offerMention(root, text, active, matching = true) {
     if (!/(^|\s)@april\b/i.test(text)) return;
     const use = el("button", "", "Review @APRIL request");
     use.onclick = () => {
@@ -438,6 +613,7 @@
       status(dirty ? "Review and save your edits before preparing the message." : "Review the request, then choose Prepare revision message. Nothing has been sent.");
     };
     root.append(use);
+    if (matching) directMention(root,text,active);
   }
   const notesFromHost=el("div","evidence-json");
   $("space-fetch-link").parentElement.after(notesFromHost);
@@ -510,7 +686,7 @@
       card.append(el("h4", "", (row.resolved ? "Resolved" : "Open") + " · Revision " + row.revision + (row.matches_current ? "" : " · Content has changed")));
       for (const m of row.messages) {
         card.append(el("p", "", (m.imported?"Imported · unverified · ":"")+"Revision " + m.revision + " · " + m.text));
-        if (!row.resolved) offerMention(card,m.text,active);
+        if (!row.resolved) offerMention(card,m.text,active,row.matches_current);
       }
       if (!row.resolved && row.messages.length < 12) {
         const reply = el("textarea"), send = el("button", "", "Reply");
@@ -557,8 +733,10 @@
     $("space-empty").hidden = !!item; $("space-editor").hidden = !item; $("space-fields").disabled = busy;
     $("space-new").disabled = $("space-reload").disabled = busy; $("space-search-content").disabled = busy || !$("space-search").value.trim(); $("space-save").disabled = busy || !item || !dirty;
     $("space-preview").disabled = busy || !item; $("space-discard").disabled = busy || !dirty;
+    paintLive();
     share.disabled=busy||!!state.private_chat||!!state.busy;
     const saved = !!item?.id && !dirty; for (const id of ["space-fetch-link","space-update-link","space-share-copy","space-shared-draft","space-export", "space-check", "space-refresh-sources", "space-revise", "space-restore", "space-compare", "space-notes-load", "space-note-add", "space-feedback-export", "space-feedback-import"]) $(id).disabled = busy || !saved;
+    if (live) for (const id of ["space-fetch-link","space-update-link","space-shared-draft"]) $(id).disabled = true;
     $("space-history-load").disabled = busy || !item?.id; $("space-import-target").disabled = busy;
     if (item) $("space-version").textContent = labels[item.kind] + " · " + (item.revision ? "saved revision " + item.revision : "new item") + (dirty ? " · unsaved edits" : "");
   }

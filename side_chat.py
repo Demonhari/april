@@ -16,9 +16,43 @@ from chat import ChatError
 HOST = re.compile(r"https://(?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}(?::[0-9]{1,5})?")
 
 
-# Restrict activations to navigation/disclosure labels. Keep arbitrary page data,
-# selectors, form fields and links out of the native messaging protocol.
+# Keep simple scrolling and button clicks separate from the exact-value protocol.
 NAV_LABEL = re.compile(r"(?:next|previous|back|menu|(?:open|close) menu|expand|collapse|show more|show less|load more|more results|next page|previous page)", re.ASCII | re.I)
+_TARGETS = {
+    "fill": r"(?:(?:search|filter)(?: (?:issues|repositories|files|results|items|messages|projects|products|tasks|by name))?|title|issue title|subject)",
+    "select": r"(?:sort(?: by)?|order(?: by)?|filter(?: by status)?|(?:items|results) per page)",
+    "switch tab": r"(?:overview|details|activity|history|description|comments|files|files changed|checks|issues|pull requests|all|open|closed|results|preview|summary|reviews|discussion|list|grid)",
+}
+_OPTION = r"(?:newest|oldest|most recent|recently updated|last updated|name|date|relevance|price|popularity|ascending|descending|low to high|high to low|a-z|z-a|open|closed|all|active|completed|10|20|25|30|50|100)"
+
+
+def tab_input(payload):
+    """Show exactly one bounded action. No URLs, HTML, option values or selectors."""
+    if (set(payload) != {"op", "origin", "nonce", "action", "label", "position", "text"}
+            or any(not isinstance(v, str) for v in payload.values())
+            or payload["op"] != "tab_input"
+            or not re.fullmatch("[0-9a-f]{32}", payload["nonce"])
+            or len(payload["origin"]) > 300 or not HOST.fullmatch(payload["origin"])
+            or not re.fullmatch("[0-9]{1,6}, [0-9]{1,6}", payload["position"])):
+        raise ChatError("Choose an available field or tab on an HTTPS page.")
+    action, label, value = (payload[k] for k in ("action", "label", "text"))
+    flags = re.ASCII | re.I
+    if action not in _TARGETS or not re.fullmatch(_TARGETS[action], label, flags):
+        raise ChatError("Only supported search, title, filter or navigation controls are available.")
+    if action == "fill":
+        if (not 1 <= len(value) <= 180 or value.strip() != value or not value.isprintable()
+                or re.search(r"password|passphrase|secret|api[ _-]?key|access[ _-]?token|bearer |"
+                             r"\b(?:otp|cvv|cvc|pin)\b|https?://|\d{6}|(?:\d[ -]?){13}|"
+                             r"[a-z0-9_-]{32}", value, flags)):
+            raise ChatError("Use short, ordinary text. Keep credentials, links and payment details out.")
+    elif (action == "select" and not re.fullmatch(_OPTION, value, flags)) or (
+            action == "switch tab" and value):
+        raise ChatError("Choose a supported option or tab.")
+    return ("Active tab on " + payload["origin"] + "\n" + action.capitalize() + ' "' + label +
+            '" at ' + payload["position"] + " px." +
+            ("\nExact text or option\n" + json.dumps(value, ensure_ascii=False) if value else "") +
+            "\n\nThis site can receive changes immediately and save them to your signed-in account. "
+            "APRIL will not press Enter or submit a form. Approve only if the site and control are trusted.")
 
 
 def tab_action(payload):
@@ -58,6 +92,7 @@ class SideChat:
     def __init__(self, bridge, model):
         self.bridge, self.owner, self.model = bridge, bridge._require(), model
         self.threads, self.pending = {}, {}
+        self.reviewed_inputs = {}
         self.listener = self.lock = None
         self.path = None
         self.closed = False
@@ -75,9 +110,16 @@ class SideChat:
             self._current()
             now = time.monotonic()
             self.pending = {k:v for k,v in self.pending.items() if now-v[0] < 1800}
-            if payload.get("op") == "tab_action":
+            if payload.get("op") in ("tab_action", "tab_input"):
                 payload = dict(payload)
-                detail = tab_action(payload)
+                if payload["op"] == "tab_input":
+                    detail = tab_input(payload)
+                    self.reviewed_inputs = {k:t for k,t in self.reviewed_inputs.items() if now-t < 60}
+                    if payload["nonce"] in self.reviewed_inputs or len(self.reviewed_inputs) >= 60:
+                        raise ChatError("Review already used. Wait and scan the current tab again.")
+                    self.reviewed_inputs[payload["nonce"]] = now
+                else:
+                    detail = tab_action(payload)
                 if not app._confirm_native("Allow this tab action once?", detail):
                     raise ChatError("Tab action cancelled.")
                 self._current()
@@ -219,3 +261,4 @@ class SideChat:
                 self.lock = None
         self.pending.clear()
         self.threads.clear()
+        self.reviewed_inputs.clear()

@@ -1,8 +1,8 @@
 # Private conversations
 
-APRIL can create **new private conversations in a separate, passphrase-encrypted vault**. Their titles, messages, attachments, saved documents, document revisions, conversation summaries and task receipts stay outside ordinary history and account memory.
+APRIL keeps **private conversations in a separate, passphrase-encrypted vault**. Their titles, messages, attachments, saved documents, document revisions, conversation summaries and task receipts stay outside ordinary history and account memory.
 
-This does not convert an existing conversation or erase copies made earlier. Existing chats, exports, backups and previously approved memory notes keep their current behavior. APRIL deliberately does not label an old plaintext chat as newly protected.
+Use **Lock chat** to move an eligible saved conversation into the vault. Encryption protects the vault going forward. It cannot erase earlier copies, other branches, exports, separately saved memories, file library entries, remote history or backups.
 
 ## Use private chats
 
@@ -11,9 +11,29 @@ This does not convert an existing conversation or erase copies made earlier. Exi
 3. Choose **+ Private**. Use the private conversation normally for text, selected attachments, reasoning or web research. The header reads **Private · encrypted · memory off**.
 4. Choose **Lock now** when finished. After reopening APRIL, choose **Unlock private chats** and enter the same passphrase to see that account's private titles and conversations again.
 
-Keep the passphrase somewhere safe. APRIL has no recovery key and cannot reset a forgotten passphrase to recover its contents. Passphrase changes and transferring an ordinary chat into the private vault are not provided in this version.
+Keep the passphrase somewhere safe. APRIL has no recovery key and cannot reset a forgotten passphrase to recover its contents. APRIL does not support changing the passphrase.
 
 The private list can be searched while unlocked. Locked private titles and messages are absent from both lists and search results; the application exposes no locked conversation count. Selecting a stale private conversation ID, document, or attachment cannot reopen the vault.
+
+## Move one conversation
+
+Finish or clear the composer draft and attachments first. End voice, stop device pairing and wait for running work to finish. Each move requires a separate native confirmation. Check the title and content counts before approving.
+
+| In the current conversation | Choose | Result |
+| --- | --- | --- |
+| Temporary | **Save chat** | Move it into regular history. Search, recall and sync can use it according to your settings. |
+| Regular | **Lock chat** | Set up or unlock the vault if prompted. APRIL moves the chat and immediately locks the vault. |
+| Private | **Move to history** | Remove vault protection for this chat and return it to regular, potentially unencrypted storage. Opening a private chat alone never does this. |
+
+The move includes messages with their original completion status, message attachments, document revisions, generated images and supported task history. Generated images become accessible again after returning to ordinary history. Project membership, pins, version links, notifications and indexes stay behind. The destination gets a new conversation ID.
+
+A chat with pending follow-ups, linked memories, external action receipts, a coding runtime, scheduled work or other dependent records may be ineligible. **Branch** lets you move a separate transcript up to the chosen message. The original remains in place. Each transfer supports up to 64 MiB and 10,000 rows per record type. Existing document and vault capacity limits still apply.
+
+APRIL verifies the destination before removing the original. If interrupted, check both locations before retrying. Two copies may remain. Until the move completes, assume the original is still accessible as before. When moving into the vault, this Mac records account-specific hashes of former chat IDs to keep ordinary sync and same-account imports from restoring those IDs. Independent shared copies and other devices retain their own history.
+
+## Switch between message versions
+
+Edit a sent message to create a branch. Use the arrows beside the version count to visit the original or a later edit with its replies. The branches remain independent. Navigation covers edits made after this update in the same account, project and storage location. Archived and deleted branches are excluded. Retry on the last assistant message still follows the ordinary retry workflow.
 
 ## Locking behavior
 
@@ -53,4 +73,4 @@ The Linux development environment has no functioning Chromium binary and cannot 
 - App switching, screen locking, sleep, five minutes of inactivity, account switching and application restart require another unlock.
 - A running private response stops at a lock boundary and remains incomplete after reopening.
 - Titles, attachments, editor drafts and dialogs disappear immediately, and stale export/review actions fail.
-- Ordinary memory, search, project export and sync never contain a unique phrase entered only in a private conversation.
+- Before using Move to history, confirm that ordinary memory, search, project export and sync exclude a unique phrase entered only in a private conversation.

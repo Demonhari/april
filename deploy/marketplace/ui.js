@@ -30,6 +30,10 @@ function card(entry,publicListing){
   article.append(element("small",source+" · "+entry.category),
     element("h3",m.name),element("p",m.id+" · "+m.version),
     element("p",m.description),element("p","Suggested providers · "+(m.providers.join(", ")||"None")));
+  if(m.assistant)article.append(element("strong","Custom assistant"),
+    element("p","Recommended tools · "+(m.assistant.recommended_tools.join(", ")||"None")),
+    element("pre","Knowledge notes · "+(m.assistant.knowledge||"None")));
+  if(m.panel)article.append(element("strong","Interactive panel"),element("pre",JSON.stringify(m.panel,null,2)));
   if(m.integrations?.length)article.append(element("p","Integrations · "+m.integrations.join(", ")));
   for(const x of m.extensions||[])article.append(element("pre",JSON.stringify(x,null,2)));
   const text=element("pre",m.instructions);text.dir="auto";
@@ -50,11 +54,12 @@ function render(){
   const terms=by("search").value.toLowerCase().trim().split(/\s+/);
   const group=by("category").value;
   const matches=packages.filter(({manifest:m,category})=>{
-    const text=[category,m.id,m.name,m.description,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLowerCase();
+    if(by("kind").value&&!m[by("kind").value])return false;
+    const text=[category,...["assistant","panel"].filter(k=>m[k]),m.id,m.name,m.description,...m.providers,...(m.integrations||[]),...m.extensions.flatMap(x=>[x.name,...x.tools])].join(" ").toLowerCase();
     return (!group||category===group)&&terms.every(t=>text.includes(t));
   });
   by("cards").replaceChildren(...matches.map(entry=>card(entry,true)));
-  by("count").textContent=matches.length+" of "+packages.length+" workflows";
+  by("count").textContent=matches.length+" of "+packages.length+" packages";
 }
 async function load(){
   try{
@@ -67,7 +72,7 @@ async function load(){
     category.value=current;render();
   }catch(error){by("count").textContent=error.message;}
 }
-by("search").oninput=render;by("category").onchange=render;
+by("kind").onchange=render;by("search").oninput=render;by("category").onchange=render;
 by("file").onchange=async()=>{
   const file=by("file").files[0];by("manifest").value="";
   if(!file)return;

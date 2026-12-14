@@ -53,3 +53,88 @@
   };
   document.addEventListener("april:state", paint); paint();
 })();
+
+/* Schedule templates only populate a draft. Import never creates a schedule. */
+(() => {
+  "use strict";
+  const list = $("schedule-list"), dialog = $("schedules-dialog");
+  const box = el("details", "section-card"), heading = el("summary", "", "Import a schedule template");
+  const info = el("p", "caption"), field = el("textarea"), note = el("p", "note");
+  const copy = el("button", "", "Copy reviewed template"), load = el("button", "", "Review as new schedule");
+  field.rows = 8; field.maxLength = 50000;
+  field.setAttribute("aria-label", "Schedule template JSON"); note.setAttribute("role", "status");
+  box.append(heading, info, field, copy, load, note); list.before(box);
+  let scope, serial = 0;
+  function clear() {
+    serial++; box.open = false; note.textContent = ""; field.value = ""; copy.hidden = true;
+    heading.textContent = "Import a schedule template";
+    info.textContent = "Paste a template from someone you trust. Review the instructions before selecting your own model, apps and start time.";
+  }
+  function paint() {
+    const account = state.connected && !state.private_chat ? capabilities().account_scope || state.email : null;
+    if (account !== scope) { scope = account; clear(); }
+    const busy = !scope || localBusy || state.busy;
+    box.hidden = !scope;
+    load.disabled = copy.disabled = busy;
+    Array.from(list.children).forEach((card, index) => {
+      const row = (capabilities().schedules || [])[index];
+      if (!row || !card.classList.contains("section-card")) return;
+      let share = card.querySelector("[data-share-schedule]");
+      if (!share) {
+        share = el("button", "", "Prepare shareable template");
+        share.dataset.shareSchedule = row.id;
+        card.append(share);
+        share.onclick = async () => {
+          clear(); const token = serial;
+          const value = await readAction(() => api().schedule_template("export", row.id));
+          if (serial !== token || !scope || !dialog.open) return;
+          box.open = true;
+          if (value) {
+            heading.textContent = "Review schedule template";
+            info.textContent = "Remove private details before copying. Automatic filtering can miss sensitive information. Only the title, instructions, interval and watch limit are included. Match text, app access, first run and permissions stay here.";
+            field.value = value; copy.hidden = false;
+          } else note.textContent = uiError || "This schedule cannot be shared.";
+          box.scrollIntoView({block:"nearest"});
+        };
+      }
+      share.disabled = busy;
+    });
+  }
+  async function checked() {
+    const token = serial, text = field.value;
+    const value = await readAction(() => api().schedule_template("import", text));
+    if (serial !== token || !scope || !dialog.open || field.value !== text) return null;
+    note.textContent = value ? "" : uiError || "Check the template format.";
+    return value;
+  }
+  copy.onclick = async () => {
+    const value = await checked();
+    if (value) await copyNative(JSON.stringify(value, null, 2), copy);
+  };
+  load.onclick = async () => {
+    const value = await checked(); if (!value) return;
+    const repeat = $("schedule-repeat");
+    if ($("schedule-title").value || $("schedule-prompt").value) {
+      note.textContent = "Save or clear your existing schedule draft before loading this one.";
+      return;
+    }
+    for (const option of repeat.querySelectorAll("[data-template]")) option.remove();
+    if (![...repeat.options].some(option => Number(option.value) === value.interval_seconds)) {
+      const custom = new Option("Every " + value.interval_seconds + " seconds", String(value.interval_seconds));
+      custom.dataset.template = "1"; repeat.add(custom);
+    }
+    $("schedule-title").value = value.title; $("schedule-prompt").value = value.prompt;
+    repeat.value = String(value.interval_seconds);
+    $("schedule-when").value = ""; $("schedule-connector").value = ""; $("schedule-web").checked = false;
+    $("watch-limit").value = String(value.watch_limit); $("watch-match").value = "";
+    $("watch-limit").closest("details").open = value.watch_limit > 0;
+    $("schedule-title").closest("details").open = true;
+    note.textContent = "Draft only. Choose a first run, model and app access. For finite watches, add a new match or leave blank to stop on change.";
+    $("schedule-title").focus();
+  };
+  field.addEventListener("input", () => { serial++; note.textContent = ""; });
+  dialog.addEventListener("close", clear);
+  document.addEventListener("april:state", paint);
+  $("schedules").addEventListener("click", paint);
+  paint();
+})();

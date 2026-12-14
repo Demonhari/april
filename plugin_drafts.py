@@ -12,7 +12,7 @@ from plugin_packages import MAX_BYTES, MAX_PACKAGES, validate_manifest, integrat
 def draft_manifest(value):
     """Keep incomplete forms, but reject executable/unknown fields and oversized data."""
     fields = {"schema_version", "id", "version", "name", "description", "instructions", "extensions", "providers"}
-    if not isinstance(value, dict) or set(value) - {"integrations"} != fields or type(value["schema_version"]) is not int or value["schema_version"] != 1:
+    if not isinstance(value, dict) or set(value) - {"integrations", "panel", "assistant"} != fields or type(value["schema_version"]) is not int or value["schema_version"] != 1:
         raise ChatError("Save only the documented data-only plugin form.")
     result = {"schema_version": 1}
     for key, limit in (("id", 80), ("version", 40), ("name", 80), ("description", 500), ("instructions", 24000)):
@@ -25,6 +25,13 @@ def draft_manifest(value):
     result["providers"] = providers[:]
     if "integrations" in value:
         result["integrations"] = integrations(value["integrations"])
+    if "panel" in value:
+        from plugin_interactions import validate_panel
+        result["panel"] = validate_panel(value["panel"])
+    if "assistant" in value:
+        from plugin_interactions import assistant_data
+        profile = assistant_data({**result, "assistant": value["assistant"]})
+        result["assistant"] = {k: profile[k] for k in ("knowledge", "recommended_tools")}
     extensions = value["extensions"]
     if not isinstance(extensions, list) or len(extensions) > 6:
         raise ChatError("Keep at most six connection recommendations in a draft.")

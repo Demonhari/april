@@ -103,7 +103,7 @@ def _plain(value,label,limit):
 
 def validate_job(value,account=None):
     required={"title","prompt","model","providers","web"}
-    if not isinstance(value,dict) or not required <= set(value) or set(value)-required-{"limits","code","watch","dialogue"}:
+    if not isinstance(value,dict) or not required <= set(value) or set(value)-required-{"limits","code","watch","dialogue","session"}:
         raise RemoteError("Choose a supported read-only task, source proposal or recurring watch.")
     title=_plain(value["title"],"job title",160)
     prompt=_plain(value["prompt"],"job instructions",16000)
@@ -143,6 +143,18 @@ def validate_job(value,account=None):
                     raise RemoteError("Use a worker configured for isolated checks and up to 8,000 characters.")
         except remote_coding.ProposalError as exc:
             raise RemoteError(str(exc)) from None
+    if "session" in value:
+        plan=value["session"]
+        if ("project" not in result.get("code",{}) or "watch" in value
+                or not isinstance(plan,dict) or set(plan)!={"attempts","minutes","phone"}
+                or type(plan["attempts"]) is not int or not 1<=plan["attempts"]<=6
+                or type(plan["minutes"]) is not int or not 1<=plan["minutes"]<=60
+                or type(plan["phone"]) is not bool):
+            raise RemoteError("Use one pinned project, 1–6 coding attempts and 1–60 minutes.")
+        if plan["phone"] and account is not None and not (
+                account.get("device_key_sha256") or account.get("phone_launch_supported") is True):
+            raise RemoteError("Connect a supported worker with an independent device key.")
+        result["session"]=dict(plan)
     if "watch" in value:
         try:
             result["watch"]=remote_watches.checked_watch(value["watch"],providers)
@@ -249,6 +261,7 @@ class Worker:
                     payload_hash TEXT NOT NULL,spec TEXT NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL,
                     schedule_id TEXT,created REAL NOT NULL,started REAL,finished REAL,result TEXT NOT NULL DEFAULT '',
                     evidence TEXT NOT NULL DEFAULT '[]',error TEXT NOT NULL DEFAULT '',UNIQUE(owner,request_key));
+                CREATE INDEX IF NOT EXISTS pending_device_jobs ON jobs(created) WHERE state='waiting_device';
                 CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,owner TEXT NOT NULL,request_key TEXT NOT NULL,
                     spec TEXT NOT NULL,next_due REAL NOT NULL,interval_seconds INTEGER NOT NULL,enabled INTEGER NOT NULL,
                     last_job TEXT,error TEXT NOT NULL DEFAULT '',request_hash TEXT NOT NULL DEFAULT '',UNIQUE(owner,request_key));
@@ -267,6 +280,7 @@ class Worker:
                 self.db.execute("ALTER TABLE schedules ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''")
             job_columns={row[1] for row in self.db.execute("PRAGMA table_info(jobs)")}
             for column,definition in (("review_target","TEXT NOT NULL DEFAULT '{}'"),
+                                      ("device_seal","TEXT NOT NULL DEFAULT ''"),
                                       ("checkpoint","TEXT NOT NULL DEFAULT '{}'"),
                                       ("recovery","TEXT NOT NULL DEFAULT '{}'"),
                                       ("parent_id","TEXT NOT NULL DEFAULT ''"),
@@ -329,7 +343,7 @@ class Worker:
                 try:require_credentials(self.account(owner),spec["providers"],self.clock())
                 except CredentialExpired as exc:raise RemoteError(str(exc),409) from None
             count=self.db.execute("SELECT count(*) FROM jobs WHERE owner=?",(owner,)).fetchone()[0]
-            queued=self.db.execute("SELECT count(*) FROM jobs WHERE owner=? AND state IN ('queued','running','cancelling')",(owner,)).fetchone()[0]
+            queued=self.db.execute("SELECT count(*) FROM jobs WHERE owner=? AND state IN ('waiting_device','queued','running','cancelling')",(owner,)).fetchone()[0]
             if count>=1000 or queued>=20:raise RemoteError("The worker's job limit is reached. Review and remove completed jobs first.",429)
             ident=uuid.uuid4().hex
             if "watch" in spec:
@@ -340,8 +354,14 @@ class Worker:
             if parent_id and source=="continuation":
                 self.db.execute("INSERT INTO continuation_receipts(owner,parent_id,child_id,request_key,created) VALUES(?,?,?,?,?)",
                     (owner,parent_id,ident,request_key,self.clock()))
-            self.db.execute("INSERT INTO jobs(id,owner,request_key,payload_hash,spec,state,source,schedule_id,created,recovery,parent_id) VALUES(?,?,?,?,?,'queued',?,?,?,?,?)",
-                (ident,owner,request_key,digest,encoded,source,schedule_id,self.clock(),json.dumps(recovery or {}),parent_id))
+            created=float(self.clock())
+            seal=""
+            if spec.get("session",{}).get("phone"):
+                from device_jobs import launch_seal
+                seal=launch_seal(self.account(owner),owner,ident,created,spec)
+            self.db.execute("INSERT INTO jobs(id,owner,request_key,payload_hash,spec,state,source,schedule_id,created,recovery,parent_id,device_seal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ident,owner,request_key,digest,encoded,"waiting_device" if seal else "queued",source,
+                 schedule_id,created,json.dumps(recovery or {}),parent_id,seal))
             return self.detail(owner,ident)
 
     def detail(self,owner,ident):
@@ -403,6 +423,7 @@ class Worker:
             rows=self.db.execute(query+" ORDER BY created DESC,id DESC LIMIT 100",params).fetchall()
         return [{key:row[key] for key in ("id","state","source","created","finished","error")}|{"title":spec["title"],
                 "requires_new_review":"code" in spec or "watch" in spec or "dialogue" in spec or row["review_target"]!="{}",
+                **({"project_check":True} if "project" in spec.get("code",{}) and "watch" not in spec else {}),
                 **({"parent_id":row["parent_id"]} if row["source"]=="mobile" and row["parent_id"] else {}),
                 **({"pull_review":True} if row["review_target"]!="{}" else {})}
                 for row in rows for spec in [json.loads(row["spec"])]]
@@ -465,7 +486,7 @@ class Worker:
         with self.lock,self.db:
             row=self.db.execute("SELECT state FROM jobs WHERE owner=? AND id=?",(owner,ident)).fetchone()
             if row is None:raise RemoteError("Job not found.",404)
-            if row["state"]=="queued":self.db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE owner=? AND id=?",(self.clock(),owner,ident))
+            if row["state"] in {"queued","waiting_device"}:self.db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE owner=? AND id=?",(self.clock(),owner,ident))
             elif row["state"] in {"running","cancelling"}:
                 self.db.execute("UPDATE jobs SET state='cancelling' WHERE owner=? AND id=?",(owner,ident))
                 if self.active and self.active[0]==ident:
@@ -488,7 +509,7 @@ class Worker:
 
     def remove_job(self,owner,ident):
         row=self.detail(owner,ident)
-        if row["state"] in {"queued","running","cancelling"}:raise RemoteError("Cancel the job before removing its receipt.",409)
+        if row["state"] in {"waiting_device","queued","running","cancelling"}:raise RemoteError("Cancel the job before removing its receipt.",409)
         with self.lock,self.db:
             self.db.execute("DELETE FROM jobs WHERE owner=? AND id=?",(owner,ident))
             self.db.execute("DELETE FROM owner_mail WHERE owner=? AND job=?",(owner,ident))
@@ -564,6 +585,10 @@ class Worker:
         try:
             account=self.account(owner)
             spec=validate_job(json.loads(row["spec"]),account)
+            if spec.get("session",{}).get("phone") or row["device_seal"]:
+                from device_jobs import launch_seal
+                if not row["device_seal"] or row["device_seal"]!=launch_seal(account,owner,row["id"],row["created"],spec):
+                    raise RemoteError("The reviewed device or task changed.")
             require_credentials(account,spec["providers"],self.clock())
         except (RemoteError,ValueError,TypeError,CredentialExpired) as exc:
             with self.lock,self.db:
@@ -579,6 +604,8 @@ class Worker:
         providers=tuple(spec["providers"]);chunks=[];evidence=[];length=0;checkpoint={};segment=0;evidence_omitted=0
         seen_evidence=set()
         limits=job_limits(spec.get("limits"))
+        if "session" in spec:
+            limits["max_minutes"]=spec["session"]["minutes"]
         secrets_to_hide=(account["api_key"],account["chatgpt_access_token"],*account["providers"].values())
         worker=self
         class Account:
@@ -684,6 +711,8 @@ class Worker:
                     if "project" in target:
                         inputs,original,receipt=await remote_coding.project_inputs(self,owner,spec,await token("github"),secrets_to_hide)
                         extra["original"]=original
+                        if "session" in spec:
+                            extra["progress"]=lambda update:result({"namespace":"worker","name":"project_progress"},update)
                     else:
                         inputs,receipt=await remote_coding.read_sources(target,await token("github"),secrets_to_hide)
                     result({"namespace":"connected_github","name":"pinned_source"},
@@ -760,6 +789,8 @@ class Worker:
         self.enqueue_due()
         with self.lock,self.db:
             if self._running_job:return False
+            self.db.execute("""UPDATE jobs SET state='cancelled',finished=?,error='Device review expired.'
+                            WHERE state='waiting_device' AND created<=?""",(self.clock(),self.clock()-86400))
             row=self.db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
             if row is None:return False
             self._running_job=True
@@ -807,6 +838,7 @@ class Worker:
                     "health_supported":True,"email_supported":True,"watch_supported":True,
                     "checks_supported":account.get("allow_isolated_checks",False) and "github" in account["providers"],
                     "device_supported":"device_key_sha256" in account,
+                    "session_supported":account.get("allow_isolated_checks",False) and "github" in account["providers"],
                     "dialogue_supported":"device_key_sha256" in account,
                     "adaptive_supported":True,"linked_supported":"device_key_sha256" in account,
                     "project_supported":account.get("allow_isolated_checks",False) and "github" in account["providers"],

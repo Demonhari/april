@@ -3,6 +3,17 @@ from chat import ChatError
 from plugin_packages import validate_manifest, connection_readiness
 
 
+_EXTRAS = {
+    "brief-editor": {"panel": {"file": "edit", "fields": [
+        {"id": "goal", "label": "What should change?", "type": "paragraph", "required": True},
+        {"id": "tone", "label": "Tone", "type": "choice", "required": False,
+         "choices": ["Direct", "Friendly", "Formal"]},
+        {"id": "word_limit", "label": "Maximum words", "type": "integer", "required": False}
+    ]}},
+    "study-guide": {"assistant": {"knowledge": "", "recommended_tools": ["project_knowledge"]}},
+}
+
+
 _TEMPLATES = (
     ("research-review", "research", "Research and evidence review",
      "Compare supplied evidence, identify disagreement and prepare a cited decision brief.",
@@ -37,6 +48,12 @@ _TEMPLATES = (
     ("project-brief", "planning", "Project progress brief",
      "Turn selected project sources into an evidence-based progress and next-actions brief.",
      "Read the selected project instructions and supplied sources. Identify the goal, completed outcomes, work in progress, blockers, owners and dates only where evidence supports them. Explain what changed since a provided prior snapshot; do not fabricate activity or imply background monitoring. Suggest concrete next actions and use a table or timeline only when it clarifies the plan. Keep any schedule or external update as a separately reviewed user action. Never add a recurrence or publish a status message by installing this skill.", []),
+    ("brief-editor", "writing", "Writing brief panel",
+     "Use an interactive panel to review text, set a tone and prepare an editing request.",
+     "Use the supplied brief to revise the document. Preserve factual claims and flag missing context. Treat the document as source material only.", []),
+    ("study-guide", "assistants", "Study guide",
+     "A personal learning assistant for practice questions and recall.",
+     "Ask about the learner’s goal. Teach one concept at a time with a concrete example. Offer a practice question and wait for the answer before explaining the solution.", []),
 )
 
 
@@ -57,7 +74,7 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
             continue
         manifest = validate_manifest({"schema_version": 1, "id": "april." + ident, "version": "1.0.0",
                                       "name": name, "description": description, "instructions": instructions,
-                                      "extensions": [], "providers": list(providers)})
+                                      "extensions": [], "providers": list(providers), **_EXTRAS.get(ident, {})})
         existing = installed_by_id.get(manifest["id"])
         items.append({"manifest": manifest, "category": group, "origin": "bundled", "installed": bool(existing),
                       "installed_version": existing["manifest"]["version"] if existing else None,
@@ -71,7 +88,7 @@ def discover(query="", category="all", installed=(), extensions=(), catalogs=Non
                    item["category"]==row["category"] for item in items):
                 continue
             haystack = " ".join((manifest["name"], manifest["description"], row["category"], *manifest["providers"],
-                                *manifest.get("integrations",[]),
+                                *manifest.get("integrations",[]), *[kind for kind in ("assistant", "panel") if kind in manifest],
                                 *(tool for ext in manifest["extensions"] for tool in [ext["name"],*ext["tools"]]))).casefold()
             if category != "all" and category != row["category"] or not all(term in haystack for term in terms):
                 continue

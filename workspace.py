@@ -6,6 +6,7 @@ import time
 import uuid
 
 from chat import Store, ChatError, MAX_INPUT
+import conversation_versions
 from attachments import attachment_size, metadata, MAX_REQUEST_BYTES, MAX_FILES
 from document_store import DocumentStoreMixin
 from memory import MemoryStoreMixin, compact_messages
@@ -171,6 +172,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
         from context_sources import schema
         with self.lock, self.db:
             schema(self.db)
+            conversation_versions.schema(self.db)
         self._init_memory()
         from recall_index import initialize
         with self.lock,self.db:
@@ -281,8 +283,13 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
 
     def display_messages(self,owner,chat_id):
         with self.lock:
-            return [{**row,"attachments":metadata(self._files(row["id"]))}
-                    for row in self.messages(owner,chat_id)]
+            rows = self.messages(owner,chat_id)
+            versions = conversation_versions.neighbors(self.db,owner,chat_id)
+            for row in rows:
+                row["attachments"] = metadata(self._files(row["id"]))
+                if row["id"] in versions:
+                    row["versions"] = versions[row["id"]]
+            return rows
 
     def fork(self,owner,chat_id,message_id,replacement=None):
         """Copy a prefix into a new chat; the original never changes."""
@@ -302,6 +309,9 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 body=replacement.strip() if replacement is not None and i==idx else row["body"]
                 cur=self.db.execute("INSERT INTO messages(chat_id,role,body,status) VALUES(?,?,?,?)",
                     (new_id,row["role"],body,row["status"]))
+                if row["role"] == "user":
+                    conversation_versions.link(self.db,row["id"],cur.lastrowid,
+                                               edited=replacement is not None and i==idx)
                 files=self._files(row["id"])
                 if files:
                     self.db.execute("INSERT INTO message_files VALUES(?,?)",(cur.lastrowid,json.dumps(files,ensure_ascii=False)))

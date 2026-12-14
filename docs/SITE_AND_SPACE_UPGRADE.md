@@ -65,3 +65,23 @@ relevant comment. Edit the proposed request, review and save any pending
 changes, then choose **Prepare revision message**. Inspect the chat draft and
 linked excerpts before sending. A mention alone never invokes a model,
 publishes changes or resolves the thread.
+
+## Work together in the Space editor
+
+1. Configure a [sharing host](../deploy/sharing/README.md) on a dedicated HTTPS origin. In Space, save a workbook or deck without embedded images. Under **Review notes**, use **Save sharing copy**. Read the plaintext file before publishing it from the hosting page. Create a separate invitation for each person.
+2. On the Mac, open a saved item of the same kind. Expand **Live collaboration** and choose **Join from invitation**. Check the host before you allow reads. For a named account, enter the team key issued by that same host. The host stores the shared copy as plaintext. The Mac keeps invitation credentials in native memory for the session.
+3. APRIL loads the shared version as a draft. While Space is visible, it checks the host every three seconds for up to 15 minutes. Finish your current edit and move focus outside the grid or slide so it can display incoming changes. The active editor count includes recent editing tabs and Mac sessions.
+4. Each publish requires a separate **Review and publish draft** confirmation. Inspect both versions and the destination. APRIL checks the server revision and only sends a replacement if you approve it. Local sources and review history stay on the Mac. If publication is uncertain, check the host before editing again.
+5. **Disconnect** ends the session and keeps the draft in the editor. **Save revision** saves the draft locally and ends the session. **Discard edits** returns to the saved local copy. Switching items and closing the Space window end live checks.
+
+Workbook cells merge independently by position. Slide titles, subtitles, notes, bullets, column text and key insights merge by slide and field. Review the result if rows or slides moved. Position-based matching cannot identify every reorder. Overlapping changes pause updates and show the conflicting values. Choose the combined draft with your values, load the shared content, or disconnect to keep your draft. Concurrent layout changes and invalid combined formulas require manual comparison. After any choice, publication still needs explicit approval.
+
+## Apply a suggestion without sending a message
+
+Add one of the following notes to the current revision, either in the Mac discussion or from the sharing page with a named comment or edit link.
+
+- `@APRIL set sheet 1 B2 = 42`
+- `@APRIL set slide 1 title = December review`
+- `@APRIL set slide 2 bullet 1 = Review next steps`
+
+In Space, choose **Preview suggested edit**. Check the target and old and new values. Choose **Apply to local draft** if the change is correct. This step neither calls a model nor saves or publishes a revision. Sheet and slide numbers start at one. Cell edits preserve supported number formats and keep text starting with an equals sign literal. Existing formulas require editing in the grid. Slide suggestions can also target a subtitle or speaker notes. For a general request, use **Review @APRIL request** and inspect the proposed chat message before sending.

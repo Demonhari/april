@@ -116,11 +116,12 @@ class MemoryWorkCapabilitiesMixin:
         def action():
             owner = self._require()
             from memory_overview import memory_overview
-            from context_sources import enabled
+            from context_sources import enabled, expanded
             records = self.store.memory_list(owner)
             return {"auto": self.store.settings(owner).get("auto_memory", False),
                     "auto_save_preferences": self.store.memory_autosave_enabled(owner),
                     "combined_context": enabled(self.store,owner),
+                    "expanded_context": expanded(self.store,owner),
                     "records": records, "summary": memory_overview(records), "limit": 300,
                     "duplicates": self.store.memory_duplicates(owner), "projects": self.store.projects(owner),
                     "review_groups": self.store.memory_review_groups(owner),
@@ -147,6 +148,43 @@ class MemoryWorkCapabilitiesMixin:
                 return False
             configure(self.store,owner,enabled)
             return True
+        return self._action(action)
+
+    def set_context_depth(self, enabled):
+        def action():
+            import context_sources
+            owner=self._require()
+            if type(enabled) is not bool or getattr(self,"_private_view_chat",None):
+                raise ChatError("Use Memory in a regular conversation.")
+            if enabled:
+                if not context_sources.enabled(self.store,owner) or not self.store.settings(owner)["recall"]:
+                    raise ChatError("Turn on conversation recall and combined context first.")
+                if not self._confirm_native("Expand recall for saved chats?",
+                    "For each draft and message, search up to 1,800 earlier user messages, linked files and "
+                    "120 previously authorized reads of selected apps within the same project. A recap can "
+                    "include recent goals, changes and deadlines. Send up to 16 excerpts with a message. "
+                    "Ranking preferences apply only to combined context. Turning this off removes them."):
+                    return False
+            if owner!=self._require():
+                return False
+            context_sources.set_depth(self.store,owner,enabled)
+            return True
+        return self._action(action)
+
+    def rank_context_source(self, chat_id, text, connector, digest, weight):
+        def action():
+            import context_sources
+            owner=self._require()
+            if type(weight) is not int or weight not in (-1,0,1) or not isinstance(digest,str) or len(digest)!=64:
+                raise ChatError("Choose a source from the current preview.")
+            # Repeat preview after edits rather than trusting caller-supplied data.
+            result=self.preview_context_sources(chat_id,text,connector)
+            sources=result.get("value",{}).get("sources",[])
+            if owner!=self._require() or not any(s.get("digest")==digest for s in sources):
+                raise ChatError("The preview has changed. Refresh the source list.")
+            with self.store.lock:
+                project=self.store._require(owner,chat_id)["project"]
+                return context_sources.rank_source(self.store,owner,project,digest,weight)
         return self._action(action)
 
     def set_auto_memory(self, enabled):

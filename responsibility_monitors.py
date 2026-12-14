@@ -9,6 +9,7 @@ import json
 import time
 import uuid
 
+import responsibility_rules as rules
 from chat import ChatError
 from personal_agent import PersonalAgent
 from responsibility_evidence import comparison_evidence as _comparison_evidence
@@ -33,15 +34,26 @@ class ResponsibilityMonitors:
                 schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
                 owner TEXT NOT NULL, responsibility_id TEXT NOT NULL,
                 scope_digest TEXT NOT NULL, approved_revision INTEGER NOT NULL, created REAL NOT NULL)""")
+            rules.schema(store.db)
+            for operation in ("UPDATE OF revision", "DELETE"):
+                # A review or a pause ends all permission for follow-up runs.
+                store.db.execute(f"""CREATE TRIGGER IF NOT EXISTS clear_rules_on_{operation.split()[0]}
+                    AFTER {operation} ON responsibilities BEGIN
+                        DELETE FROM responsibility_rules WHERE owner=OLD.owner AND schedule_id IN
+                        (SELECT schedule_id FROM responsibility_monitors WHERE owner=OLD.owner
+                         AND responsibility_id=OLD.id);
+                    END""")
 
     def _control(self, owner, ident):
-        row = self.store.db.execute("""SELECT s.*,m.responsibility_id,m.scope_digest
+        row = self.store.db.execute("""SELECT s.*,m.responsibility_id,m.scope_digest,
+            (SELECT revision FROM responsibilities WHERE owner=m.owner AND id=m.responsibility_id) AS rule_revision
             FROM responsibility_monitors m JOIN schedules s ON s.id=m.schedule_id AND s.owner=m.owner
             WHERE m.owner=? AND m.schedule_id=?""", (owner, ident)).fetchone()
         if row is None:
             raise ChatError("This responsibility check is unavailable in the current account.")
         value = dict(row)
         value["providers"] = json.loads(value["providers"])
+        value["rule"] = rules.get(self.store.db, owner, ident)
         value["control_digest"] = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                                            separators=(",", ":")).encode()).hexdigest()
         return value
@@ -57,6 +69,10 @@ class ResponsibilityMonitors:
                 row = self._control(owner, ident)
                 fields = ("id", "title", "state", "enabled", "next_due", "last_run", "last_error", "chat_id", "model", "providers", "web", "control_digest")
                 value = {key: row[key] for key in fields}
+                value["notify_mode"] = row["notify_mode"]
+                value["match_text"] = row["match_text"]
+                if row["rule"]:
+                    value["rule"] = {key: row["rule"][key] for key in ("effect", "remaining", "instruction")}
                 try:
                     self.current(owner, ident)
                     value.update(scope_current=True, scope_note="Uses the reviewed objective and linked source identities.")
@@ -98,6 +114,7 @@ class ResponsibilityMonitors:
                     AND s.id!=? AND (s.enabled=1 OR s.state='running')""", (owner, row["responsibility_id"], ident)).fetchone()
                 if active:
                     raise ChatError("Another responsibility check became active during review.")
+            rules.clear(self.store.db, owner, ident)
             self.store.db.execute("UPDATE schedules SET enabled=?,state=?,last_error='' WHERE owner=? AND id=?",
                                   (int(enabled), "queued" if enabled else "paused", owner, ident))
             return {"enabled": enabled, "schedule_id": ident,

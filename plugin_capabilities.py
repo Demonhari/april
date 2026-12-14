@@ -317,6 +317,10 @@ class PluginCapabilitiesMixin:
                 "It runs only when selected for a turn. This does not connect services or grant tools.")
             if manifest.get("integrations"):
                 prompt += "\nBuilt-in integrations: "+", ".join(manifest["integrations"])
+            if manifest.get("panel"):
+                prompt += "\nLocal interactive panel. File mode: " + manifest["panel"]["file"]
+            if manifest.get("assistant"):
+                prompt += "\nAssistant template. Creating a local profile takes separate approval."
             if prepared.get("catalog_source"):
                 origin = prepared["catalog_source"]
                 prompt += "\n\nCatalog: " + origin["title"] + "\nSource: " + origin["source"] + "\nCatalog SHA-256: " + origin["digest"] + ("\nMatched signing key "+origin["publisher"] if origin.get("publisher") else "\nCatalog contents and publisher identity are unverified.")
@@ -370,4 +374,115 @@ class PluginCapabilitiesMixin:
             if self.owner != owner:
                 raise ChatError("The account changed during file selection.")
             return self._save_bytes(path, (json.dumps(manifest, indent=2, ensure_ascii=True) + "\n").encode())
+        return self._action(action)
+
+    def _interactive_package(self, owner, ident, revision, digest):
+        from plugin_packages import manifest_digest, validate_manifest
+        if self._require() != owner or not isinstance(ident, str) or type(revision) is not int:
+            raise ChatError("Reopen the package in the current account.")
+        row = self._packages().get(owner, ident)
+        manifest = validate_manifest(row["manifest"])
+        if (row["skill_status"] != "managed" or row["revision"] != revision
+                or digest != row["digest"] or manifest_digest(manifest) != digest):
+            raise ChatError("This package changed. Reopen the current managed version.")
+        return manifest
+
+    def plugin_panel(self, operation, ident, revision, digest, values=None, text=None):
+        """Only local, owner-initiated controls. No plugin or model code runs."""
+        from plugin_interactions import panel_output, read_text_copy, document_text, SUFFIXES
+        from artifacts import write_selected
+
+        def action():
+            owner = self._require()
+            def current():
+                return self._interactive_package(owner, ident, revision, digest)
+            manifest = current()
+            panel = manifest.get("panel")
+            if not panel:
+                raise ChatError("This package does not have a panel.")
+            if operation == "preview":
+                return {"draft": panel_output(panel, values, text)}
+            if operation == "open" and panel["file"] in ("view", "edit"):
+                path = self._pick("OPEN", allow_multiple=False,
+                                  file_types=("Text files (*.txt;*.md;*.json)",))
+                if path is None:
+                    return None
+                current()
+                copy = read_text_copy(path)
+                current()
+                return copy
+            if operation == "save" and panel["file"] == "edit":
+                data = document_text(text).encode()
+                if not data:
+                    raise ChatError("Enter text before saving a copy.")
+                path = self._pick("SAVE", save_filename="edited.txt")
+                if path is None:
+                    return None
+                if path.suffix.lower() not in SUFFIXES:
+                    raise ChatError("Save a new TXT, MD or JSON file.")
+                current()
+                if not self._confirm_native("Save the reviewed panel text?",
+                        f"{manifest['name']}\n{path.name} · {len(data)} bytes of UTF-8 text. "
+                        "This creates a separate file, leaving existing files untouched."):
+                    return None
+                current()
+                write_selected(path, data, overwrite=False)
+                return True
+            raise ChatError("This panel does not allow that operation.")
+        return self._action(action)
+
+    def assistant_package(self, operation, ident, revision, options=None, digest=None):
+        """Convert owner-selected profiles and installed packages without sending data."""
+        from assistant_profiles import AssistantProfiles
+        from plugin_interactions import assistant_data, portable_assistant
+        from plugin_packages import manifest_digest
+        from artifacts import write_selected
+
+        def action():
+            owner = self._require()
+            profiles = AssistantProfiles(self.store)
+            if operation == "create":
+                def current():
+                    return self._interactive_package(owner, ident, revision, digest)
+                data = assistant_data(current())
+                if not self._confirm_native("Create an independent local assistant?",
+                        f"{data['title']}\n{ident} · revision {revision}\nSHA-256 {digest}\n"
+                        "Copies the reviewed instructions, notes and tool recommendations. "
+                        "It does not set a default, start a task or grant access."):
+                    return None
+                current()
+                row = profiles.save(owner, data)
+                return {"id": row["id"], "title": row["title"]}
+            if operation not in ("preview", "export"):
+                raise ChatError("Choose a supported assistant package operation.")
+
+            def package():
+                if self._require() != owner:
+                    raise ChatError("The account changed. Review the assistant again.")
+                profile = profiles.get(owner, ident)
+                if type(revision) is not int or profile["revision"] != revision:
+                    raise ChatError("This assistant changed. Review its current revision.")
+                return portable_assistant(profile, options)
+
+            manifest = package()
+            actual = manifest_digest(manifest)
+            if operation == "preview":
+                return {"manifest": manifest, "digest": actual}
+            if digest != actual:
+                raise ChatError("The package changed. Preview its contents again.")
+            notice = "Includes knowledge notes." if manifest["assistant"]["knowledge"] else "Knowledge notes excluded."
+            if not self._confirm_native("Export this assistant for possible public distribution?",
+                    manifest["name"] + "\n" + notice + "\nSHA-256 " + actual +
+                    "\nCheck the full preview for sensitive information. The JSON file is unencrypted. "
+                    "Submitting it to a marketplace is a separate action."):
+                return None
+            if package() != manifest:
+                raise ChatError("Review the changed assistant.")
+            path = self._pick("SAVE", save_filename=manifest["id"] + ".assistant.json")
+            if path is None:
+                return None
+            if path.suffix.lower() != ".json" or package() != manifest:
+                raise ChatError("Choose a new .json file for the current assistant.")
+            write_selected(path, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode(), overwrite=False)
+            return True
         return self._action(action)

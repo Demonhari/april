@@ -8,18 +8,24 @@
   window.aprilPlanningOptions = () => ({semantic_planning: $("task-semantic").checked, adaptive_effort: $("task-effort").checked});
   $("task-preview").onclick = async () => {
     const session = ++request, owner = identity, chat = current, text = $("input").value, model = $("model").value, options = genOptions();
+    const guided = () => options.auto_route && $("guided-auto").checked;
+    const guidedAtStart=guided();
+    const original = JSON.stringify(options);
+    if(guided())options.adaptive_effort=true;
     const value = await readAction(() => api().preview_task_settings(text, model, options));
-    if (!value || session !== request || owner !== identity || chat !== current || text !== $("input").value || model !== $("model").value || JSON.stringify(options) !== JSON.stringify(genOptions())) return;
+    if (!value || session !== request || owner !== identity || chat !== current || text !== $("input").value || model !== $("model").value || guidedAtStart!==guided() || original !== JSON.stringify(genOptions())) return;
     const root = $("task-preview-result"); root.replaceChildren();
     root.append(el("p", "", "Detected work: " + value.intents.join(", ") + "."));
     if (value.routing) root.append(el("p", "", "Workflow: " + value.routing.mode + ". " + value.routing.reason));
     root.append(el("p", "", "Thinking: " + value.reasoning.effort + ". " + value.reasoning.reason));
+    if(guided() && !options.connector && value.routing?.suggested_apps?.length)
+      root.append(el("p","caption","Apps mentioned · "+value.routing.suggested_apps.join(", ")+". Review available suggestions when sending."));
     if (value.request?.items?.length) { const list = el("ul"); root.append(el("h4", "", "Your requested outcomes and constraints")); for (const item of value.request.items) list.append(el("li", "", item.quote + (item.truncated ? "…" : ""))); root.append(list); if(value.request.truncated)root.append(el("p","caption","This request checklist is bounded; refer to the full request for remaining requirements.")); }
     for (const step of value.workflow?.steps || []) { root.append(el("p", step.status === "blocked" ? "inline-error" : "note", step.phase + ": " + (step.blocker || step.done_when))); }
     if(value.scope_note)root.append(el("p","caption",value.scope_note));
     root.append(el("p", "caption", value.matching + ". " + (value.semantic?.reason || "") + " No request was sent."));
   };
-  for (const id of ["task-semantic", "task-effort"]) $(id).onchange = () => { request++; $("task-preview-result").replaceChildren(); };
+  for (const id of ["task-semantic", "task-effort", "guided-auto"]) $(id).addEventListener("change",()=>{ request++; $("task-preview-result").replaceChildren(); });
   function paint() {
     const who = state.connected ? capabilities().account_scope || state.email : null;
     if (conversation !== current) { conversation = current; request++; $("task-preview-result").replaceChildren(); }

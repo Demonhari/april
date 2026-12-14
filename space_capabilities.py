@@ -95,6 +95,12 @@ class SpaceCapabilitiesMixin:
         return self._action(action)
 
     def space_exchange(self, chat_id, ident, revision, direction):
+        if isinstance(direction, dict):
+            from space_live import live_action, poll
+            if direction.get("action") == "poll":
+                return poll(self, chat_id, ident, revision, direction)
+            return self._action(lambda: live_action(self, chat_id, ident, revision, direction),
+                                allow_during_work=direction.get("action") == "leave")
         from space_collaboration import sync_item
         return self._action(lambda:sync_item(self,chat_id,ident,revision,direction))
 
@@ -224,6 +230,9 @@ class SpaceCapabilitiesMixin:
         def action():
             from space_editing import transform
             self._require()
+            if isinstance(operation, dict) and operation.get("type") == "merge_live":
+                from space_live import merge_draft
+                return merge_draft(kind, title, content, operation)
             return transform(kind, title, content, operation)
         return self._action(action, allow_during_work=True)
 

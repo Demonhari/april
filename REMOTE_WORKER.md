@@ -1,5 +1,7 @@
 # Optional hosted read-only work
 
+Use [private project sessions](docs/PRIVATE_PROJECT_SESSIONS.md) to review a one-time coding budget, start a Mac-approved check from your phone, inspect its output and continue a completed proposal.
+
 See [linked conversations and adaptive jobs](docs/WORKER_UPGRADE.md) for automatic imports, conflict handling, event wakes and the opt-in extended limit of 96 attempts. Use the [Linux setup guide](docs/INFINITY_UPGRADE.md) for an existing private server.
 
 APRIL includes a runnable, independently hosted worker for research and connected

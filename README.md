@@ -1,5 +1,19 @@
 # APRIL 2.8 — personal macOS work assistant
 
+## December 14 update
+
+Use [Guided Auto](docs/SMART_WORK.md) for reviewed multi-app requests and adaptive thinking. [Expanded recall](docs/CONTEXT_UPGRADE.md) adds current project recaps and lets you prioritize sources. [Conversation controls](PRIVATE_CHATS.md#move-one-conversation) cover edited versions, saving temporary chats and moving eligible saved chats into or out of the encrypted vault.
+
+| Workflow | Where to start |
+| --- | --- |
+| Review a project from a phone and inspect its test output | [Private project sessions](docs/PRIVATE_PROJECT_SESSIONS.md) |
+| Pause a monitor, prepare work or analyze a change, and share a schedule | [Follow-up rules and schedule templates](docs/RESPONSIBILITY_RULES.md) |
+| Fill supported fields and switch tabs on an existing site | [Chrome and Edge controls](docs/BROWSER_UPGRADE.md) |
+| Design forms, edit text copies and exchange assistant templates | [Interactive panels and assistant marketplace](docs/PLUGIN_PACKAGES.md#open-a-side-panel) |
+| Merge spreadsheet and slide edits, and review suggestions from comments | [Live Space collaboration](docs/SITE_AND_SPACE_UPGRADE.md#work-together-in-the-space-editor) |
+
+Rebuild the Mac app with `./install.sh`. Update any worker, extension, marketplace and sharing host you use to the same revision. These services remain optional and require separate setup. The usage dashboard reports observed request outcomes, including retry guidance when provided. The remaining ChatGPT plan percentage still requires manual entry.
+
 The [Guided Auto and connected workflows guide](docs/SMART_WORK.md) covers usage tracking, context previews, browser and Office tools, Git handoffs, linked conversations and optional setup on a private Linux host such as Project Infinity.
 
 The [review and continuity guide](docs/REVIEW_AND_CONTINUITY.md) covers batch worktree transfers, signed PR reviews, preview diagnostics, hosted browser sign-in, adaptive follow-ups, project recall, worker provisioning, device handoff, Excel, site publishing and plugin integrations.

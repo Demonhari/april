@@ -44,6 +44,16 @@
   scopeLabel.append(combined,document.createTextNode(" Refresh context from relevant chats, linked project files and previously read app data"));
   memory.body.append(scopeLabel,el("p","caption","Requires conversation recall. Choose the same connected app again to include matching reads from the last 30 days."));
   combined.onchange=async()=>{clearSources();await action(()=>api().set_context_sources(combined.checked));await loadMemories();};
+  const depth=input("memory-expanded");depth.type="checkbox";depth.disabled=true;
+  const depthLabel=el("label","check-label");
+  depthLabel.append(depth,document.createTextNode(" Expand recall and refresh project recaps"));
+  memory.body.append(depthLabel,el("p","caption","Search further back for up to 16 passages. Ask for a recap to include recent decisions, deadlines and progress. Rank matching sources below. Turning this off clears your rankings."));
+  depth.onchange=async()=>{
+    const owner=accountScope();
+    clearSources();
+    await action(()=>api().set_context_depth(depth.checked));
+    if(owner===accountScope())await loadMemories();
+  };
   const sourceResult = el("div");
   sourceResult.id = "memory-source-result";
   sourceResult.setAttribute("aria-live","polite");
@@ -70,6 +80,21 @@
     for(const row of result.sources || []){
       const card = el("section","section-card");
       card.append(el("strong","",row.source),el("p","caption",row.id),el("p","note",row.excerpt));
+      if(row.digest){
+        const priority=el("select");
+        priority.setAttribute("aria-label","Rank "+row.id+" in combined context");
+        options(priority,[["1","Prefer when relevant"],["0","Default ranking"],["-1","Lower priority"]]);
+        priority.value=String(row.weight||0);
+        priority.onchange=async()=>{
+          if(generation!==sourceGeneration||scope!==accountScope()||chat!==current||!memory.node.open)return;
+          priority.disabled=true;
+          const ok=await action(()=>api().rank_context_source(chat,text,connector,row.digest,Number(priority.value)));
+          if(generation!==sourceGeneration||scope!==accountScope()||chat!==current||!memory.node.open)return;
+          priority.disabled=false;
+          if(ok)sourceButton.click();else priority.value=String(row.weight||0);
+        };
+        card.append(priority);
+      }
       sourceResult.append(card);
     }
   });
@@ -231,6 +256,8 @@
     if (scope !== accountScope()) return;
     if (result && Array.isArray(result.records)) {
       combined.checked=!!result.combined_context;
+      depth.disabled=!combined.checked;
+      depth.checked=!!result.expanded_context;
       memoryData = result; auto.checked = !!result.auto; autoSave.checked = !!result.auto_save_preferences;
       const preferences = result.response_preferences || state.settings?.response_preferences || {};
       responseDetail.value = preferences.detail || "adaptive"; responseLanguage.value = preferences.language || "auto"; responseTone.value = preferences.tone || "natural";

@@ -1,6 +1,6 @@
 # Optional text sharing host
 
-This is a standalone, single-owner web application for publishing a reviewed text copy. It has no APRIL database, Keychain, model, mail, browser or tool access. The owner can publish a text copy from the browser. A Mac user with an invitation can load a draft or separately approve a revision update in Space. The client uses each invitation once and does not store the link.
+This is a standalone, single-owner web application for publishing a reviewed text copy. It has no APRIL database, Keychain, model, mail, browser or tool access. The owner can publish a text copy from the browser. A Mac user with an invitation can load a draft or separately approve a revision update in Space. One-time exchange uses an invitation once. A [live Space session](../../docs/SITE_AND_SPACE_UPGRADE.md#work-together-in-the-space-editor) keeps the invitation in native memory for up to 15 minutes. Each Mac publication requires its own confirmation.
 
 ## Sharing permissions
 
@@ -41,6 +41,6 @@ For optional Render hosting, inspect [render.yaml](render.yaml). The blueprint r
 - Only the latest saved body is kept. Download an independent copy if you need earlier revisions. Visible viewers and live editors check about once a second. Manual editors check about every five seconds.
 - Each editing tab can opt into **Share my edits as I type**. After a short typing pause the browser sends a changed span, its base revision and random identifiers for the tab and request. An active count represents recently seen tabs, capped at 64, and expires after 12 seconds without a heartbeat. It conveys no identity.
 - The server keeps offsets and lengths for up to 100 live revisions. It merges nonoverlapping spans in arrival order. Repeated requests, overlaps, stale history and intervening full saves require comparison. A manual save resets merge history. Conflict and network errors pause live edits. Download your draft before leaving a tab with unsaved changes.
-- Run two editor tabs against a sample copy and enable live editing in each. Confirm a new sentence reaches the second tab, then change it there. Test a conflicting manual edit and check both versions are available for review. A Mac Space receives only an explicitly imported draft.
+- Run two editor tabs against a sample copy and enable live editing in each. Confirm a new sentence reaches the second tab, then change it there. Test a conflicting manual edit and check both versions are available for review. A Mac Space session can follow a workbook or presentation as a live draft. Local saving remains explicit.
 - Revoking a copy deletes its active row and invalidates both tokens. Expired copies are refused and cleared during subsequent data requests. Removing rows does not securely erase disk blocks, backups or previously downloaded content.
 - Rotating the publisher key does not invalidate individual links. Revoke the affected entries under **Manage existing links** when needed. An owner who loses a URL must revoke and republish the text.
