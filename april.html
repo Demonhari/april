@@ -56,7 +56,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="signin-actions" hidden><button id="signin-reopen">Open sign-in page again</button><button id="signin-cancel">Cancel</button></div><div id="account-actions" hidden><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="capabilities">Capabilities</button><button id="project-sharing">Project sharing</button><button id="reminders">Reminders</button><button id="usage">Usage</button><button id="reconnect">Reconnect</button><button id="disconnect">Sign out</button></div></div>
 </aside>
 <main id="main">
- <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
+ <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" aria-label="Refresh available models" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
  <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
  <div class="footer"><div id="due-reminders" class="note"></div><div id="load-problem" role="status" hidden><span id="load-message"></span><button id="retry-load">Retry</button></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
  <button id="pair-adjust" type="button" class="tiny">Adjust thinking</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption"><span id="plan-label" hidden>Using ChatGPT plan · <button id="plan-link" class="tiny" type="button">Manage usage</button> · </span>APRIL can make mistakes. Check important information.</div></div>
@@ -206,16 +206,17 @@ function paintControls(){
  const followup=canAcceptFollowup();
  $("new").disabled=!state.connected||localBusy;
  $("model").disabled=!ready||busy;
- $("refresh").disabled=!state.connected||busy;
+ $("model").title=model()||"Models available to your ChatGPT account";
+ $("refresh").disabled=!state.connected||busy||!!state.models_refreshing;
  $("connect").hidden=state.connected;
  $("connect").disabled=busy;
  $("signin-actions").hidden=!state.signing_in;
  $("account-actions").hidden=!state.connected;
- $("reconnect").disabled=busy;$("disconnect").disabled=busy;
+ $("reconnect").disabled=$("disconnect").disabled=busy||!!state.models_refreshing;
  $("identity").textContent=state.connected?state.email+" · Using ChatGPT plan":"Not connected";
- $("input").disabled=!ready||localBusy;
+ $("input").disabled=(!ready&&!followup)||localBusy;
  $("input").placeholder=followup?"Add a correction or follow-up…":state.busy?"Draft your next message…":"Ask anything";
- $("send").disabled=!ready||localBusy||followupSubmitting||(state.busy&&!followup)||(!$("input").value.trim()&&!(state.pending_files||[]).length);
+ $("send").disabled=(!followup&&(!ready||!model()))||localBusy||followupSubmitting||(state.busy&&!followup)||(!$("input").value.trim()&&!(state.pending_files||[]).length);
  $("send").title=followup?"Send follow-up":"Send message";
  $("send").setAttribute("aria-label",$("send").title);
  const connectionKey=JSON.stringify(state.connections||{}),connector=$("connector");
@@ -246,8 +247,8 @@ function paintControls(){
  for(const [i,file] of (state.pending_files||[]).entries()){const chip=el("div","file-chip",file.name);const remove=el("button","","×");remove.disabled=busy;remove.onclick=()=>action(()=>api().remove_file(i));chip.append(remove);chips.append(chip);}}
  $("send").hidden=!!(state.busy&&!followup&&state.messages.some(m=>m.status==="streaming"));
  $("stop").hidden=!state.busy||!state.messages.some(m=>m.status==="streaming");
- $("hint").textContent=state.signing_in?"Finish signing in with ChatGPT in your browser…":state.connected?(ready?"Ask anything to get started.":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
- $("error").textContent=uiError||state.error||(state.signing_in?(state.messages.length?"Finish signing in with ChatGPT in your browser…":""):
+ $("hint").textContent=state.signing_in?"Finish signing in with ChatGPT in your browser…":state.connected?(ready?"Ask anything to get started.":state.models_refreshing||state.models_refresh_due?"Loading ChatGPT models…":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
+ $("error").textContent=uiError||state.error||state.models_notice||(ready&&!model()?"Your previous model is unavailable. Choose a model to continue.":"")||(state.signing_in?(state.messages.length?"Finish signing in with ChatGPT in your browser…":""):
   busy&&!followup&&!$("send").hidden?(state.connected&&!ready?"Loading ChatGPT models…":"Connecting or loading…"):"");
  $("activity-open").disabled=!state.connected||!current;
  $("voice-open").disabled=!state.connected||(!(capabilities().voice?.active||capabilities().realtime_voice?.active)&&busy);
@@ -395,7 +396,7 @@ function buildMessageTurn(m,last){
   }
   if(m.role==="assistant"&&m.status!=="streaming"){
    const tools=el("div","tools"),copy=el("button","","Copy");copy.onclick=()=>copyNative(m.body,copy);copy.disabled=!m.body;tools.append(copy);
-   if(last){const retry=el("button","","Retry");retry.disabled=localBusy||state.busy||!state.models.length;retry.onclick=()=>action(()=>api().retry(current,model(),genOptions()));tools.append(retry);}
+   if(last){const retry=el("button","","Retry");retry.setAttribute("aria-label","Retry");retry.disabled=localBusy||state.busy||!model();retry.onclick=()=>action(()=>api().retry(current,model(),genOptions()));tools.append(retry);}
    if(m.status==="complete"){
     if(!state.private_chat){const speak=el("button","","Read aloud");speak.onclick=async()=>{try{const result=await api().speak_text(m.body);if(result.error){uiError=result.error;paintControls();}}catch(_){uiError="Read aloud unavailable.";paintControls();}};tools.append(speak);}
     const save=el("button","","Save reply");save.onclick=async()=>{const fmt=await dialog("Save reply","Choose md, txt, pdf or docx.","md");if(fmt&&["md","txt","pdf","docx"].includes(fmt.toLowerCase()))await exportSpec({format:fmt.toLowerCase(),title:"APRIL response",body:m.body},save,m.id);};tools.append(save);
@@ -409,7 +410,7 @@ function buildMessageTurn(m,last){
 }
 function paintMessages(){
  const root=$("messages"),scroll=$("scroll"),changedChat=paintedVersion!==version;
- const locked=!!(state.busy||localBusy),canRetry=!!state.models.length;
+ const locked=!!(state.busy||localBusy),canRetry=!!model();
  const next=JSON.stringify([state.messages,state.activity,locked,canRetry]);
  if(!changedChat&&next===snapshot)return;
  const force=!snapshot&&!changedChat;
@@ -465,14 +466,30 @@ function paintMessages(){
  window.aprilScrollState?.();
 }
 function paintModels(){
- const key=JSON.stringify(state.models);if($("model").dataset.key===key)return;
- chosenModel=model()||chosenModel;$("model").replaceChildren();
- for(const m of state.models){const option=el("option","",m.label);option.value=m.slug;$("model").append(option);}
- if(!state.models.length)$("model").append(el("option","","No available models"));
- if(state.models.some(m=>m.slug===chosenModel))$("model").value=chosenModel;
- $("model").dataset.key=key;
+ const picker=$("model"),loading=!state.models.length&&(state.models_refreshing||state.models_refresh_due||state.busy);
+ const key=JSON.stringify([state.connected,loading,state.models]);
+ if(picker.dataset.key===key)return;
+ if(picker.dataset.key&&model())chosenModel=model();
+ picker.replaceChildren();
+ const missing=chosenModel&&!state.models.some(m=>m.slug===chosenModel);
+ if(!state.models.length||missing){
+  const label=!state.connected?"Connect to choose a model":state.models.length?"Choose a model":
+   loading?"Loading models…":"No available models";
+  const placeholder=el("option","",label);placeholder.value="";placeholder.disabled=true;picker.append(placeholder);
+ }
+ for(const m of state.models){const option=el("option","",m.label);option.value=m.slug;option.title=m.slug;picker.append(option);}
+ if(chosenModel)picker.value=missing?"":chosenModel;
+ else chosenModel=picker.value;
+ picker.dataset.key=key;
 }
-let polling=false, again=false, loadedState=false;
+$("model").addEventListener("change",()=>{chosenModel=model();paintControls();paintMessages();});
+let polling=false, again=false, loadedState=false, checkingModels=false;
+async function checkModels(){
+ checkingModels=true;
+ try{await api().refresh_models(true);}
+ catch(_){reportUI("state-unavailable");}
+ finally{checkingModels=false;}
+}
 async function refreshState(){
  if(polling){again=true;return;}polling=true;
  let stage="state-unavailable",timer;
@@ -485,16 +502,17 @@ async function refreshState(){
   if(!value||typeof value.connected!=="boolean"||!Array.isArray(value.models)||!Array.isArray(value.messages)||!Array.isArray(value.chats))throw new Error();
   stage="render-failed";
   const scope=value.connected?(value.capabilities?.account_scope||value.email||""):null;
-  if(accountScope!==undefined&&scope!==accountScope){clearAccountUI();value.messages=[];value.current_valid=false;again=true;}
+  if(accountScope!==undefined&&scope!==accountScope){chosenModel="";clearAccountUI();value.messages=[];value.current_valid=false;again=true;}
+  if(uiError&&uiError===state.models_notice&&!value.models_notice)uiError="";
   accountScope=scope;state=value;
   if(current&&!state.current_valid){current=null;version++;snapshot="";state.messages=[];}
   paintModels();paintControls();paintHistory();paintMessages();
   if(!$("load-problem").hidden)reportUI("recovered");
   else if(!loadedState)reportUI("ready");
   $("load-problem").hidden=true;
-  const first=!loadedState;
   loadedState=true;
-  if(first&&state.connected&&!state.models.length&&!localBusy&&!state.busy)void action(()=>api().refresh_models());
+  if(state.connected&&state.models_refresh_due&&!checkingModels&&!document.hidden&&
+     !localBusy&&!state.busy&&!state.global_busy&&!state.storage_paused)void checkModels();
  }catch(e){
   reportUI(stage,e?.line);
   $("load-message").textContent=stage==="render-failed"?"APRIL couldn’t display the latest view. Retrying…":
@@ -551,13 +569,13 @@ $("attach").onclick=()=>action(()=>api().choose_files());
 $("capture-screen").onclick=()=>action(()=>api().capture_screen());
 $("workspace-folder").onclick=()=>action(()=>api().choose_workspace());
 function paintWork(){
- const root=$("work-list"),key=JSON.stringify([state.work_items,localBusy,state.busy,state.models]);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
+ const root=$("work-list"),key=JSON.stringify([state.work_items,localBusy,state.busy,state.models,model()]);if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
  $("work-add").disabled=localBusy||state.busy;
  for(const job of state.work_items||[]){
   const row=el("div","connection-row"),info=el("div");
   info.append(el("strong","",job.title),el("div","caption",job.mode+" · "+job.status));
   const run=el("button","",["failed","stopped","awaiting_review","awaiting_approval","blocked"].includes(job.status)?"Resume":job.status==="complete"?"Run again":"Run");
-  run.disabled=localBusy||state.busy||!state.models.length||job.status==="running";
+  run.disabled=localBusy||state.busy||!model()||job.status==="running";
   run.onclick=async()=>{const id=await action(()=>api().run_work_item(job.id,model(),genOptions()));if(id){resetTurnTools();$("work-dialog").close();select(id);}};
   row.append(info,run);
   if(["awaiting_review","awaiting_approval","blocked"].includes(job.status)){const accept=el("button","primary","Accept result");accept.disabled=localBusy||state.busy;accept.onclick=()=>action(()=>api().accept_work(job.id));row.append(accept);}
@@ -747,7 +765,7 @@ function paintVoice(){
  const label=active?(state.busy?"APRIL is replying":labels[voice.state]||voice.state||"Listening"):(labels[voice.state]||"Ready");
  $("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);
  $("voice-transcript").textContent=voice.text||"Your live transcript will appear here.";
- $("voice-start").disabled=active||busy||!state.connected||!state.models.length||!voice.available;
+ $("voice-start").disabled=active||busy||!state.connected||!model()||!voice.available;
  $("voice-end").disabled=$("voice-interrupt").disabled=!active;
  $("voice-locale").disabled=active||busy;
  $("voice-tools-note").textContent=active?(voiceToolDescription||"Voice uses the model and tools selected when this session started."):"The selected model and message tools apply to this voice session.";
@@ -970,7 +988,7 @@ function paintDialogErrors(){
 // A verified account switch is a boundary for unsaved and cached UI content too.
 // Keep this separate from first load, which may restore the current account.
 function clearAccountUI(){
- window.aprilResetShell?.();accountGeneration++;version++;current=null;snapshot="";paintedVersion=-1;chosenModel="";uiError="";showArchived=false;
+ window.aprilResetShell?.();accountGeneration++;version++;current=null;snapshot="";paintedVersion=-1;uiError="";showArchived=false;
  draftEdits.clear();checklistEdits.clear();draftDocuments.clear();selectedExtensions.clear();
  activeReview=null;activeExternalReview=null;pendingDocumentRevision=null;
  editor={chat:null,id:null,revision:null,title:"",body:""};libraryMatches=null;

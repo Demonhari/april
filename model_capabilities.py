@@ -4,8 +4,10 @@ The account catalog determines model access. These defaults never add a model
 to that catalog. Explicit catalog restrictions always win. ChatGPT's Ultra is a
 product orchestration setting, not a Responses API reasoning.effort value.
 
-Reviewed 2026-12-12:
+Reviewed 2026-12-15:
 https://developers.openai.com/api/docs/models/gpt-6.3-astra
+https://developers.openai.com/api/docs/models/gpt-6.1-terra
+https://developers.openai.com/api/docs/models/gpt-6-luna
 https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
 https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
 https://developers.openai.com/api/docs/guides/deployment-checklist
@@ -24,8 +26,8 @@ _KNOWN = {
     "gpt-6.2-astra": (_STANDARD, 1050000, 922000, 128000),
     "gpt-6.2-sol": (_STANDARD, 1050000, 922000, 128000),
     "gpt-6.1-sol": (_STANDARD, 1050000, 922000, 128000),
-    "gpt-6.1-terra": (("none", *_STANDARD), None, None, None),
-    "gpt-6-luna": (("none", *_STANDARD), None, None, None),
+    "gpt-6.1-terra": (("none", *_STANDARD), 1050000, None, 128000),
+    "gpt-6-luna": (("none", *_STANDARD), 1050000, None, 128000),
     "gpt-5.5": (("none", "low", "medium", "high", "xhigh"), 1050000, 922000, 128000),
     "gpt-5.5-2026-04-23": (("none", "low", "medium", "high", "xhigh"), 1050000, 922000, 128000),
 }
@@ -42,9 +44,9 @@ def _catalog_levels(row):
     capabilities = row.get("capabilities")
     if isinstance(capabilities, dict):
         containers.append(capabilities)
+    if any(c.get("supports_reasoning") is False or c.get("reasoning") is False for c in containers):
+        return True, []
     for container in containers:
-        if container.get("supports_reasoning") is False or container.get("reasoning") is False:
-            return True, []
         for key in _LEVEL_FIELDS:
             if key in container:
                 values = container[key]

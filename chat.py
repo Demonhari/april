@@ -119,6 +119,14 @@ class ChatError(RuntimeError):
     pass
 
 
+class ModelUnavailable(ChatError):
+    """The Responses endpoint explicitly rejected the requested model."""
+
+
+class NoModelsAvailable(ChatError):
+    """The account has no selectable models or access to discovery was denied."""
+
+
 class ToolBudgetReached(ChatError):
     """A resumable work boundary, not a completed or failed answer."""
     def __init__(self, checkpoint):
@@ -246,6 +254,8 @@ async def discover(account, transport=None):
     token = await account.access_token()
     async with httpx.AsyncClient(transport=transport, timeout=30, trust_env=False) as client:
         response = await client.get(BASE + "/models", headers={"Authorization": "Bearer " + token})
+        if response.status_code in (401, 403):
+            raise NoModelsAvailable(status_error(response.status_code))
         if response.status_code != 200:
             raise ChatError(status_error(response.status_code))
         if len(response.content) > 8_000_000:
@@ -267,13 +277,13 @@ async def discover(account, transport=None):
             except ValueError:
                 continue
         if not result:
-            raise ChatError("No models are available to this ChatGPT account.")
+            raise NoModelsAvailable("No models are available to this ChatGPT account.")
         return result
 
 # Do not display arbitrary provider error messages: they can include private data.
-def provider_error(payload):
+def provider_error(payload, fallback):
     if not isinstance(payload, dict):
-        return None
+        return ChatError(fallback)
     response = payload.get("response")
     detail = response if isinstance(response, dict) else payload
     error = detail.get("error")
@@ -282,14 +292,19 @@ def provider_error(payload):
     code = error.get("code")
     if code in ("subscription_sharing_usage_limit_exceeded",
                 "subscription_sharing_usage_unavailable"):
-        return "ChatGPT usage limit reached or unavailable. Check Manage usage."
+        return ChatError("ChatGPT usage limit reached or unavailable. Check Manage usage.")
     if code in ("invalid_token", "token_expired", "invalid_grant", "invalid_api_key"):
-        return "ChatGPT authorization expired. Reconnect and try again."
-    if code in ("model_not_found", "model_not_permitted", "model_not_available"):
-        return "This model is not available to your account. Refresh models and try again."
+        return ChatError("ChatGPT authorization expired. Reconnect and try again.")
+    if (code in ("model_not_found", "model_not_permitted", "model_not_available")
+            or (code == "subscription_sharing_unsupported_capability" and error.get("param") == "model")):
+        return ModelUnavailable("This model is unavailable for your ChatGPT account. Choose another model or refresh the list.")
+    if code == "subscription_sharing_unsupported_capability":
+        if error.get("param") in ("reasoning", "reasoning.effort"):
+            return ChatError("This thinking level is unavailable. Choose Auto effort or a different model.")
+        return ChatError("Your ChatGPT plan does not support a selected feature. Review your message options.")
     if code in ("insufficient_scope", "permission_denied"):
-        return "Your ChatGPT plan or authorization does not allow this request."
-    return None
+        return ChatError("Your ChatGPT plan or authorization does not allow this request.")
+    return ChatError(fallback)
 
 def media_label(response):
     media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -335,6 +350,9 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
             if callable(on_rates) and response.status_code in (200, 429):
                 on_rates(rate_windows(response.headers))
             if response.status_code != 200:
+                if response.status_code in (400, 403, 404, 422):
+                    payload = await http_failure(response, options)
+                    raise provider_error(payload, status_error(response.status_code))
                 if response.status_code in (429, 503):
                     await http_failure(response, options)
                 raise ChatError(status_error(response.status_code))
@@ -368,7 +386,7 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                     except ValueError:
                         continue
                     report(options, payload, response.headers.get("retry-after"))
-                    raise ChatError(provider_error(payload) or
+                    raise provider_error(payload,
                         f"OpenAI returned JSON instead of a response stream (HTTP 200, {media}). Please retry.")
                 if line.startswith("data:"):
                     value = line[5:]
@@ -389,7 +407,7 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                     except ValueError:
                         raise ChatError("OpenAI returned a malformed stream event.") from None
                     if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-                        raise ChatError(provider_error(event) or "OpenAI returned an invalid stream event.")
+                        raise provider_error(event, "OpenAI returned an invalid stream event.")
                     kind = event["type"]
                     if kind.startswith("response.web_search_call.") and on_activity:
                         on_activity("Searching the web…")
@@ -431,7 +449,7 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                         return items, total
                     elif kind in ("response.failed", "response.incomplete", "error"):
                         report(options, event, response.headers.get("retry-after"))
-                        raise ChatError(provider_error(event) or
+                        raise provider_error(event,
                                         "The response did not complete. Please retry.")
             if framing != "sse":
                 raise ChatError(f"OpenAI did not return a response stream (HTTP 200, {media}). Please retry.")

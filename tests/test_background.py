@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from background import _read_authorized, run_job, tick
+from chat import ModelUnavailable
 from schedules import Schedules
 from work_engine import WorkLedger
 from workspace import WorkspaceStore
@@ -59,6 +60,17 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(self.store.messages("alice", row["chat_id"])[-1]["status"], "complete")
         self.assertEqual(self.bridge.ledger.detail("alice", row["chat_id"])["runs"][0]["status"], "awaiting_review")
         notify.assert_called_once_with("Report")
+
+    def test_rejected_scheduled_model_is_removed_without_switching_or_requeuing(self):
+        job = self.schedule()
+        self.bridge._reject_model = Mock()
+        with patch("background.chat_with_tools", side_effect=ModelUnavailable("Choose another model.")) as chat:
+            run_job(self.bridge, job)
+        chat.assert_awaited_once()
+        self.bridge._reject_model.assert_called_once_with("alice", "model")
+        row = self.bridge.schedules.list("alice")[0]
+        self.assertEqual((row["model"], row["state"], row["enabled"]), ("model", "failed", 0))
+        self.assert_idle()
 
     def test_readonly_schema_rejects_hidden_capabilities_and_cross_provider_tokens(self):
         job = self.schedule(("gmail",))

@@ -121,8 +121,9 @@ def recent_rates(store, owner, now=None):
 
 
 async def http_failure(response, options):
-    """Distinguish plan errors from generic HTTP throttling, without retaining provider data."""
+    """Read the bounded envelope once for usage signals and caller-side error handling."""
     code = None
+    payload = None
     try:
         data = bytearray()
         async for block in response.aiter_bytes():
@@ -143,3 +144,4 @@ async def http_failure(response, options):
         report(options, "limit" if code == "subscription_sharing_usage_limit_exceeded" else "rate_limited", retry)
     elif code == "subscription_sharing_usage_unavailable":
         report(options, "unavailable", retry)
+    return payload

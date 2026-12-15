@@ -4,7 +4,7 @@ from contextlib import ExitStack
 import threading
 import time
 
-from chat import chat_with_tools, stream as text_stream
+from chat import ModelUnavailable, chat_with_tools, stream as text_stream
 from connections import SCHEMAS, dispatch_many
 from github_read import GITHUB_READ_NAMES
 from local_tools import LOCAL_TOOLS
@@ -297,6 +297,9 @@ def run_job(bridge, job):
         status = "complete"
     except asyncio.CancelledError:
         status, error = "stopped", "Scheduled run stopped. Review its result before enabling it again."
+    except ModelUnavailable as exc:
+        bridge._reject_model(owner, job["model"])
+        error = safe_error(exc)
     except Exception as exc:
         error = safe_error(exc)
     finally:

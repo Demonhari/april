@@ -403,8 +403,17 @@ Conflicting values must be resolved, and source/revision information is retained
 messages. It preserves source IDs and role labels; an old assistant statement
 does not become a verified fact because it appears in a digest.
 
+The model picker shows the names and order returned for the signed-in ChatGPT
+account. APRIL checks at launch and sign-in, then every ten minutes while the
+window is visible and idle. Use **↻** beside the model to check immediately.
+If OpenAI rejects a model, APRIL removes it from the picker and checks for
+alternatives. It keeps the rejected model hidden for ten minutes unless you
+refresh manually. Choose a replacement before sending or retrying. APRIL never
+resends a failed turn during discovery. A temporary background refresh failure
+leaves the previous list available with a warning.
+
 The effort picker follows the selected model's advertised capabilities, with
-narrow documented defaults for known model IDs. Unknown models use Auto.
+narrow documented defaults for known model IDs. Models without known levels use Auto.
 `max` appears only where supported; ChatGPT's **Ultra** is not translated into
 an API effort. Transcript budgets use model input/context limits and a
 conservative UTF-8 estimate, reserve space for output/tools, keep complete recent

@@ -17,8 +17,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from april_common.credentials import CredentialKey, CredentialStoreError, MacOSKeychain
-from services.tri_triag.chatgpt_signin import ChatGPTAccount, ChatGPTConnectionError
-from chat import ToolBudgetReached, ChatError, Store, discover, render, chat_with_tools, external_url
+from services.tri_triag.chatgpt_signin import CHATGPT_MODEL_CACHE_SECONDS, ChatGPTAccount, ChatGPTConnectionError
+from chat import (ToolBudgetReached, ChatError, ModelUnavailable, NoModelsAvailable,
+                  Store, discover, render, chat_with_tools, external_url)
 from clipboard import copy_text
 from workspace import WorkspaceStore
 from infinity_capabilities import InfinityCapabilitiesMixin
@@ -229,6 +230,10 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         self.owner = self.email = None
         self.connection_state={name:False for name in PROVIDERS}
         self.models = []
+        self._models_refreshing = False
+        self._models_due = None
+        self._rejected_models = {}
+        self._models_notice = ""
         try:
             record = self.account.read()
             if record and self.account.status().get("plan_usage_enabled"):
@@ -236,6 +241,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 if not isinstance(subject, str) or not subject:
                     raise ChatError("Invalid account identity. Sign in again.")
                 self.owner = subject
+                self._models_due = 0
                 self.email = record.get("email") or "ChatGPT account"
                 try:
                     self.connection_state=self.connections.status(subject)
@@ -277,20 +283,52 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             raise ChatError("Continue with ChatGPT first.")
         return self.owner
 
-    def _refresh(self):
+    def _models_refresh_due(self):
+        return bool(self.owner and not self.busy and not self._models_refreshing
+                    and self._models_due is not None and time.monotonic() >= self._models_due)
+
+    def _reject_model(self, owner, model):
+        with self.guard:
+            if owner != self.owner:
+                return
+            self.models = [row for row in self.models if row["slug"] != model]
+            # Discovery can lag inference. A manual refresh can recheck sooner.
+            self._rejected_models[model] = time.monotonic() + CHATGPT_MODEL_CACHE_SECONDS
+            self._models_due = 0
+
+    def _refresh(self, automatic=False):
         with self.guard:
             owner, account = self._require(), self.account
-            self.models = []
-        models = asyncio.run(discover(account))
+            previous = self.models
+            self._models_due = time.monotonic() + CHATGPT_MODEL_CACHE_SECONDS
+        try:
+            models = asyncio.run(discover(account))
+        except Exception as exc:
+            with self.guard:
+                if owner == self.owner and account is self.account:
+                    if isinstance(exc, (NoModelsAvailable, ChatGPTConnectionError)):
+                        self.models = []
+                    self._models_notice = (safe_error(exc) if not self.models else
+                        "Couldn’t refresh ChatGPT models. Showing the last available list.")
+            raise
         with self.guard:
             if owner != self.owner or account is not self.account:
+                if self.models is previous:
+                    self.models = []
                 raise ChatError("Account changed. Refresh models again.")
-            self.models = models
+            now = time.monotonic()
+            self._rejected_models = {slug: expiry for slug, expiry in self._rejected_models.items()
+                                     if automatic and expiry > now}
+            self.models = [row for row in models if row["slug"] not in self._rejected_models]
+            if self._models_notice and self.error == self._models_notice:
+                self.error = ""
+            self._models_notice = "" if self.models else "No models are currently available. Refresh models to check again."
+            self._models_due = now + CHATGPT_MODEL_CACHE_SECONDS
 
     def connect(self):
         # Mark busy but release the lock while browser authorization is pending.
         with self.guard:
-            if self.busy:
+            if self.busy or self._models_refreshing:
                 return {"error": "Another action is running."}
             self.busy = True
             self._signin_cancel.clear()
@@ -332,28 +370,35 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             url = self._signin_url if self.signing_in and not self._signin_cancel.is_set() else None
         return {"value": bool(url and webbrowser.open(url))}
 
-    def refresh_models(self):
+    def refresh_models(self, automatic=False):
         # Keep state polling available while model discovery waits on network or Keychain.
         with self.guard:
-            if self.busy:
+            if type(automatic) is not bool or self.busy or self._models_refreshing:
                 return {"error": "Wait for the current action to finish."}
-            self.busy = True
-            self.error = ""
-            self._error_chat_id = None
+            if automatic and not self._models_refresh_due():
+                return {"value": None}
+            self._models_refreshing = True
+            if not automatic:
+                self.busy = True
+                self.error = ""
+                self._error_chat_id = None
         try:
-            self._refresh()
+            self._refresh(automatic)
             return {"value": None}
         except Exception as exc:
             event("Model discovery failed", error=exc)
             with self.guard:
-                self.error = safe_error(exc)
-                return {"error": self.error}
+                return {"error": self._models_notice or safe_error(exc)}
         finally:
             with self.guard:
-                self.busy = False
+                self._models_refreshing = False
+                if not automatic:
+                    self.busy = False
 
     def disconnect(self):
         def action():
+            if self._models_refreshing:
+                raise ChatError("Wait for the model list to finish refreshing.")
             self.stop_speech()
             self.keys.delete(CredentialKey.CHATGPT_OAUTH)
             self.account.invalidate_model_cache()
@@ -687,6 +732,8 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                     capabilities["account_scope"] = hashlib.sha256(self.owner.encode()).hexdigest()
                     capabilities["integration_error"] = "Some optional tools are unavailable. Check the APRIL log."
             result={"connected":bool(self.owner),"email":self.email,"models":self.models,
+                    "models_refresh_due":self._models_refresh_due(),"models_refreshing":self._models_refreshing,
+                    "models_notice":self._models_notice,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
                     "global_busy":self.busy,"signing_in":self.signing_in,"running_tasks":self.tasks.list(self.owner),
                     "queued_followups":self._followups_for(selected).list(self.owner,chat_id) if valid else [],
@@ -1576,6 +1623,9 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             status="stopped"
             running.cancelled=True
             error="This task reached its selected time limit. Its partial result is saved; review it before starting more work."
+        except ModelUnavailable as exc:
+            self._reject_model(owner, model)
+            error = safe_error(exc)
         except Exception as exc:
             error = safe_error(exc)
         finally:

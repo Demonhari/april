@@ -64,7 +64,8 @@
     const enabled=active&&model()===active.everyday&&$("experience").value==="auto"&&$("effort").value==="auto";
     const available=enabled&&catalog.some(m=>m.slug===active.complex);
     status.textContent=blocked?"Open a regular saved chat.":catalog.length<2&&!active?
-      "Two available models are needed.":!active?"Switching is off.":!enabled?
+      "Two available models are needed.":!active?"Switching is off.":
+      !catalog.some(m=>m.slug===active.everyday)?"Everyday model unavailable. Change or clear the saved pair.":!enabled?
       "Select "+active.everyday+", Auto and Auto effort to use the saved pair.":available?
       "Switching is enabled for this account.":"Second model unavailable. Refresh the catalog or change the pair.";
     $("auto-picker").hidden=!enabled;
