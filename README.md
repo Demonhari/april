@@ -1,5 +1,18 @@
 # APRIL 2.8 — personal macOS work assistant
 
+## Chat window
+
+Start with **New chat** or type in the centered message box. Choose the model
+name in the box to change models or thinking effort. Use **APRIL** in the header
+to switch between Auto, Chat, Work, Code and Research. The dashed chat icon
+starts a temporary conversation.
+
+- **+** opens attachments, local folders, screen capture, recording, tool options and suggestions.
+- The microphone starts dictation for review. The waveform opens voice conversation controls.
+- Select a project to filter chats. Select it again to return to all chats. **More** includes project files and workspace tools.
+- **Chat history options** beside **Chats** opens sorting, archived chats and private chat setup. Unlocking the vault brings the private list and **Lock now** into the sidebar.
+- Open your profile for **Settings**, capabilities, usage and sign-out. The grid beside your profile shows all shortcuts. Choose **Use compact shortcuts** to return.
+
 ## December 14 update
 
 The [desktop setup guide](docs/UNIFIED_DESKTOP.md) covers automatic model switching, provider rate windows, Gmail arrival checks, scheduled Space drafts and longer dictation. You can also [continue coding from a phone and publish a reviewed branch on the Mac](docs/PRIVATE_PROJECT_SESSIONS.md#continue-coding-from-the-phone).
@@ -405,7 +418,7 @@ does not become a verified fact because it appears in a digest.
 
 The model picker shows the names and order returned for the signed-in ChatGPT
 account. APRIL checks at launch and sign-in, then every ten minutes while the
-window is visible and idle. Use **↻** beside the model to check immediately.
+window is visible and idle. Open the model menu and choose **Refresh available models** to check immediately.
 If OpenAI rejects a model, APRIL removes it from the picker and checks for
 alternatives. It keeps the rejected model hidden for ten minutes unless you
 refresh manually. Choose a replacement before sending or retrying. APRIL never

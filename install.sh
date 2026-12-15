@@ -17,7 +17,7 @@ if [ -n "${APRIL_SIGN_IDENTITY:-}" ]; then
 fi
 while IFS= read -r april_asset; do
   set -- "$@" --add-data "$PWD/$april_asset:."
-done < <(.venv-chat/bin/python -c 'from ui_bundle import MODULES; print("\n".join(MODULES))')
+done < <(.venv-chat/bin/python -c 'from ui_bundle import ASSETS; print("\n".join(ASSETS))')
 .venv-chat/bin/python -m PyInstaller --noconfirm --clean --windowed --onedir \
   --name APRIL --osx-bundle-identifier local.april.chat \
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \

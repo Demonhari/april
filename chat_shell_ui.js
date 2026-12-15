@@ -17,7 +17,6 @@
  #side .shell-nav-primary button,#side .workspace-nav button,#side .shell-toggle{border:0;border-radius:8px;background:transparent;text-align:left;padding:8px 10px;font-size:13px;line-height:1.4}
  #side .shell-nav-primary button:hover:not(:disabled),#side .workspace-nav button:hover:not(:disabled),#side .shell-toggle:hover{background:var(--bubble)}
  #side .workspace-nav{border-left:1px solid var(--line);margin-left:8px;padding-left:5px;max-height:260px;overflow-y:auto}
- .shell-nav-primary button::before{content:"";display:inline-block;width:7px;height:7px;margin:0 10px 2px 0;border:1px solid currentColor;border-radius:2px}
  #side .history-controls{gap:2px}
  #side .history-controls select{background:transparent;border:0;padding:7px 4px;font-size:12px}
  #side .history-controls button{padding:6px;font-size:12px}
@@ -29,7 +28,7 @@
  .chat-menu>summary::-webkit-details-marker{display:none}
  .chat-menu>summary:hover{background:var(--bubble)}
  .chat-menu-actions{display:flex;flex-wrap:wrap;gap:1px;padding:3px;justify-content:flex-end}
- .chat-menu-actions button{flex:none!important;padding:5px!important;font-size:12px!important}
+ body[data-shell-expanded="true"] .chat-menu-actions button{flex:none!important;padding:5px!important;font-size:12px!important}
  .chat-menu[open]{max-width:130px}
  #account{flex:none;border-top:0;padding:4px 2px 0;margin-top:auto}
  #shell-account-toggle{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:9px 5px}
@@ -63,9 +62,6 @@
  .assistant .body .code-shell{border-radius:12px}
  .turn .tools{gap:3px;margin-top:5px;flex-wrap:wrap}
  .turn .tools>button{min-height:28px;padding:4px 7px;color:var(--muted)}
- body:not([data-shell-expanded="true"]) .turn .tools>button[data-shell-icon]{font-size:0}
- body:not([data-shell-expanded="true"]) .turn .tools>button[data-shell-icon]::before{content:attr(data-shell-icon);font-size:16px;line-height:20px}
- body:not([data-shell-expanded="true"]) .turn .tools>button[data-shell-icon]:focus-visible{font-size:12px}
  .turn-streaming .activity{animation:shell-pulse 1.7s ease-in-out infinite}
  @keyframes shell-pulse{0%,100%{opacity:1}50%{opacity:.55}}
  .footer{flex:none;min-width:0;padding:0 20px 10px}
@@ -141,7 +137,13 @@
  const sidebarToggle=button("shell-sidebar-toggle","▥","Toggle sidebar"),sideClose=button("shell-side-close","‹","Close sidebar");
  header.prepend(sidebarToggle);side.querySelector(".brand").append(sideClose);
  const backdrop=button("shell-sidebar-backdrop","","Close navigation");backdrop.tabIndex=-1;document.body.append(backdrop);
- function paintSidebar(){document.body.dataset.shellSidebar=sidebarOpen?"open":"closed";sidebarToggle.setAttribute("aria-expanded",String(sidebarOpen));}
+ function paintSidebar(){
+  document.body.dataset.shellSidebar=sidebarOpen?"open":"closed";
+  sidebarToggle.setAttribute("aria-expanded",String(sidebarOpen));
+  const brand=side.querySelector(".brand");
+  if(sidebarOpen&&wide.matches&&!expanded)brand.append(sidebarToggle);
+  else header.prepend(sidebarToggle);
+ }
  function toggleSidebar(open){sidebarOpen=open;paintSidebar();}
  sidebarToggle.onclick=()=>toggleSidebar(!sidebarOpen);sideClose.onclick=backdrop.onclick=()=>toggleSidebar(false);
  const onWidth=event=>{if(!expanded)toggleSidebar(event.matches);};
@@ -151,6 +153,12 @@
  for(const id of ["work-board","documents","library","studio-open"]){const node=$(id);if(node)primary.append(node);}
  const navToggle=button("shell-nav-toggle","More tools","Show more workspace tools");navToggle.className="shell-toggle";workspace.before(navToggle);
  navToggle.onclick=()=>{navOpen=!navOpen;paintMenus();};
+ for(const container of [workspace,accountActions]){
+  container.addEventListener("click",event=>{
+   if(expanded||!event.target.closest("button:not(:disabled)"))return;
+   navOpen=accountOpen=false;paintMenus();
+  });
+ }
  const more=el("div");more.id="shell-header-menu";const moreButton=button("shell-header-more","⋯","More conversation actions"),headerActions=el("div");headerActions.id="shell-header-actions";headerActions.setAttribute("aria-label","Conversation actions");
  const keep=new Set([sidebarToggle,$("model"),$("refresh"),$("share-chat"),$("chat-mode"),$("experience"),$("turn-options"),header.querySelector("strong"),header.querySelector(".header-spacer")]);
  for(const node of Array.from(header.children))if(!keep.has(node))headerActions.append(node);
@@ -163,7 +171,7 @@
  for(const [name,ids] of categories){const group=el("div","shell-setting-group");group.append(el("div","caption",name));for(const id of ids){const node=$(id);if(node&&node.parentElement===accountActions)group.append(node);}if(group.children.length>1)accountActions.append(group);}
  const other=el("div","shell-setting-group");other.append(el("div","caption","Advanced"));for(const node of remaining)if(node.parentElement===accountActions)other.append(node);if(other.children.length>1)accountActions.append(other);
  const expand=button("shell-expanded","Show all shortcuts","Show all shortcuts");account.after(expand);
- expand.onclick=()=>{expanded=!expanded;if(expanded)sidebarOpen=true;paintMenus();paintSidebar();};
+ expand.onclick=()=>{toolsOpen=navOpen=headerOpen=accountOpen=false;expanded=!expanded;if(expanded)sidebarOpen=true;paintMenus();paintSidebar();};
  const toolsToggle=button("shell-tools-toggle","+","Add attachments and tools"),tools=el("div");tools.id="shell-tools-menu";tools.setAttribute("aria-label","Message tools");
  const bar=el("div","shell-composer-bar"),spacer=el("span","shell-spacer");
  for(const [id,label] of [["attach","Attach files"],["workspace-folder","Choose local folder"],["capture-screen","Capture screen"],["composer-recording","Record or transcribe"],["turn-options","Tools & options"]]){const node=$(id);if(node){node.textContent=label;tools.append(node);}}
@@ -181,13 +189,14 @@
   navToggle.setAttribute("aria-expanded",String(navOpen||expanded));workspace.hidden=!(navOpen||expanded);
   toolsToggle.setAttribute("aria-expanded",String(toolsOpen||expanded));toolsToggle.setAttribute("aria-controls","shell-tools-menu");tools.hidden=!(toolsOpen||expanded);
   moreButton.setAttribute("aria-expanded",String(headerOpen||expanded));moreButton.setAttribute("aria-controls","shell-header-actions");headerActions.hidden=!(headerOpen||expanded);
-  expand.textContent=expanded?"Use compact shortcuts":"Show all shortcuts";expand.setAttribute("aria-label",expand.textContent);expand.setAttribute("aria-pressed",String(expanded));
+  expand.title=expanded?"Use compact shortcuts":"Show all shortcuts";expand.setAttribute("aria-label",expand.title);expand.setAttribute("aria-pressed",String(expanded));
   for(const menu of history.querySelectorAll("details.chat-menu"))if(expanded)menu.open=true;
  }
  document.addEventListener("pointerdown",event=>{
   if(expanded)return;let changed=false;
   for(const menu of history.querySelectorAll("details.chat-menu[open]"))if(!menu.contains(event.target)){menu.open=false;changed=true;}
-  if(toolsOpen&&!composer.contains(event.target)){toolsOpen=false;changed=true;}
+  if(navOpen&&!workspace.contains(event.target)&&!navToggle.contains(event.target)){navOpen=false;changed=true;}
+  if(toolsOpen&&!tools.contains(event.target)&&!toolsToggle.contains(event.target)){toolsOpen=false;changed=true;}
   if(headerOpen&&!more.contains(event.target)){headerOpen=false;changed=true;}
   if(accountOpen&&!account.contains(event.target)){accountOpen=false;changed=true;}
   if(changed)paintMenus();
@@ -195,13 +204,15 @@
  document.addEventListener("keydown",event=>{
   if(event.key!=="Escape"||document.querySelector("dialog:modal"))return;
   const menus=expanded?[]:Array.from(history.querySelectorAll("details.chat-menu[open]"));
-  if(toolsOpen||headerOpen||accountOpen||menus.length){
-   const target=menus[0]?.querySelector("summary")||(toolsOpen?toolsToggle:headerOpen?moreButton:profile);
+  if(toolsOpen||navOpen||headerOpen||accountOpen||menus.length){
+   const target=menus[0]?.querySelector("summary")||(toolsOpen?toolsToggle:headerOpen?moreButton:navOpen?navToggle:profile);
    for(const menu of menus)menu.open=false;
-   toolsOpen=headerOpen=accountOpen=false;paintMenus();target.focus();
+   toolsOpen=navOpen=headerOpen=accountOpen=false;paintMenus();target.focus();
   }
  });
- history.addEventListener("click",event=>{if(!wide.matches&&!expanded&&event.target.matches(".chat-row>button:first-child"))toggleSidebar(false);});
+ side.addEventListener("click",event=>{
+  if(!wide.matches&&!expanded&&event.target.closest("#new,.chat-row>button:first-child,.shell-nav-primary button,.workspace-nav button"))toggleSidebar(false);
+ });
  const latest=button("shell-scroll-latest","↓  Latest message","Scroll to latest message");scroll.after(latest);latest.hidden=true;
  latest.onclick=()=>{scroll.scrollTop=scroll.scrollHeight;window.aprilScrollState();};
  window.aprilScrollState=()=>{latest.hidden=!(state.messages.length&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight>=160);};
@@ -243,9 +254,11 @@
   // A pending confirmation is handled here too; cancellation must not open a modal.
   return true;
  };
- const actionIcons={"Copy":"⧉","Retry":"↻","Read aloud":"◖","Save reply":"↓","Branch":"⑂","Edit":"✎","Remember":"☆"};
+
+ const actionIcons=new Map([["Copy","copy"],["Retry","retry"],["Read aloud","speaker"],
+    ["Save reply","save"],["Branch","branch"],["Edit","newChat"],["Remember","bookmark"]]);
  window.aprilDecorateTurn=(node,message)=>{
-  for(const action of node.querySelectorAll(".tools > button")){const label=action.textContent;if(actionIcons[label]){action.dataset.shellIcon=actionIcons[label];action.title=label;}}
+  window.aprilDecorateActions?.(node,actionIcons);
   for(const code of node.querySelectorAll("pre code")){
    const heading=code.closest(".code-shell")?.querySelector(".code-head");if(!heading||message.status!=="complete")continue;
    const open=el("button","","Open code");open.title="Open code alongside the conversation";
@@ -263,7 +276,7 @@
   }
   return true;
  };
- window.aprilResetShell=()=>{toolsOpen=headerOpen=accountOpen=false;codePre.textContent="";if(codePanel.open)codePanel.close();paintMenus();};
+ window.aprilResetShell=()=>{toolsOpen=navOpen=headerOpen=accountOpen=false;codePre.textContent="";if(codePanel.open)codePanel.close();paintMenus();};
  let lastChat=current,lastGeneration=accountGeneration;
  document.addEventListener("april:state",()=>{
   if(lastChat!==current||lastGeneration!==accountGeneration){if(codePanel.open)codePanel.close();toolsOpen=headerOpen=false;lastChat=current;lastGeneration=accountGeneration;}

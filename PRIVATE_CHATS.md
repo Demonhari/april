@@ -7,9 +7,9 @@ Use **Lock chat** to move an eligible saved conversation into the vault. Encrypt
 ## Use private chats
 
 1. Sign in to the account whose private conversations you want to use.
-2. Choose **Set up private chats** in the sidebar. Enter a passphrase of at least 12 characters in the native macOS secure dialog, then enter it again. The web page and model never receive the passphrase.
+2. Open **Chat history options** beside **Chats** and choose **Set up private chats**. Enter a passphrase of at least 12 characters in the native macOS secure dialog, then enter it again. The web page and model never receive the passphrase.
 3. Choose **+ Private**. Use the private conversation normally for text, selected attachments, reasoning or web research. The header reads **Private · encrypted · memory off**.
-4. Choose **Lock now** when finished. After reopening APRIL, choose **Unlock private chats** and enter the same passphrase to see that account's private titles and conversations again.
+4. Choose **Lock now** when finished. After reopening APRIL, open **Chat history options**, choose **Unlock private chats** and enter the same passphrase to see that account's private titles and conversations again.
 
 Keep the passphrase somewhere safe. APRIL has no recovery key and cannot reset a forgotten passphrase to recover its contents. APRIL does not support changing the passphrase.
 

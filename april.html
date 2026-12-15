@@ -46,8 +46,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 <body>
 <aside id="side">
  <div class="brand">APRIL <span class="caption">Workspace</span></div>
- <button id="new" class="primary" disabled>＋ New chat</button>
- <input id="search" placeholder="Search chats and messages" aria-label="Search chats">
+ <button id="new" class="primary" disabled>New chat</button>
+ <input id="search" placeholder="Search chats" aria-label="Search chats">
  <div class="history-controls"><select id="sort-chats" aria-label="Sort chats"><option value="recent">Recently updated</option><option value="old">Oldest update</option><option value="title">Alphabetical</option></select></div>
  <div class="history-controls"><button id="temporary">Temporary chat</button><button id="archived">Archived</button></div>
  <div class="history-controls"><select id="project-filter" aria-label="Project filter"><option value="">All projects</option></select><button id="project-new" title="Create or edit project" aria-label="Create or edit project">＋</button><button id="project-knowledge" title="Project files" aria-label="Project files">Files</button></div>
@@ -57,12 +57,59 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 </aside>
 <main id="main">
  <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" aria-label="Refresh available models" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
- <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
+ <div id="scroll"><div id="empty"><h1>What can I help with?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
  <div class="footer"><div id="due-reminders" class="note"></div><div id="load-problem" role="status" hidden><span id="load-message"></span><button id="retry-load">Retry</button></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
  <button id="pair-adjust" type="button" class="tiny">Adjust thinking</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption"><span id="plan-label" hidden>Using ChatGPT plan · <button id="plan-link" class="tiny" type="button">Manage usage</button> · </span>APRIL can make mistakes. Check important information.</div></div>
 </main>
 <dialog id="modal"><form method="dialog"><h3 id="modal-title"></h3><p id="modal-note"></p><input id="modal-input" maxlength="160"><div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary" id="modal-confirm">Confirm</button></div></form></dialog>
-<dialog id="settings-dialog"><form method="dialog" class="settings-form"><strong>Personalization</strong><label>Custom instructions<textarea id="pref-instructions" maxlength="8000"></textarea></label><label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label><label style="display:block"><input id="pref-recall" type="checkbox"> Recall relevant previous messages in this project</label><label class="check-label"><input id="pref-semantic" type="checkbox"> Use on-device semantic recall when available</label><label class="check-label"><input id="pref-indexed-recall" type="checkbox"> Keep a local semantic recall index (derived vectors, up to 2,048 message prefixes; turning this off removes the index)</label><div id="recall-status" class="note"></div><div class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</div><label>Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div></form></dialog>
+<dialog id="settings-dialog" aria-label="Settings">
+ <form method="dialog" class="settings-form">
+  <nav aria-label="Settings categories">
+   <button type="button" data-section="general" aria-pressed="true">General</button>
+   <button type="button" data-section="personalization">Personalization</button>
+   <button type="button" data-section="memory">Memory</button>
+   <button type="button" data-section="apps">Apps</button>
+   <button type="button" data-section="account">Account</button>
+  </nav>
+  <div class="settings-body">
+   <section id="settings-general">
+    <h2>General</h2>
+    <label class="settings-row">Appearance<select id="pref-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <button type="button" data-control="voice-tune">Voice and dictation</button>
+    <button type="button" data-control="reminders">Reminders</button>
+    <button type="button" data-control="maintenance-open">Privacy &amp; updates</button>
+    <button type="button" data-control="setup-open">Setup</button>
+   </section>
+   <section id="settings-personalization" hidden>
+    <h2>Personalization</h2>
+    <label>Custom instructions<textarea id="pref-instructions" maxlength="8000" placeholder="How would you like APRIL to respond?"></textarea></label>
+   </section>
+   <section id="settings-memory" hidden>
+    <h2>Memory</h2>
+    <label>Memory notes<textarea id="pref-memory" maxlength="12000" placeholder="What APRIL should remember about you"></textarea></label>
+    <p class="note">Saved notes and relevant past excerpts are sent to the selected model when you chat. Temporary chats do not use them.</p>
+    <label class="check-label"><input id="pref-recall" type="checkbox"> Recall relevant previous messages in this project</label>
+    <label class="check-label"><input id="pref-semantic" type="checkbox"> Use on-device semantic recall when available</label>
+    <label class="check-label"><input id="pref-indexed-recall" type="checkbox"> Keep a local semantic recall index of up to 2,048 message prefixes. Turning this off removes the index.</label>
+    <div id="recall-status" class="note"></div>
+    <button type="button" data-control="memory-open">Manage memories</button>
+   </section>
+   <section id="settings-apps" hidden>
+    <h2>Apps</h2>
+    <button type="button" data-control="connected-apps">Connected apps</button>
+    <button type="button" data-control="capabilities">Capabilities</button>
+    <button type="button" data-control="project-sharing">Project sharing</button>
+   </section>
+   <section id="settings-account" hidden>
+    <h2>Account</h2>
+    <div class="settings-email"></div>
+    <button type="button" data-control="usage">Manage usage</button>
+    <button type="button" data-control="reconnect">Reconnect to ChatGPT</button>
+   </section>
+  </div>
+  <div class="settings-buttons"><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div>
+ </form>
+</dialog>
 <dialog id="project-dialog"><form method="dialog" class="settings-form"><strong>Project</strong><label>Name<input id="project-name" maxlength="100"></label><label>Assistant starting template<select id="project-template"><option value="">Custom instructions</option><option value="coding">Software engineering</option><option value="research">Evidence-based research</option><option value="writing">Writing and editing</option><option value="analysis">Data analysis</option></select></label><label>Project instructions<textarea id="project-instructions" maxlength="8000"></textarea></label><div><button value="cancel">Cancel</button><button value="save" class="primary">Save project</button></div></form></dialog>
 <dialog id="edit-dialog"><form method="dialog" class="settings-form"><strong>Edit message</strong><div class="note">Creates a new branch of this conversation; the original is preserved.</div><textarea id="edit-text"></textarea><div><button value="cancel">Cancel</button><button value="save" class="primary">Send edited message</button></div></form></dialog>
 <dialog id="connections-dialog"><div class="settings-form"><strong>Connected apps</strong><div class="note">Separate authorization is required. Select one app or all connected apps in the message toolbar to allow its retrieved data to be sent to your chosen ChatGPT model. Reviewed external actions can be enabled separately for each app. Google apps require a Desktop OAuth client JSON with the corresponding Google API enabled.</div><div id="connection-list"></div><button id="connections-close">Close</button></div></dialog>
@@ -265,6 +312,7 @@ function paintControls(){
 }
 function paintHistory(){
  const project=$("project-filter").value,root=$("history");
+ window.aprilHistoryLabel?.(showArchived);
  $("archived").textContent=showArchived?"Recent chats":"Archived";
  const sort=$("sort-chats").value;
  const rows=state.chats.filter(c=>!!c.archived===showArchived&&(!project||c.project===project));
@@ -285,6 +333,7 @@ function paintHistory(){
   name.setAttribute("aria-current",chat.id===current?"true":"false");
   const menu=el("details","chat-menu"),summary=el("summary","","⋯"),actions=el("div","chat-menu-actions");summary.title="Chat actions";summary.setAttribute("aria-label","Actions for "+chat.title);
   for(const button of [pin,rename,archive,move,remove]){button.setAttribute("aria-label",button.title);actions.append(button);}
+  window.aprilDecorateHistory?.(summary,actions);
   menu.append(summary,actions);row.append(name,menu);root.append(row);
  }
 }
@@ -294,7 +343,7 @@ async function copyNative(value, button){
  try{
   const result=await api().copy_text(value);
   if(!result||result.value!==true)throw Error("copy failed");
-  if(button){const label=button.textContent;button.textContent="Copied";setTimeout(()=>{button.textContent=label;},1200);}
+  if(button){const label=Array.from(button.childNodes);button.textContent="Copied";setTimeout(()=>button.replaceChildren(...label),1200);}
   return true;
  }catch(_){uiError="Could not copy to the macOS clipboard.";paintControls();return false;}
  finally{if(button)button.disabled=false;}
