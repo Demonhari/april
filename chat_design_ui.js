@@ -2,6 +2,12 @@
 (() => {
   "use strict";
   const paths = {
+    close: "M6 6l12 12M18 6 6 18",
+    activity: "M2 12h5l3-8 4 16 3-8h5",
+    lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3",
+    clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2",
+    tasks: "m3 6 2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9",
+    code: "m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
     person: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2c0-6 16-6 16 0v2",
     exit: "M10 4H5q-2 0-2 2v12q0 2 2 2h5M9 12h12m-5-5 5 5-5 5",
     usage: "M21 12a9 9 0 1 1-9-9v9ZM16 3a10 10 0 0 1 5 5h-5Z",
@@ -80,7 +86,7 @@
   for (const [id, name] of Object.entries({
     new:"newChat", library:"library", documents:"file", "studio-open":"branch",
     "shell-nav-toggle":"more", attach:"attach", "workspace-folder":"folder", "capture-screen":"screen",
-    "composer-recording":"voice", "turn-options":"options", "intelligence-suggest":"bookmark"
+    "composer-recording":"mic", "turn-options":"options", "intelligence-suggest":"bookmark"
   })) $(id).prepend(icon(name));
   const search = el("label", "chat-search");
   $("search").before(search);
@@ -102,14 +108,14 @@
     });
   };
 
-  // Keep one set of controls. In expanded mode the shortcuts return to their original positions.
+  // Keep the same controls, values and authorisation handlers across layouts.
   const moves = [];
-  function relocate(node, target, before = null) {
+  function shortcut(node, section) {
     const location = document.createComment("shortcut");
     node.before(location);
     moves.push(() => {
-      if (compact()) target.insertBefore(node, before);
-      else location.after(node);
+      if (compact()) location.after(node);
+      else section.append(node);
     });
   }
   const account = $("account"), profile = document.getElementById("shell-account-toggle");
@@ -128,11 +134,16 @@
     (state.signing_in ? $("signin-cancel") : $("connect")).focus();
   };
   header.querySelector(".header-spacer").after(login);
-  relocate($("temporary"), header, $("share-chat"));
-  relocate(document.getElementById("intelligence-suggest"), $("shell-tools-menu"));
+  header.insertBefore($("temporary"), $("share-chat"));
+  $("shell-tools-menu").append(document.getElementById("intelligence-suggest"));
+  for (const tool of $("shell-tools-menu").children) {
+    if (!tool.title) tool.title = tool.textContent.trim();
+    if (!tool.hasAttribute("aria-label")) tool.setAttribute("aria-label", tool.textContent.trim());
+  }
+  $("refresh").replaceChildren(icon("retry"));
 
   const accountActions = $("account-actions");
-  relocate($("identity"), accountActions, accountActions.firstChild);
+  accountActions.prepend($("identity"));
   for (const [id, name] of Object.entries({
     preferences:"options", capabilities:"grid", usage:"usage", disconnect:"exit", reconnect:"retry"
   })) $(id).prepend(icon(name));
@@ -197,12 +208,71 @@
   caption.before(projects);
   projectHeading.append(projectToggle);
   projects.append(projectHeading, projectRow);
-  relocate($("project-new"), projectHeading);
+  projectHeading.append($("project-new"));
   const projectFiles = $("project-knowledge");
   projectFiles.textContent = "Project files";
-  relocate(projectFiles, workspace, $("work-board"));
+  workspace.prepend(projectFiles);
   const projectList = el("div", "project-list");
   projects.append(projectList);
+  // Expanded shortcuts get an independently scrolling list. On narrower windows
+  // the same panel fits between search and history, leaving the composer usable.
+  const tray = el("aside", "shortcut-tray");
+  tray.id = "shortcut-tray";
+  tray.setAttribute("aria-label", "Shortcuts");
+  const trayHead = el("div", "shortcut-head"), trayClose = button("Close shortcuts", "close");
+  const shortcutToggle = document.getElementById("shell-expanded");
+  trayHead.append(el("strong", "", "Shortcuts"), trayClose);
+  trayClose.onclick = () => {
+    shortcutToggle.click();
+    (shortcutToggle.offsetWidth ? shortcutToggle : document.getElementById("shell-sidebar-toggle")).focus();
+  };
+  shortcutToggle.setAttribute("aria-controls", tray.id);
+  const trayBody = el("div", "shortcut-scroll");
+  trayBody.tabIndex = 0;
+  trayBody.setAttribute("aria-label", "Conversation and workspace shortcuts");
+  tray.append(trayHead, trayBody);
+  const group = title => {
+    const section = el("section");
+    if (title) section.append(el("h3", "", title));
+    trayBody.append(section);
+    return section;
+  };
+  shortcut($("shell-header-actions"), group("Conversation"));
+  shortcut(workspace, group("Workspace"));
+  const chatGroup = group("Chats and projects");
+  shortcut(projectRow, chatGroup);
+  shortcut(filter, chatGroup);
+  shortcut(accountActions, group(""));
+  const symbolsById = {
+    "activity-open":"activity", "context-summary-open":"file", "command-open":"search",
+    "move-conversation":"lock", "project-evidence-open":"bookmark", "project-knowledge":"folder",
+    "work-board":"tasks", "running-tasks-open":"activity", schedules:"clock", "coding-open":"code",
+    "remote-work-open":"screen", "research-audit-open":"search", "response-eval-open":"check",
+    "dataset-open":"grid", "video-review-open":"screen", "analytics-open":"usage",
+    "assistants-open":"person", "study-open":"bookmark", "directory-open":"library",
+    "inbox-open":"archive", "space-open":"folder", "responsibilities-open":"tasks", "briefing-open":"file",
+    "code-projects-open":"branch", "demonstration-open":"clock"
+  };
+  for (const [id, name] of Object.entries(symbolsById)) {
+    const node = document.getElementById(id);
+    if (node) node.prepend(icon(name));
+  }
+  const primary = side.querySelector(".shell-nav-primary");
+  const inlineTray = matchMedia("(max-width:1039px)");
+  function placeTray() {
+    tray.hidden = compact();
+    document.getElementById("shell-nav-toggle").hidden = !compact() && inlineTray.matches;
+    if (!compact() && inlineTray.matches) {
+      projects.before(tray);
+      workspace.before(primary);
+      projectRow.append($("project-new"));
+    } else {
+      $("main").after(tray);
+      document.getElementById("shell-nav-toggle").before(primary);
+      projectHeading.append($("project-new"));
+    }
+  }
+  inlineTray.addEventListener("change", placeTray);
   let projectOpen = true, projectKey = "";
   function renderProjects() {
     const field = $("project-filter");
@@ -212,7 +282,7 @@
     projectToggle.setAttribute("aria-expanded", String(projectOpen));
     projectToggle.firstChild.textContent = !projectOpen && field.value ? field.value : "Projects";
     projectRow.hidden = compact() && (!projectOpen || !field.value && field.options.length <= 4);
-    projectList.hidden = !projectOpen || !compact();
+    projectList.hidden = !projectOpen;
     projectList.replaceChildren();
     for (const option of Array.from(field.options).slice(1, 4)) {
       const item = el("button", "project-link");
@@ -417,12 +487,18 @@
     login.textContent = state.signing_in ? "Sign-in options" : "Sign in";
     login.setAttribute("aria-label", login.textContent);
     login.hidden = !!state.connected;
-    $("hint").hidden = !!(state.connected && state.models.length && !state.signing_in && compact());
-    const target = compact() && !state.privacy?.unlocked ? filter : side;
+    $("hint").hidden = !!(state.connected && state.models.length && !state.signing_in);
+    const target = state.privacy?.unlocked ? side : filter;
     if (privacy.parentNode !== target) target.insertBefore(privacy, target === side ? history : null);
     mic.disabled = !!(state.private_chat || state.private || $("voice-open").disabled || $("voice-dictate").disabled);
     composer.classList.toggle("has-draft", !!(input.value.trim() || state.pending_files?.length));
     composer.classList.toggle("responding", !$("stop").hidden);
+    // These controls replace their text when the task count or chat scope changes.
+    for (const id of ["running-tasks-open", "move-conversation", "inbox-open",
+                      "responsibilities-open", "demonstration-open"]) {
+      const control = document.getElementById(id);
+      if (control && !control.querySelector(".glyph")) control.prepend(icon(symbolsById[id]));
+    }
     settingsState();
     renderChoices();
     renderProjects();
@@ -431,12 +507,24 @@
   function switchLayout() {
     close();
     for (const move of moves) move();
+    placeTray();
+    trayBody.scrollTop = 0;
+    experience.title = "Workflow";
+    experience.querySelector('option[value="auto"]').textContent = compact() ? "Auto" : "Auto mode";
+    const more = document.getElementById("shell-nav-toggle");
+    more.replaceChildren(icon(compact() ? "more" : "grid"), compact() ? "More" : "Shortcuts");
+    more.title = compact() ? "Show more workspace tools" : "Close shortcuts";
+    more.setAttribute("aria-label", more.title);
+    document.getElementById("shell-expanded").setAttribute("aria-expanded", String(!compact()));
+    for (const node of document.querySelectorAll(".chat-menu-actions")) {
+      for (const prop of ["top","left","max-height"]) node.style.removeProperty(prop);
+    }
     for (const field of [modelField, experience]) {
       field.tabIndex = compact() ? -1 : 0;
       if (compact()) field.setAttribute("aria-hidden", "true");
       else field.removeAttribute("aria-hidden");
     }
-    for (const panel of [tools, workspace]) {
+    for (const panel of [tools, workspace, filter]) {
       for (const property of ["top","left","max-height"]) panel.style.removeProperty(property);
     }
     filter.hidden = compact();

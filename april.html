@@ -645,7 +645,7 @@ async function send(){
   Object.assign(options,window.aprilProjectRoute?.options());
   const result=await api().send(current,text,model(),options);
   if(current!==sending||accountGeneration!==generation)return result;
-  if(!result.error){window.aprilProjectRoute?.sent(result);window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
+  if(!result.error){window.aprilProjectRoute?.sent(result,text);window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }
 document.addEventListener("keydown",e=>{
  if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="c")return;

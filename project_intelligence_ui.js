@@ -5,11 +5,24 @@
   const status=$("intel-status"), spend=$("intel-amount"), expiry=$("intel-expiry"), automatic=$("intel-auto");
   const header=document.querySelector("#main > header");
   header.querySelector(".header-spacer").before(open);
-  const result=el("div","intel-local"), output=el("div"), dismiss=el("button","","Dismiss");
+  const result=el("section","intel-local"), output=el("div","intel-answer");
+  const details=el("div","intel-result-text"), prompt=el("div","intel-question");
+  const actions=el("div","intel-result-actions"), copy=el("button","","Copy"), dismiss=el("button","","Dismiss");
+  const localSource=el("span","intel-source","On this Mac");
   result.hidden=true;
+  result.setAttribute("aria-label","Local result");
   output.setAttribute("role","status");
-  dismiss.onclick=()=>{output.textContent="";result.hidden=true;};
-  result.append(output,dismiss);
+  output.tabIndex=0;
+  copy.onclick=()=>copyNative(output.textContent,copy);
+  function clearResult(){
+    prompt.title=prompt.textContent=output.textContent="";
+    result.hidden=true;
+    $("main").classList.remove("has-local-result");
+  }
+  dismiss.onclick=()=>{clearResult();$("input").focus();};
+  details.append(localSource,prompt,output);
+  actions.append(copy,dismiss);
+  result.append(details,actions);
   document.querySelector(".composer").before(result);
   const captions={
     auto:"Local calculations, time and reminders. Other messages use ChatGPT unless you allow API suggestions below. Only a fresh standalone question can prompt for Free.",
@@ -37,10 +50,10 @@
       $("intel-config").reset();
       status.textContent="";
       route.value=choice.value="auto";
-      dismiss.click();
+      clearResult();
     }
     if(activeChat!==current){
-      if(activeChat || current===null){route.value=choice.value="auto";dismiss.click();}
+      if(activeChat || current===null){route.value=choice.value="auto";clearResult();}
       activeChat=current;
     }
     open.hidden=!state.connected||!!state.private_chat||!!state.private;
@@ -48,7 +61,7 @@
     const source=mode(), independent=["free","private","local"].includes(source);
     const profile=document.querySelector(".profile-text .caption");
     if(profile)profile.textContent=independent?titles[source]:"ChatGPT plan";
-    open.textContent=titles[source]+" ⌄";
+    open.textContent=titles[source];
     open.title="Intelligence & Usage · "+captions[source];
     open.dataset.source=source;
     route.disabled=!regular()||!!state.busy;
@@ -95,7 +108,8 @@
     keys.replaceChildren();
     for(const name of ["private","free"]){
       const row=el("div","intel-line"), linked=data.connected[name];
-      const label=el("span","",(name==="private"?"APRIL":"APRIL-FREE")+(linked?" · Saved":" · No key"));
+      const label=el("span","intel-key-name",name==="private"?"APRIL":"APRIL-FREE");
+      label.append(el("span",linked?"intel-linked":"",linked?"Saved":"No key"));
       const connect=el("button","",linked?"Replace":"Connect");
       connect.onclick=()=>run(()=>api().intelligence_key(name,false),"Key saved.",false);
       row.append(label,connect);
@@ -144,6 +158,8 @@
   open.onclick=$("intel-usage").onclick=()=>{
     if(!state.connected)return;
     showDialog("intel-panel");
+    panel.scrollTop=0;
+    panel.querySelector(".dialog-body").scrollTop=0;
     void run();
   };
   $("intel-config").onsubmit=e=>{
@@ -167,11 +183,15 @@
     },
     independent:()=>["free","private","local"].includes(mode()),
     options:()=>regular()?{intelligence:route.value,api_model:choice.value}:{},
-    sent(response){
+    sent(response,text){
       if(response.local_result!==undefined){
+        prompt.textContent=text;
+        prompt.title=text;
         output.textContent=response.local_result;
+        output.scrollTop=0;
         result.hidden=false;
-      }else dismiss.click();
+        $("main").classList.add("has-local-result");
+      }else clearResult();
     },
     review(message){
       const i=state.messages.findIndex(row=>row.id===message.id);

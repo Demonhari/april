@@ -18,7 +18,9 @@ starts a temporary conversation.
 - The microphone starts dictation for review. The waveform opens voice conversation controls.
 - Select a project to filter chats. Select it again to return to all chats. **More** includes project files and workspace tools.
 - **Chat history options** beside **Chats** opens sorting, archived chats and private chat setup. Unlocking the vault brings the private list and **Lock now** into the sidebar.
-- Open your profile for **Settings**, capabilities, usage and sign-out. The grid beside your profile shows all shortcuts. Choose **Use compact shortcuts** to return.
+- Open your profile for **Settings**, capabilities, usage and sign-out. The grid beside your profile opens **Shortcuts**. The panel sits on the right in wide windows and above the chat list in narrow ones. Close it with **×** or the same grid button.
+- When shortcuts are open, the composer shows quick tools as icons. Hover for their names. The workflow selector in the composer and the intelligence selector in the header have separate settings.
+- A local answer appears above the composer with the original question and **Copy** and **Dismiss** controls. It stays out of chat history.
 
 ## December 14 update
 

@@ -135,3 +135,96 @@ class ChatDesignTests(BrowserHarness):
             }"""))
             p.keyboard.press("Escape")
             self.assertFalse(p.locator(panel).is_visible())
+
+
+class ShortcutLayoutTests(BrowserHarness):
+    EXPANDED_SHELL = False
+    EXTRA_MOCK = """
+    uiState.settings.theme='dark';
+    uiState.models[0].label='GPT-6.3-Astra';
+    uiState.chats.push(...Array.from({length:30},(_,i)=>({
+      id:'more'+i,title:'Another conversation '+i,archived:0
+    })));
+    const delegate=window.pywebview.api;
+    window.pywebview.api=new Proxy(delegate,{get:(api,key)=>key==='send'?async(...args)=>{
+        uiCalls.push({name:'send',args});
+        return {value:true,local_result:'1200'};
+    }:api[key]});
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.page.set_default_timeout(4500)
+
+    def test_expanded_controls_fit_and_keep_chats_accessible_at_different_widths(self):
+        p = self.page
+        p.locator("#shell-expanded").click()
+        p.locator("#input").fill("Keep this draft")
+        for width, height in ((1913,1022), (1094,726), (900,600), (720,480), (1440,850)):
+            with self.subTest(width=width):
+                p.set_viewport_size({"width":width,"height":height})
+                p.wait_for_function(f'!!document.querySelector("#side .shortcut-tray")==={str(width<1040).lower()}')
+                self.assertEqual(p.locator(".shortcut-tray:visible").count(),1)
+                self.assertTrue(p.locator("#side").evaluate("n=>n.scrollHeight<=n.clientHeight+1"))
+                self.assertTrue(p.locator("#history").evaluate("n=>n.clientHeight>=80 && n.scrollHeight>n.clientHeight"))
+                self.assertTrue(p.locator("#main").evaluate("n=>n.scrollWidth<=n.clientWidth"))
+                self.assertTrue(p.locator(".shortcut-scroll").evaluate("n=>n.scrollWidth<=n.clientWidth"))
+                self.assertTrue(p.locator(".workspace-nav button").evaluate_all(
+                    "nodes=>nodes.length>0 && nodes.every(n=>n.querySelectorAll('svg').length===1)"))
+                self.assertTrue(p.locator("#shell-tools-menu button").evaluate_all(
+                    "nodes=>nodes.every(b=>b.offsetWidth && b.title && b.getAttribute('aria-label'))"))
+                self.assertTrue(p.locator("#voice-open").is_visible())
+                self.assertTrue(p.locator("#send").is_visible())
+                profile = p.locator("#shell-account-toggle").bounding_box()
+                p.locator("#shell-account-toggle").click()
+                self.assertTrue(p.locator("#preferences").evaluate("n=>document.activeElement===n"))
+                self.assertEqual(profile,p.locator("#shell-account-toggle").bounding_box())
+                p.locator("#history .chat-row > button").first.hover()
+                self.assertTrue(p.locator("#history .chat-row > button").first.evaluate("""n=>{
+                    const box=n.getBoundingClientRect();
+                    return n.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+                }"""))
+                self.assertEqual(p.locator("#input").input_value(),"Keep this draft")
+        p.get_by_role("button",name="Close shortcuts",exact=True).last.click()
+        self.assertFalse(p.locator("#shortcut-tray").is_visible())
+        self.assertEqual(p.locator("#input").input_value(),"Keep this draft")
+        p.locator("#shell-nav-toggle").click()
+        self.assertTrue(p.locator("#project-knowledge").is_visible())
+        p.keyboard.press("Escape")
+        p.locator("#shell-header-more").click()
+        self.assertTrue(p.locator("#command-open").is_visible())
+
+    def test_local_result_stays_aligned_while_switching_layouts_and_clears_on_navigation(self):
+        p = self.page
+        p.set_viewport_size({"width":1913,"height":1022})
+        p.locator("#shell-expanded").click()
+        p.locator("#input").fill("25 * 48")
+        p.locator("#send").click()
+        p.wait_for_function("!localBusy && !document.querySelector('.intel-local').hidden")
+        card = p.locator(".intel-local")
+        self.assertEqual(card.locator(".intel-question").inner_text(),"25 * 48")
+        self.assertEqual(card.locator(".intel-answer").inner_text(),"1200")
+        self.assertFalse(p.locator("#empty").is_visible())
+        self.assertFalse(p.locator("#messages .turn").count())
+        for width in (1913,1094,720,1094):
+            p.set_viewport_size({"width":width,"height":720})
+            p.wait_for_function(f'!!document.querySelector("#side .shortcut-tray")==={str(width<1040).lower()}')
+            message = card.bounding_box()
+            composer = p.locator(".composer").bounding_box()
+            self.assertAlmostEqual(message["x"],composer["x"],delta=1)
+            self.assertAlmostEqual(message["width"],composer["width"],delta=1)
+            self.assertLess(message["y"]+message["height"],composer["y"])
+        p.locator("#shell-expanded").click()
+        self.assertEqual(card.bounding_box()["width"],p.locator(".composer").bounding_box()["width"])
+        card.get_by_text("Copy",exact=True).click()
+        p.wait_for_function("uiCalls.some(t=>t.name==='copy_text' && t.args[0]==='1200')")
+        p.locator("#input").fill("Keep me")
+        card.get_by_text("Dismiss").click()
+        self.assertTrue(p.locator("#empty").is_visible())
+        self.assertEqual(p.locator("#input").input_value(),"Keep me")
+        p.locator("#send").click()
+        card.wait_for(state="visible")
+        p.get_by_role("button",name="Another conversation 0",exact=True).click()
+        card.wait_for(state="hidden")
+        self.assertEqual(card.locator(".intel-question").get_attribute("title"),"")
+        self.assertEqual(card.locator(".intel-answer").text_content(),"")

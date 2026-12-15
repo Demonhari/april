@@ -102,19 +102,13 @@
  .shell-dock #interactive-preview-stage:focus{outline:2px solid var(--muted)}
  .shell-dock #interactive-preview-stage+div{min-width:0}
  #shell-code-dialog pre{white-space:pre;overflow:auto;font:13px/1.6 ui-monospace,SFMono-Regular,monospace;background:var(--side);padding:14px;border-radius:10px;min-height:150px;margin:0;user-select:text}
- body[data-shell-expanded="true"] #side{display:flex;width:245px}
- body[data-shell-expanded="true"] #side .workspace-nav{max-height:none;overflow:visible;display:grid;grid-template-columns:1fr 1fr}
- body[data-shell-expanded="true"] #side .shell-nav-primary{display:grid;grid-template-columns:1fr 1fr}
+ body[data-shell-expanded="true"][data-shell-sidebar="closed"] #side{display:none}
  body[data-shell-expanded="true"] #account-actions{max-height:none;overflow:visible}
  body[data-shell-expanded="true"] #shell-tools-menu{display:flex!important;position:static;box-shadow:none;min-width:0;max-width:none;max-height:none;border:0;padding:0;flex-direction:row;flex-wrap:wrap;background:transparent;order:0}
- body[data-shell-expanded="true"] #shell-tools-menu button{width:auto!important;font-size:12px!important;padding:6px!important}
  body[data-shell-expanded="true"] #shell-tools-toggle{display:none}
- body[data-shell-expanded="true"] #shell-header-actions{display:flex!important;position:static;min-width:0;max-height:none;box-shadow:none;border:0;padding:0;gap:2px}
  body[data-shell-expanded="true"] #shell-header-more{display:none}
- body[data-shell-expanded="true"] #main>header{flex-wrap:wrap}
  body[data-shell-expanded="true"] .chat-menu>summary{display:none}
  body[data-shell-expanded="true"] .chat-menu-actions{display:flex!important}
- body[data-shell-expanded="true"] .chat-menu{max-width:120px}
  @media(max-width:1080px){
   .shell-dock[open]{position:fixed!important;inset:0 0 0 auto!important;width:min(94vw,600px)!important;max-width:none!important;box-shadow:-8px 0 24px #0003}
  }
@@ -125,7 +119,6 @@
   #main>header #model{font-size:14px}
   #messages,#generated-images{padding:16px 13px 22px}
   .footer{padding:0 10px 8px}
-  body[data-shell-expanded="true"] #side{width:185px}
  }
  @media(max-width:470px){#main>header #refresh{display:none}#main>header #share-chat{padding:5px}#main>header #chat-mode{max-width:85px;overflow:hidden;text-overflow:ellipsis}#main>header #model{max-width:43vw}#main.shell-empty #empty{padding-bottom:16px}}
  @media(prefers-reduced-motion:reduce){.turn-streaming .activity{animation:none}}
@@ -141,18 +134,20 @@
   document.body.dataset.shellSidebar=sidebarOpen?"open":"closed";
   sidebarToggle.setAttribute("aria-expanded",String(sidebarOpen));
   const brand=side.querySelector(".brand");
-  if(sidebarOpen&&wide.matches&&!expanded)brand.append(sidebarToggle);
+  if(sidebarOpen&&(wide.matches||(expanded&&innerWidth>=660)))brand.append(sidebarToggle);
   else header.prepend(sidebarToggle);
  }
  function toggleSidebar(open){sidebarOpen=open;paintSidebar();}
  sidebarToggle.onclick=()=>toggleSidebar(!sidebarOpen);sideClose.onclick=backdrop.onclick=()=>toggleSidebar(false);
- const onWidth=event=>{if(!expanded)toggleSidebar(event.matches);};
+ const onWidth=event=>toggleSidebar(expanded||event.matches);
  if(wide.addEventListener)wide.addEventListener("change",onWidth);else wide.addListener(onWidth);
+ const narrow=window.matchMedia("(max-width:659px)");
+ narrow.addEventListener("change",()=>{if(expanded)toggleSidebar(!narrow.matches);});
  // Move the original controls, rather than cloning them or creating a new privileged bridge.
  const primary=el("nav","shell-nav-primary");primary.setAttribute("aria-label","Main tools");workspace.before(primary);
  for(const id of ["work-board","documents","library","studio-open"]){const node=$(id);if(node)primary.append(node);}
  const navToggle=button("shell-nav-toggle","More tools","Show more workspace tools");navToggle.className="shell-toggle";workspace.before(navToggle);
- navToggle.onclick=()=>{navOpen=!navOpen;paintMenus();};
+ navToggle.onclick=()=>{if(expanded){expand.click();return;}navOpen=!navOpen;paintMenus();};
  for(const container of [workspace,accountActions]){
   container.addEventListener("click",event=>{
    if(expanded||!event.target.closest("button:not(:disabled)"))return;
@@ -165,13 +160,16 @@
  more.append(moreButton,headerActions);header.append(more);moreButton.onclick=()=>{headerOpen=!headerOpen;paintMenus();};
  const profile=button("shell-account-toggle","","Account and settings"),avatar=el("span","","A");avatar.id="shell-account-avatar";
  account.prepend(profile);profile.append(avatar,$("identity"),el("span","","⌄"));
- profile.onclick=()=>{accountOpen=!accountOpen;paintMenus();};
+ profile.onclick=()=>{
+  if(expanded){$("preferences").focus();return;}
+  accountOpen=!accountOpen;paintMenus();
+ };
  const categories=[["Preferences",["preferences","memory-open","capabilities"]],["Connections",["connected-apps","project-sharing"]],["Work and reminders",["reminders","usage"]],["Account",["reconnect","disconnect"]]];
  const remaining=Array.from(accountActions.children);
  for(const [name,ids] of categories){const group=el("div","shell-setting-group");group.append(el("div","caption",name));for(const id of ids){const node=$(id);if(node&&node.parentElement===accountActions)group.append(node);}if(group.children.length>1)accountActions.append(group);}
  const other=el("div","shell-setting-group");other.append(el("div","caption","Advanced"));for(const node of remaining)if(node.parentElement===accountActions)other.append(node);if(other.children.length>1)accountActions.append(other);
  const expand=button("shell-expanded","Show all shortcuts","Show all shortcuts");account.after(expand);
- expand.onclick=()=>{toolsOpen=navOpen=headerOpen=accountOpen=false;expanded=!expanded;if(expanded)sidebarOpen=true;paintMenus();paintSidebar();};
+ expand.onclick=()=>{toolsOpen=navOpen=headerOpen=accountOpen=false;expanded=!expanded;sidebarOpen=expanded||wide.matches;paintMenus();paintSidebar();};
  const toolsToggle=button("shell-tools-toggle","+","Add attachments and tools"),tools=el("div");tools.id="shell-tools-menu";tools.setAttribute("aria-label","Message tools");
  const bar=el("div","shell-composer-bar"),spacer=el("span","shell-spacer");
  for(const [id,label] of [["attach","Attach files"],["workspace-folder","Choose local folder"],["capture-screen","Capture screen"],["composer-recording","Record or transcribe"],["turn-options","Tools & options"]]){const node=$(id);if(node){node.textContent=label;tools.append(node);}}
@@ -211,7 +209,7 @@
   }
  });
  side.addEventListener("click",event=>{
-  if(!wide.matches&&!expanded&&event.target.closest("#new,.chat-row>button:first-child,.shell-nav-primary button,.workspace-nav button"))toggleSidebar(false);
+  if(!wide.matches&&(!expanded||innerWidth<660)&&event.target.closest("#new,.chat-row>button:first-child,.shell-nav-primary button,.workspace-nav button"))toggleSidebar(false);
  });
  const latest=button("shell-scroll-latest","↓  Latest message","Scroll to latest message");scroll.after(latest);latest.hidden=true;
  latest.onclick=()=>{scroll.scrollTop=scroll.scrollHeight;window.aprilScrollState();};
