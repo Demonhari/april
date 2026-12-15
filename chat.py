@@ -1,4 +1,4 @@
-"""Local chat history and the single authorized text inference path."""
+"""Local chat history and Responses streaming for explicitly authorized turns."""
 import json
 import re
 import sqlite3
@@ -194,11 +194,18 @@ class Store:
             self._require(owner, chat_id)
             self.db.execute("DELETE FROM chats WHERE id=?", (chat_id,))
 
-    def start(self, owner, chat_id, text=None):
+    def start(self, owner, chat_id, text=None, *, isolated=False):
         """Atomically insert a turn, or replace the last answer on retry."""
         with self.lock, self.db:
             chat = self._require(owner, chat_id)
-            rows = self.messages(owner, chat_id)
+            if isolated:
+                # Shared turns never materialise prior bodies, even locally.
+                if text is None:
+                    raise ChatError("Shared messages require new text.")
+                rows = self.db.execute("SELECT status FROM messages WHERE chat_id=?",
+                                       (chat_id,)).fetchall()
+            else:
+                rows = self.messages(owner, chat_id)
             if any(row["status"] == "streaming" for row in rows):
                 raise ChatError("A response is already running.")
             if text is None:
@@ -208,7 +215,7 @@ class Store:
             else:
                 if not isinstance(text, str) or not text.strip() or len(text) > MAX_INPUT:
                     raise ChatError("Enter a nonempty message under 500,000 characters.")
-                context = rows + [{"role": "user", "body": text.strip(), "status": "complete"}]
+                context = ([] if isolated else rows) + [{"role": "user", "body": text.strip(), "status": "complete"}]
             prompt = [{"role": row["role"], "content": row["body"]} for row in context
                       if row["status"] == "complete" and row["body"]]
             if sum(len(row["content"]) for row in prompt) > MAX_INPUT:
@@ -316,9 +323,6 @@ def media_label(response):
 
 async def _stream_round(token, model, prompt, on_delta, transport=None, tools=None,
                         options=None, on_activity=None):
-    total = 0
-    emitted_text = []
-    completed_items = []
     request = {"model": model, "input": prompt, "store": False, "stream": True}
     options = options or {}
     effort = options.get("_effective_effort",options.get("effort","auto"))
@@ -339,6 +343,16 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
             include.append("web_search_call.action.sources")
         if include:
             request["include"] = include
+    from project_access import ProjectSession
+    if isinstance(token, ProjectSession):
+        return await token.transmit(request, on_delta, transport, on_activity, _send_response)
+    return await _send_response(token, request, on_delta, transport, options, on_activity)
+
+
+async def _send_response(token, request, on_delta, transport, options, on_activity):
+    total = 0
+    emitted_text = []
+    completed_items = []
     async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(120, connect=15),
                                  trust_env=False) as client:
         async with client.stream("POST", BASE + "/responses",
@@ -350,6 +364,8 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
             if callable(on_rates) and response.status_code in (200, 429):
                 on_rates(rate_windows(response.headers))
             if response.status_code != 200:
+                if options.get("_project_request"):
+                    raise ChatError(f"API project request failed (HTTP {response.status_code}). Check the project key, model and limits. No fallback was attempted.")
                 if response.status_code in (400, 403, 404, 422):
                     payload = await http_failure(response, options)
                     raise provider_error(payload, status_error(response.status_code))
@@ -428,8 +444,13 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                         response_data = event.get("response")
                         output = response_data.get("output") if isinstance(response_data, dict) else None
                         usage_callback = options.get("_on_usage")
+                        if (options.get("_project_request") and isinstance(response_data, dict)
+                                and response_data.get("model",request["model"]) != request["model"]):
+                            raise ChatError("API returned an unexpected model. Check billing before continuing.")
                         if callable(usage_callback) and isinstance(response_data, dict):
                             usage_callback(response_data.get("usage"))
+                        elif options.get("_project_request"):
+                            raise ChatError("Missing API usage. Check the estimated reservation.")
                         # The completed item event is authoritative for encrypted reasoning.
                         items = completed_items or (output if isinstance(output, list) else [])
                         if any(not isinstance(item, dict) for item in items):
@@ -448,6 +469,11 @@ async def _stream_round(token, model, prompt, on_delta, transport=None, tools=No
                         report(options, "completed")
                         return items, total
                     elif kind in ("response.failed", "response.incomplete", "error"):
+                        if options.get("_project_request"):
+                            response_data = event.get("response")
+                            if isinstance(response_data, dict) and response_data.get("usage"):
+                                options["_on_usage"](response_data["usage"])
+                            raise ChatError("API response interrupted. Check usage before submitting a new request.")
                         report(options, event, response.headers.get("retry-after"))
                         raise provider_error(event,
                                         "The response did not complete. Please retry.")

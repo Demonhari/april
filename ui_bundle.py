@@ -14,7 +14,7 @@ MODULES = (
     "output_workflows_ui.js", "space_ui.js", "scientific_ui.js",
     "intelligence_experience_ui.js", "plugin_panels_ui.js", "plugin_packages_ui.js", "personal_agent_ui.js", "responsibility_monitor_ui.js", "daily_briefing_ui.js",
     "coding_agent_ui.js", "code_projects_ui.js", "turn_assistance_ui.js", "smart_work_ui.js", "private_chats_ui.js", "assistant_desktop_ui.js", "build_ui.js", "capture_ui.js", "studio_ui.js", "persistent_ui.js", "activity_ui.js", "team_ui.js", "chat_shell_ui.js",
-    "chat_design_ui.js",
+    "chat_design_ui.js", "project_intelligence_ui.js",
 )
 STYLESHEET = "chat_design.css"
 ASSETS = (*MODULES, STYLESHEET)

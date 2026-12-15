@@ -56,7 +56,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
  <div id="account"><div id="identity" class="caption">Not connected</div><button id="connect" class="primary">Continue with ChatGPT</button><div id="signin-actions" hidden><button id="signin-reopen">Open sign-in page again</button><button id="signin-cancel">Cancel</button></div><div id="account-actions" hidden><button id="preferences">Settings</button><button id="connected-apps">Connected apps</button><button id="capabilities">Capabilities</button><button id="project-sharing">Project sharing</button><button id="reminders">Reminders</button><button id="usage">Usage</button><button id="reconnect">Reconnect</button><button id="disconnect">Sign out</button></div></div>
 </aside>
 <main id="main">
- <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" aria-label="Refresh available models" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
+ <header><strong>APRIL</strong><button id="intel-open" type="button" aria-label="Intelligence and usage" hidden>Auto</button><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" aria-label="Refresh available models" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
  <div id="scroll"><div id="empty"><h1>What can I help with?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
  <div class="footer"><div id="due-reminders" class="note"></div><div id="load-problem" role="status" hidden><span id="load-message"></span><button id="retry-load">Retry</button></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
  <button id="pair-adjust" type="button" class="tiny">Adjust thinking</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption"><span id="plan-label" hidden>Using ChatGPT plan · <button id="plan-link" class="tiny" type="button">Manage usage</button> · </span>APRIL can make mistakes. Check important information.</div></div>
@@ -103,6 +103,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
    <section id="settings-account" hidden>
     <h2>Account</h2>
     <div class="settings-email"></div>
+    <button type="button" data-control="intel-open">Intelligence &amp; Usage</button>
     <button type="button" data-control="usage">Manage usage</button>
     <button type="button" data-control="reconnect">Reconnect to ChatGPT</button>
    </section>
@@ -118,8 +119,47 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 <dialog id="library-dialog"><div class="settings-form"><strong>Local file library</strong><div class="note">Files are saved locally for this account. Attach explicitly to send them with a message. Search includes extracted document text and available on-device image OCR. Text and ZIP files retain bounded excerpts.</div><button id="library-import" class="primary">Import files</button><label>Search filenames and stored text excerpts<input id="library-query" maxlength="200" placeholder="Search local files"></label><div><button id="library-search">Search</button><button id="library-reset">Show all</button></div><div id="library-list"></div><button id="library-close">Close</button></div></dialog>
 <dialog id="work-dialog"><div class="settings-form"><strong>Work items</strong><div class="note">Run or resume with the selected tools. Review the evidence and accept a result when the requested outcome is achieved. Schedules can run read-only work separately.</div><label>Task title<input id="work-title" maxlength="160"></label><label>Instructions<textarea id="work-prompt" maxlength="16000"></textarea></label><label>Experience<select id="work-mode"><option value="work">Work</option><option value="research">Research · web enabled</option><option value="code">Code</option></select></label><button id="work-add" class="primary">Add task</button><div id="work-list"></div><button id="work-close">Close</button></div></dialog>
 
+<dialog id="intel-panel" class="workspace-dialog" aria-labelledby="intel-heading">
+ <div class="dialog-head"><h2 id="intel-heading">Intelligence &amp; Usage</h2><button data-close="intel-panel">Done</button></div>
+ <div class="dialog-body">
+  <section class="section-card">
+   <div class="intel-grid">
+    <label>Send messages via<select id="intel-route">
+     <option value="auto">Auto</option><option value="local">Local</option><option value="free">Free · shared</option>
+     <option value="private">Private · credits</option><option value="chatgpt">ChatGPT plan</option>
+    </select></label>
+    <label>API model<select id="intel-model">
+     <option value="auto">Automatic</option><option value="nano">GPT-5.4 Nano</option>
+     <option value="mini">GPT-5.4 Mini</option><option value="advanced">GPT-5.4</option>
+    </select></label>
+   </div>
+   <p class="caption" id="intel-description"></p>
+  </section>
+  <div role="status" id="intel-status"></div>
+  <section class="section-card">
+   <div class="intel-line"><h3>Allowance on this Mac</h3><button id="intel-refresh">Refresh</button></div>
+   <div id="intel-meters"></div>
+   <form id="intel-config">
+    <div class="intel-grid">
+     <label>Cycle grant in USD<input id="intel-amount" required type="number" min="0.01" max="100" step="0.01" placeholder="41.00"></label>
+     <label>Next renewal (UTC)<input id="intel-expiry" required type="date"></label>
+    </div>
+    <label class="intel-check"><input id="intel-auto" type="checkbox"> Let Auto suggest API projects for new turns</label>
+    <p class="caption">Confirm each API turn. Re-enter the grant at renewal. APRIL stops at 90% of the recorded grant or daily token allowance. These estimates exclude usage by other apps, other APRIL features and provider adjustments. Verify charges in the API dashboard.</p>
+    <button id="intel-save" type="submit" class="primary">Save limits</button>
+   </form>
+  </section>
+  <section class="section-card"><h3>Project keys</h3>
+   <div id="intel-keys"></div>
+   <p class="caption">Enter each key only in the native macOS prompt. Check that only APRIL-FREE is selected for sharing. Both projects draw from the same organisation balance.</p>
+  </section>
+  <section class="section-card"><h3>API activity this cycle</h3><div id="intel-breakdown"></div>
+   <details><summary>Recent turns</summary><div id="intel-recent"></div></details>
+  </section>
+ </div>
+</dialog>
 <dialog id="usage-detail" class="workspace-dialog" aria-labelledby="usage-heading">
- <div class="dialog-head"><h2 id="usage-heading">Usage</h2><button data-close="usage-detail">Done</button></div>
+ <div class="dialog-head"><h2 id="usage-heading">Usage</h2><button id="intel-usage">Intelligence &amp; Usage</button><button data-close="usage-detail">Done</button></div>
  <div class="dialog-body">
   <section class="section-card">
    <h3>Saved chats and schedules on this Mac</h3>
@@ -250,6 +290,7 @@ async function action(fn,allowWorking=false){
 function canAcceptFollowup(){return !!(state.busy&&current&&(state.running_tasks||[]).some(task=>task.chat_id===current&&!task.stopping&&task.accepting_input!==false));}
 function paintControls(){
  const busy=localBusy||state.busy,ready=state.connected&&state.models.length>0;
+ const independent=state.connected&&!!window.aprilProjectRoute?.independent();
  const followup=canAcceptFollowup();
  $("new").disabled=!state.connected||localBusy;
  $("model").disabled=!ready||busy;
@@ -261,9 +302,9 @@ function paintControls(){
  $("account-actions").hidden=!state.connected;
  $("reconnect").disabled=$("disconnect").disabled=busy||!!state.models_refreshing;
  $("identity").textContent=state.connected?state.email+" · Using ChatGPT plan":"Not connected";
- $("input").disabled=(!ready&&!followup)||localBusy;
+ $("input").disabled=(!independent&&!ready&&!followup)||localBusy||(busy&&!followup&&independent);
  $("input").placeholder=followup?"Add a correction or follow-up…":state.busy?"Draft your next message…":"Ask anything";
- $("send").disabled=(!followup&&(!ready||!model()))||localBusy||followupSubmitting||(state.busy&&!followup)||(!$("input").value.trim()&&!(state.pending_files||[]).length);
+ $("send").disabled=(!followup&&!independent&&(!ready||!model()))||localBusy||followupSubmitting||(state.busy&&!followup)||(!$("input").value.trim()&&!(state.pending_files||[]).length);
  $("send").title=followup?"Send follow-up":"Send message";
  $("send").setAttribute("aria-label",$("send").title);
  const connectionKey=JSON.stringify(state.connections||{}),connector=$("connector");
@@ -429,12 +470,17 @@ function buildMessageTurn(m,last){
   if(m.role==="assistant"&&m.body){body.innerHTML=m.html||"";}
   else{body.textContent=m.body||(m.role==="assistant"&&m.status==="streaming"?(state.activity||"Thinking…"):"");if(m.status==="streaming")body.classList.add("activity");}
   if(m.role==="assistant"&&m.body){addCodeCopy(body);decorateBlocks(body,m);}
+  if(m.intelligence)turn.append(window.aprilProjectRoute.label(m.intelligence));
   turn.append(body);if(m.status==="streaming"){turn.setAttribute("aria-busy","true");turn.classList.add("turn-streaming");}
   if((m.attachments||[]).length){const files=el("div","attachment-list");for(const file of m.attachments)files.append(el("span","file-chip",file.name));turn.append(files);}
   if(m.role==="user"){
    const controls=el("div","tools"),edit=el("button","","Edit"),branch=el("button","","Branch");
    edit.disabled=branch.disabled=state.busy||localBusy;
-   edit.onclick=()=>{const d=$("edit-dialog");$("edit-text").value=m.body;d.returnValue="cancel";d.onclose=async()=>{if(d.returnValue==="save"){const id=await action(()=>api().edit_message(current,m.id,$("edit-text").value,model(),genOptions()));if(id)select(id);}};d.showModal();};
+   edit.onclick=()=>{
+    const next=state.messages[state.messages.findIndex(r=>r.id===m.id)+1];
+    if(next?.intelligence){window.aprilProjectRoute.review(next);return;}
+    if(window.aprilProjectRoute?.independent()){uiError="Edit and branch uses the ChatGPT plan. Choose ChatGPT first or start a new message.";paintControls();return;}
+    const d=$("edit-dialog");$("edit-text").value=m.body;d.returnValue="cancel";d.onclose=async()=>{if(d.returnValue==="save"){const id=await action(()=>api().edit_message(current,m.id,$("edit-text").value,model(),genOptions()));if(id)select(id);}};d.showModal();};
    branch.onclick=async()=>{const id=await action(()=>api().fork_chat(current,m.id));if(id)select(id);};
    controls.append(edit,branch);
    window.aprilMessageVersions?.(controls,m);
@@ -445,7 +491,14 @@ function buildMessageTurn(m,last){
   }
   if(m.role==="assistant"&&m.status!=="streaming"){
    const tools=el("div","tools"),copy=el("button","","Copy");copy.onclick=()=>copyNative(m.body,copy);copy.disabled=!m.body;tools.append(copy);
-   if(last){const retry=el("button","","Retry");retry.setAttribute("aria-label","Retry");retry.disabled=localBusy||state.busy||!model();retry.onclick=()=>action(()=>api().retry(current,model(),genOptions()));tools.append(retry);}
+   if(last&&m.intelligence){
+    const reuse=el("button","","Review again");reuse.disabled=localBusy||state.busy;
+    reuse.onclick=()=>window.aprilProjectRoute?.review(m);tools.append(reuse);
+   }
+   if(last&&!m.intelligence){const retry=el("button","","Retry");retry.setAttribute("aria-label","Retry");retry.disabled=localBusy||state.busy||!model();retry.onclick=()=>{
+     if(window.aprilProjectRoute?.independent()){uiError="This response used ChatGPT. Choose ChatGPT to retry or start a new message.";paintControls();return;}
+     return action(()=>api().retry(current,model(),genOptions()));
+    };tools.append(retry);}
    if(m.status==="complete"){
     if(!state.private_chat){const speak=el("button","","Read aloud");speak.onclick=async()=>{try{const result=await api().speak_text(m.body);if(result.error){uiError=result.error;paintControls();}}catch(_){uiError="Read aloud unavailable.";paintControls();}};tools.append(speak);}
     const save=el("button","","Save reply");save.onclick=async()=>{const fmt=await dialog("Save reply","Choose md, txt, pdf or docx.","md");if(fmt&&["md","txt","pdf","docx"].includes(fmt.toLowerCase()))await exportSpec({format:fmt.toLowerCase(),title:"APRIL response",body:m.body},save,m.id);};tools.append(save);
@@ -589,9 +642,10 @@ async function send(){
   const options=genOptions();
   if(text&&options.auto_route&&$("guided-auto").checked&&!state.temporary&&!state.private_chat&&!state.private)options.guided_auto=true;
   const sending=current, generation=accountGeneration;
+  Object.assign(options,window.aprilProjectRoute?.options());
   const result=await api().send(current,text,model(),options);
   if(current!==sending||accountGeneration!==generation)return result;
-  if(!result.error){window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
+  if(!result.error){window.aprilProjectRoute?.sent(result);window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }
 document.addEventListener("keydown",e=>{
  if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="c")return;

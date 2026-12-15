@@ -1,5 +1,12 @@
 # APRIL 2.8 — personal macOS work assistant
 
+## Intelligence & Usage
+
+Open the **Auto** button next to APRIL or go to **Settings → Account → Intelligence & Usage**.
+The [project setup guide](docs/INTELLIGENCE_AND_USAGE.md) explains native Keychain entry,
+the two project roles, local commands, daily counters and monthly safety limits.
+Existing ChatGPT sign-in works without setting up any API keys.
+
 ## Chat window
 
 Start with **New chat** or type in the centered message box. Choose the model
@@ -375,10 +382,12 @@ connections do not give every turn blanket access.
 ## Chat and account isolation
 
 Continue with ChatGPT uses the documented browser OAuth flow with PKCE, verified
-identity and explicit plan-usage consent. Text inference uses the public
+identity and explicit plan-usage consent. The ChatGPT route uses the public
 Responses API with store=false and the models available to the signed-in
 account. It does not scrape ChatGPT, reuse browser/Codex credentials, or fall
-back to a paid text API key.
+back to a paid text API key. Separately approved desktop messages may instead
+use one of two owner-scoped Responses API projects. Neither project is an
+automatic retry or fallback for a ChatGPT request.
 
 Conversation controls include search, archive/restore, rename, branching,
 edit-as-branch, stop, retry, local export, project instructions, editable memory

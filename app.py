@@ -24,6 +24,7 @@ from clipboard import copy_text
 from workspace import WorkspaceStore
 from infinity_capabilities import InfinityCapabilitiesMixin
 import model_routing
+from project_intelligence_capabilities import ProjectIntelligenceMixin, mark_turn, turn_labels
 from smart_work_capabilities import SmartWorkMixin, record_usage
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
 from local_tools import calculate, ToolError, _function
@@ -159,7 +160,7 @@ def safe_error(exc):
         return str(exc)
     return "APRIL could not complete this action. Please retry."
 
-class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
+class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, PersistentMixin, TeamMixin, PairMixin, ActivityMixin, StudioMixin, CaptureMixin, BuildMixin, AssistantDesktopMixin, ParallelTasksMixin, PrivateChatsMixin, RecordingAnalysisMixin, MemoryProfileCapabilitiesMixin, AnalyticsCapabilitiesMixin, CodeProjectsCapabilitiesMixin, IntelligenceExperienceMixin, PersonalAgentCapabilitiesMixin, CodingAgentCapabilitiesMixin, SpaceCapabilitiesMixin, PluginCapabilitiesMixin, InformationCapabilitiesMixin, WorkspaceHubCapabilitiesMixin, IntelligenceCapabilitiesMixin, ResponseEvaluationMixin, ExperienceCapabilitiesMixin, CodingLifecycleMixin, ArtifactWorkspaceMixin, FollowupCapabilitiesMixin, PreviewCapabilitiesMixin, RemoteWorkCapabilitiesMixin, MediaWorkflowMixin, IntegrationCapabilitiesMixin, MemoryWorkCapabilitiesMixin, ExtensionArtifactCapabilitiesMixin, ProductionCapabilitiesMixin, DesktopCapabilitiesMixin, CapabilitiesMixin):
     """Only explicitly named chat operations are exposed to the local UI."""
     def __init__(self, directory):
         self.store = WorkspaceStore(directory / "chats.sqlite3")
@@ -712,7 +713,10 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                     temporary=selected is self.temporary
                     messages=selected.display_messages(self.owner,chat_id)
                     valid=True
+                    labels = turn_labels(selected, self.owner, chat_id) if selected is self.store else {}
                     for row in messages:
+                        if row["id"] in labels:
+                            row["intelligence"] = labels[row["id"]]
                         if row["role"]=="assistant" and row["body"]:
                             row["html"]=self._message_render_cache.render(self.owner,chat_id,row,render)
                 except ChatError:
@@ -985,6 +989,15 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
     def send(self, chat_id, text, model, options=None):
         if self._chat_busy(chat_id):
             return self.send_followup(chat_id,text)
+        if isinstance(options, dict) and "intelligence" in options:
+            with self.guard:
+                if self._exclusive_busy() or self._chat_busy(chat_id):
+                    return {"error": "Wait for the current task to finish."}
+                try:
+                    self.error = ""
+                    return self._choose_intelligence(chat_id, text, model, options)
+                except Exception as exc:
+                    return {"error": safe_error(exc)}
         return self._start(chat_id,text,model,options)
 
     def quick_chat(self, text, model):
@@ -1004,7 +1017,14 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         return self._action(action,allow_during_work=True)
 
     def retry(self, chat_id, model, options=None):
-        return self._start(chat_id,None,model,options)
+        with self.guard:
+            if self.owner and not self._private_chat_id(chat_id):
+                labels = turn_labels(self.store, self.owner, chat_id)
+                if labels:
+                    rows = self.store.messages(self.owner, chat_id)
+                    if rows and rows[-1]["id"] in labels:
+                        return {"error": "Review the API message again and choose where to send it."}
+            return self._start(chat_id,None,model,options)
 
     def edit_message(self,chat_id,message_id,text,model,options=None):
         with self.guard:
@@ -1014,7 +1034,14 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 owner=self._require()
                 if model not in {m["slug"] for m in self.models}:
                     raise ChatError("Choose an available model.")
-                branch=self._chat_store(owner,chat_id).fork(owner,chat_id,message_id,text)
+                source=self._chat_store(owner,chat_id)
+                if source is self.store:
+                    labels = turn_labels(source, owner, chat_id)
+                    if labels:
+                        rows = source.messages(owner, chat_id)
+                        if any(a["id"] == message_id and b["id"] in labels for a,b in zip(rows,rows[1:])):
+                            return {"error": "Edit this API message in the composer and review the destination."}
+                branch=source.fork(owner,chat_id,message_id,text)
                 result=self._start(branch,None,model,options,continue_user=True)
                 if result.get("error"):
                     return {**result,"branch":branch}
@@ -1022,7 +1049,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             except Exception as exc:
                 return {"error":safe_error(exc)}
 
-    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None,_automation=None,*,_turn_materials=None):
+    def _start(self,chat_id,text,model,options=None,continue_user=False,work_id=None,resume_run_id=None,_automation=None,*,_turn_materials=None,_project=None):
         with self.guard:
             if self._exclusive_busy():
                 return {"error":"An account or scheduled action is already running."}
@@ -1033,9 +1060,16 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             try:
                 self.error=""
                 owner=self._require()
-                if model not in {m["slug"] for m in self.models}:
-                    raise ChatError("Choose an available model.")
-                selected_model=next(row for row in self.models if row["slug"]==model)
+                if _project is not None:
+                    if (_project.owner != owner or _project.route != "private" or model != _project.model
+                            or text is None or resume_run_id or work_id or _automation
+                            or self._chat_store(owner, chat_id) is not self.store):
+                        raise ChatError("Invalid project turn.")
+                    selected_model = {"slug": model}
+                else:
+                    if model not in {m["slug"] for m in self.models}:
+                        raise ChatError("Choose an available model.")
+                    selected_model=next(row for row in self.models if row["slug"]==model)
                 options=generation_options(options,model=selected_model)
                 from connections import turn_providers, turn_subset
                 # A new subset must originate from the native review below. A saved
@@ -1117,7 +1151,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 options=route_options(guidance_request,options,resumed=resume_run_id is not None,
                                       has_materials=bool(turn_files or turn_workspace),current_request=current_request)
                 route = None
-                if (selected is self.store and composer_materials and isinstance(text, str)
+                if (_project is None and selected is self.store and composer_materials and isinstance(text, str)
                         and not continue_user and not work_id and not resume_run_id and _automation is None
                         and options.get("auto_route") and not self._voice_context):
                     selected_model, route = model_routing.choose(
@@ -1148,6 +1182,8 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                     options["_voice_generation"]=self._voice_context["generation"]
                 running=self.tasks.start(owner,chat_id,options)
                 running.saved_chat = selected is self.store
+                if _project is not None:
+                    running.accepting_input = False
                 if running.saved_chat and options.get("web"):
                     running.web_domains=tuple(options.get("research_domains",[]))
                 options["_task_state"]=running
@@ -1167,6 +1203,9 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                         turn_files,continue_user,model=selected_model)
                 finally:
                     context_sources.active.reset(context_token)
+                if _project is not None:
+                    options["_project"] = _project
+                    mark_turn(selected, owner, chat_id, mid, _project)
                 if text is not None and composer_materials:
                     self.pending_files=[]
                     self.pending_workspace=None
@@ -1263,7 +1302,8 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 begin=getattr(self._speaker,"begin_stream",None)
                 if callable(begin):speech_stream=begin(can_start=can_speak)
             except Exception:pass
-        options["_on_pause"]=lambda payload:self._pause_work(owner,ledger,run_id,payload,options)
+        if not options.get("_project"):
+            options["_on_pause"]=lambda payload:self._pause_work(owner,ledger,run_id,payload,options)
         def drain_followups(final=False):
             nonlocal mid, speech_stream
             with self.guard:
@@ -1310,6 +1350,13 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 with self.guard:
                     running.activity=value
                     self.activity = value
+            project = options.get("_project")
+            if project is not None and project.route == "free":
+                from chat import _stream_round
+                require_current()
+                await _stream_round(project, model, prompt, delta)
+                require_current()
+                return
             providers=options.get("providers",())
             async def token_supplier(provider):
                 require_current()
@@ -1581,7 +1628,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 if asyncio.current_task().cancelling():raise asyncio.CancelledError()
                 require_current()
                 return result
-            await chat_with_tools(self.account, model, prompt, delta, execute=execute,
+            await chat_with_tools(project or self.account, model, prompt, delta, execute=execute,
                                   on_activity=activity, options=options)
             if asyncio.current_task().cancelling():raise asyncio.CancelledError()
             require_current()
@@ -1624,7 +1671,8 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             running.cancelled=True
             error="This task reached its selected time limit. Its partial result is saved; review it before starting more work."
         except ModelUnavailable as exc:
-            self._reject_model(owner, model)
+            if not options.get("_project"):
+                self._reject_model(owner, model)
             error = safe_error(exc)
         except Exception as exc:
             error = safe_error(exc)

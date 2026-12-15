@@ -333,3 +333,31 @@ body[data-shell-expanded=true] #account-actions button .glyph { display: none; }
   #settings-dialog nav button { width: auto; flex: none; gap: 5px; }
   .settings-body { padding: 18px; }
 }
+
+/* Intelligence routes use a single header control on both layouts. */
+#main > header #intel-open {
+  font-size: 13px; font-weight: 500; color: var(--muted); background: var(--hover);
+  padding: 6px 10px; border-radius: 18px; white-space: nowrap;
+}
+#main > header #intel-open[data-source=free] { background: #dfa32324; color: var(--ink); }
+body.intel-independent :is(#model-picker, #model, #refresh) { display: none !important; }
+#intel-panel { width: min(600px, 95vw); }
+#intel-panel .dialog-body { padding: 14px; display: grid; gap: 12px; }
+#intel-panel .section-card { margin: 0; padding: 16px; min-width: 0; }
+#intel-panel h3 { margin: 0 0 8px; font-size: 16px; }
+#intel-panel .caption { line-height: 1.45; overflow-wrap: anywhere; }
+#intel-panel summary { font-size: 14px; margin-top: 12px; cursor: pointer; }
+#intel-status:empty { display: none; }
+#intel-status { font-size: 14px; }
+.intel-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(185px,100%),1fr)); gap: 12px; }
+.intel-grid label { font-size: 13px; font-weight: 500; min-width: 0; }
+#intel-panel .intel-grid :is(select,input) { display: block; width: 100%; margin-top: 6px; padding: 9px; color: var(--ink); background: var(--surface,var(--bg)); border: 1px solid var(--line); border-radius: 9px; }
+.intel-check { display: flex; align-items: center; gap: 6px; font-size: 14px; margin: 14px 0; }
+.intel-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.intel-line > :first-child { margin-right: auto; }
+.intel-pool { margin-top: 10px; }
+.intel-pool progress { width: 100%; height: 9px; accent-color: #269476; }
+.intel-warn { color: var(--ink); background: #dfa32324; border-radius: 8px; padding: 8px; font-size: 13px; }
+.intel-entry { padding: 9px 0; font-size: 14px; border-bottom: 1px solid var(--line); }
+.intel-local { display: flex; justify-content: space-between; align-items: center; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 14px; padding: 10px 14px; margin-bottom: 8px; background: var(--hover); }
+.intel-local[hidden] { display: none; }

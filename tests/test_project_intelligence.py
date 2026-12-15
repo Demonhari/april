@@ -1,0 +1,353 @@
+"""No live keys, model calls, network or macOS session required."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from chat import ChatError, Store, _stream_round
+from intelligence_budget import configure, overview, reserve, settle, FULL, MINI, NANO
+from project_access import read_key, save_key, ProjectSession
+from tests import test_capability_integration as base
+from tests.test_ui_workspace import BrowserHarness
+
+PRIVATE, SHARED = ["sk-proj-" + name * 8 for name in ("fakeprivate", "fakeshared")]
+
+
+def expires():
+    return str(dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=10))
+
+
+def answer(words="Hello", usage=None):
+    items = [{"type": "response.output_text.delta", "delta": words},
+             {"type": "response.completed", "response": {
+                 "output": [{"type": "message"}],
+                 "usage": usage or {"input_tokens": 30, "output_tokens": 10,
+                                    "output_tokens_details": {"reasoning_tokens": 4}}}}]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          text="".join("data: " + json.dumps(i) + "\n\n" for i in items))
+
+
+class ProjectRouting(unittest.TestCase):
+    tearDown = base.CapabilityIntegrationTests.tearDown
+
+    def setUp(self):
+        base.CapabilityIntegrationTests.setUp(self)
+        self.requests = []
+        for route, secret in (("free", SHARED), ("private", PRIVATE)):
+            with patch("project_intelligence_capabilities.secret_prompt", return_value=secret):
+                self.assertEqual(self.bridge.intelligence_key(route), {"value": True})
+        self.assertTrue(self.bridge.intelligence_budget(4100, expires(), True)["value"])
+        self.bridge._window.create_confirmation_dialog.reset_mock()
+
+    def send(self, text, route="free", handler=None, **extra):
+        def receive(request):
+            self.requests.append(request)
+            return handler(request) if handler else answer()
+        client = httpx.AsyncClient
+        def offline(**kwargs):
+            kwargs["transport"] = httpx.MockTransport(receive)
+            return client(**kwargs)
+        opts = dict(auto_route=True, intelligence=route, **extra)
+        with patch("app.threading.Thread", base.ImmediateThread), patch("chat.httpx.AsyncClient", offline):
+            return self.bridge.send(self.chat, text, "model", opts)
+
+    def test_fresh_public_question_routes_to_nano_and_makes_one_exact_request(self):
+        text = "What is a pulsar?"
+        self.assertTrue(self.send(text, "auto")["value"])
+        self.assertFalse(self.bridge.error, self.bridge.error)
+        self.assertEqual(len(self.requests), 1)
+        req = self.requests[0]
+        self.assertEqual(str(req.url), "https://api.openai.com/v1/responses")
+        self.assertEqual(req.headers["Authorization"], "Bearer " + SHARED)
+        self.assertEqual(json.loads(req.content), {"stream": True, "store": False, "model": NANO,
+            "input": [{"role": "user", "content": text}], "max_output_tokens": 1024, "service_tier": "default"})
+        state = self.bridge.state(self.chat)
+        self.assertEqual(state["messages"][-1]["intelligence"]["route"], "free")
+        self.assertEqual(state["messages"][-1]["body"], "Hello")
+        info = self.bridge.intelligence_usage()["value"]
+        self.assertEqual(info["pools"]["light"]["used"], 40)
+        self.assertEqual(info["models"][0]["reasoning"], 4)
+        self.assertEqual(info["spent"], 0)
+        for secret in (PRIVATE, SHARED):
+            self.assertNotIn(secret, json.dumps([state, info]))
+        self.assertNotIn(text, json.dumps(info))
+        self.assertIn(text, self.bridge._window.create_confirmation_dialog.call_args.args[1])
+
+    def test_free_discards_every_prior_turn_and_skips_retrieval(self):
+        store = self.bridge.store
+        mid, _ = store.start("owner", self.chat, "Previously private")
+        store.save("owner", self.chat, mid, "Secret history", "complete")
+        with patch.object(store, "personalization", side_effect=AssertionError), \
+             patch.object(store, "begin_turn", side_effect=AssertionError):
+            self.send("Compare Python and JavaScript.")
+        self.assertFalse(self.bridge.error, self.bridge.error)
+        data = json.loads(self.requests[0].content)
+        self.assertEqual(data["model"], FULL)
+        self.assertEqual(data["input"], [{"role":"user", "content":"Compare Python and JavaScript."}])
+        self.assertNotIn("tools", data)
+        self.assertNotIn("history", str(data))
+
+    def test_sensitive_messages_grants_and_vault_are_denied_before_sharing(self):
+        for text in ["my medical history", "contact someone@example.org", "read API key", PRIVATE]:
+            self.assertIn("error", self.send(text))
+        for opts in [dict(web=True), dict(connector="github"), dict(mode="work"), dict(speak=True),
+                     dict(execute=True), dict(browser=True), dict(extensions=["external"]),
+                     dict(_project="bad"), dict(api_model="unpriced")]:
+            self.assertIn("error", self.send("Hello", **opts))
+        self.bridge.pending_workspace = {"name":"folder"}
+        self.assertIn("error", self.send("Hello"))
+        self.bridge.pending_workspace = None
+        self.bridge.pending_files = [{"name":"test"}]
+        self.assertIn("error", self.send("Hello"))
+        self.assertEqual(self.bridge.pending_files,[{"name":"test"}])
+        self.bridge.pending_files = []
+        self.chat = self.bridge.new_chat(True)["value"]
+        self.assertIn("error", self.send("Hello"))
+        self.assertIn("error", self.send("Hello", "private"))
+        self.assertFalse(self.requests)
+
+    def test_private_selects_own_key_and_uses_context(self):
+        store = self.bridge.store
+        mid, _ = store.start("owner", self.chat, "My confidential design")
+        store.save("owner", self.chat, mid, "Prior reply", "complete")
+        self.send("What is a pulsar?", "auto")
+        self.assertFalse(self.bridge.error, self.bridge.error)
+        req = self.requests[0]
+        self.assertEqual(req.headers["Authorization"], "Bearer " + PRIVATE)
+        self.assertIn("My confidential design", req.content.decode())
+        self.assertEqual(json.loads(req.content)["model"], MINI)
+        info = self.bridge.intelligence_usage()["value"]
+        self.assertEqual(info["pools"]["light"]["used"], 0)
+        self.assertAlmostEqual(info["spent"], 0.0000675, places=6)
+        self.assertEqual(info["models"][0]["held"],0)
+
+    def test_private_tool_followup_keeps_the_same_account_and_two_reservations(self):
+        def two_rounds(request):
+            if len(self.requests) == 1:
+                event = {"type":"response.completed","response":{
+                    "usage":{"input_tokens":50,"output_tokens":25},
+                    "output":[{"type":"function_call","namespace":"april","name":"calculate",
+                               "arguments":json.dumps({"expression":"2+3"}),"call_id":"calc1"}]}}
+                return httpx.Response(200, text="data: "+json.dumps(event)+"\n\n")
+            return answer("Five")
+        with patch.object(self.bridge.account, "access_token", AsyncMock(side_effect=AssertionError)):
+            self.send("Use the calculator", "private", handler=two_rounds)
+        self.assertFalse(self.bridge.error, self.bridge.error)
+        self.assertEqual(len(self.requests), 2)
+        self.assertTrue(all(req.headers["Authorization"]=="Bearer "+PRIVATE for req in self.requests))
+        self.assertIn("function_call_output", self.requests[1].content.decode())
+        receipt=self.bridge.state(self.chat)["messages"][-1]["intelligence"]
+        self.assertEqual(receipt["calls"], 2)
+        self.assertEqual(receipt["tokens"], 115)
+        self.assertEqual(len(self.bridge.intelligence_usage()["value"]["recent"]), 1)
+
+    def test_direct_retry_and_edit_cannot_switch_api_turns_to_oauth(self):
+        self.send("What is a pulsar?")
+        user=self.bridge.store.messages("owner",self.chat)[0]
+        with patch.object(self.bridge, "_start", side_effect=AssertionError):
+            self.assertIn("error", self.bridge.retry(self.chat,"model"))
+            self.assertIn("error", self.bridge.edit_message(self.chat,user["id"],"Replace","model"))
+        self.assertEqual(len(self.requests),1)
+
+    def test_unknown_project_actions_do_not_reach_the_server(self):
+        for field in ("code_projects","execute","web","parallel","images","desktop","browser"):
+            settings={field:["a"*32] if field=="code_projects" else True}
+            self.assertIn("error",self.send("Check", "private", **settings))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.bridge.store.messages("owner",self.chat))
+
+    def test_quota_exhaustion_is_local_and_never_swaps_routes(self):
+        reserve(self.bridge.store,"owner","used","free",MINI,2_249_999,1)
+        self.send("What is a pulsar?")
+        self.assertFalse(self.requests)
+        self.assertIn("safety limit",self.bridge.error)
+        self.assertIn("near its daily limit",self.bridge._window.create_confirmation_dialog.call_args.args[1])
+
+    def test_changing_owner_after_consent_invalidates_the_turn(self):
+        def change_owner(*args):
+            self.bridge.owner="other"
+            return True
+        self.bridge._window.create_confirmation_dialog.side_effect=change_owner
+        self.assertIn("error",self.send("What is a pulsar?"))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.bridge.store.messages("owner",self.chat))
+
+    def test_interrupted_private_stream_keeps_conservative_estimate(self):
+        def interrupted(request):
+            raise httpx.ReadTimeout("fake exception "+PRIVATE)
+        self.send("Please review", "private", handler=interrupted)
+        self.assertNotIn(PRIVATE,self.bridge.error)
+        self.assertIn("interrupted",self.bridge.error)
+        self.assertEqual(len(self.requests),1)
+        self.assertGreater(self.bridge.intelligence_usage()["value"]["spent"],0)
+        self.assertEqual(self.bridge.store.messages("owner",self.chat)[-1]["status"],"failed")
+
+    def test_private_attachment_uses_long_context_hold_and_settles(self):
+        self.bridge.pending_files=[{"name":"test.pdf","size":6,"part":{
+            "type":"input_file","filename":"test.pdf","file_data":"data:application/pdf;base64,JVBERi0="}}]
+        holds=[]
+        def inspect_usage(request):
+            holds.append(overview(self.bridge.store,"owner")["spent"])
+            return answer("Done",{"input_tokens":300_000,"output_tokens":1000})
+        self.send("Review this", "private", handler=inspect_usage)
+        self.assertFalse(self.bridge.error, self.bridge.error)
+        self.assertGreater(holds[0],5.25)
+        self.assertEqual(self.bridge.intelligence_usage()["value"]["spent"],1.5225)
+
+    def test_decline_does_not_consume_draft_or_trigger_plan_request(self):
+        self.bridge._window.create_confirmation_dialog.return_value = False
+        for route in ("private", "free", "auto"):
+            self.assertIn("error", self.send("Explain binary.", route))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.bridge.store.messages("owner", self.chat))
+
+    def test_key_is_owner_scoped_and_duplicate_substitution_denied(self):
+        self.assertIsNone(read_key(self.backend, "someone", "free"))
+        with patch("project_intelligence_capabilities.secret_prompt", return_value=SHARED):
+            self.assertIn("error", self.bridge.intelligence_key("private"))
+        self.assertEqual(read_key(self.backend, "owner", "private"), PRIVATE)
+        self.assertTrue(self.bridge.intelligence_key("free", True)["value"])
+        self.assertIn("error", self.send("Hello"))
+        self.assertFalse(self.requests)
+
+    def test_errors_do_not_leak_or_trigger_retry_or_invalidate_plan(self):
+        with patch.object(self.bridge.account, "access_token", AsyncMock(side_effect=AssertionError)) as oauth:
+            self.send("hello", handler=lambda _:httpx.Response(403, text=PRIVATE))
+            self.assertEqual(len(self.requests), 1)
+            self.assertIn("403",self.bridge.error)
+            self.assertNotIn(PRIVATE, self.bridge.error)
+            self.assertEqual(self.bridge.models,[{"slug":"model"}])
+            oauth.assert_not_called()
+        self.assertTrue(self.bridge.intelligence_usage()["value"]["models"][0]["held"])
+
+    def test_auto_disabled_keeps_existing_plan_and_local_has_no_model_dependency(self):
+        self.bridge.intelligence_budget(4100, expires(), False)
+        with patch("app.chat_with_tools", new_callable=AsyncMock) as plan:
+            self.send("Explain the sky", "auto")
+            self.assertIs(plan.call_args.args[0], self.bridge.account)
+        self.bridge.models=[]
+        self.assertEqual(self.send("3 * 17", "auto")["local_result"], "51")
+        self.assertIn("local_result", self.send("Remind me in 2 minutes to stand", "local"))
+        self.assertIn("stand", self.send("list reminders", "local")["local_result"])
+        self.assertIn("error", self.send("arbitrary command", "local"))
+        self.assertEqual(self.requests, [])
+
+    def test_shared_wire_guard_rejects_injected_tools_and_second_request(self):
+        session = ProjectSession(self.bridge.store, self.backend, "owner", "free", MINI,
+                                 lambda:"owner", "approved")
+        body=[{"role":"user","content":"approved"}]
+        transport = httpx.MockTransport(lambda request:answer())
+        with self.assertRaises(ChatError):
+            asyncio.run(_stream_round(session, MINI, body, print, transport, [{"type":"function"}]))
+        with self.assertRaises(ChatError):
+            asyncio.run(_stream_round(session, MINI, [*body,*body], print, transport))
+        asyncio.run(_stream_round(session, MINI, body, lambda _:None, transport))
+        with self.assertRaises(ChatError):
+            asyncio.run(_stream_round(session, MINI, body, print, transport))
+
+
+class BudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.folder=tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path=Path(self.folder.name)/"usage.db"
+        self.store=Store(self.path)
+        self.addCleanup(self.store.db.close)
+        self.t=1_800_000_000
+        self.end=dt.datetime.fromtimestamp(self.t,dt.timezone.utc).date()+dt.timedelta(days=8)
+        configure(self.store,"u",4100,str(self.end),True,self.t)
+
+    def hold(self, model=FULL, route="free", count=1000):
+        return reserve(self.store,"u","first",route,model,count,100,self.t)
+
+    def snapshot(self, t=None):
+        return overview(self.store,"u",t or self.t)
+
+    def test_light_and_advanced_have_separate_shared_caps_and_midnight_reset(self):
+        self.hold(NANO,count=2_249_800)
+        with self.assertRaises(ChatError):self.hold(MINI)
+        self.hold(FULL,count=224_900)
+        with self.assertRaises(ChatError):self.hold(FULL)
+        self.assertEqual(self.snapshot()["pools"]["light"]["used"],2_249_900)
+        self.assertFalse(self.snapshot(self.t+86400)["pools"]["advanced"]["used"])
+        self.assertEqual(self.snapshot()["cap"],36.9)
+        self.assertEqual(overview(self.store,"other",self.t)["spent"],0)
+        with self.assertRaises(ChatError):reserve(self.store,"other","a","private",MINI,1,1,self.t)
+
+    def test_pending_survives_restart_and_can_only_be_settled_once(self):
+        ticket=self.hold(route="private")
+        second=Store(self.path)
+        self.addCleanup(second.db.close)
+        self.assertGreater(overview(second,"u",self.t)["spent"],0)
+        self.assertFalse(settle(second,"u",ticket,{"input_tokens":10}))
+        self.assertTrue(settle(second,"u",ticket,{"input_tokens":1000,"output_tokens":100}))
+        self.assertFalse(settle(second,"u",ticket,{"input_tokens":1,"output_tokens":1}))
+        self.assertEqual(self.snapshot()["spent"],0.004)
+        configure(self.store,"u",10000,str(self.end),False,self.t+1)
+        self.assertEqual(self.snapshot(self.t+1)["spent"],0.004)
+        self.assertEqual(self.snapshot(self.t+1)["cap"],90)
+        self.assertFalse(self.snapshot(self.t+10*86400)["active"])
+        with self.assertRaises(ChatError):reserve(second,"u","t","free",MINI,10,1,self.t+10*86400)
+
+    def test_concurrent_reservations_share_a_single_limit(self):
+        def task(_):
+            try:
+                self.hold(count=150_000)
+                return True
+            except ChatError:
+                return False
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            self.assertEqual(sum(executor.map(task,range(4))),1)
+        with self.assertRaises(ChatError):
+            self.hold(route="private", count=16_000_000)
+
+
+class ProjectUI(BrowserHarness):
+    EXPANDED_SHELL=False
+    EXTRA_MOCK="""
+    const original=window.pywebview.api;
+    window.pywebview.api=new Proxy(original,{get:(a,k)=>k==='intelligence_usage'?async()=>({
+        value:{active:true,cap:36.9,spent:1,left:35.9,grant:4100,expires:1800000000,auto:true,
+        reset:1799000000,models:[],recent:[],connected:{free:true,private:false},
+        pools:{light:{used:20,limit:2250000},advanced:{used:220000,limit:225000}}}}):a[k]});
+    """
+
+    def test_key_and_budget_controls_only_send_settings_to_native_code(self):
+        p=self.page
+        p.set_default_timeout(4000)
+        p.locator("#intel-open").click()
+        p.locator("#intel-keys").get_by_text("Connect",exact=True).click()
+        p.wait_for_function("uiCalls.some(c=>c.name==='intelligence_key')")
+        self.assertEqual(p.evaluate("uiCalls.find(c=>c.name==='intelligence_key').args"),["private",False])
+        p.locator("#intel-amount").fill("41.00")
+        p.locator("#intel-expiry").fill("2027-01-14")
+        p.locator("#intel-save").click()
+        p.wait_for_function("uiCalls.some(c=>c.name==='intelligence_budget')")
+        self.assertEqual(p.evaluate("uiCalls.find(c=>c.name==='intelligence_budget').args"),[4100,"2027-01-14",True])
+        p.locator("#intel-route").select_option("local")
+        p.locator("#intel-panel [data-close]").click()
+        p.evaluate("uiState.models=[];refreshState()")
+        p.locator("#input").fill("2+2")
+        self.assertTrue(p.locator("#send").is_enabled())
+
+    def test_choose_and_send_without_credentials_in_webview(self):
+        p=self.page
+        p.set_default_timeout(4000)
+        p.locator("#intel-open").click()
+        p.wait_for_selector("#intel-meters progress")
+        self.assertIn("Running low",p.locator("#intel-meters").inner_text())
+        self.assertEqual(p.locator("#intel-panel input[type=password]").count(),0)
+        p.locator("#intel-route").select_option("free")
+        p.locator("#intel-model").select_option("advanced")
+        p.locator("#intel-panel [data-close]").click()
+        p.locator("#input").fill("What is a pulsar?")
+        p.locator("#send").click()
+        p.wait_for_function("uiCalls.some(c=>c.name==='send')")
+        opts=p.evaluate("uiCalls.find(c=>c.name==='send').args[3]")
+        self.assertEqual((opts["intelligence"], opts["api_model"]), ("free","advanced"))
