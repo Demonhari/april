@@ -13,7 +13,7 @@ from private_chats import PrivateChatError, PrivateChats, private_chat_id
 # Keeping this allowlist deliberately small prevents a future shared-store tool
 # from accidentally persisting private source material in its ordinary receipts.
 _NAVIGATION = frozenset({
-    "state", "new_chat", "new_private_chat", "unlock_private_chats", "lock_private_chats",
+    "state", "report_ui_status", "new_chat", "new_private_chat", "unlock_private_chats", "lock_private_chats",
     "private_chat_activity", "connect", "cancel_sign_in", "reopen_sign_in", "disconnect", "refresh_models", "stop", "stop_speech",
     "end_voice", "end_realtime_voice", "cancel_dictation", "close_interactive_preview",
 })
@@ -312,7 +312,8 @@ class PrivateChatsMixin:
                 # A native session event can occur between polling intervals.
                 # This is fixed packaged code, with no content or credential
                 # interpolation, and it only clears the application UI.
-                evaluate = getattr(getattr(self, "_window", None), "evaluate_js", None)
+                window = getattr(self, "_window", None)
+                evaluate = getattr(window, "run_js", None) or getattr(window, "evaluate_js", None)
                 if callable(evaluate):
                     try:
                         evaluate("if (window.aprilPrivateLocked) window.aprilPrivateLocked();")

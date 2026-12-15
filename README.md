@@ -303,6 +303,22 @@ are local and ad-hoc signed by default. They do not overwrite a separately
 installed APRIL.app or migrate/delete its data. The archived previous
 architecture remains on archive/april-legacy.
 
+### Startup and live diagnostics
+
+Interactive launches open a separate Terminal window following
+`~/Library/Logs/APRIL/session.log`. The viewer stops when APRIL quits. Closing the
+viewer does not quit APRIL. If Terminal did not open, use
+`tail -f ~/Library/Logs/APRIL/session.log`. The previous session is in
+`previous.log`. Each log restarts at 2 MiB and is readable only by the owner.
+Background runs, previews and packaging checks do not start the viewer.
+
+The log records startup stages, method names, durations, exception types and
+source locations. It omits messages, arguments, responses, account identifiers,
+credentials and URLs. Look for `WebKit bridge registered`, `State ready` and
+`UI ready` (or `UI recovered`). A failed state read retries automatically. The
+Retry button refreshes only the view, without repeating a submitted action.
+The macOS bridge requires WebKit's native message replies (macOS 11 or later).
+
 For distribution, use your own Developer ID Application identity and an existing
 `notarytool` Keychain profile:
 

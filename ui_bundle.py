@@ -1,5 +1,9 @@
 """Bundle only fixed, trusted UI modules into the offline WebView."""
+import json
+import re
 from pathlib import Path
+
+from native_bridge import UI_METHODS
 
 MODULES = (
     "extension_ui.js", "memory_work_ui.js", "artifact_workspace_ui.js", "desktop_ui.js", "native_voice_ui.js", "production_ui.js",
@@ -13,9 +17,14 @@ MODULES = (
 )
 
 
-def load_ui(root=None):
+def load_ui(root=None, *, channel=None):
     root = Path(root) if root is not None else Path(__file__).resolve().parent
     html = (root / "april.html").read_text(encoding="utf-8")
+    if channel is not None:
+        if not re.fullmatch(r"[0-9a-f]{64}", channel):
+            raise ValueError("Invalid WebKit channel.")
+        config = json.dumps([channel, sorted(UI_METHODS)])
+        html = html.replace("/* APRIL_BRIDGE */null", config, 1)
     scripts = []
     for name in MODULES:
         source = (root / name).read_text(encoding="utf-8")

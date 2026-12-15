@@ -40,6 +40,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 .workspace-dialog{border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--ink);padding:0;width:min(900px,94vw);max-height:90vh;overflow:auto}.workspace-dialog::backdrop{background:#0006}.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}.dialog-head h2{font-size:19px;margin:0}.dialog-body{padding:20px 22px;display:flex;flex-direction:column;gap:18px}.section-card{border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:11px}.section-card h3{font-size:15px;margin:0}.section-card p{margin:0}.section-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.section-row>.grow,.grow{flex:1;min-width:180px}.section-row label{display:flex;align-items:center;gap:6px}.check-label{display:flex!important;align-items:flex-start;gap:9px;line-height:1.5}.check-label input{margin-top:4px;flex-shrink:0}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field-grid label,.stack-field{display:flex;flex-direction:column;gap:6px;font-size:13px}.stack-field textarea{min-height:90px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.status-label{font-size:12px;color:var(--muted)}.muted-text{color:var(--muted)}.pill{font-size:11px;padding:4px 8px;border-radius:20px;background:var(--bubble);display:inline-block}.option-help{margin-left:25px;font-size:12px;color:var(--muted)}#turn-options-dialog{width:min(650px,94vw)}#turn-summary{max-width:760px;margin:0 auto 8px;text-align:left}.extension-choice{display:flex;align-items:center;gap:8px;padding:7px 0}.extension-choice span{flex:1}.extension-choice small{color:var(--muted)}
 #documents-dialog{width:min(1100px,96vw)}.document-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px}.document-sidebar{border-right:1px solid var(--line);padding-right:14px}.document-list{display:flex;flex-direction:column;gap:6px;max-height:56vh;overflow:auto;margin-top:12px}.document-item{display:flex;flex-direction:column;gap:4px;text-align:left;border:1px solid var(--line);padding:10px}.document-item.active{background:var(--bubble)}.document-editor{display:flex;flex-direction:column;gap:10px;min-width:0}#document-body{width:100%;min-height:38vh;resize:vertical;line-height:1.6;font:15px -apple-system,BlinkMacSystemFont,sans-serif}.document-meta{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:12px}.document-revisions{display:flex;align-items:center;gap:8px}.document-revisions select{flex:1;min-width:0}.evidence-details{border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-top:8px}.evidence-details summary{cursor:pointer;font-size:13px;line-height:1.6}.evidence-json{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;padding:12px;border-radius:8px;background:var(--side);font:12px ui-monospace,SFMono-Regular,monospace}.activity-run{padding:15px 0;border-bottom:1px solid var(--line)}.activity-run h3{font-size:15px;margin:0 0 7px}.activity-step{margin:8px 0}.activity-step .pill{margin-right:8px}.receipt{border-left:3px solid var(--line);padding:9px 12px;margin:9px 0}.voice-transcript{min-height:90px;padding:15px;border:1px solid var(--line);border-radius:12px;background:var(--side);white-space:pre-wrap;line-height:1.6}.status-dot{width:8px;height:8px;border-radius:50%;background:#30a582;flex-shrink:0}#voice-banner{max-width:760px;margin:0 auto 10px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;display:flex;gap:8px;align-items:center;font-size:12px}#voice-banner-transcript{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}#voice-banner button{padding:5px}#generated-images{max-width:800px;margin:0 auto;padding:0 24px 24px}#generated-images h2{font-size:17px}.image-card{border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0;display:flex;align-items:center;gap:12px}.image-card .image-info{flex:1;min-width:0}.image-card p{margin:0 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.image-preview{display:block;width:auto;max-width:100%;max-height:65vh;margin:0 auto;border-radius:8px}.project-file-row{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.project-file-row .grow{min-width:0}.project-file-row input{margin-top:5px}.project-file-row button{font-size:12px}.help-empty{padding:24px 10px;text-align:center;color:var(--muted);line-height:1.6}.inline-error{color:#b34d46;font-size:13px;white-space:pre-wrap}.connection-row{flex-wrap:wrap}.connection-row>div:first-child{min-width:180px}
 @media(max-width:1000px){#side{width:220px}header select{max-width:190px}.document-layout{grid-template-columns:180px minmax(0,1fr)}}@media(max-width:760px){#side{width:185px;padding:12px 8px}.header-spacer{display:none}header{padding:10px}header>strong{display:none}header select{max-width:145px}.workspace-nav{grid-template-columns:1fr 1fr}.field-grid{grid-template-columns:1fr}.document-layout{grid-template-columns:1fr}.document-sidebar{border-right:0;border-bottom:1px solid var(--line);padding:0 0 12px}.document-list{max-height:140px}.footer{padding:0 12px 10px}.dialog-body{padding:16px}.composer{gap:4px}.composer #workspace-folder{width:auto;font-size:12px;padding:0 4px}}
+#load-problem{max-width:760px;margin:0 auto 8px;font-size:13px;color:var(--muted)}
+#retry-load{margin-left:6px;border:1px solid var(--line);color:var(--ink);padding:5px 9px}
 </style></head>
 <body>
 <aside id="side">
@@ -56,7 +58,7 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
 <main id="main">
  <header><strong>APRIL</strong><select id="model" aria-label="Model" disabled><option>Connect to choose a model</option></select><button id="refresh" title="Refresh available models" disabled>↻</button><select id="experience" aria-label="Experience"><option value="auto">Auto</option><option value="chat">Chat</option><option value="work">Work</option><option value="code">Code</option><option value="research">Research</option></select><div class="header-spacer"></div><button id="turn-options">Tools &amp; options</button><button id="activity-open">Activity</button><button id="share-chat" title="Export a local transcript">Share</button><span id="chat-mode"></span></header>
  <div id="scroll"><div id="empty"><h1>How can I help you today?</h1><p id="hint">Continue with ChatGPT to start a conversation.</p></div><div id="messages"></div><section id="generated-images" aria-label="Generated images" hidden></section></div>
- <div class="footer"><div id="due-reminders" class="note"></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
+ <div class="footer"><div id="due-reminders" class="note"></div><div id="load-problem" role="status" hidden><span id="load-message"></span><button id="retry-load">Retry</button></div><div id="error" role="status"></div><div id="voice-banner" hidden><span class="status-dot"></span><span id="voice-banner-label"></span><span id="voice-banner-transcript"></span><button id="voice-banner-interrupt">Interrupt</button><button id="voice-banner-stop">End voice</button></div><div id="suggested-tools" class="caption" aria-live="polite" hidden></div><div id="auto-picker" hidden class="caption"><span id="pair-selection" role="status"></span>
  <button id="pair-adjust" type="button" class="tiny">Adjust thinking</button></div><div id="turn-summary" class="caption"></div><div id="attachments" class="attachment-list"></div><div class="composer"><button id="attach" title="Up to 10 files · 32 MiB each, 19 MiB for images · 46 MiB encoded total" aria-label="Attach files">＋</button><button id="workspace-folder" title="Select a read-only local folder" aria-label="Select local workspace">Folder</button><button id="capture-screen" title="Capture a selected screen region" aria-label="Capture screen">▣</button><textarea id="input" rows="1" placeholder="Message APRIL" disabled aria-label="Message APRIL"></textarea><button id="voice-open" title="Voice conversation" aria-label="Voice conversation">◉</button><button id="send" class="primary" disabled title="Send message" aria-label="Send message">↑</button><button id="stop" class="primary" hidden title="Stop response" aria-label="Stop response">■</button></div><div class="caption"><span id="plan-label" hidden>Using ChatGPT plan · <button id="plan-link" class="tiny" type="button">Manage usage</button> · </span>APRIL can make mistakes. Check important information.</div></div>
 </main>
 <dialog id="modal"><form method="dialog"><h3 id="modal-title"></h3><p id="modal-note"></p><input id="modal-input" maxlength="160"><div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary" id="modal-confirm">Confirm</button></div></form></dialog>
@@ -151,7 +153,21 @@ const $ = id => document.getElementById(id);
 let current=null, state={chats:[],messages:[],models:[],busy:false,connected:false}, localBusy=false, version=0, snapshot="", uiError="", chosenModel="";
 let showArchived=false;
 let accountScope, accountGeneration=0, followupSubmitting=false;
-const api=()=>window.pywebview.api;
+// The Mac host supplies the same fixed methods used by the offline harness.
+// WebKit delivers JSON as data, without constructing or evaluating scripts.
+const nativeApi=(([channel,names]=[])=>{
+ if(!channel)return null;
+ const methods=Object.create(null);
+ for(const name of names)methods[name]=async(...args)=>{
+  const response=await window.webkit.messageHandlers.april.postMessage(JSON.stringify([channel,name,args]));
+  return JSON.parse(response);
+ };
+ return Object.freeze(methods);
+})((/* APRIL_BRIDGE */null)||undefined);
+const api=()=>nativeApi||window.pywebview?.api;
+function reportUI(stage,line=0){if(nativeApi)nativeApi.report_ui_status(stage,line).catch(()=>{});}
+window.addEventListener("error",e=>reportUI("script-error",e.lineno));
+window.addEventListener("unhandledrejection",()=>reportUI("unhandled-rejection"));
 const selectedExtensions=new Set();
 const capabilities=()=>state.capabilities||{};
 const genOptions=()=>({...(window.aprilUseSkillRules?.()?{route_skills:true}:{}),web:$("web").checked,...(!state.temporary&&!state.private_chat&&!state.private&&$("smart-web").checked?{smart_web:true}:{}),...($("tool-execute").checked&&!state.temporary&&Number($("repair-attempts").value)?{repair_attempts:Number($("repair-attempts").value)}:{}),effort:$("effort").value,connector:$("connector").value,mode:$("experience").value==="auto"?"chat":$("experience").value,auto_route:$("experience").value==="auto",speak:$("speak-auto").checked,
@@ -231,7 +247,8 @@ function paintControls(){
  $("send").hidden=!!(state.busy&&!followup&&state.messages.some(m=>m.status==="streaming"));
  $("stop").hidden=!state.busy||!state.messages.some(m=>m.status==="streaming");
  $("hint").textContent=state.signing_in?"Finish signing in with ChatGPT in your browser…":state.connected?(ready?"Ask anything to get started.":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
- $("error").textContent=uiError||state.error||(state.signing_in?"Finish signing in with ChatGPT in your browser…":"")||((busy&&!followup&&!$("send").hidden)?"Connecting or loading…":"");
+ $("error").textContent=uiError||state.error||(state.signing_in?(state.messages.length?"Finish signing in with ChatGPT in your browser…":""):
+  busy&&!followup&&!$("send").hidden?(state.connected&&!ready?"Loading ChatGPT models…":"Connecting or loading…"):"");
  $("activity-open").disabled=!state.connected||!current;
  $("voice-open").disabled=!state.connected||(!(capabilities().voice?.active||capabilities().realtime_voice?.active)&&busy);
  paintTurnOptions();paintVoice();paintGeneratedImages();
@@ -455,18 +472,41 @@ function paintModels(){
  if(state.models.some(m=>m.slug===chosenModel))$("model").value=chosenModel;
  $("model").dataset.key=key;
 }
-let polling=false, again=false;
+let polling=false, again=false, loadedState=false;
 async function refreshState(){
  if(polling){again=true;return;}polling=true;
- try{const stamp=version, value=await api().state(current,$("search").value);if(stamp!==version){again=true;return;}
- const scope=value.connected?(value.capabilities?.account_scope||value.email||""):null;
- if(accountScope!==undefined&&scope!==accountScope){clearAccountUI();value.messages=[];value.current_valid=false;again=true;}
- accountScope=scope;state=value;
- if(current&&!state.current_valid){current=null;version++;snapshot="";state.messages=[];}
- paintModels();paintControls();paintHistory();paintMessages();
- }catch(e){uiError="Unable to load APRIL.";paintControls();}
- finally{polling=false;if(again){again=false;refreshState();}}
+ let stage="state-unavailable",timer;
+ try{
+  const stamp=version;
+  const value=await Promise.race([api().state(current,$("search").value),
+   new Promise((_,reject)=>{timer=setTimeout(()=>{stage="state-timeout";reject(new Error());},10000);})]);
+  if(stamp!==version){again=true;return;}
+  stage="invalid-state";
+  if(!value||typeof value.connected!=="boolean"||!Array.isArray(value.models)||!Array.isArray(value.messages)||!Array.isArray(value.chats))throw new Error();
+  stage="render-failed";
+  const scope=value.connected?(value.capabilities?.account_scope||value.email||""):null;
+  if(accountScope!==undefined&&scope!==accountScope){clearAccountUI();value.messages=[];value.current_valid=false;again=true;}
+  accountScope=scope;state=value;
+  if(current&&!state.current_valid){current=null;version++;snapshot="";state.messages=[];}
+  paintModels();paintControls();paintHistory();paintMessages();
+  if(!$("load-problem").hidden)reportUI("recovered");
+  else if(!loadedState)reportUI("ready");
+  $("load-problem").hidden=true;
+  const first=!loadedState;
+  loadedState=true;
+  if(first&&state.connected&&!state.models.length&&!localBusy&&!state.busy)void action(()=>api().refresh_models());
+ }catch(e){
+  reportUI(stage,e?.line);
+  $("load-message").textContent=stage==="render-failed"?"APRIL couldn’t display the latest view. Retrying…":
+   stage==="state-timeout"?"APRIL is taking longer than expected. Retrying…":"Waiting for the APRIL app to respond. Retrying…";
+  $("load-problem").hidden=false;
+  if(!loadedState){$("input").disabled=true;$("send").disabled=true;}
+ }finally{
+  clearTimeout(timer);polling=false;
+  if(again){again=false;void refreshState();}
+ }
 }
+$("retry-load").onclick=()=>refreshState();
 async function send(){
  const text=$("input").value.trim();if((!text&&!(state.pending_files||[]).length)||localBusy||followupSubmitting)return;
  if(state.busy){
@@ -946,5 +986,19 @@ function clearAccountUI(){
  $("image-preview").removeAttribute("src");$("image-preview").alt="Generated image";$("input").style.height="";
 }
 
-window.addEventListener("pywebviewready",async()=>{await refreshState();if(state.connected)await action(()=>api().refresh_models());const poll=async()=>{await refreshState();setTimeout(poll,state.busy||localBusy||capabilities().voice?.active||capabilities().realtime_voice?.active?650:1800);};setTimeout(poll,650);setInterval(()=>{if($("activity-dialog").open)loadActivity();},1600);},{once:true});
+let pollingStarted=false;
+function startPolling(){
+ if(pollingStarted)return;
+ pollingStarted=true;
+ const poll=async()=>{
+  try{await refreshState();}
+  finally{setTimeout(poll,!loadedState||state.busy||localBusy||capabilities().voice?.active||capabilities().realtime_voice?.active?650:1800);}
+ };
+ void poll();
+ setInterval(()=>{if($("activity-dialog").open)loadActivity();},1600);
+}
+window.addEventListener("pywebviewready",startPolling,{once:true});
+// The host registers the message handler on navigation completion. Keep
+// retrying reads if the ready event is late or never arrives.
+if(nativeApi)window.addEventListener("DOMContentLoaded",()=>setTimeout(startPolling,750),{once:true});
 </script><!-- APRIL_MODULES --></body></html>

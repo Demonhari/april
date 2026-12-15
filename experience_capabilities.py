@@ -40,7 +40,7 @@ class ExperienceCapabilitiesMixin:
             return
         self._window.show()
         self._window.restore()
-        self._window.evaluate_js("window.dispatchEvent(new CustomEvent('april:quick-chat'));")
+        self._window.run_js("window.dispatchEvent(new CustomEvent('april:quick-chat'));")
 
     def configure_quick_access(self, enabled):
         def action():

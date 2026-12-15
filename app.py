@@ -44,7 +44,8 @@ from work_engine import WORK_TOOLS, proposal_status, WorkLedger
 from research_evidence import TOOLS as RESEARCH_EVIDENCE_TOOLS
 from generation import generation_options
 from project_sync import SyncError
-from native_bridge import NativeAPI
+from cocoa_bridge import CocoaTransport
+from runtime_log import event, live_log
 from memory_work_capabilities import MemoryWorkCapabilitiesMixin
 from private_chat_capabilities import PrivateChatsMixin
 from extension_artifact_capabilities import ExtensionArtifactCapabilitiesMixin
@@ -131,10 +132,12 @@ def sign_in(account, cancel_event, on_url):
         try:
             url = account.begin(port=server.server_port, returning=account.read() is not None)
             on_url(url)
+            event("Opening sign-in browser")
             if cancel_event.is_set():
                 raise ChatError("Sign-in cancelled.")
             if not webbrowser.open(url):
                 raise ChatError("Could not open the browser.")
+            event("Waiting for browser callback")
             deadline = time.monotonic() + 300
             while not result and not cancel_event.is_set() and time.monotonic() < deadline:
                 server.handle_request()
@@ -142,6 +145,7 @@ def sign_in(account, cancel_event, on_url):
                 raise ChatError("Sign-in cancelled.")
             if not result:
                 raise ChatError("Sign-in timed out. Please try again.")
+            event("Browser callback received")
             if result["error"] is not None:
                 raise ChatError("ChatGPT sign-in was declined or failed. Please try again.")
             return asyncio.run(account.finish(state=result["state"], code=result["code"],
@@ -238,6 +242,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                     self.write_state=self.connections.write_status(subject)
                 except ConnectionError:self.error="Connected-app Keychain is unavailable."
         except Exception as exc:
+            event("Account status unavailable", error=exc)
             self.error = safe_error(exc)
 
     def _exclusive_busy(self):
@@ -263,6 +268,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 value = function()
                 return {"value": value}
             except Exception as exc:
+                event("Action failed", error=exc)
                 self.error = safe_error(exc)
                 return {"error": self.error}
 
@@ -272,8 +278,14 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         return self.owner
 
     def _refresh(self):
-        self.models = []
-        self.models = asyncio.run(discover(self.account))
+        with self.guard:
+            owner, account = self._require(), self.account
+            self.models = []
+        models = asyncio.run(discover(account))
+        with self.guard:
+            if owner != self.owner or account is not self.account:
+                raise ChatError("Account changed. Refresh models again.")
+            self.models = models
 
     def connect(self):
         # Mark busy but release the lock while browser authorization is pending.
@@ -294,10 +306,14 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         try:
             sign_in(self.account, self._signin_cancel, on_url)
             with self.guard:
+                self._signin_url = None
+                self.signing_in = False
                 self._identity()
+            event("Sign-in accepted, loading models")
             self._refresh()
             return {"value": True}
         except Exception as exc:
+            event("Sign-in ended", error=exc)
             with self.guard:
                 self.error = safe_error(exc)
             return {"error": self.error}
@@ -317,10 +333,24 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         return {"value": bool(url and webbrowser.open(url))}
 
     def refresh_models(self):
-        def action():
-            self._require()
+        # Keep state polling available while model discovery waits on network or Keychain.
+        with self.guard:
+            if self.busy:
+                return {"error": "Wait for the current action to finish."}
+            self.busy = True
+            self.error = ""
+            self._error_chat_id = None
+        try:
             self._refresh()
-        return self._action(action)
+            return {"value": None}
+        except Exception as exc:
+            event("Model discovery failed", error=exc)
+            with self.guard:
+                self.error = safe_error(exc)
+                return {"error": self.error}
+        finally:
+            with self.guard:
+                self.busy = False
 
     def disconnect(self):
         def action():
@@ -585,12 +615,23 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             self.store._require(owner,chat_id)
             return self.store
 
+    def report_ui_status(self, stage, line=0):
+        if not isinstance(stage, str) or stage not in {
+            "ready", "state-unavailable", "state-timeout", "invalid-state", "render-failed",
+            "script-error", "unhandled-rejection", "recovered"
+        }:
+            return {"value": False}
+        suffix = f" at bundled line {line}" if type(line) is int and 0 < line < 1000000 else ""
+        event("UI " + stage + suffix, once=True)
+        return {"value": True}
+
     def state(self, chat_id=None, query=""):
         try:
             if getattr(self.store.db,"_vault_poisoned",False):
                 raise VaultError("History persistence is uncertain. Database actions are paused. Reopen APRIL and review the last result before retrying.")
             return self._read_state(chat_id,query)
         except (VaultError,sqlite3.Error) as exc:
+            event("Local history unavailable", error=exc, once=True)
             # A poisoned vault must continue refusing reads/writes. Return only
             # native session metadata so polling can show its recovery message
             # without pretending the account disconnected or exposing stale data.
@@ -632,6 +673,19 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 except ChatError:
                     pass
             task_view=self.tasks.view(self.owner,chat_id)
+            # The signed-out shell needs no Docker, worker or integration probes.
+            capabilities = {"execution":{"enabled":False,"available":False},
+                            "voice":{"active":False,"available":False},"extensions":[],
+                            "documents":[],"generated_images":[],"account_scope":None}
+            if self.owner:
+                try:
+                    capabilities = self._capability_state(chat_id if valid else None)
+                except (VaultError, sqlite3.Error):
+                    raise
+                except Exception as exc:
+                    event("Optional capabilities unavailable", error=exc, once=True)
+                    capabilities["account_scope"] = hashlib.sha256(self.owner.encode()).hexdigest()
+                    capabilities["integration_error"] = "Some optional tools are unavailable. Check the APRIL log."
             result={"connected":bool(self.owner),"email":self.email,"models":self.models,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
                     "global_busy":self.busy,"signing_in":self.signing_in,"running_tasks":self.tasks.list(self.owner),
@@ -649,7 +703,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                     "reminders":self.store.reminders(self.owner) if self.owner else [],
                     "library":self.store.library_list(self.owner) if self.owner else [],
                     "work_items":self.store.work_list(self.owner) if self.owner else [],
-                    "capabilities":self._capability_state(chat_id if valid else None)}
+                    "capabilities":capabilities}
             return self._private_state(result,chat_id,query)
 
     def new_chat(self, temporary=False, project=""):
@@ -1635,7 +1689,6 @@ def main():
         raise SystemExit(probe_network_denial())
     if sys.platform != "darwin":
         raise SystemExit("APRIL requires macOS.")
-    import webview
     os.umask(0o077)
     directory = Path.home() / "Library" / "Application Support" / "APRIL Chat"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1645,30 +1698,47 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("APRIL Chat is already running.")
-        try:
-            bridge = Bridge(directory)
-        except (VaultError, CredentialStoreError, sqlite3.Error) as exc:
-            message = safe_error(exc) if not isinstance(exc,sqlite3.Error) else "Local history could not be opened. Preserve the history files and check disk access before restarting APRIL."
-            if "--background-once" in sys.argv[1:]:
-                raise SystemExit(message) from None
-            from AppKit import NSAlert
-            alert = NSAlert.alloc().init()
-            alert.setMessageText_("APRIL could not open local history")
-            alert.setInformativeText_(message)
-            alert.addButtonWithTitle_("Close")
-            alert.runModal()
-            return
         if "--background-once" in sys.argv[1:]:
             from background import tick
-            tick(bridge,immediate=True)
+            try:
+                bridge = Bridge(directory)
+            except (VaultError, CredentialStoreError, sqlite3.Error) as exc:
+                raise SystemExit(safe_error(exc)) from None
+            tick(bridge, immediate=True)
             return
-        from ui_bundle import load_ui
-        html = load_ui()
-        window = webview.create_window("APRIL", html=html, js_api=NativeAPI(bridge),
-                                       width=1100, height=760, min_size=(720, 480), text_select=True)
-        bridge._window=window
-        window.events.closing += bridge.close_capabilities
-        webview.start(gui="cocoa", debug=False, http_server=False)
+        with live_log():
+            _open_desktop(directory)
+
+
+def _open_desktop(directory):
+    import webview
+    from ui_bundle import load_ui
+    from build_identity import identity
+    event("Build " + (identity()["commit"] or "unknown")[:12])
+    try:
+        bridge = Bridge(directory)
+    except (VaultError, CredentialStoreError, sqlite3.Error) as exc:
+        event("Profile could not open", error=exc)
+        message = safe_error(exc) if not isinstance(exc, sqlite3.Error) else "Local history could not be opened. Preserve the history files and check disk access before restarting APRIL."
+        from AppKit import NSAlert
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_("APRIL could not open local history")
+        alert.setInformativeText_(message)
+        alert.addButtonWithTitle_("Close")
+        alert.runModal()
+        return
+    event("Profile ready")
+    transport = CocoaTransport(bridge)
+    # Use WebKit's native Promise replies. pywebview's generated API uses
+    # dynamic functions and eval, which are disallowed by the application's CSP.
+    window = webview.create_window("APRIL", html=load_ui(channel=transport.channel),
+                                   width=1100, height=760, min_size=(720, 480), text_select=True)
+    bridge._window = window
+    window.events.before_load += transport.attach
+    window.events.loaded += lambda: event("WebView loaded")
+    window.events.closing += bridge.close_capabilities
+    event("Starting WebView")
+    webview.start(gui="cocoa", debug=False, http_server=False)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--april-packaging-smoke"]:
