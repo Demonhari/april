@@ -14,7 +14,7 @@ from private_chats import PrivateChatError, PrivateChats, private_chat_id
 # from accidentally persisting private source material in its ordinary receipts.
 _NAVIGATION = frozenset({
     "state", "new_chat", "new_private_chat", "unlock_private_chats", "lock_private_chats",
-    "private_chat_activity", "connect", "disconnect", "refresh_models", "stop", "stop_speech",
+    "private_chat_activity", "connect", "cancel_sign_in", "reopen_sign_in", "disconnect", "refresh_models", "stop", "stop_speech",
     "end_voice", "end_realtime_voice", "cancel_dictation", "close_interactive_preview",
 })
 _PRIVATE_OPERATIONS = frozenset({

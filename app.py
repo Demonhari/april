@@ -100,7 +100,7 @@ class LocalCallback(HTTPServer):
         conn.settimeout(3)
         return conn, address
 
-def sign_in(account):
+def sign_in(account, cancel_event, on_url):
     result = {}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -130,13 +130,20 @@ def sign_in(account):
         server.timeout = 0.5
         try:
             url = account.begin(port=server.server_port, returning=account.read() is not None)
+            on_url(url)
+            if cancel_event.is_set():
+                raise ChatError("Sign-in cancelled.")
             if not webbrowser.open(url):
                 raise ChatError("Could not open the browser.")
             deadline = time.monotonic() + 300
-            while not result and time.monotonic() < deadline:
+            while not result and not cancel_event.is_set() and time.monotonic() < deadline:
                 server.handle_request()
+            if cancel_event.is_set():
+                raise ChatError("Sign-in cancelled.")
             if not result:
                 raise ChatError("Sign-in timed out. Please try again.")
+            if result["error"] is not None:
+                raise ChatError("ChatGPT sign-in was declined or failed. Please try again.")
             return asyncio.run(account.finish(state=result["state"], code=result["code"],
                 returned_client_id=result["client_id"], error=result["error"]))
         finally:
@@ -169,6 +176,9 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         self.email = None
         self.models = []
         self.busy = False
+        self._signin_cancel = threading.Event()
+        self._signin_url = None
+        self.signing_in = False
         self.error = ""
         self._error_chat_id = None
         self.activity = ""
@@ -271,9 +281,18 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             if self.busy:
                 return {"error": "Another action is running."}
             self.busy = True
+            self._signin_cancel.clear()
+            self._signin_url = None
+            self.signing_in = True
             self.error = ""
+            self._error_chat_id = None
+
+        def on_url(url):
+            with self.guard:
+                self._signin_url = url
+
         try:
-            sign_in(self.account)
+            sign_in(self.account, self._signin_cancel, on_url)
             with self.guard:
                 self._identity()
             self._refresh()
@@ -285,6 +304,17 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
         finally:
             with self.guard:
                 self.busy = False
+                self.signing_in = False
+                self._signin_url = None
+
+    def cancel_sign_in(self):
+        self._signin_cancel.set()
+        return {"value": True}
+
+    def reopen_sign_in(self):
+        with self.guard:
+            url = self._signin_url if self.signing_in and not self._signin_cancel.is_set() else None
+        return {"value": bool(url and webbrowser.open(url))}
 
     def refresh_models(self):
         def action():
@@ -570,7 +600,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
                 self.error=message
                 vault={**status(self.store),"paused":True,"note":message}
                 return {"connected":bool(self.owner),"email":self.email,"models":[],
-                    "chats":[],"messages":[],"busy":self.busy,"error":message,"activity":self.activity,
+                    "chats":[],"messages":[],"busy":self.busy,"signing_in":self.signing_in,"error":message,"activity":self.activity,
                     "current_valid":False,"temporary":False,"storage_paused":True,
                     "pending_files":[],"pending_workspace":None,"projects":[],"settings":None,
                     "connections":{},"write_connections":{},"reminders":[],"library":[],"work_items":[],
@@ -604,7 +634,7 @@ class Bridge(WorkerPublicationMixin, SmartWorkMixin, InfinityCapabilitiesMixin, 
             task_view=self.tasks.view(self.owner,chat_id)
             result={"connected":bool(self.owner),"email":self.email,"models":self.models,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
-                    "global_busy":self.busy,"running_tasks":self.tasks.list(self.owner),
+                    "global_busy":self.busy,"signing_in":self.signing_in,"running_tasks":self.tasks.list(self.owner),
                     "queued_followups":self._followups_for(selected).list(self.owner,chat_id) if valid else [],
                     "error":task_view["error"] or (self.error if self._error_chat_id in (None,chat_id) else ""),
                     "activity":task_view["activity"] or (self.activity if self._exclusive_busy() else ""),"current_valid":valid,"temporary":temporary,
