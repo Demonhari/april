@@ -437,7 +437,9 @@ class StudioBrowserTests(BrowserHarness):
         p.set_viewport_size({"width":1280,"height":800})
         self.assertTrue(p.evaluate("""()=>{
           const rec=document.getElementById('composer-recording'),folder=document.getElementById('workspace-folder');
-          return rec.scrollWidth<=rec.clientWidth+1&&rec.getBoundingClientRect().right<=folder.getBoundingClientRect().left;
+          const a=rec.getBoundingClientRect(),b=folder.getBoundingClientRect();
+          const separate=a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
+          return rec.scrollWidth<=rec.clientWidth+1&&separate;
         }"""))
         self.assertFalse(p.evaluate("uiCalls.some(c=>c.name==='send')"))
         p.click("#studio-close")

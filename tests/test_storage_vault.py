@@ -248,7 +248,7 @@ class VaultTests(unittest.TestCase):
                     db.execute("UPDATE notes SET body='latest partial' WHERE id=1")
         self.assertEqual(db.execute("SELECT body FROM notes WHERE id=1").fetchone()[0], "private owner history")
         self.assertEqual(db._stream_depth, 0)
-        for status in ("failed", "stopped"):
+        for status in ("failed", "stopped", "paused"):
             with db.stream_snapshot(status), db:
                 db.execute("UPDATE notes SET body=? WHERE id=1", (status,))
             disk = vault._decrypt(vault.vault_path(self.path).read_bytes(), db._vault_key)
@@ -256,6 +256,31 @@ class VaultTests(unittest.TestCase):
             check.deserialize(disk)
             self.assertEqual(check.execute("SELECT body FROM notes WHERE id=1").fetchone()[0], status)
             check.close()
+
+    def test_paused_snapshot_flushes_immediately_inside_a_streaming_context(self):
+        self.enable()
+        db = self.store.db
+        with patch("storage_vault.time.monotonic", return_value=100), \
+                patch("storage_vault._atomic_write", wraps=vault._atomic_write) as writes:
+            db._last_flush = 100
+            with db.stream_snapshot("streaming"):
+                with db:
+                    db.execute("UPDATE notes SET body='buffered partial' WHERE id=1")
+                self.assertEqual(writes.call_count, 0)
+                with db.stream_snapshot("paused"), db:
+                    db.execute("UPDATE notes SET body='paused partial' WHERE id=1")
+                self.assertEqual(writes.call_count, 1)
+                self.assertEqual(db._stream_depth, 1)
+                # Inspect authenticated disk bytes before either close() or the
+                # outer context could make a deferred snapshot appear durable.
+                disk = vault._decrypt(vault.vault_path(self.path).read_bytes(), db._vault_key)
+                check = sqlite3.connect(":memory:")
+                try:
+                    check.deserialize(disk)
+                    self.assertEqual(check.execute("SELECT body FROM notes WHERE id=1").fetchone()[0], "paused partial")
+                finally:
+                    check.close()
+            self.assertEqual(db._stream_depth, 0)
 
     def test_chat_store_uses_stream_coalescing_and_persists_final_status(self):
         from chat import Store

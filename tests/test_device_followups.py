@@ -243,6 +243,7 @@ class PhoneBrowser(BrowserHarness):
                 r.fulfill(path=str(directory/name))
             else:
                 r.abort()
+        p.route("**/*", lambda r: r.abort())
         p.route("https://worker.example.test/phone/**",route)
         p.goto("https://worker.example.test/phone/")
         p.evaluate(r"""()=>{

@@ -105,16 +105,24 @@ uiState.busy=false;uiState.messages=[];select("chat2");
 
 @unittest.skipUnless(shutil.which("node"),"Node is unavailable")
 class FollowupSubmitGuardTests(unittest.TestCase):
-    def test_real_send_handler_deduplicates_and_preserves_other_scope(self):
-        # Execute the actual async handler even on hosts without Chromium.
+    def send_source(self):
         source=Path(__file__).resolve().parents[1].joinpath("april.html").read_text()
         handler=re.search(r"async function send\(\)\{[\s\S]*?\n\}\ndocument.addEventListener",source)
+        eligibility=re.search(r"function canAcceptFollowup\(\)\{[\s\S]*?\nfunction paintControls",source)
         self.assertIsNotNone(handler)
-        source=handler.group(0).removesuffix("\ndocument.addEventListener")
+        self.assertIsNotNone(eligibility)
+        return (eligibility.group(0).removesuffix("\nfunction paintControls")+"\n"+
+                handler.group(0).removesuffix("\ndocument.addEventListener"))
+
+    def test_real_send_handler_deduplicates_and_preserves_other_scope(self):
+        # Execute the actual eligibility helper and handler even without Chromium.
+        source=self.send_source()
         setup=r'''
 const vm=require("vm"),assert=require("assert"),calls=[],pending=[];
 const input={value:"Keep this draft",style:{}};
-const context={state:{busy:true,pending_files:[]},current:"chat1",accountGeneration:1,
+const context={state:{busy:true,pending_files:[],running_tasks:[
+ {chat_id:"chat1",stopping:false,accepting_input:true},{chat_id:"chat2",stopping:false,accepting_input:true}]},
+ current:"chat1",accountGeneration:1,
  localBusy:false,followupSubmitting:false,paintControls(){},$(id){assert.equal(id,"input");return input;},
  api(){return {send_followup(...args){calls.push(args);return new Promise(resolve=>pending.push(resolve));}};},
  directAction:async fn=>(await fn()).value,action(){throw Error("A followup must not start another model task");}};
@@ -134,5 +142,52 @@ vm.createContext(context);
 '''
         result=subprocess.run([shutil.which("node"),"-e",setup+
             "vm.runInContext("+json.dumps(source)+",context);"+checks],
+            text=True,capture_output=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+
+    def test_real_send_handler_rejects_ineligible_tasks_without_clearing_draft(self):
+        setup=r'''
+const vm=require("vm"),assert=require("assert"),calls=[];
+const input={value:"Keep this unsent correction",style:{}};
+const context={state:{busy:true,pending_files:[]},current:"chat1",accountGeneration:1,
+ localBusy:false,followupSubmitting:false,paintControls(){},$(id){assert.equal(id,"input");return input;},
+ api(){return {send_followup(...args){calls.push(args);return Promise.resolve({value:{queued:true}});}};},
+ directAction:async fn=>(await fn()).value,action(){throw Error("Busy work must not start another model task");}};
+vm.createContext(context);
+'''
+        checks=r'''
+(async()=>{
+ const blocked=[
+  {label:"missing tasks",tasks:undefined},
+  {label:"null tasks",tasks:null},
+  {label:"no active task",tasks:[]},
+  {label:"missing chat identity",tasks:[{}]},
+  {label:"another chat",tasks:[{chat_id:"chat2",stopping:false,accepting_input:true}]},
+  {label:"stopping",tasks:[{chat_id:"chat1",stopping:true,accepting_input:true}]},
+  {label:"not accepting input",tasks:[{chat_id:"chat1",stopping:false,accepting_input:false}]},
+  {label:"no selected chat",current:null,tasks:[{chat_id:"chat1",stopping:false,accepting_input:true}]}
+ ];
+ for(const entry of blocked){
+  context.current=Object.hasOwn(entry,"current")?entry.current:"chat1";
+  context.state.running_tasks=entry.tasks;
+  input.value="Keep this unsent correction";
+  assert.equal(context.canAcceptFollowup(),false,entry.label);
+  await context.send();
+  assert.equal(calls.length,0,entry.label);
+  assert.equal(input.value,"Keep this unsent correction",entry.label);
+  assert.equal(context.followupSubmitting,false,entry.label);
+ }
+ context.current="chat1";
+ context.state.running_tasks=[{chat_id:"chat2",stopping:false,accepting_input:true},
+                              {chat_id:"chat1",stopping:false}];
+ assert.equal(context.canAcceptFollowup(),true);
+ await context.send();
+ assert.deepStrictEqual(calls,[["chat1","Keep this unsent correction"]]);
+ assert.equal(input.value,"");
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+        result=subprocess.run([shutil.which("node"),"-e",setup+
+            "vm.runInContext("+json.dumps(self.send_source())+",context);"+checks],
             text=True,capture_output=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)

@@ -428,7 +428,7 @@ class ExpansionBrowserTests(BrowserHarness):
             state.chats = [{id:"1",title:"Z",pinned:true,updated:1},{id:"2",title:"B",updated:3},{id:"3",title:"A",updated:2}];
             paintHistory();
         }""")
-        rows = p.locator("#history .chat-row button:first-child")
+        rows = p.locator("#history .chat-row > button:first-child")
         self.assertEqual(rows.all_text_contents(), ["Z", "B", "A"])
         p.select_option("#sort-chats", "title")
         self.assertEqual(rows.all_text_contents(), ["Z", "A", "B"])

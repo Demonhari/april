@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>APRIL</title>
 <style>
 :root{color-scheme:light dark;--bg:#fff;--side:#f7f7f8;--ink:#202123;--muted:#686b72;--line:#dedee1;--bubble:#f0f0f1;--btn:#25272a;--btnink:#fff}
@@ -348,7 +348,7 @@ function decorateBlocks(body,m){
   draft.querySelector(".draft-copy").onclick=()=>copyNative(field.value,draft.querySelector(".draft-copy"));
   const save=draft.querySelector(".draft-save");save.disabled=m.status!=="complete"||localBusy||state.busy;
   save.onclick=()=>exportSpec({format:"docx",title,body:field.value},save,m.id);
-  const workspaceSave=el("button","primary","Save to workspace");workspaceSave.disabled=m.status!=="complete"||localBusy||state.busy;
+  const workspaceSave=el("button","primary","Save to workspace");workspaceSave.aprilEligible=()=>m.status==="complete";workspaceSave.disabled=localBusy||state.busy||!workspaceSave.aprilEligible();
   workspaceSave.onclick=()=>saveDraftBlock(key,m.id,title,field.value,workspaceSave);
   draft.querySelector(".rich-actions").append(workspaceSave);
  }
@@ -428,6 +428,10 @@ function paintMessages(){
   }
   for(const button of node.querySelectorAll(".reminder-add,.action-review,.git-review,.artifact-save,.file-edit-review,.draft-save")){
    button.disabled=m.status!=="complete"||locked;
+  }
+  // Re-evaluate each retained action without rebuilding completed turns.
+  for(const button of node.querySelectorAll("button")){
+   if(typeof button.aprilEligible==="function")button.disabled=locked||!button.aprilEligible();
   }
   const position=root.children[index];if(position!==node)root.insertBefore(node,position||null);
  }
@@ -752,8 +756,22 @@ async function saveEditor(){
 async function saveDraftBlock(key,messageId,title,body,button){
  let target=draftDocuments.get(key);
  if(!target&&pendingDocumentRevision?.chat===current&&pendingDocumentRevision.message_id===messageId)target=pendingDocumentRevision;
- const chat=current,result=await action(()=>api().save_document(chat,title,body,target?.id||null,target?.revision||null));
- if(result){draftDocuments.set(key,{id:result.id,revision:result.revision,chat});if(target===pendingDocumentRevision)pendingDocumentRevision=null;await useDocument(result);button.textContent="Saved · open document";button.onclick=()=>openDocuments();}
+ const chat=current,beforeEditor=editor,beforeTitle=$("document-title").value,beforeBody=$("document-body").value;
+ const result=await action(()=>api().save_document(chat,title,body,target?.id||null,target?.revision||null));
+ if(result){
+  draftDocuments.set(key,{id:result.id,revision:result.revision,chat});if(target===pendingDocumentRevision)pendingDocumentRevision=null;
+  const preserveEditor=chat!==current||editor!==beforeEditor||$("document-title").value!==beforeTitle||$("document-body").value!==beforeBody||
+   ($("documents-dialog").open&&editorDirty()&&editor.id!==result.id);
+  if(!preserveEditor)await useDocument(result);
+  button.textContent="Saved · open document";
+  button.onclick=async()=>{
+   const selected=current,generation=accountGeneration;if(selected!==chat)return;
+   if(!await mayLeaveEditor()||selected!==current||generation!==accountGeneration)return;
+   await useDocument(result);
+   if(selected!==current||generation!==accountGeneration)return;
+   await openDocuments();
+  };
+ }
 }
 $("documents").onclick=openDocuments;
 $("documents-close").onclick=async()=>{if(await mayLeaveEditor())$("documents-dialog").close();};

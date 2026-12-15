@@ -142,7 +142,9 @@
         }
         if(!opened.active||typeof opened.session_id!=="string"||!opened.session_id){notice.textContent="The isolated preview did not start.";return;}
         clearLocal();session={id:opened.session_id,scope:account,chat,sequence:-1};nextFrame=0;
-        status.textContent="Loading preview image…";if(!window.aprilDockDialog?.(panel))panel.showModal();stage.focus();controlState();schedule();
+        status.textContent="Loading preview image…";
+        const showControls=()=>{stage.focus();controlState();schedule();};
+        if(!window.aprilDockDialog?.(panel,stopPreview,showControls)){panel.showModal();showControls();}
       };
       heading.append(button);
     }

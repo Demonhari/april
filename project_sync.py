@@ -350,7 +350,9 @@ def _chat_snapshot(store, owner, local_id, global_id=None):
         if row["status"] == "streaming":
             raise SyncError("Finish or stop the active response before synchronizing this project.")
         stored = store.db.execute("SELECT data FROM message_files WHERE message_id=?", (row["id"],)).fetchone()
-        message = {"role": row["role"], "body": row["body"], "status": row["status"],
+        # A portable transcript retains partial text, never local resume authority.
+        status = "stopped" if row["status"] == "paused" else row["status"]
+        message = {"role": row["role"], "body": row["body"], "status": status,
                    "files": json.loads(stored[0]) if stored else []}
         total += len(_json(message).encode("utf-8"))
         messages.append(message)

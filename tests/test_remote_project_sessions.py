@@ -195,6 +195,7 @@ class SessionBrowser(BrowserHarness):
                 route.abort()
             else:
                 route.fulfill(path=str(base_path/name))
+        p.route("**/*", lambda r: r.abort())
         p.route("https://worker.example.test/phone/**",page_route)
         p.goto("https://worker.example.test/phone/")
         p.evaluate("""()=>{

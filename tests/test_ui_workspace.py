@@ -149,6 +149,16 @@ class BrowserHarness(unittest.TestCase):
     def setUp(self):
         self.context=self.browser.new_context(viewport={"width":1100,"height":760})
         self.page=self.context.new_page();self.errors=[]
+        # Playwright re-evaluates string predicates inside later animation
+        # frames. Use a function predicate so polling respects the real CSP
+        # without requiring unsafe-eval or bypass_csp in browser tests.
+        original_wait_for_function=self.page.wait_for_function
+        def wait_for_function(expression, **kwargs):
+            predicate=("aprilWaitArg => { const aprilWaitValue = (\n"+expression+
+                "\n); return typeof aprilWaitValue === 'function' ? "
+                "aprilWaitValue(aprilWaitArg) : aprilWaitValue; }")
+            return original_wait_for_function(predicate, **kwargs)
+        self.page.wait_for_function=wait_for_function
         self.page.on("pageerror",lambda error:self.errors.append(str(error)))
         self.page.route("http://**/*",lambda route:route.abort())
         self.page.route("https://**/*",lambda route:route.abort())
@@ -314,6 +324,175 @@ if __name__=="__main__":
 
 class ChatShellBrowserTests(BrowserHarness):
     EXPANDED_SHELL=False
+
+
+    def test_csp_blocks_dynamic_compilation_and_keeps_the_shell_usable(self):
+        page = self.page
+        # Schedule from normal page execution: debugger evaluation itself can
+        # bypass CSP and would give a false result for an inline eval probe.
+        page.evaluate("""() => {
+            window.cspCompileResult = null;
+            setTimeout(() => {
+                try { new Function('return 42')(); window.cspCompileResult = 'allowed'; }
+                catch (error) { window.cspCompileResult = error.name; }
+            }, 0);
+        }""")
+        page.wait_for_function("window.cspCompileResult !== null")
+        self.assertEqual(page.evaluate("window.cspCompileResult"), "EvalError")
+        self.assertTrue(page.locator("#input").is_enabled())
+        page.locator("#input").fill("A normal message under the strict script policy")
+        page.locator("#send").click()
+        page.wait_for_function("uiCalls.some(call => call.name === 'send') && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.find(call => call.name === 'send').args[1]"),
+            "A normal message under the strict script policy")
+
+
+    def test_chat_menus_close_on_compact_transition_and_outside_pointer(self):
+        page = self.page
+        page.locator("#shell-expanded").click()
+        self.assertGreater(page.locator("#history details.chat-menu[open]").count(), 0)
+        page.locator("#shell-expanded").click()
+        self.assertEqual(page.locator("#history details.chat-menu[open]").count(), 0)
+        page.locator("#history details.chat-menu summary").first.click()
+        self.assertEqual(page.locator("#history details.chat-menu[open]").count(), 1)
+        page.locator("#main").click(position={"x": 300, "y": 70})
+        self.assertEqual(page.locator("#history details.chat-menu[open]").count(), 0)
+
+    def test_chat_menu_escape_restores_summary_focus(self):
+        page = self.page
+        page.evaluate("""() => {
+            uiState.chats.push({id:'chat2',title:'Other chat',project:'Work',archived:0});
+            return refreshState();
+        }""")
+        summaries = page.locator("#history details.chat-menu summary")
+        summaries.nth(1).click()
+        self.assertEqual(page.locator("#history details.chat-menu[open]").count(), 1)
+        self.assertTrue(summaries.nth(1).evaluate("node => node.parentElement.open"))
+        page.keyboard.press("Escape")
+        self.assertEqual(page.locator("#history details.chat-menu[open]").count(), 0)
+        self.assertTrue(summaries.nth(1).evaluate("node => node === document.activeElement"))
+
+    def show_workspace_draft(self,message_id=110):
+        self.page.evaluate("""messageId => {
+            uiState.messages=[{id:messageId,role:"assistant",body:"A generated draft",status:"complete",attachments:[],
+                html:'<section class="rich-card draft-block"><strong>Generated draft</strong><textarea class="draft-text">Saved draft text</textarea><div class="rich-actions"><button class="draft-copy">Copy draft</button><button class="draft-save">Save DOCX</button></div></section>'}];
+            return refreshState();
+        }""",message_id)
+        self.page.get_by_role("button",name="Save to workspace",exact=True).wait_for(state="visible")
+
+    def open_saved_document(self):
+        self.page.locator("#documents").click()
+        self.page.locator("#document-list .document-item").first.click()
+        self.page.wait_for_function("editor.id==='doc1' && !localBusy")
+
+    def test_saving_draft_preserves_dirty_document_until_confirmed_open(self):
+        page=self.page;self.show_workspace_draft();self.open_saved_document()
+        page.locator("#document-title").fill("Unsaved title")
+        page.locator("#document-body").fill("Unsaved paragraph")
+        page.get_by_role("button",name="Save to workspace",exact=True).click()
+        opened=page.get_by_role("button",name="Saved · open document",exact=True)
+        opened.wait_for(state="visible")
+        self.assertEqual(page.evaluate("editor.id"),"doc1")
+        self.assertEqual(page.locator("#document-title").input_value(),"Unsaved title")
+        self.assertEqual(page.locator("#document-body").input_value(),"Unsaved paragraph")
+        self.assertEqual(page.evaluate("uiDocs.doc1.body"),"Original paragraph")
+        self.assertEqual(page.evaluate("uiDocs.doc2.body"),"Saved draft text")
+        opened.click()
+        page.locator('#modal button[value="cancel"]').click()
+        self.assertEqual(page.evaluate("editor.id"),"doc1")
+        self.assertEqual(page.locator("#document-title").input_value(),"Unsaved title")
+        self.assertEqual(page.locator("#document-body").input_value(),"Unsaved paragraph")
+        opened.click();page.locator("#modal-confirm").click()
+        page.wait_for_function("editor.id==='doc2' && !localBusy")
+        self.assertEqual(page.locator("#document-title").input_value(),"Generated draft")
+        self.assertEqual(page.locator("#document-body").input_value(),"Saved draft text")
+        self.assertFalse(page.evaluate("editorDirty()"))
+
+    def assert_pending_save_keeps_editor(self,field,value):
+        page=self.page;self.show_workspace_draft(111);self.open_saved_document()
+        page.evaluate("draftDocuments.set('chat1:111:0',{chat:'chat1',id:'doc1',revision:1});uiHoldActions=['save_document']")
+        page.get_by_role("button",name="Save to workspace",exact=True).click()
+        page.wait_for_function("!!uiPendingActions.save_document")
+        page.locator(field).fill(value)
+        page.evaluate("uiHoldActions=[];uiPendingActions.save_document({value:true})")
+        page.get_by_role("button",name="Saved · open document",exact=True).wait_for(state="visible")
+        self.assertEqual(page.locator(field).input_value(),value)
+        self.assertEqual(page.evaluate("[editor.id,editor.revision]"),["doc1",1])
+        self.assertTrue(page.evaluate("editorDirty()"))
+        self.assertEqual(page.evaluate("[uiDocs.doc1.title,uiDocs.doc1.body,uiDocs.doc1.revision]"),
+                         ["Generated draft","Saved draft text",2])
+
+    def test_save_draft_preserves_body_changed_while_save_is_pending(self):
+        self.assert_pending_save_keeps_editor("#document-body","Edited while saving")
+
+    def test_save_draft_preserves_title_changed_while_save_is_pending(self):
+        self.assert_pending_save_keeps_editor("#document-title","Renamed while saving")
+
+    def assert_panel_fits(self,selector):
+        sizes=self.page.evaluate("""() => ({
+            main:document.getElementById('main').getBoundingClientRect().width,
+            input:document.getElementById('input').getBoundingClientRect().width,
+            width:innerWidth,
+            panels:Array.from(document.querySelectorAll('.shell-dock[open],#studio:not([hidden])'),
+                node=>({id:node.id,left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right}))
+        })""")
+        self.assertGreaterEqual(sizes["main"],320)
+        self.assertGreaterEqual(sizes["input"],200)
+        self.assertEqual([panel["id"] for panel in sizes["panels"]],[selector.removeprefix("#")])
+        for panel in sizes["panels"]:
+            self.assertGreaterEqual(panel["left"],0)
+            self.assertLessEqual(panel["right"],sizes["width"])
+
+    def test_document_and_studio_transitions_preserve_edits_and_fit_viewport(self):
+        page=self.page;self.open_saved_document()
+        for width in (1480,1280,1100,1000,900):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width":width,"height":900})
+                page.evaluate("useDocument(uiDocs.doc1)")
+                page.locator("#documents").click()
+                title=f"Unsaved title at {width}";body=f"Unsaved paragraph at {width}"
+                page.locator("#document-title").fill(title);page.locator("#document-body").fill(body)
+                self.assert_panel_fits("#documents-dialog")
+                page.locator("#studio-open").click()
+                self.assertTrue(page.locator("#modal").evaluate("node=>node.open"))
+                self.assertTrue(page.locator("#studio").is_hidden())
+                page.locator('#modal button[value="cancel"]').click()
+                self.assertTrue(page.locator("#documents-dialog").evaluate("node=>node.open"))
+                self.assertEqual(page.locator("#document-title").input_value(),title)
+                self.assertEqual(page.locator("#document-body").input_value(),body)
+                self.assert_panel_fits("#documents-dialog")
+                page.locator("#studio-open").click();page.locator("#modal-confirm").click()
+                page.wait_for_function("!document.getElementById('documents-dialog').open && !document.getElementById('studio').hidden")
+                self.assert_panel_fits("#studio")
+                self.assertEqual(page.evaluate("editor.id"),"doc1")
+                self.assertEqual(page.locator("#document-title").input_value(),title)
+                self.assertEqual(page.locator("#document-body").input_value(),body)
+                page.locator("#documents").click()
+                page.wait_for_function("document.getElementById('documents-dialog').open && document.getElementById('studio').hidden")
+                self.assert_panel_fits("#documents-dialog")
+                self.assertEqual(page.locator("#document-title").input_value(),title)
+                self.assertEqual(page.locator("#document-body").input_value(),body)
+                self.assertTrue(page.evaluate("editorDirty()"))
+                self.assertEqual(page.evaluate("uiDocs.doc1.body"),"Original paragraph")
+
+    def test_studio_and_code_dock_close_each_other_in_both_opening_orders(self):
+        page=self.page
+        page.evaluate("""() => {
+            uiState.messages=[{id:124,role:"assistant",body:"Code example",status:"complete",attachments:[],
+                html:'<pre><code class="language-js">const example = 1;</code></pre>'}];
+            return refreshState();
+        }""")
+        for width in (1480,1280):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width":width,"height":900})
+                page.locator("#studio-open").click();self.assert_panel_fits("#studio")
+                page.get_by_role("button",name="Open code",exact=True).click()
+                self.assertTrue(page.locator("#studio").is_hidden())
+                self.assert_panel_fits("#shell-code-dialog")
+                page.locator("#studio-open").click()
+                self.assertFalse(page.locator("#shell-code-dialog").evaluate("node=>node.open"))
+                self.assert_panel_fits("#studio")
+                page.locator("#studio-close").click()
 
     def test_compact_navigation_and_composer_keep_original_controls(self):
         page=self.page

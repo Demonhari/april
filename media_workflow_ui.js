@@ -66,7 +66,7 @@
     for(const save of body.querySelectorAll(".artifact-save")){
       let spec;try{spec=JSON.parse(save.dataset.spec);}catch(_){continue;}
       if(!["pdf","docx","xlsx","pptx"].includes(spec.format))continue;
-      const button=el("button","artifact-render","Preview exported layout");button.disabled=message.status!=="complete"||localBusy||state.busy;
+      const button=el("button","artifact-render","Preview exported layout");button.aprilEligible=()=>message.status==="complete";button.disabled=localBusy||state.busy||!button.aprilEligible();
       button.onclick=()=>showLayout(spec,message.id);save.after(button);
     }
   };

@@ -4,7 +4,7 @@
   const trigger=el("button","","GitHub studio");
   trigger.id="studio-open";document.querySelector(".workspace-nav").append(trigger);
   const css=el("style");
-  css.textContent="#studio{width:clamp(410px,46vw,1000px);flex:none;box-sizing:border-box;height:100vh;overflow:auto;background:var(--bg);border-left:1px solid var(--line);padding:18px}#studio input,#studio select{min-width:0;width:100%;box-sizing:border-box}#studio img{width:100%;border:1px solid var(--line);cursor:crosshair;box-sizing:border-box}#studio .section-row{flex-wrap:wrap}#studio pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}#studio .diff-line{width:100%;text-align:left;font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px}#studio .addition{background:#24945721}#studio .removal{background:#c33b3520}#studio summary{cursor:pointer;overflow-wrap:anywhere;padding:8px 0}@media(max-width:950px){#studio{position:fixed;right:0;top:0;z-index:20;width:min(94vw,600px);box-shadow:-8px 0 30px #0002}}";
+  css.textContent="#studio{width:clamp(410px,46vw,1000px);flex:none;box-sizing:border-box;height:100vh;overflow:auto;background:var(--bg);border-left:1px solid var(--line);padding:18px}#studio input,#studio select{min-width:0;width:100%;box-sizing:border-box}#studio img{width:100%;border:1px solid var(--line);cursor:crosshair;box-sizing:border-box}#studio .section-row{flex-wrap:wrap}#studio pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}#studio .diff-line{width:100%;text-align:left;font:12px monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px}#studio .addition{background:#24945721}#studio .removal{background:#c33b3520}#studio summary{cursor:pointer;overflow-wrap:anywhere;padding:8px 0}@media(max-width:1080px){#studio{position:fixed;right:0;top:0;z-index:20;width:min(94vw,600px);box-shadow:-8px 0 30px #0002}}";
   css.textContent+=".composer #composer-recording{width:auto;border-radius:10px;font-size:12px;padding:0 6px}.composer textarea{min-width:0}#studio .stack-field,#studio .field-grid{margin:10px 0}#studio hr{border:0;border-top:1px solid var(--line);margin:22px 0}#studio .diff-line{border-radius:2px}#studio .section-row{gap:6px}#studio button[aria-pressed=true]{background:var(--btn);color:var(--bg)}#studio input,#studio select{margin-top:4px}body:has(#studio:not([hidden])) .composer{flex-wrap:wrap}body:has(#studio:not([hidden])) .composer textarea{order:-1;flex:0 0 100%;width:100%;box-sizing:border-box}body:has(#studio:not([hidden])) #voice-open{margin-left:auto}";
   document.head.append(css);
   const panel=el("section");panel.id="studio";panel.hidden=true;panel.setAttribute("aria-label","Repository workspace");
@@ -97,13 +97,14 @@
     $("studio-text").value=note.textContent=$("studio-revision").textContent="";
   }
   function close(){panel.hidden=true;reset();prs.replaceChildren();}
-  trigger.onclick=()=>{if(!panel.hidden){close();return;}panel.hidden=false;
+  function openStudio(){panel.hidden=false;
     if(!$("studio-repo").value){
       const text=$("input").value.trim()||[...(state.messages||[])].reverse().find(m=>m.role==="user")?.body||"";
       const repo=text.match(/(?:https:\/\/github\.com\/|\b(?:github|repo|repository)\s+)([a-z0-9][a-z0-9-]{0,99}\/[a-z0-9_.-]{1,100})/i);
       $("studio-repo").value=repo?repo[1].replace(/\.git$|\.$/i,""):$("coding-publish-repo").value;
     }
-    $("studio-repo").focus();};
+    $("studio-repo").focus();}
+  trigger.onclick=()=>{if(!panel.hidden){close();return;}if(window.aprilOpenDock)window.aprilOpenDock(panel,openStudio);else openStudio();};
   $("studio-close").onclick=close;$("studio-stop").onclick=reset;
   for(const id of ["dev-open","dev-refresh","dev-report"]){
     $(id).onclick=async()=>{

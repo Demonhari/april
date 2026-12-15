@@ -96,4 +96,92 @@ class PackagingRuntimeTests(unittest.TestCase):
         self.assertNotIn("authenticated package smoke",result.stdout)
 
 
+class ReleaseArchiveTests(unittest.TestCase):
+    def run_release(self, version):
+        import plistlib
+        import shlex
+
+        source = Path(__file__).resolve().parents[1] / "scripts" / "release.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "release repository"
+            scripts = root / "scripts"
+            tools = root / "test tools"
+            scripts.mkdir(parents=True)
+            tools.mkdir()
+            plist = root / ".april-build" / "dist" / "APRIL.app" / "Contents" / "Info.plist"
+            plist.parent.mkdir(parents=True)
+            plist.write_bytes(plistlib.dumps({} if version is None else {"CFBundleShortVersionString": version}))
+            log = root / "commands.jsonl"
+            stub = '''#!PYTHON
+import hashlib, json, os, plistlib, sys
+from pathlib import Path
+name=Path(sys.argv[0]).name
+args=sys.argv[1:]
+with open(os.environ["APRIL_RELEASE_TEST_LOG"],"a") as stream:
+    stream.write(json.dumps({"name":name,"args":args})+"\\n")
+if name=="uname":
+    print("Darwin" if args==["-s"] else "arm64")
+elif name=="PlistBuddy":
+    assert args[:2]==["-c","Print CFBundleShortVersionString"], args
+    data=plistlib.loads(Path(args[2]).read_bytes())
+    if "CFBundleShortVersionString" not in data:
+        sys.exit(3)
+    print(data["CFBundleShortVersionString"])
+elif name=="ditto":
+    Path(args[-1]).write_bytes(b"offline archive fixture")
+elif name=="shasum":
+    assert args[:2]==["-a","256"], args
+    print(hashlib.sha256(Path(args[-1]).read_bytes()).hexdigest()+"  "+args[-1])
+'''.replace("#!PYTHON", "#!" + sys.executable)
+            for name in ("uname", "PlistBuddy", "ditto", "xcrun", "codesign", "spctl", "shasum"):
+                path = tools / name
+                path.write_text(stub)
+                path.chmod(0o755)
+            text = source.read_text()
+            for absolute in ("/usr/libexec/PlistBuddy", "/usr/bin/ditto", "/usr/bin/xcrun", "/usr/bin/codesign", "/usr/sbin/spctl", "/usr/bin/shasum"):
+                text = text.replace(absolute, shlex.quote(str(tools / Path(absolute).name)))
+            script = scripts / "release.sh"
+            script.write_text(text)
+            install = root / "install.sh"
+            install.write_text("#!/bin/bash\nexit 0\n")
+            install.chmod(0o755)
+            environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                APRIL_SIGN_IDENTITY="Developer ID Application: Offline Fixture (TESTTEAM)",
+                APRIL_NOTARY_PROFILE="offline-fixture", APRIL_RELEASE_TEST_LOG=str(log))
+            result = subprocess.run(["bash", str(script)], cwd=root, env=environment,
+                capture_output=True, text=True, timeout=10)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            archives = sorted(path.name for path in (root / ".april-build").glob("*.zip*"))
+            return result, calls, archives
+
+    def test_archive_uses_the_built_application_version_for_every_release_step(self):
+        result, calls, archives = self.run_release("9.4.7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = "APRIL-9.4.7-arm64.zip"
+        self.assertEqual(archives, [name, name + ".sha256"])
+        packaging = [call for call in calls if call["name"] == "ditto"]
+        self.assertEqual(len(packaging), 2)
+        self.assertTrue(all(Path(call["args"][-1]).name == name for call in packaging))
+        submission = [call for call in calls if call["name"] == "xcrun" and call["args"][:2] == ["notarytool", "submit"]]
+        self.assertEqual(len(submission), 1)
+        self.assertEqual(Path(submission[0]["args"][2]).name, name)
+        checksum = [call for call in calls if call["name"] == "shasum"]
+        self.assertEqual(len(checksum), 1)
+        self.assertEqual(Path(checksum[0]["args"][-1]).name, name)
+        self.assertIn(name, result.stdout)
+
+    def test_empty_application_version_stops_before_packaging(self):
+        result, calls, archives = self.run_release("")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("empty CFBundleShortVersionString", result.stderr)
+        self.assertEqual(archives, [])
+        self.assertFalse(any(call["name"] in {"ditto", "xcrun"} for call in calls))
+
+    def test_missing_application_version_stops_before_packaging(self):
+        result, calls, archives = self.run_release(None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(archives, [])
+        self.assertFalse(any(call["name"] in {"ditto", "xcrun"} for call in calls))
+
+
 if __name__=="__main__":unittest.main()

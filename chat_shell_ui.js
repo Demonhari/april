@@ -5,7 +5,7 @@
  const style=el("style");style.textContent=String.raw`
  :root{--shell-content:760px;--shell-sidebar:258px;--shell-shadow:0 8px 28px #00000016}
  body{overflow:hidden;min-width:0;min-height:0}
- #main{position:relative;min-height:0;min-width:0;overflow:hidden}
+ #main{position:relative;min-height:0;min-width:320px;overflow:hidden}
  #side{width:var(--shell-sidebar);min-width:0;flex:none;padding:12px 10px;gap:7px;overflow-y:auto;overscroll-behavior:contain}
  #side .brand{font-size:16px;letter-spacing:0;padding:3px 8px 8px}
  #side .brand .caption{display:none}
@@ -119,6 +119,9 @@
  body[data-shell-expanded="true"] .chat-menu>summary{display:none}
  body[data-shell-expanded="true"] .chat-menu-actions{display:flex!important}
  body[data-shell-expanded="true"] .chat-menu{max-width:120px}
+ @media(max-width:1080px){
+  .shell-dock[open]{position:fixed!important;inset:0 0 0 auto!important;width:min(94vw,600px)!important;max-width:none!important;box-shadow:-8px 0 24px #0003}
+ }
  @media(max-width:850px){
   body:not([data-shell-expanded="true"]) #side{position:fixed;inset:0 auto 0 0;height:100vh;z-index:32;box-shadow:8px 0 24px #0003;width:min(280px,86vw)}
   body[data-shell-sidebar="open"]:not([data-shell-expanded="true"]) #shell-sidebar-backdrop{display:block;position:fixed;inset:0;background:#0005;z-index:31;border-radius:0;padding:0}
@@ -126,7 +129,6 @@
   #main>header #model{font-size:14px}
   #messages,#generated-images{padding:16px 13px 22px}
   .footer{padding:0 10px 8px}
-  .shell-dock[open]{position:fixed!important;inset:0 0 0 auto!important;width:min(94vw,600px)!important;max-width:none!important;box-shadow:-8px 0 24px #0003}
   body[data-shell-expanded="true"] #side{width:185px}
  }
  @media(max-width:470px){#main>header #refresh{display:none}#main>header #share-chat{padding:5px}#main>header #chat-mode{max-width:85px;overflow:hidden;text-overflow:ellipsis}#main>header #model{max-width:43vw}#main.shell-empty #empty{padding-bottom:16px}}
@@ -169,7 +171,10 @@
  toolsToggle.onclick=()=>{toolsOpen=!toolsOpen;paintMenus();};
  tools.addEventListener("click",event=>{if(event.target.closest("button:not(:disabled)")&&!expanded){toolsOpen=false;paintMenus();}});
  headerActions.addEventListener("click",event=>{if(event.target.closest("button:not(:disabled)")&&!expanded){headerOpen=false;paintMenus();}});
+ let previousExpanded=expanded;
  function paintMenus(){
+  if(previousExpanded&&!expanded)for(const menu of history.querySelectorAll("details.chat-menu"))menu.open=false;
+  previousExpanded=expanded;
   document.body.dataset.shellExpanded=String(expanded);
   account.dataset.menuOpen=String(accountOpen||expanded);
   profile.setAttribute("aria-expanded",String(accountOpen||expanded));profile.setAttribute("aria-controls","account-actions");
@@ -179,8 +184,23 @@
   expand.textContent=expanded?"Use compact shortcuts":"Show all shortcuts";expand.setAttribute("aria-label",expand.textContent);expand.setAttribute("aria-pressed",String(expanded));
   for(const menu of history.querySelectorAll("details.chat-menu"))if(expanded)menu.open=true;
  }
- document.addEventListener("pointerdown",event=>{if(expanded)return;let changed=false;if(toolsOpen&&!composer.contains(event.target)){toolsOpen=false;changed=true;}if(headerOpen&&!more.contains(event.target)){headerOpen=false;changed=true;}if(accountOpen&&!account.contains(event.target)){accountOpen=false;changed=true;}if(changed)paintMenus();});
- document.addEventListener("keydown",event=>{if(event.key!=="Escape"||document.querySelector("dialog:modal"))return;if(toolsOpen||headerOpen||accountOpen){const target=toolsOpen?toolsToggle:headerOpen?moreButton:profile;toolsOpen=headerOpen=accountOpen=false;paintMenus();target.focus();}});
+ document.addEventListener("pointerdown",event=>{
+  if(expanded)return;let changed=false;
+  for(const menu of history.querySelectorAll("details.chat-menu[open]"))if(!menu.contains(event.target)){menu.open=false;changed=true;}
+  if(toolsOpen&&!composer.contains(event.target)){toolsOpen=false;changed=true;}
+  if(headerOpen&&!more.contains(event.target)){headerOpen=false;changed=true;}
+  if(accountOpen&&!account.contains(event.target)){accountOpen=false;changed=true;}
+  if(changed)paintMenus();
+ });
+ document.addEventListener("keydown",event=>{
+  if(event.key!=="Escape"||document.querySelector("dialog:modal"))return;
+  const menus=expanded?[]:Array.from(history.querySelectorAll("details.chat-menu[open]"));
+  if(toolsOpen||headerOpen||accountOpen||menus.length){
+   const target=menus[0]?.querySelector("summary")||(toolsOpen?toolsToggle:headerOpen?moreButton:profile);
+   for(const menu of menus)menu.open=false;
+   toolsOpen=headerOpen=accountOpen=false;paintMenus();target.focus();
+  }
+ });
  history.addEventListener("click",event=>{if(!wide.matches&&!expanded&&event.target.matches(".chat-row>button:first-child"))toggleSidebar(false);});
  const latest=button("shell-scroll-latest","↓  Latest message","Scroll to latest message");scroll.after(latest);latest.hidden=true;
  latest.onclick=()=>{scroll.scrollTop=scroll.scrollHeight;window.aprilScrollState();};
@@ -192,11 +212,28 @@
  codePanel.id="shell-code-dialog";codePre.id="shell-code-content";codePanel.setAttribute("aria-label","Code viewer");codeHead.append(codeTitle,codeClose);codeBody.append(codeCopy,codePre);codePanel.append(codeHead,codeBody);document.body.append(codePanel);
  codeClose.onclick=()=>codePanel.close();codeCopy.onclick=()=>copyNative(codePre.textContent,codeCopy);
  codePanel.addEventListener("close",()=>{codePre.textContent="";codeTitle.textContent="Code";});
- window.aprilDockDialog=panel=>{
-  if(expanded||state.private_chat||state.private||panel.open||document.querySelector(".shell-dock[open],#studio:not([hidden])"))return false;
-  panel.classList.add("shell-dock");
-  panel.addEventListener("close",()=>panel.classList.remove("shell-dock"),{once:true});
-  panel.show();return true;
+ window.aprilOpenDock=(panel,open,onCancel)=>{
+  const chat=current,generation=accountGeneration;
+  const finish=()=>{
+   if(chat!==current||generation!==accountGeneration){onCancel?.();return;}
+   for(const dock of document.querySelectorAll(".shell-dock[open]"))if(dock!==panel)dock.close();
+   const studio=$("studio");if(studio&&studio!==panel&&!studio.hidden)$("studio-close").click();
+   open();
+  };
+  const documents=$("documents-dialog");
+  if(documents!==panel&&documents.open&&documents.classList.contains("shell-dock")&&editorDirty()){
+   mayLeaveEditor().then(allowed=>{if(allowed)finish();else onCancel?.();});
+  }else finish();
+ };
+ window.aprilDockDialog=(panel,onCancel,onOpen)=>{
+  if(expanded||state.private_chat||state.private||panel.open)return false;
+  window.aprilOpenDock(panel,()=>{
+   panel.classList.add("shell-dock");
+   panel.addEventListener("close",()=>panel.classList.remove("shell-dock"),{once:true});
+   panel.show();onOpen?.();
+  },onCancel);
+  // A pending confirmation is handled here too; cancellation must not open a modal.
+  return true;
  };
  const actionIcons={"Copy":"⧉","Retry":"↻","Read aloud":"◖","Save reply":"↓","Branch":"⑂","Edit":"✎","Remember":"☆"};
  window.aprilDecorateTurn=(node,message)=>{

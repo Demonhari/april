@@ -17,6 +17,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m compileall -q *.py april_common services tests
       - run: bash -n run.sh install.sh update.sh verify.sh scripts/setup_browser.sh scripts/setup_preview.sh scripts/setup_analytics.sh scripts/release.sh
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: ./verify.sh
         env:
           APRIL_REQUIRE_UI_BROWSER: "1"

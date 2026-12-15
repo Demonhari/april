@@ -1,6 +1,7 @@
 """Offline desktop bridge checks: selection, execution evidence and reviewed writes."""
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -67,6 +68,59 @@ class CapabilityIntegrationTests(unittest.TestCase):
     def send(self, text, options, responder):
         with patch("app.chat_with_tools", responder), patch("app.threading.Thread", ImmediateThread):
             return self.bridge.send(self.chat, text, "model", options)
+
+    def test_encrypted_bridge_pause_is_durable_resumable_and_allows_a_later_send(self):
+        import storage_vault as vault
+        from work_continuation import tool_budget
+
+        keys = {}
+        credentials = SimpleNamespace(get=keys.get, set=keys.__setitem__)
+        path = Path(self.temp.name) / "chats.sqlite3"
+        vault.enable(self.bridge.store, path, credentials)
+        partial = "Partial calculation before the tool budget boundary."
+
+        async def exhausted_round(token, model, context, delta, *args):
+            delta(partial)
+            calls = [{"type": "function_call", "namespace": "april", "name": "calculate",
+                      "arguments": json.dumps({"expression": str(index)}), "call_id": "budget-" + str(index)}
+                     for index in range(tool_budget("work")["call_limit"] + 1)]
+            return calls, len(partial)
+
+        # Keep the real chat_with_tools budget, pause callback and Bridge worker
+        # finalization; only the provider response and thread scheduling are fake.
+        with patch("chat._stream_round", exhausted_round), patch("app.threading.Thread", ImmediateThread):
+            result = self.bridge.send(self.chat, "Calculate these values", "model", {"mode": "work"})
+        self.assertEqual(result, {"value": True})
+        self.assertFalse(self.bridge.busy)
+        self.assertEqual(self.bridge.error, "")
+        paused = self.bridge.store.messages("owner", self.chat)[-1]
+        self.assertEqual(paused["status"], "paused")
+        self.assertIn(partial, paused["body"])
+        self.assertTrue(self.bridge.ledger.resume_plan("owner", self.chat)["can_continue"])
+        persisted = sqlite3.connect(":memory:")
+        try:
+            persisted.deserialize(vault._decrypt(vault.vault_path(path).read_bytes(), self.bridge.store.db._vault_key))
+            row = persisted.execute("SELECT body,status FROM messages WHERE id=?", (paused["id"],)).fetchone()
+            self.assertEqual(row, (paused["body"], "paused"))
+        finally:
+            persisted.close()
+
+        contexts = []
+        async def completed_round(token, model, context, delta, *args):
+            contexts.append(context)
+            delta("Completed continuation")
+            return [], len("Completed continuation")
+
+        with patch("chat._stream_round", completed_round), patch("app.threading.Thread", ImmediateThread):
+            self.assertEqual(self.bridge.resume_work(self.chat, "model"), {"value": True})
+            self.assertEqual(self.bridge.send(self.chat, "A new request", "model", {}), {"value": True})
+        self.assertFalse(self.bridge.busy)
+        self.assertEqual(self.bridge.error, "")
+        answers = [row for row in self.bridge.store.messages("owner", self.chat) if row["role"] == "assistant"]
+        self.assertEqual([row["status"] for row in answers], ["paused", "complete", "complete"])
+        for context in contexts:
+            completed_context = [row.get("content") for row in context if row.get("role") == "assistant"]
+            self.assertNotIn(partial, json.dumps(completed_context))
 
     def test_selected_repair_reuses_thread_and_stops_when_the_same_source_fails_again(self):
         import subprocess, shutil

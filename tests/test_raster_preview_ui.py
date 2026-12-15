@@ -126,4 +126,55 @@ class RasterPreviewBrowserTests(BrowserHarness):
         self.assertEqual(page.locator("#interactive-preview-text").input_value(),"")
 
 
+class RasterPreviewDockBrowserTests(BrowserHarness):
+    EXPANDED_SHELL=False
+    EXTRA_MOCK=MOCK
+
+    def open_dirty_document(self):
+        page=self.page
+        page.locator("#documents").click()
+        page.locator("#document-list .document-item").first.click()
+        page.wait_for_function("editor.id==='doc1' && !localBusy")
+        page.locator("#document-title").fill("Unsaved preview title")
+        page.locator("#document-body").fill("Unsaved preview paragraph")
+
+    def assert_editor_preserved(self):
+        self.assertEqual(self.page.evaluate("editor.id"),"doc1")
+        self.assertEqual(self.page.locator("#document-title").input_value(),"Unsaved preview title")
+        self.assertEqual(self.page.locator("#document-body").input_value(),"Unsaved preview paragraph")
+
+    def test_cancelled_dock_closes_prepared_preview_without_losing_edits(self):
+        page=self.page;self.open_dirty_document()
+        page.locator(".interactive-preview-open").click()
+        page.wait_for_function("document.getElementById('modal').open && !!uiState.capabilities.interactive_preview.session")
+        self.assertFalse(page.locator("#interactive-preview-dialog").evaluate("node=>node.open"))
+        page.locator('#modal button[value="cancel"]').click()
+        page.wait_for_function("uiState.capabilities.interactive_preview.session===null && uiCalls.some(call=>call.name==='close_interactive_preview')")
+        self.assertTrue(page.locator("#documents-dialog").evaluate("node=>node.open"))
+        self.assertFalse(page.locator("#interactive-preview-dialog").evaluate("node=>node.open"))
+        self.assert_editor_preserved()
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>call.name==='close_interactive_preview').map(call=>call.args)"),[["preview-session-1"]])
+        self.assertFalse(page.evaluate("uiCalls.some(call=>call.name==='preview_frame')"))
+
+    def test_confirmed_dock_displays_raster_and_releases_preview_on_close(self):
+        page=self.page;self.open_dirty_document()
+        page.locator(".interactive-preview-open").click()
+        page.locator("#modal-confirm").click()
+        page.wait_for_function("""() => {
+            const panel=document.getElementById('interactive-preview-dialog');
+            const image=document.getElementById('interactive-preview-image');
+            return panel.open && panel.classList.contains('shell-dock') && image.complete &&
+                image.naturalWidth===1100 && image.naturalHeight===760;
+        }""")
+        self.assertFalse(page.locator("#documents-dialog").evaluate("node=>node.open"))
+        self.assert_editor_preserved()
+        self.assertEqual(page.evaluate("document.activeElement.id"),"interactive-preview-stage")
+        self.assertGreaterEqual(page.locator("#main").bounding_box()["width"],320)
+        self.assertGreaterEqual(page.locator("#input").bounding_box()["width"],200)
+        self.assertLessEqual(page.locator("#interactive-preview-dialog").evaluate("node=>node.getBoundingClientRect().right"),page.evaluate("innerWidth"))
+        page.locator("#interactive-preview-close").click()
+        page.wait_for_function("!document.getElementById('interactive-preview-dialog').open && uiState.capabilities.interactive_preview.session===null")
+        self.assertIsNone(page.locator("#interactive-preview-image").get_attribute("src"))
+
+
 if __name__=="__main__":unittest.main()

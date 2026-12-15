@@ -29,8 +29,8 @@ class ResearchOutputBrowserTests(BrowserHarness):
     def test_source_disclosure_persists_before_toggle_events_and_ignores_detached_nodes(self):
         self.show_response(render_block("april-sources", json.dumps({"sources":[
             {"title":"Claim source", "url":"https://example.com/claim"}]})))
-        # Activate and repaint in the same JavaScript task: a native details
-        # toggle event cannot run before paintMessages replaces its element.
+        # Activity-only paints retain completed nodes. Change the message
+        # HTML explicitly before exercising queued events from detached nodes.
         states = self.page.evaluate("""() => {
             const repaint = label => {
                 state.activity = uiState.activity = label;
@@ -39,20 +39,28 @@ class ResearchOutputBrowserTests(BrowserHarness):
             };
             const first = document.querySelector('.response-sources details');
             first.querySelector('summary').click();
-            const opened = repaint('Opened sources immediately');
-            const result = [first.open, opened.open];
+            const retained = repaint('Opened sources immediately');
+            const result = {retainedOnActivity:first===retained, openedAfterActivity:retained.open};
+            state.messages[0].html += '<p>Changed message content</p>';
+            uiState.messages[0].html = state.messages[0].html;
+            const opened = repaint('Rebuilt after content changed');
+            result.detachedOldNode = !first.isConnected && opened!==first;
+            result.openAfterRebuild = opened.open;
             opened.querySelector('summary').click();
             const closed = repaint('Closed sources immediately');
-            result.push(opened.open, closed.open);
-            // A queued event from the old, still-open disclosure must not
-            // restore its stale value after a newer close has been saved.
+            result.retainedAfterClose = closed===opened;
+            result.closed = closed.open;
+            // A queued toggle from the detached, still-open disclosure must
+            // not restore its stale value after a newer close has been saved.
             first.dispatchEvent(new Event('toggle'));
-            result.push(repaint('After stale toggle').open);
+            result.afterStaleToggle = repaint('After stale toggle').open;
             first.querySelector('summary').click();
-            result.push(repaint('After detached activation').open);
+            result.afterDetachedActivation = repaint('After detached activation').open;
             return result;
         }""")
-        self.assertEqual(states, [True, True, False, False, False, False])
+        self.assertEqual(states, {"retainedOnActivity":True, "openedAfterActivity":True,
+            "detachedOldNode":True, "openAfterRebuild":True, "retainedAfterClose":True,
+            "closed":False, "afterStaleToggle":False, "afterDetachedActivation":False})
         self.assertFalse(self.page.locator(".source-list").is_visible())
         self.assertEqual(self.page.evaluate("uiCalls.filter(c=>c.name==='open_link').length"), 0)
 

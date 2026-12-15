@@ -194,7 +194,7 @@ class EncryptedConnection(sqlite3.Connection):
         delta checkpoints at least every two seconds. If the stream stalls,
         the last partial text remains buffered until the next save or close.
         """
-        if status not in {"streaming", "complete", "failed", "stopped"}:
+        if status not in {"streaming", "complete", "failed", "stopped", "paused"}:
             raise VaultError("Invalid response persistence status.")
         self._usable()
         # A final save can occur inside a larger adapter context; it must still

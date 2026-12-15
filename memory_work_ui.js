@@ -503,7 +503,7 @@
         const scope = accountScope(), chat = current, generation = ++reviewGeneration; reviewChat = chat; reviewId = ""; reviewRemaining = []; reviewPages.replaceChildren(); reviewChecks.replaceChildren(); reviewNote.textContent = "Preparing the exact export and its rendered pages…"; fileReview.node.showModal();
         const result = await action(() => api().start_artifact_review(chat,spec,message.id));
         if (result && scope === accountScope() && chat === reviewChat && generation === reviewGeneration) showReview(result);
-      }); open.classList.add("artifact-full-review"); open.disabled = message.status !== "complete" || isBusy(); saveButton.after(open);
+      }); open.classList.add("artifact-full-review"); open.aprilEligible = () => message.status === "complete" && state.connected; open.disabled = localBusy || state.busy || !open.aprilEligible(); saveButton.after(open);
     }
   };
   fileReview.node.addEventListener("close", () => { ++reviewGeneration; reviewId = ""; reviewChat = null; reviewRemaining = []; reviewPages.replaceChildren(); document.dispatchEvent(new CustomEvent("april:artifact-review", {detail:null})); });

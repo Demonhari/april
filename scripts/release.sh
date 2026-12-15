@@ -12,7 +12,11 @@ fi
 ./install.sh
 release_app="$PWD/.april-build/dist/APRIL.app"
 release_arch="$(uname -m)"
-release_zip="$PWD/.april-build/APRIL-2.0.0-${release_arch}.zip"
+version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$release_app/Contents/Info.plist")
+if [[ -z "$version" ]]; then
+  echo "The built application has an empty CFBundleShortVersionString." >&2; exit 1
+fi
+release_zip="$PWD/.april-build/APRIL-${version}-${release_arch}.zip"
 /usr/bin/ditto -c -k --keepParent "$release_app" "$release_zip"
 /usr/bin/xcrun notarytool submit "$release_zip" --keychain-profile "$APRIL_NOTARY_PROFILE" --wait
 /usr/bin/xcrun stapler staple "$release_app"

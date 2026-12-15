@@ -147,7 +147,7 @@
     for(const original of root.querySelectorAll(".artifact-save")){
       let spec;try{spec=JSON.parse(original.dataset.spec);}catch(_){continue;}
       if(!["pdf","docx","pptx","xlsx"].includes(spec.format))continue;
-      const button=el("button","artifact-repair","Suggest layout fixes");button.disabled=message.status!=="complete"||localBusy||state.busy;
+      const button=el("button","artifact-repair","Suggest layout fixes");button.aprilEligible=()=>message.status==="complete";button.disabled=localBusy||state.busy||!button.aprilEligible();
       button.onclick=()=>showRepairs(spec,message);original.after(button);
     }
   };

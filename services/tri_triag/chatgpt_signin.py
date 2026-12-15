@@ -505,7 +505,26 @@ class ChatGPTAccount:
             )
         if self._expires_at(record) > time.time() + 60:
             return str(record["access_token"])
-        lock_descriptor = await asyncio.to_thread(_acquire_shared_refresh_lock)
+        lock_future = asyncio.get_running_loop().run_in_executor(None, _acquire_shared_refresh_lock)
+        try:
+            lock_descriptor = await asyncio.shield(lock_future)
+        except asyncio.CancelledError:
+            # flock keeps waiting in its thread after coroutine cancellation.
+            # Preserve its result so a late acquisition cannot leak the lock.
+            def release_cancelled_acquire(future):
+                if future.cancelled():
+                    return
+                try:
+                    descriptor = future.result()
+                except Exception:
+                    return
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                finally:
+                    os.close(descriptor)
+
+            lock_future.add_done_callback(release_cancelled_acquire)
+            raise
         try:
             # A second APRIL profile may have completed rotation while we waited.
             try:

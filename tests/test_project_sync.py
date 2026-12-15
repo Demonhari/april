@@ -126,6 +126,52 @@ class ProjectSyncTests(unittest.TestCase):
         self.assertEqual(len(self.b.project_files("owner", "Swico")), 1)
         self.assertEqual(self.b.settings("owner")["memory"], "")
 
+    def test_paused_history_exports_as_stopped_without_resume_authority(self):
+        from chat import ChatError
+        from work_engine import WorkLedger
+
+        chat = self.project(self.a)
+        paused, _, _ = self.a.begin_turn("owner", chat, "Continue the investigation")
+        partial = "Unfinished findings are retained exactly."
+        self.a.save("owner", chat, paused, partial, "paused")
+        source = WorkLedger(self.a)
+        run = source.begin("owner", chat)
+        source.pause("owner", run, {"reason": "call_limit", "pending_tools": [], "stateful_calls": []}, {"mode": "work"})
+        self.turn(self.a, "owner", chat, "Separate request", "Later completed response")
+        target = WorkLedger(self.b)
+
+        bundle = bundle_export(self.a, "owner", "Swico", PASSWORD)
+        payload = _open(bundle, PASSWORD)
+        exported = [row for row in payload["chats"][0]["messages"] if row["role"] == "assistant"]
+        self.assertEqual([row["status"] for row in exported], ["complete", "stopped", "complete"])
+        self.assertEqual(exported[1]["body"], partial)
+        self.assertEqual(self.a.messages("owner", chat)[3]["status"], "paused")
+        self.assertTrue(source.resume_plan("owner", chat)["can_continue"])
+
+        self.assertEqual(bundle_import(self.b, "owner", bundle, PASSWORD)["chats_added"], 1)
+        imported = self.b.list("owner")[0]["id"]
+        answers = [row for row in self.b.messages("owner", imported) if row["role"] == "assistant"]
+        self.assertEqual([row["status"] for row in answers], ["complete", "stopped", "complete"])
+        self.assertEqual(answers[1]["body"], partial)
+        self.assertEqual(self.b.db.execute("SELECT count(*) FROM work_continuations").fetchone()[0], 0)
+        self.assertEqual(self.b.db.execute("SELECT count(*) FROM work_runs").fetchone()[0], 0)
+        self.assertFalse(target.resume_plan("owner", imported)["can_continue"])
+        with self.assertRaisesRegex(ChatError, "no paused work"):
+            target.continuation("owner", imported)
+
+    def test_import_rejects_portable_paused_status_and_creates_no_work(self):
+        from work_engine import WorkLedger
+
+        self.project(self.a)
+        WorkLedger(self.b)
+        payload = _open(bundle_export(self.a, "owner", "Swico", PASSWORD), PASSWORD)
+        payload["chats"][0]["messages"][1]["status"] = "paused"
+        with self.assertRaisesRegex(SyncError, "execution authority"):
+            bundle_import(self.b, "owner", _seal(payload, PASSWORD), PASSWORD)
+        self.assertEqual(self.b.list("owner"), [])
+        self.assertEqual(self.b.db.execute("SELECT count(*) FROM work_continuations").fetchone()[0], 0)
+        self.assertEqual(self.b.db.execute("SELECT count(*) FROM work_runs").fetchone()[0], 0)
+
     def test_space_history_links_and_conflicts_are_preserved(self):
         from space_workspace import SpaceWorkspace
         chat = self.project(self.a)
