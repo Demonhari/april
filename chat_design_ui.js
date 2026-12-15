@@ -261,8 +261,11 @@
   const inlineTray = matchMedia("(max-width:1039px)");
   function placeTray() {
     tray.hidden = compact();
-    document.getElementById("shell-nav-toggle").hidden = !compact() && inlineTray.matches;
-    if (!compact() && inlineTray.matches) {
+    const inline = !compact() && (inlineTray.matches || !$("studio").hidden ||
+      !!document.querySelector(".shell-dock[open]"));
+    document.getElementById("shell-nav-toggle").hidden = inline;
+    side.classList.toggle("inline-shortcuts", inline);
+    if (inline) {
       projects.before(tray);
       workspace.before(primary);
       projectRow.append($("project-new"));
@@ -273,6 +276,13 @@
     }
   }
   inlineTray.addEventListener("change", placeTray);
+  // A repository preview shares the right edge with shortcuts. Keep both usable
+  // without closing the studio or losing any draft when the available width changes.
+  new MutationObserver(() => { if (!compact()) placeTray(); })
+    .observe($("studio"), {attributeFilter:["hidden"]});
+  document.addEventListener("close", event => {
+    if (!compact() && event.target.classList?.contains("shell-dock")) placeTray();
+  }, true);
   let projectOpen = true, projectKey = "";
   function renderProjects() {
     const field = $("project-filter");

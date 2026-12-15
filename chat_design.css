@@ -345,15 +345,13 @@ body[data-shell-expanded=true] .composer:is(.has-draft,.responding) #voice-open 
 #main.shell-empty .footer > .caption:last-child { display: none; }
 body[data-shell-expanded=true] #main.shell-empty .footer { padding-bottom: clamp(24px,12vh,136px); }
 
-@media (max-width:1039px) {
-  body[data-shell-expanded=true] #side { width: 244px; }
-  body[data-shell-expanded=true] #side .projects { display: none; }
-  body[data-shell-expanded=true] #side #shortcut-tray { border: 0; border-block: 1px solid var(--outline); margin: 8px 0 0; flex: 0 1 38vh; min-height: 108px; }
-  #side .shortcut-head { font-size: 14px; padding: 0 2px 0 10px; }
-  #side .shortcut-scroll { padding: 0 0 6px; }
-  #side .history-heading { margin-top: 5px; }
-  body[data-shell-expanded=true] #side .brand { height: 46px; }
-}
+#side.inline-shortcuts { width: 244px; }
+body[data-shell-expanded=true] #side.inline-shortcuts .projects { display: none; }
+body[data-shell-expanded=true] #side.inline-shortcuts #shortcut-tray { border: 0; border-block: 1px solid var(--outline); margin: 8px 0 0; flex: 0 1 38vh; min-height: 108px; }
+#side.inline-shortcuts .shortcut-head { font-size: 14px; padding: 0 2px 0 10px; }
+#side.inline-shortcuts .shortcut-scroll { padding: 0 0 6px; }
+#side.inline-shortcuts .history-heading { margin-top: 5px; }
+body[data-shell-expanded=true] #side.inline-shortcuts .brand { height: 46px; }
 @media (max-width:659px) {
   body[data-shell-expanded=true] #side { position: fixed; inset: 0 auto 0 0; width: min(280px,86vw); z-index: 32; box-shadow: 8px 0 24px #0003; }
   body[data-shell-expanded=true] #side .brand #shell-side-close { display: inline-flex; }

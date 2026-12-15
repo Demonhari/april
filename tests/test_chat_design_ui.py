@@ -194,6 +194,24 @@ class ShortcutLayoutTests(BrowserHarness):
         p.locator("#shell-header-more").click()
         self.assertTrue(p.locator("#command-open").is_visible())
 
+    def test_studio_and_shortcuts_share_the_window_and_restore_the_draft(self):
+        p = self.page
+        p.set_viewport_size({"width":1480,"height":900})
+        p.locator("#shell-expanded").click()
+        p.locator("#input").fill("A draft to keep")
+        p.locator("#studio-open").click()
+        p.locator("#side #shortcut-tray").wait_for(state="visible")
+        for width in (1480,1280,1100):
+            p.set_viewport_size({"width":width,"height":850})
+            main = p.locator("#main").bounding_box()
+            studio = p.locator("#studio").bounding_box()
+            self.assertGreaterEqual(studio["x"]+1, main["x"]+main["width"])
+            self.assertLessEqual(studio["x"]+studio["width"], width+1)
+            self.assertTrue(p.locator(".composer").evaluate("n=>n.scrollWidth<=n.clientWidth"))
+        p.locator("#studio-close").click()
+        p.locator("body > #shortcut-tray").wait_for(state="visible")
+        self.assertEqual(p.locator("#input").input_value(),"A draft to keep")
+
     def test_local_result_stays_aligned_while_switching_layouts_and_clears_on_navigation(self):
         p = self.page
         p.set_viewport_size({"width":1913,"height":1022})
