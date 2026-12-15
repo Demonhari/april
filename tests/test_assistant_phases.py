@@ -119,10 +119,12 @@ class AssistantTests(unittest.TestCase):
 
     def test_proactive_opt_in_quiet_hours_snooze_dismiss_and_scope(self):
         store = self.bridge.store
-        now = dt.datetime.now().replace(hour=10, minute=5).timestamp()
-        store.add_reminder("owner", "Check supplies", dt.datetime.fromtimestamp(now + 1200).astimezone().isoformat())
-        store.add_reminder("owner", "Tomorrow", dt.datetime.fromtimestamp(now + 86400).astimezone().isoformat())
-        store.work_add("owner", "Organise", "Plan my day", "work")
+        now = dt.datetime(2026, 1, 15, 10, 5).timestamp()
+        # Use the same local morning during creation, validation and snoozing.
+        with patch("workspace.time.time", return_value=now):
+            store.add_reminder("owner", "Check supplies", dt.datetime.fromtimestamp(now + 1200).astimezone().isoformat())
+            store.add_reminder("owner", "Tomorrow", dt.datetime.fromtimestamp(now + 86400).astimezone().isoformat())
+            store.work_add("owner", "Organise", "Plan my day", "work")
         def item(at):
             return local_agenda.next_step(store, "owner", store.reminders("owner"), store.work_list("owner"), at)["item"]
         self.assertIsNone(item(now))
