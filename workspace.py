@@ -155,6 +155,10 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                     instructions TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner,name));
                 CREATE TABLE IF NOT EXISTS message_files(message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                     data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS agenda_preferences(
+                    owner TEXT PRIMARY KEY, enabled INTEGER, start_hour INTEGER, end_hour INTEGER);
+                CREATE TABLE IF NOT EXISTS agenda_hidden(
+                    owner TEXT, occurrence TEXT, until REAL, PRIMARY KEY(owner,occurrence));
                 CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,
                     due REAL NOT NULL,done INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS library_files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,
@@ -546,6 +550,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
         # Personalization is added after transcript assembly. Budget its actual
         # current content instead of assuming the fixed tool allowance covers
         # every instruction, memory and project excerpt as well.
+        if isinstance(model, dict) and model.get("_focused"):
+            return context_budget(model, overhead_tokens=0), 0
         personalization = (self._personalization_context(owner, chat_id, query)
                            if owner is not None and chat_id is not None else "")
         personalization_cost = estimate_tokens(personalization) if personalization else 0
@@ -563,11 +569,16 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
         if not groups:return [],False
         budget_info,personalization_cost=self._model_context_budget(owner,chat_id,groups[-1][0]["body"],model)
         limit=budget_info["input_tokens"]
+        focused = isinstance(model, dict) and model.get("_focused")
+        source_count = sum(map(len, groups))
+        if focused:
+            from focused_chat import relevant_groups
+            groups = relevant_groups(groups)
         prepared=[]
         for group in groups:
             parts=[]
             for row in group:
-                files=self._files(row["id"]) if row["role"]=="user" else []
+                files=self._files(row["id"]) if row["role"]=="user" and not focused else []
                 body=row["body"]
                 content=([{"type":"input_text","text":body or "Please examine the attached files."},
                           *[f["part"] for f in files]] if files else body)
@@ -618,8 +629,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             diagnostics={**budget_info,"model":model.get("slug", "") if isinstance(model,dict) else "",
                          "personalization_tokens":personalization_cost,
                          "retained_upper_bound":used+digest_cost,"digest_tokens":digest_cost,
-                         "retained_messages":sum(len(group) for group in retained),"source_messages":sum(len(group) for group in groups),
-                         "omitted_messages":len(omitted),"attachments_omitted":attachments_omitted,
+                         "retained_messages":sum(len(group) for group in retained),"source_messages":source_count,
+                         "omitted_messages":source_count - sum(map(len, retained)), "focused":focused,"attachments_omitted":attachments_omitted,
                          "note":"Client-side conservative bounds, not provider usage or a claim of factual completeness."}
             with self.lock:
                 self.db.execute("INSERT INTO context_diagnostics VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET owner=excluded.owner,data=excluded.data,updated=excluded.updated",

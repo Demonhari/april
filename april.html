@@ -149,6 +149,20 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
     <button id="intel-save" type="submit" class="primary">Save limits</button>
    </form>
   </section>
+  <section class="section-card">
+   <h3>Personal assistant</h3>
+   <p class="caption">In Auto or Local, try “Remember that my time zone is Europe/London”, “What do you remember about my time zone?” or “Forget my time zone”. Project memories stay in that project.</p>
+   <form id="agenda-config">
+    <label class="intel-check"><input id="agenda-enabled" type="checkbox"> Show my next reminder or ready task above an empty composer</label>
+    <p class="caption">Local reminders appear up to an hour ahead. Ask “What’s on my agenda?” any time. No cloud calls or notifications.</p>
+    <div class="intel-grid">
+     <label>From hour on this Mac<input id="agenda-from" type="number" min="0" max="23" required value="8"></label>
+     <label>Until hour (24 for midnight)<input id="agenda-until" type="number" min="1" max="24" required value="21"></label>
+    </div>
+    <button id="agenda-save" type="submit">Save suggestions</button>
+    <span class="caption" id="agenda-status" role="status"></span>
+   </form>
+  </section>
   <section class="section-card"><h3>Project keys</h3>
    <div id="intel-keys"></div>
    <p class="caption">Saved keys work automatically. APRIL checks Keychain on first use and keeps each key in memory for this session.</p>

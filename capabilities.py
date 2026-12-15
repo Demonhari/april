@@ -524,9 +524,10 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 raise ChatError("Choose fixed, fast, adaptive or manual voice turn endings.")
             detail = "Speech recognition stays on your Mac. "
             detail += ("Review the transcript and choose Send speech to submit it to your selected model and apps. " if endpointing=="manual" else "After you stop speaking, the transcript is submitted to your selected model and apps. ")
-            detail += "Replies use the system voice. "
+            detail += ("Replies use the system voice. In regular saved chats, time, arithmetic, agenda and "
+                       "reminder lists are answered aloud on this Mac. Say ‘end voice’ to stop. ")
             detail += ("Spoken interruption keeps the microphone open during replies. Input and native speech share an echo-cancelled audio engine; unsupported devices fail without enabling this mode. Speak to cancel the active reply and submit your new request after silence. " if mode=="interrupt" else "The microphone pauses while APRIL replies; Interrupt lets you speak again. ")
-            detail += ("Say 'Hey April' before each request. Wake listening runs only in this explicitly started session, never on app launch or in the background. " if wake else "")
+            detail += ("Start each request with April, Hey April, Hi April, Hello April or OK April. Wake listening runs only in this explicitly started session, never on app launch or in the background. " if wake else "")
             detail += {"fixed":"Turn endings use your saved pause. ","fast":"Fast endings use a pause of at most 0.8 seconds and may cut off a slower phrase. ","adaptive":"Adaptive endings may extend your pause to four seconds based on local transcript cadence. This is a heuristic. ","manual":"Choose Send speech to submit each turn. Recognition stops after 50 seconds or Apple's final result and holds your text for review. "}[endpointing]
             if endpointing=="manual" and mode=="interrupt":
                 detail += "The shared microphone remains active while text is held in spoken-interruption mode; End voice stops it. "
@@ -719,6 +720,30 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             self._submit_voice_text(text,context,voice)
 
     def _submit_voice_text(self, text, context, voice):
+        from project_intelligence_capabilities import local_kind
+        phrase = text.strip().rstrip("?.!")
+        if phrase.casefold() in ("end voice", "stop listening", "end voice session", "go to sleep"):
+            self.end_voice()
+            return
+        kind = local_kind(phrase)
+        if kind == "memory":
+            self._voice_error("Use the text composer to manage saved memories.", context["generation"], voice)
+            return
+        if kind in ("agenda", "time", "date", "reminders", "math"):
+            if not self._voice_matches(context["generation"], voice):
+                return
+            try:
+                if self._chat_store(context["owner"], context["chat_id"]) is not self.store:
+                    raise ChatError("Local voice commands require a regular saved chat.")
+                answer = self._local_result(context["owner"], phrase, kind)
+            except Exception:
+                self._voice_error("Could not answer locally. Try a regular saved chat.", context["generation"], voice)
+                return
+            context["wake_gate"] = None
+            generation = context["generation"]
+            self._voice_state = {**self._voice_state, "state": "speaking", "text": "", "local_reply": True}
+            threading.Thread(target=self._speak_local, args=(generation, voice, answer), daemon=True).start()
+            return
         result = self._start(context["chat_id"], text, context["model"], context["options"])
         if result.get("error"):
             self._voice_error(result["error"])
@@ -726,6 +751,23 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context["wake_gate"]=None
             if context.get("mode")=="interrupt":
                 self._arm_voice(context,monitor=True)
+
+    def _speak_local(self, generation, voice, answer):
+        def current():
+            return self._voice_matches(generation, voice)
+        try:
+            if not current():
+                return
+            if not self._speaker.speak(answer[:2400], can_start=current):
+                raise VoiceError("No local speech output.")
+            with self.guard:
+                if not current():
+                    return
+                if self._voice_context.get("mode") == "interrupt":
+                    self._arm_voice(self._voice_context, monitor=True)
+            self._resume_voice(generation)
+        except Exception:
+            self._voice_error("Local voice playback failed. Start voice again.", generation)
 
     def _submit_interrupted_voice(self, text, generation, voice):
         deadline=time.monotonic()+20

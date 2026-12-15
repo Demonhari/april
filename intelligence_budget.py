@@ -127,12 +127,24 @@ def overview(store, owner, now=None):
                 COUNT(*) AS calls,SUM(input+output) AS tokens,SUM(cost) AS cost,SUM(held) AS held
                 FROM intel_requests WHERE owner=? AND started>=? GROUP BY turn,route,model
                 ORDER BY at DESC,rowid DESC LIMIT 12""", (owner, since))]
-        exposure = sum(_cost(r["model"], r["input"], r["output"])
-                       for r in rows if r["route"] == "free")
+        # Long-context rates are per request. A hold is never a saving.
+        calls = db.execute("""SELECT route,model,input,output,cost,held FROM intel_requests
+            WHERE owner=? AND started>=?""", (owner, since))
+        free_value = paid = exposure = 0
+        for item in calls:
+            if item["route"] == "free":
+                amount = _cost(item["model"], item["input"], item["output"])
+                exposure += amount
+                if not item["held"]:
+                    free_value += amount
+            elif not item["held"]:
+                paid += item["cost"]
         for row in rows + recent:
             row.pop("turn", None)
             row["cost"] = dollars(row["cost"])
-    return {"if_billed": dollars(exposure), **_limits(valid, daily, spent, limit), "grant": cfg["grant_cents"] if cfg else 0,
+    return {"if_billed": dollars(exposure), "eligible_value": dollars(free_value),
+            "settled_private": dollars(paid), "pending_private": dollars(max(0, spent - paid)),
+            **_limits(valid, daily, spent, limit), "grant": cfg["grant_cents"] if cfg else 0,
             "expires": cfg["expires"] if cfg else 0, "auto": bool(cfg and cfg["use_auto"]),
             "cap": dollars(limit), "spent": dollars(spent),
             "pools": {k: {"used": daily[k], "limit": n} for k, n in CAPS.items()},

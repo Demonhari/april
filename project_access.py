@@ -135,6 +135,7 @@ class ProjectSession:
             raise ChatError("Account changed. Review again.")
         self.route, self.model, self.current_owner = route, model, current_owner
         self.turn = uuid.uuid4().hex
+        self.focused = False
         self.reviewed = reviewed
         self.calls = 0
 

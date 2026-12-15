@@ -189,7 +189,7 @@ class ProjectRouting(unittest.TestCase):
             self.send("Compare Python and JavaScript.")
         self.assertFalse(self.bridge.error, self.bridge.error)
         data = json.loads(self.requests[0].content)
-        self.assertEqual(data["model"], FULL)
+        self.assertEqual(data["model"], MINI)
         self.assertEqual(data["input"], [{"role":"user", "content":"Compare Python and JavaScript."}])
         self.assertNotIn("tools", data)
         self.assertNotIn("history", str(data))
@@ -217,7 +217,7 @@ class ProjectRouting(unittest.TestCase):
         store = self.bridge.store
         mid, _ = store.start("owner", self.chat, "My confidential design")
         store.save("owner", self.chat, mid, "Prior reply", "complete")
-        self.send("What is a pulsar?", "auto")
+        self.send("How can I improve that?", "auto")
         self.assertFalse(self.bridge.error, self.bridge.error)
         req = self.requests[0]
         self.assertEqual(req.headers["Authorization"], "Bearer " + PRIVATE)
@@ -327,15 +327,16 @@ class ProjectRouting(unittest.TestCase):
         self.assertTrue(self.bridge.state(self.chat)["api_auto"])
         self.assertEqual(self.bridge.intelligence_preview(None, "Work", first, options)["value"]["route"], "private")
         self.assertTrue(self.send(first, "auto")["value"])
-        self.assertIn("destination changed", self.send(second, "auto", displayed_destination=["free", MINI])["error"])
+        self.assertIn("destination changed", self.send("Explain those networks.", "auto", displayed_destination=["free", MINI])["error"])
         self.assertEqual(len(self.requests), 1)
         for message in (second, "Compare Python and JavaScript."):
-            self.assertEqual(self.bridge.intelligence_preview(self.chat, "", message, options)["value"]["route"], "private")
+            self.assertEqual(self.bridge.intelligence_preview(self.chat, "", message, options)["value"]["route"], "free")
             self.assertTrue(self.send(message, "auto")["value"])
+            self.assertEqual(json.loads(self.requests[-1].content)["input"], [{"role": "user", "content": message}])
         self.bridge._window.create_confirmation_dialog.assert_not_called()
         self.assertEqual([r.headers["Authorization"] for r in self.requests],
-                         ["Bearer " + s for s in (SHARED, PRIVATE, PRIVATE)])
-        self.assertEqual([json.loads(r.content)["model"] for r in self.requests], [NANO, MINI, FULL])
+                         ["Bearer " + SHARED] * 3)
+        self.assertEqual([json.loads(r.content)["model"] for r in self.requests], [NANO, MINI, MINI])
 
     def test_state_remains_available_during_keychain_and_duplicate_sends_are_blocked(self):
         waiting, release = threading.Event(), threading.Event()
@@ -470,7 +471,7 @@ class ProjectUI(BrowserHarness):
     EXTRA_MOCK="""
     const original=window.pywebview.api;
     window.pywebview.api=new Proxy(original,{get:(a,k)=>k==='intelligence_preview'?async(chat,project,text,options)=>({
-        value:{route:options.intelligence==='auto'?(uiState.messages.length?'private':'free'):options.intelligence,
+        value:{route:options.intelligence==='auto'?(text.startsWith('Explain those')?'private':'free'):options.intelligence,
                model:'gpt-5.4',left:35.9,warnings:[]}
     }):k==='intelligence_usage'?async()=>({
         value:{active:true,cap:36.9,spent:1,left:35.9,grant:4100,expires:1800000000,auto:true,
@@ -523,6 +524,8 @@ class ProjectUI(BrowserHarness):
         self.assertIn("train", notice.inner_text())
         p.evaluate("""uiState.messages=[{id:1,role:'user',body:'First question'}];refreshState()""")
         p.locator("#input").fill("Explain neural networks.")
+        notice.get_by_text("Free", exact=True).wait_for()
+        p.locator("#input").fill("Explain those networks.")
         notice.get_by_text("Private", exact=True).wait_for()
         self.assertIn("credits", notice.inner_text())
         self.assertIn("$35.90", notice.inner_text())

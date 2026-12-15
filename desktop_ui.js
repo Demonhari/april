@@ -22,6 +22,65 @@
   const shot=node("button","","Attach app window + text"), preview=node("pre","evidence-json");
   shot.id="desktop-appshot";preview.style.maxHeight="180px";preview.style.overflow="auto";
   desktop.append(shot,preview);
+  const routine=node("details"), query=node("input"), focus=node("input");
+  const runWindows=node("button","primary","Run workflow"), saveWindows=node("button","","Keep for this session");
+  const presets=node("div","section-row"), report=node("div","caption"), apps=node("p","caption");
+  routine.id="window-workflow";
+  query.id="window-query";query.placeholder="All visible windows";query.maxLength=100;
+  focus.type="checkbox";focus.id="window-focus";
+  const filter=node("label","stack-field","Window title contains"), raise=node("label","check-label");
+  filter.append(query);
+  raise.append(focus,document.createTextNode("Bring each match forward after native review"));
+  runWindows.id="window-run";
+  const controls=node("div","section-row");
+  controls.append(runWindows,saveWindows);
+  report.setAttribute("role","status");
+  routine.append(node("summary","","Window workflows"),apps,filter,raise,
+    node("p","caption","Scans up to 30 windows per granted app on this Mac. Focus needs one match per app. Disconnect apps to stop. No typing, uploads or automatic retries."),
+    controls,presets,report);
+  desktop.append(routine);
+  let scopeKey="",inFlight=false;
+  const grantList=()=>capabilities().desktop?.applications||[];
+  function paintWorkflow(){
+    const list=grantList();
+    const valid=state.connected&&!state.private_chat&&!state.temporary&&capabilities().desktop?.enabled&&list.length;
+    const next=valid?JSON.stringify([capabilities().account_scope||state.email,list.map(item=>item.id)]):"";
+    if(scopeKey!==next){
+      scopeKey=next;
+      query.value="";focus.checked=false;
+      presets.replaceChildren();report.replaceChildren();routine.open=false;
+    }
+    routine.hidden=!valid;
+    apps.textContent=valid?"In order · "+list.map(item=>item.name).join(" → "):"";
+    runWindows.disabled=saveWindows.disabled=inFlight||!valid||!!state.global_busy||!!localBusy;
+  }
+  saveWindows.onclick=()=>{
+    if(presets.childElementCount>=8){report.textContent="Remove a shortcut before keeping another.";return;}
+    const phrase=query.value.trim(),bring=focus.checked;
+    if(bring&&!phrase){report.textContent="Enter a window title for focus mode.";return;}
+    const pair=node("span"),use=node("button","",(bring?"Focus · ":"Find · ")+(phrase||"All windows"));
+    const remove=node("button","","×");
+    remove.setAttribute("aria-label","Remove "+use.textContent);
+    remove.onclick=()=>pair.remove();
+    use.onclick=()=>{query.value=phrase;focus.checked=bring;runWindows.click();};
+    pair.append(use,remove);presets.append(pair);
+  };
+  runWindows.onclick=async()=>{
+    if(inFlight||!scopeKey)return;
+    const token=scopeKey,ids=grantList().map(item=>item.id),phrase=query.value.trim(),bring=focus.checked;
+    if(bring&&!phrase){report.textContent="Enter a window title for focus mode.";return;}
+    inFlight=true;paintWorkflow();report.textContent="Checking selected windows…";
+    try{
+      const rows=await readAction(()=>api().desktop_window_workflow(ids,phrase,bring));
+      if(scopeKey!==token)return;
+      report.replaceChildren();
+      if(Array.isArray(rows)){
+        for(const row of rows)report.append(node("p","",[row.app,row.status,...row.matches].join(" · ")));
+      }else report.textContent=uiError||"Workflow stopped.";
+    }finally{inFlight=false;paintWorkflow();}
+  };
+  document.addEventListener("april:state",paintWorkflow);
+  paintWorkflow();
   shot.onclick=async()=>{
     const value=await action(()=>api().capture_appshot());
     preview.textContent=value?.preview||uiError||"";

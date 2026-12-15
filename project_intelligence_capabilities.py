@@ -3,7 +3,11 @@ import datetime as dt
 import re
 import threading
 
+import local_agenda
+import memory_commands
+
 from chat import ChatError, Store
+from focused_chat import focused_question, standalone_public
 from generation import generation_options
 from intelligence_budget import FULL, MINI, NANO, auto_enabled, configure, overview, preview_limits, dollars
 from local_tools import calculate
@@ -14,13 +18,11 @@ PROTECTED = re.compile(
     r"\b(?:my|mine|me|our|we|us|I|gmail|inbox|calendar|contacts?|emails?|password|credential|"
     r"secret|api[ _-]?key|access[ _-]?token|bearer|private|confidential|proprietary|salary|"
     r"bank|medical|patient|customer|client|repository|repo|attached|attachment|screen|"
-    r"previous|remember|history|above|earlier|continue|localhost|internal)\b|"
+    r"previous|remember|forget|history|above|earlier|continue|localhost|internal|address|passport|phone|invoice|ssn|pin|diagnosis|patient|account)\b|"
     r"[/~]Users/|/home/|@|https?://|[0-9][\d .()+-]{7,}\d|[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]",
     re.I)
 CREDENTIAL = re.compile(r"sk-(?:proj-|admin-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[\w-]{16,}|"
                         r"github_pat_|-----BEGIN [\w ]*PRIVATE KEY|Bearer\s+[^\s]{12,}", re.I)
-PUBLIC = re.compile(r"^(?:what (?:is|are|does)|explain|define|how (?:does|do|many)|"
-                    r"why (?:is|are|do)|compare|who (?:is|was)|translate|give an example of)\b", re.I)
 RICH = ("connector", "execute", "web", "browser", "images", "desktop", "extensions",
         "skills", "datasets", "code_projects", "analytics", "parallel", "assistant",
         "study", "research_plan", "research_domains", "speak")
@@ -29,7 +31,12 @@ REMINDER = re.compile(r"remind me in (\d{1,4}) (minutes?|hours?|days?) to (.{1,2
 
 
 def local_kind(text):
-    cleaned = text.strip().lower().rstrip("?")
+    cleaned = text.strip().lower().rstrip("?!").replace("’", "'")
+    if memory_commands.command(text):
+        return "memory"
+    if cleaned.rstrip(".") in ("my agenda", "show my agenda", "what's on my agenda", "what is on my agenda",
+                                "what's on my agenda today", "what's next today", "plan my day", "today's agenda"):
+        return "agenda"
     if cleaned in ("time", "what time is it", "current time"):
         return "time"
     if cleaned in ("date", "today's date", "what is today's date", "what day is it"):
@@ -49,7 +56,7 @@ def pick_model(route, quality, text, options, materials):
     if quality != "auto":
         raise ChatError("Choose an available API model.")
     if (len(text) > 800 or materials or options.get("mode") in ("code", "work", "research")
-            or re.search(r"\b(?:design|architecture|debug|proof|prove|compare|analyse|analyze|algorithm)\b", text, re.I)):
+            or re.search(r"\b(?:design|architecture|debug|proof|prove|analyse|analyze|optimi[sz]e|trade-?offs)\b", text, re.I)):
         return FULL
     if route == "free" and len(text) < 96 and re.match(r"^(define|what is|translate)\b", text, re.I):
         return NANO
@@ -121,7 +128,7 @@ class ProjectIntelligenceMixin:
             if not self._confirm_native("Confirm local API limits?",
                     f"Allow up to 90% of ${cents/100:.2f} through the start of {expiry} UTC. "
                     "This Mac estimates usage. Other apps, non-eligible calls and provider charges may differ. "
-                    + ("Auto sends eligible new public questions through Free, which shares data for training. "
+                    + ("Auto sends standalone public questions, including in existing chats, through Free, which shares data for training. "
                        "Other eligible messages use Private credits. Check the destination above the composer before sending." if use_auto else
                        "Auto will keep using local commands and your ChatGPT plan.")):
                 return False
@@ -131,7 +138,17 @@ class ProjectIntelligenceMixin:
             return True
         return self._action(action)
 
-    def _local_result(self, owner, text, kind):
+    def configure_next_steps(self, enabled, start, end):
+        return self._action(lambda: local_agenda.configure(self.store, self._require(), enabled, start, end))
+
+    def hide_next_step(self, key, mode):
+        return self._action(lambda: local_agenda.hide(self.store, self._require(), key, mode))
+
+    def _local_result(self, owner, text, kind, chat_id=None):
+        if kind == "agenda":
+            return local_agenda.agenda(self.store, owner)
+        if kind == "memory":
+            return memory_commands.run(self, owner, chat_id, text)
         now = dt.datetime.now().astimezone()
         if kind == "date":
             return now.strftime("%A, %d %B %Y")
@@ -153,7 +170,7 @@ class ProjectIntelligenceMixin:
                 raise ChatError("Account changed.")
             self.store.add_reminder(owner, title, when.isoformat())
             return "Reminder set for " + label
-        raise ChatError("Local supports arithmetic, time, date, list reminders and ‘Remind me in 10 minutes to …’.")
+        raise ChatError("Local supports personal memory, my agenda, arithmetic, time, date, list reminders and ‘Remind me in 10 minutes to …’.")
 
     def intelligence_preview(self, chat_id, new_project, text, settings):
         """Local destination only. Never unlock, reserve, retrieve history or send."""
@@ -182,24 +199,23 @@ class ProjectIntelligenceMixin:
         normal = selected is self.store and not self._voice_context
         materials = bool(self.pending_files or self.pending_workspace or any(options.get(k) for k in RICH))
         plain = normal and not materials and options.get("mode", "chat") == "chat"
+        if route == "auto" and normal and memory_commands.command(text) and not plain:
+            raise ChatError("Use a regular chat without tools or attachments to manage memory locally.")
         if route == "local" or (route == "auto" and plain and local_kind(text)):
             if not plain:
                 raise ChatError("Use Local in a regular text chat without selected tools or attachments.")
             return {"route": "local"}, options
+        in_project = bool(new_project)
+        if normal and chat_id is not None:
+            with selected.lock:
+                in_project = in_project or bool(selected._require(owner, chat_id)["project"])
         if route == "auto":
             if (not normal or any(options.get(k) for k in PLAN_ONLY) or options.get("guided_auto")
                     or options.get("smart_web") or options.get("route_skills") or options.get("effort", "auto") != "auto"
                     or not options.get("auto_route") or not auto_enabled(self.store, owner)):
                 route = "chatgpt"
             else:
-                fresh = not new_project
-                if chat_id is not None:
-                    with selected.lock:
-                        project = selected._require(owner, chat_id)["project"]
-                        fresh = not project and not selected.db.execute(
-                            "SELECT 1 FROM messages WHERE chat_id=? LIMIT 1", (chat_id,)).fetchone()
-                route = ("free" if plain and fresh and PUBLIC.match(text) and len(text) <= 1200
-                         and not PROTECTED.search(text) else "private")
+                route = "free" if plain and not in_project and standalone_public(text) else "private"
         if route == "chatgpt":
             return {"route": route}, options
         if not normal:
@@ -213,6 +229,7 @@ class ProjectIntelligenceMixin:
         if not limits["active"]:
             raise ChatError("Confirm your API grant and renewal in Intelligence & Usage first.")
         return {"route": route, "model": selected_model,
+                "focused": route == "private" and plain and not in_project and focused_question(text),
                 "warnings": limits["warnings"], "left": limits["left"]}, options
 
     def _project_context(self, owner, chat_id):
@@ -241,7 +258,7 @@ class ProjectIntelligenceMixin:
                 raise ChatError("The destination changed. Check the label above your message and send again.")
             text = text.strip()
             if route == "local":
-                return {"value": True, "local_result": self._local_result(owner, text, local_kind(text))}
+                return {"value": True, "local_result": self._local_result(owner, text, local_kind(text), chat_id)}
             if route == "chatgpt":
                 return self._start(chat_id, text, model, raw)
             context = self._project_context(owner, chat_id)
@@ -259,6 +276,7 @@ class ProjectIntelligenceMixin:
                 raise ChatError("Session locked or chat changed. Check your draft and send again.")
             if route == "free":
                 return self._shared_text_turn(owner, chat_id, text, project)
+            project.focused = destination["focused"]
             # One bounded API turn. Never auto-resume or expand tool selection.
             for key in ("long_session", "auto_continue", "guided_auto", "smart_web", "route_skills"):
                 options.pop(key, None)

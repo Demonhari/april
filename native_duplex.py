@@ -57,16 +57,24 @@ class EchoGuard:
 
 
 class VoiceTextGate:
-    def __init__(self, *, echo=None, wake=False):
+    def __init__(self, *, echo=None, wake=False, clock=time.monotonic):
         self.echo=echo
         self.wake=wake
         self.awake=not wake
+        self.clock=clock
+        self.pending_until=0.0
 
     def filter(self, text):
         if self.echo is not None and self.echo.is_echo(text):return ""
-        match=re.match(r"^\s*(?:hey\s+)?april\b[\s,.:;!?-]*",text,re.I)
+        match=re.match(r"^\s*(?:(?:hey|hello|ok(?:ay)?|hi)[,\s]+)?april\b[\s,.:;!?-]*",text,re.I)
         if self.wake and not self.awake:
-            if not match:return ""
+            # A wake phrase on its own can be followed by a short pause.
+            # Never leave an empty utterance armed for the rest of the session.
+            if match and not text[match.end():].strip():
+                self.pending_until=self.clock()+5
+                return ""
+            if not match and self.clock()>=self.pending_until:return ""
+            if not text.strip():return ""
             self.awake=True
         return text[match.end():].strip() if self.wake and match else text.strip()
 

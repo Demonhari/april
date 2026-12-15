@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import time
 import uuid
 
 from desktop_tools import DesktopError, DesktopSession
@@ -96,6 +97,69 @@ class DesktopWorkspace:
             return await selected.run(owner, {"name": "snapshot", "arguments": "{}"})
         except (DesktopError, ValueError, TypeError) as exc:
             return {"error": str(exc) if isinstance(exc, DesktopError) else "Invalid application selection."}
+
+    def window_workflow(self, owner, grants, query, focus):
+        """Owner-launched, local only. Bind to this exact sequence of app grants."""
+        if (owner != self.owner or self._closed or grants != list(self.sessions)
+                or type(focus) is not bool or not isinstance(query, str) or len(query) > 100
+                or (query and not query.isprintable()) or (focus and not query.strip())):
+            raise DesktopError("Review the current apps and enter a window title for focus mode.")
+        if not self._lock.acquire(blocking=False):
+            raise DesktopError("Another desktop action is running.")
+        deadline = time.monotonic() + 120
+        rows = []
+        try:
+            planned = []
+            for session in self.sessions.values():
+                if self._closed or time.monotonic() >= deadline:
+                    raise DesktopError("The workflow ended. Check the selected apps.")
+                with session._lock:
+                    # Use a separate listing so a local scan never remaps the
+                    # window handles from an earlier model tool call.
+                    previous = session._windows
+                    try:
+                        visible = session._list_windows()
+                        matches = [w for w in visible["windows"]
+                                   if w["title"] and query.strip().casefold() in w["title"].casefold()
+                                   and session.adapter.belongs(session._windows[w["id"]][0], session.application)]
+                        row = {"app": visible["application"], "matches": [w["title"][:240] for w in matches],
+                               "status": "Found" if matches else "No match"}
+                        rows.append(row)
+                        if focus and len(matches) == 1:
+                            target = session._windows[matches[0]["id"]]
+                            planned.append((session, target, row))
+                            row["status"] = "Skipped"
+                        elif focus and len(matches) > 1:
+                            row["status"] = "Ambiguous"
+                    finally:
+                        session._windows = previous
+            # No partial start when any requested app has zero or multiple matches.
+            if focus and len(planned) == len(rows):
+                for session, target, row in planned:
+                    if self._closed or time.monotonic() >= deadline:
+                        row["status"] = "Stopped"
+                        break
+                    with session._lock:
+                        previous = session._windows
+                        try:
+                            session._windows = {1: target}
+                            # The existing native action reviews the exact window,
+                            # rechecks identity after approval and never retries.
+                            response = session._perform("select_window", {"window": 1})
+                            if "error" in response:
+                                row["status"] = "Uncertain · check the app"
+                                break
+                            row["status"] = "Brought forward"
+                        except DesktopError as exc:
+                            row["status"] = str(exc)
+                            break
+                        finally:
+                            session._windows = previous
+            if self._closed:
+                raise DesktopError("Access ended. Check any windows already brought forward.")
+            return rows
+        finally:
+            self._lock.release()
 
     def close(self):
         self._closed = True

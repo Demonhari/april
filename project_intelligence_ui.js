@@ -18,6 +18,7 @@
     prompt.title=prompt.textContent=output.textContent="";
     result.hidden=true;
     $("main").classList.remove("has-local-result");
+    paintHint();
   }
   dismiss.onclick=()=>{clearResult();$("input").focus();};
   details.append(localSource,prompt,output);
@@ -25,7 +26,7 @@
   result.append(details,actions);
   document.querySelector(".composer").before(result);
   const captions={
-    auto:"Local commands stay on this Mac. With API routing enabled, new public questions can use Free. Follow-ups can use Private credits. Check the destination before sending.",
+    auto:"Local commands stay on this Mac. With API routing enabled, standalone public questions can use Free even in existing chats. Follow-ups can use Private credits. Check the destination before sending.",
     local:"Runs on the Mac without adding to chat history. Try 8 * 12, date, list reminders or remind me in 5 minutes to stretch.",
     free:"One public message at a time. OpenAI can use this text and the reply for training. No history, memory, attachments or tools. Overages and ineligible calls can cost credits.",
     private:"Uses APRIL API credits with chat context and selected local tools. This is a cloud request. Use ChatGPT for web, image generation, desktop or coding execution.",
@@ -53,8 +54,9 @@
   }
   function describe(value){
     const warning=value.warnings?.length?" "+value.warnings.join(" "):"";
-    if(value.route==="free")showNotice("Free","This message only. OpenAI may train on it and the reply. Charges possible."+warning);
-    else if(value.route==="private")showNotice("Private","Uses credits with chat, memory, selected files and tools. Est. "+money(value.left)+" left."+warning);
+    const model=value.model?value.model.replace(/-\d{4}-\d{2}-\d{2}$/,"")+" · ":"";
+    if(value.route==="free")showNotice("Free",model+"This message only. OpenAI may train on it and the reply. Charges possible."+warning);
+    else if(value.route==="private")showNotice("Private",model+(value.focused?"Uses credits with relevant text and memory only. Est. ":"Uses credits with chat, memory, selected files and tools. Est. ")+money(value.left)+" left."+warning);
     else if(value.route==="local")showNotice("On this Mac","No API usage");
     else showNotice("ChatGPT","Uses your plan");
   }
@@ -90,6 +92,35 @@
     return item;
   }
 
+  const hint=el("aside","agenda-hint"), label=el("span"), later=el("button","","In 15 min"), today=el("button","","Dismiss today");
+  hint.hidden=true;
+  hint.setAttribute("aria-label","Suggested next step");
+  hint.append(label,later,today);
+  notice.before(hint);
+  let shown=null;
+  function paintHint(){
+    const item=regular()&&state.next_step?.item;
+    const visible=item&&!state.busy&&!localBusy&&result.hidden&&!$("input").value.trim();
+    hint.hidden=!visible;
+    shown=visible?item.key:null;
+    label.textContent=label.title=visible?item.label+" · "+item.title:"";
+  }
+  function hideHint(mode){
+    const key=shown;
+    if(key)return action(()=>api().hide_next_step(key,mode));
+  }
+  later.onclick=()=>hideHint("later");
+  today.onclick=()=>hideHint("today");
+  $("input").addEventListener("input",paintHint);
+  $("agenda-config").onsubmit=async event=>{
+    event.preventDefault();
+    const enabled=$("agenda-enabled").checked,start=$("agenda-from").valueAsNumber,end=$("agenda-until").valueAsNumber;
+    const before=scope, message=$("agenda-status");
+    if(start>=end){message.textContent="Choose an end hour later than the start.";return;}
+    const saved=await action(()=>api().configure_next_steps(enabled,start,end));
+    if(before===scope)message.textContent=saved?"Saved on this Mac.":uiError||"Couldn’t save preferences.";
+  };
+
   function paint(){
     const next=state.connected?(capabilities().account_scope||state.email||accountGeneration):null;
     if(scope!==next){
@@ -107,6 +138,8 @@
       if(activeChat || current===null){route.value=choice.value="auto";clearResult();}
       activeChat=current;
     }
+    paintHint();
+    $("agenda-save").disabled=!!localBusy||!!state.global_busy||!regular();
     if(state.project_wait){
       clearTimeout(timer);
       draft=null;
@@ -153,6 +186,9 @@
       meter("API credits",data.spent,data.cap,money),
       el("p",data.active?"caption":"intel-warn",data.active?
         money(data.left)+" estimated remaining until "+date(data.expires)+" UTC.": "Confirm the current grant and renewal date before using either API project."));
+    if(data.settled_private!==undefined)root.append(el("p","caption",
+      "Private · "+money(data.settled_private)+" estimated from usage · "+money(data.pending_private)+" reserved. "+
+      "Free · "+money(data.eligible_value)+" estimated savings if eligible, excluding pending requests."));
     if(data.if_billed)root.append(el("p","caption",
       "Free assumes eligible traffic. If all those calls were billed, estimated standard cost would be "+money(data.if_billed)+". Check the API dashboard’s data sharing incentive tier."));
     const totals=(state.messages||[]).map(m=>m.intelligence).filter(Boolean);
@@ -217,6 +253,11 @@
   }
   open.onclick=$("intel-usage").onclick=()=>{
     if(!state.connected)return;
+    const prefs=state.next_step;
+    $("agenda-enabled").checked=!!prefs?.enabled;
+    $("agenda-from").value=prefs?.start??8;
+    $("agenda-until").value=prefs?.end??21;
+    $("agenda-status").textContent="";
     showDialog("intel-panel");
     panel.scrollTop=0;
     panel.querySelector(".dialog-body").scrollTop=0;
@@ -261,6 +302,7 @@
         output.scrollTop=0;
         result.hidden=false;
         $("main").classList.add("has-local-result");
+        paintHint();
       }else clearResult();
     },
     review(message){

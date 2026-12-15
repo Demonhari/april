@@ -770,7 +770,11 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                     "library":self.store.library_list(self.owner) if self.owner else [],
                     "work_items":self.store.work_list(self.owner) if self.owner else [],
                     "capabilities":capabilities}
-            return self._private_state(result,chat_id,query)
+            result = self._private_state(result,chat_id,query)
+            if self.owner and not temporary and not self._private_chat_id(chat_id):
+                import local_agenda
+                result["next_step"] = local_agenda.next_step(self.store, self.owner, result["reminders"], result["work_items"])
+            return result
 
     def new_chat(self, temporary=False, project=""):
         def action():
@@ -1076,7 +1080,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                             or text is None or resume_run_id or work_id or _automation
                             or self._chat_store(owner, chat_id) is not self.store):
                         raise ChatError("Invalid project turn.")
-                    selected_model = {"slug": model}
+                    selected_model = {"slug": model, "_focused": _project.focused}
                 else:
                     if model not in {m["slug"] for m in self.models}:
                         raise ChatError("Choose an available model.")
@@ -1202,7 +1206,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                 options["_progress_fingerprints"]=[]
                 import context_sources
                 grants={}
-                if selected is self.store and composer_materials and text and not resume_run_id:
+                if selected is self.store and composer_materials and text and not resume_run_id and not selected_model.get("_focused"):
                     from memory_autosave import memory_opted_out
                     if not memory_opted_out(text):
                         grants=context_sources.scope(selected,owner,chat_id,self.connections,options["providers"])
@@ -1222,7 +1226,10 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                     self.pending_workspace=None
                 options["context_trimmed"]=dropped
                 if work_id is not None:options["work_id"]=work_id
-                if selected is self.store:
+                if selected_model.get("_focused"):
+                    from focused_chat import focused_input
+                    prompt = focused_input(selected, owner, prompt)
+                elif selected is self.store:
                     latest_request=next((row["body"] for row in reversed(selected.messages(owner,chat_id)) if row["role"]=="user"),"")
                     context_token=context_sources.active.set(grants)
                     try:
@@ -1362,7 +1369,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                     running.activity=value
                     self.activity = value
             project = options.get("_project")
-            if project is not None and project.route == "free":
+            if project is not None and (project.route == "free" or project.focused):
                 from chat import _stream_round
                 require_current()
                 await _stream_round(project, model, prompt, delta)

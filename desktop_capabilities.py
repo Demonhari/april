@@ -115,7 +115,7 @@ class DesktopCapabilitiesMixin:
                 guide = MacGuide()
             if not self._confirm_native("Enable selected app access?",
                 "\n".join(app["name"] for app in applications) +
-                "\nAPRIL may inspect these selected apps when Desktop is selected for a message. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."
+                "\nAPRIL may inspect these selected apps when Desktop is selected for a message or you run a local window workflow. Switching apps, actions and screenshots require native review. Access ends on sign-out or closing APRIL."
                 + ("\nAllow temporary visual guides for these apps. APRIL can outline a visible control and check its position for up to 10 seconds. Clicks pass through to the app." if guide else "")):
                 return False
             adapter = AppleAccessibility()
@@ -127,6 +127,23 @@ class DesktopCapabilitiesMixin:
             self.desktop = workspace
             return self.desktop.status()
         return self._action(action)
+
+    def desktop_window_workflow(self, grants, query, focus):
+        with self.guard:
+            owner, workspace = self.owner, self.desktop
+            if not owner or not workspace or self.busy or self._private_view_chat:
+                return {"error": "Select Mac apps in an idle regular session first."}
+        # Keep state and Disconnect responsive while the native review is open.
+        try:
+            rows = workspace.window_workflow(owner, grants, query, focus)
+        except DesktopError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            return {"error": "Could not verify the windows. Inspect the apps before starting again."}
+        with self.guard:
+            if owner != self.owner or workspace is not self.desktop or self._private_view_chat:
+                return {"error": "The desktop session changed. Results discarded."}
+            return {"value": rows}
 
     def clear_desktop_guide(self):
         # This only dismisses an overlay. It remains available during tool use.
