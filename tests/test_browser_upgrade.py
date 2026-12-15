@@ -63,7 +63,8 @@ class BrowserReview(unittest.TestCase):
             path = shutil.which("chromium")
         if not path:
             self.skipTest("No Chromium")
-        browser = driver.chromium.launch(executable_path=path)
+        browser = driver.chromium.launch(executable_path=path,
+            args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
         self.addCleanup(browser.close)
         self.page = browser.new_page()
 

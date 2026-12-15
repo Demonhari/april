@@ -175,7 +175,8 @@ class BrowserDialogIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 if os.environ.get("APRIL_REQUIRE_UI_BROWSER") == "1": self.fail("Required Chromium unavailable")
                 self.skipTest("Local Chromium unavailable")
             try:
-                browser = await driver.chromium.launch(executable_path=executable, headless=True)
+                browser = await driver.chromium.launch(executable_path=executable, headless=True,
+                    args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
             except Exception as exc:
                 if os.environ.get("APRIL_REQUIRE_UI_BROWSER") == "1":
                     raise RuntimeError("Required Chromium must be runnable") from exc

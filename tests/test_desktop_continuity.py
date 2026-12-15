@@ -403,7 +403,8 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
             executable=chromium.executable_path if Path(chromium.executable_path).exists() else shutil.which("chromium")
             if not executable:
                 self.skipTest("No Chromium")
-            session._browser=await chromium.launch(executable_path=executable,headless=True)
+            session._browser=await chromium.launch(executable_path=executable,headless=True,
+                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
             session._context=await session._browser.new_context()
             async def reply(route):
                 await route.fulfill(content_type="text/html",body="<script>console.warn('secret');</script>demo")

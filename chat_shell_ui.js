@@ -220,10 +220,18 @@
    const studio=$("studio");if(studio&&studio!==panel&&!studio.hidden)$("studio-close").click();
    open();
   };
+  const leaveStudio=()=>{
+   if(chat!==current||generation!==accountGeneration){onCancel?.();return;}
+   const studio=$("studio");
+   if(studio&&studio!==panel&&!studio.hidden&&window.aprilStudioBusy?.()){
+    dialog("Close GitHub studio?","The running preview or recording will stop.",null)
+     .then(allowed=>{if(allowed)finish();else onCancel?.();});
+   }else finish();
+  };
   const documents=$("documents-dialog");
   if(documents!==panel&&documents.open&&documents.classList.contains("shell-dock")&&editorDirty()){
-   mayLeaveEditor().then(allowed=>{if(allowed)finish();else onCancel?.();});
-  }else finish();
+   mayLeaveEditor().then(allowed=>{if(allowed)leaveStudio();else onCancel?.();});
+  }else leaveStudio();
  };
  window.aprilDockDialog=(panel,onCancel,onOpen)=>{
   if(expanded||state.private_chat||state.private||panel.open)return false;

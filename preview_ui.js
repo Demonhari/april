@@ -132,7 +132,7 @@
       if(!heading)continue;
       const button=el("button","interactive-preview-open","Interactive preview");button.dataset.complete=String(message.status==="complete");
       paintButton(button,capabilities().interactive_preview);
-      button.onclick=async()=>{
+      const openPreview=async()=>{
         const account=scope(),chat=current;
         const opened=await action(()=>api().open_interactive_preview(chat,message.id,block));
         if(!opened)return;
@@ -145,6 +145,12 @@
         status.textContent="Loading preview image…";
         const showControls=()=>{stage.focus();controlState();schedule();};
         if(!window.aprilDockDialog?.(panel,stopPreview,showControls)){panel.showModal();showControls();}
+      };
+      button.onclick=()=>{
+        const studio=$("studio");
+        // Studio shares the preview worker. Ask before replacing its session.
+        if(studio&&!studio.hidden&&window.aprilOpenDock)return window.aprilOpenDock(panel,openPreview);
+        return openPreview();
       };
       heading.append(button);
     }

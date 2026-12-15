@@ -66,7 +66,8 @@ class ActiveDocument(unittest.TestCase):
             path = shutil.which("chromium")
         if not path:
             raise unittest.SkipTest("No Chromium")
-        cls.browser = driver.chromium.launch(executable_path=path)
+        cls.browser = driver.chromium.launch(executable_path=path,
+            args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
         cls.addClassCleanup(cls.browser.close)
         script = (ROOT / "panel.js").read_text()
         cls.source = script[script.index("function navigation("):script.index("let choices=")]

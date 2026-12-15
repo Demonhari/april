@@ -84,6 +84,25 @@ vm.createContext(context);
  }
 ''')
 
+    def test_same_document_discard_rechecks_scope_before_saving(self):
+        self.run_handler(r'''
+ context.api=()=>({save_document:async()=>{calls.push(["save"]);return {value:saved};}});
+ context.draftDocuments.set("draft",{id:"doc2",revision:1,chat:"chat1"});
+ for(const boundary of ["cancel","chat","account","editor"]){
+  calls.length=0;context.current="chat1";
+  context.editor={id:"doc2",chat:"chat1",title:"Saved title",body:"Saved body"};
+  const saving=context.saveDraftBlock("draft",10,"Saved draft","Saved body",{});
+  assert.equal(confirmations.length,1);assert.equal(calls.length,0);
+  if(boundary==="chat")context.current="chat2";
+  if(boundary==="account")context.accountGeneration++;
+  if(boundary==="editor")context.editor={id:"doc3",chat:"chat1"};
+  confirmations.shift()(boundary!=="cancel");await saving;
+  assert.equal(calls.length,0);
+  assert.equal(nodes["document-title"].value,"Unsaved title");
+  assert.equal(nodes["document-body"].value,"Unsaved body");
+ }
+''')
+
 
 @unittest.skipUnless(shutil.which("node"),"Node is unavailable")
 class DockTransitionTests(unittest.TestCase):
@@ -137,6 +156,32 @@ vm.createContext(context);
   confirmations.shift()(true);await completed;
   assert.equal(cancelled,1);assert.equal(next.open,false);assert.equal(documents.open,true);assert.equal(events.length,0);
  }
+''')
+
+    def test_studio_confirmation_cancels_on_decline_or_changed_scope(self):
+        self.run_handler(r'''
+ const prompts=[];
+ context.dialog=(title,note,value)=>{prompts.push([title,note,value]);return new Promise(resolve=>confirmations.push(resolve));};
+ context.window.aprilStudioBusy=()=>true;
+ documents.open=false;studio.hidden=false;
+ for(const boundary of ["cancel","chat","account"]){
+  context.current="chat1";events.length=0;
+  let cancelled=0,finish;
+  const completed=new Promise(resolve=>{finish=resolve;});
+  assert.equal(context.window.aprilDockDialog(next,()=>{cancelled++;finish();},()=>{events.push("unexpected open");finish();}),true);
+  assert.equal(confirmations.length,1);assert.equal(studio.hidden,false);
+  assert.deepStrictEqual(prompts.at(-1),["Close GitHub studio?","The running preview or recording will stop.",null]);
+  if(boundary==="chat")context.current="chat2";else if(boundary==="account")context.accountGeneration++;
+  confirmations.shift()(boundary!=="cancel");await completed;
+  assert.equal(cancelled,1);assert.equal(next.open,false);assert.equal(studio.hidden,false);assert.equal(events.length,0);
+ }
+ context.current="chat1";
+ let finish;
+ const completed=new Promise(resolve=>{finish=resolve;});
+ context.window.aprilDockDialog(next,()=>{throw Error("Accepted Studio transition was cancelled");},finish);
+ confirmations.shift()(true);await completed;
+ assert.equal(studio.hidden,true);assert.equal(next.open,true);
+ assert.equal(events.join(","),"studio closed,preview opened");
 ''')
 
 

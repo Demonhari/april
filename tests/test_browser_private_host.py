@@ -137,7 +137,8 @@ class IsolatedFrameTests(unittest.TestCase):
             if not path:
                 self.skipTest("No Chromium")
             browser=driver.chromium.launch(executable_path=path,
-                args=["--site-per-process","--enable-features=IsolateSandboxedIframes"])
+                args=["--site-per-process","--enable-features=IsolateSandboxedIframes",
+                      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
             try:
                 context=configure_context(browser)
                 page=context.new_page()

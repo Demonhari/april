@@ -132,7 +132,8 @@ class BrowserHarness(unittest.TestCase):
                 raise RuntimeError("APRIL_REQUIRE_UI_BROWSER requires an installed Chromium browser")
             raise unittest.SkipTest("An offline Chromium browser is not installed")
         try:
-            cls.browser=cls.playwright.chromium.launch(executable_path=executable,headless=True)
+            cls.browser=cls.playwright.chromium.launch(executable_path=executable,headless=True,
+                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])
         except Exception as exc:
             cls.playwright.stop()
             if os.environ.get("APRIL_REQUIRE_UI_BROWSER")=="1":
@@ -422,6 +423,57 @@ class ChatShellBrowserTests(BrowserHarness):
         self.assertEqual(page.evaluate("[uiDocs.doc1.title,uiDocs.doc1.body,uiDocs.doc1.revision]"),
                          ["Generated draft","Saved draft text",2])
 
+    def reload_saved_draft_with_dirty_editor(self):
+        page=self.page;self.show_workspace_draft(112)
+        page.get_by_role("button",name="Save to workspace",exact=True).click()
+        page.get_by_role("button",name="Saved · open document",exact=True).click()
+        page.wait_for_function("editor.id==='doc2' && !localBusy")
+        page.evaluate("select(null)")
+        page.wait_for_function("current===null && !state.current_valid && !localBusy")
+        page.evaluate("select('chat1')")
+        page.wait_for_function("current==='chat1' && state.current_valid && !localBusy")
+        page.locator("#documents").click()
+        page.locator("#document-list .document-item").filter(has_text="Generated draft").click()
+        page.wait_for_function("editor.id==='doc2' && !localBusy")
+        page.locator(".draft-text").fill("Revised draft text")
+        page.locator("#document-title").fill("Unsaved document title")
+        page.locator("#document-body").fill("Unsaved document text")
+
+    def test_same_document_draft_save_requires_discard_approval(self):
+        page=self.page;self.reload_saved_draft_with_dirty_editor()
+        saves=page.evaluate("uiCalls.filter(call=>call.name==='save_document').length")
+        button=page.get_by_role("button",name="Save to workspace",exact=True)
+        button.click();page.locator('#modal button[value="cancel"]').click()
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>call.name==='save_document').length"),saves)
+        self.assertEqual(page.evaluate("editor.id"),"doc2")
+        self.assertEqual(page.locator("#document-title").input_value(),"Unsaved document title")
+        self.assertEqual(page.locator("#document-body").input_value(),"Unsaved document text")
+        self.assertEqual(page.evaluate("uiDocs.doc2.body"),"Saved draft text")
+        button.click();page.locator("#modal-confirm").click()
+        page.wait_for_function("editor.id==='doc2' && editor.revision===2 && !localBusy")
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>call.name==='save_document').length"),saves+1)
+        self.assertEqual(page.locator("#document-title").input_value(),"Generated draft")
+        self.assertEqual(page.locator("#document-body").input_value(),"Revised draft text")
+        self.assertEqual(page.evaluate("uiDocs.doc2.body"),"Revised draft text")
+        self.assertFalse(page.evaluate("editorDirty()"))
+
+    def test_confirmed_same_document_save_preserves_new_pending_edits(self):
+        page=self.page;self.reload_saved_draft_with_dirty_editor()
+        page.evaluate("uiHoldActions=['save_document']")
+        page.get_by_role("button",name="Save to workspace",exact=True).click()
+        page.locator("#modal-confirm").click()
+        page.wait_for_function("!!uiPendingActions.save_document")
+        self.assertEqual(page.locator("#document-body").input_value(),"Saved draft text")
+        page.locator("#document-title").fill("New title while saving")
+        page.locator("#document-body").fill("New text while saving")
+        page.evaluate("uiHoldActions=[];uiPendingActions.save_document({value:true})")
+        page.get_by_role("button",name="Saved · open document",exact=True).wait_for(state="visible")
+        self.assertEqual(page.locator("#document-title").input_value(),"New title while saving")
+        self.assertEqual(page.locator("#document-body").input_value(),"New text while saving")
+        self.assertEqual(page.evaluate("[editor.id,editor.revision]"),["doc2",1])
+        self.assertTrue(page.evaluate("editorDirty()"))
+        self.assertEqual(page.evaluate("[uiDocs.doc2.body,uiDocs.doc2.revision]"),["Revised draft text",2])
+
     def test_save_draft_preserves_body_changed_while_save_is_pending(self):
         self.assert_pending_save_keeps_editor("#document-body","Edited while saving")
 
@@ -493,6 +545,31 @@ class ChatShellBrowserTests(BrowserHarness):
                 self.assertFalse(page.locator("#shell-code-dialog").evaluate("node=>node.open"))
                 self.assert_panel_fits("#studio")
                 page.locator("#studio-close").click()
+
+    def test_studio_work_in_progress_requires_confirmation_before_documents(self):
+        page=self.page
+        page.locator("#studio-open").click()
+        page.locator("#studio-text").evaluate("node=>node.value='Preserve this revision text'")
+        self.assertTrue(page.evaluate("window.aprilStudioBusy()"))
+        page.locator("#documents").click()
+        self.assertEqual(page.locator("#modal-title").inner_text(),"Close GitHub studio?")
+        self.assertEqual(page.locator("#modal-note").inner_text(),"The running preview or recording will stop.")
+        page.locator('#modal button[value="cancel"]').click()
+        self.assertFalse(page.locator("#studio").is_hidden())
+        self.assertEqual(page.locator("#studio-text").input_value(),"Preserve this revision text")
+        self.assertFalse(page.locator("#documents-dialog").evaluate("node=>node.open"))
+        page.locator("#documents").click();page.locator("#modal-confirm").click()
+        page.wait_for_function("document.getElementById('studio').hidden && document.getElementById('documents-dialog').open")
+        self.assertEqual(page.locator("#studio-text").input_value(),"")
+        self.assertFalse(page.evaluate("window.aprilStudioBusy()"))
+
+    def test_empty_studio_closes_for_documents_without_confirmation(self):
+        page=self.page
+        page.locator("#studio-open").click()
+        self.assertFalse(page.evaluate("window.aprilStudioBusy()"))
+        page.locator("#documents").click()
+        page.wait_for_function("document.getElementById('studio').hidden && document.getElementById('documents-dialog').open")
+        self.assertFalse(page.locator("#modal").evaluate("node=>node.open"))
 
     def test_compact_navigation_and_composer_keep_original_controls(self):
         page=self.page

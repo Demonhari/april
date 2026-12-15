@@ -756,12 +756,21 @@ async function saveEditor(){
 async function saveDraftBlock(key,messageId,title,body,button){
  let target=draftDocuments.get(key);
  if(!target&&pendingDocumentRevision?.chat===current&&pendingDocumentRevision.message_id===messageId)target=pendingDocumentRevision;
- const chat=current,beforeEditor=editor,beforeTitle=$("document-title").value,beforeBody=$("document-body").value;
+ const chat=current,generation=accountGeneration;
+ if($("documents-dialog").open&&editorDirty()&&target?.id&&editor?.id===target.id){
+  const confirmedEditor=editor;
+  if(!await mayLeaveEditor())return;
+  if(chat!==current||generation!==accountGeneration||editor!==confirmedEditor)return;
+  // The owner approved discarding these edits. Restore the saved baseline
+  // before waiting, so new edits made during the save still remain dirty.
+  $("document-title").value=editor.title;$("document-body").value=editor.body;updateEditorNotice();
+ }
+ const beforeEditor=editor,beforeTitle=$("document-title").value,beforeBody=$("document-body").value;
  const result=await action(()=>api().save_document(chat,title,body,target?.id||null,target?.revision||null));
  if(result){
   draftDocuments.set(key,{id:result.id,revision:result.revision,chat});if(target===pendingDocumentRevision)pendingDocumentRevision=null;
   const preserveEditor=chat!==current||editor!==beforeEditor||$("document-title").value!==beforeTitle||$("document-body").value!==beforeBody||
-   ($("documents-dialog").open&&editorDirty()&&editor.id!==result.id);
+   ($("documents-dialog").open&&editorDirty());
   if(!preserveEditor)await useDocument(result);
   button.textContent="Saved · open document";
   button.onclick=async()=>{

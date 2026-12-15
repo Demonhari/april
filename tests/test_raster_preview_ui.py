@@ -14,12 +14,16 @@ window.previewTestRaster=PREVIEW_RASTER;
 let previewTestCounter=0,previewTestSequence=0;
 const priorPreviewApi=window.pywebview.api;
 window.pywebview.api=new Proxy(priorPreviewApi,{get:(target,name)=>{
- if(!["open_interactive_preview","close_interactive_preview","preview_frame","preview_input"].includes(name))return target[name];
+ if(!["open_interactive_preview","close_interactive_preview","preview_frame","preview_input","repository_preview","preview_demo"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args,time:performance.now()});
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
   if(name==="open_interactive_preview"){
    const session={session_id:"preview-session-"+(++previewTestCounter),active:true};uiState.capabilities.interactive_preview.session=session;return {value:structuredClone(session)};
+  }
+  if(name==="repository_preview"){
+   const session={session_id:"studio-session",active:true,repository:args[1],branch:args[2],commit:"b".repeat(40),count:1,omitted:0};
+   uiState.capabilities.interactive_preview.session=session;return {value:structuredClone(session)};
   }
   if(name==="close_interactive_preview"){
    if(args[0]&&uiState.capabilities.interactive_preview.session?.session_id!==args[0])return {error:"Stale preview"};
@@ -27,6 +31,10 @@ window.pywebview.api=new Proxy(priorPreviewApi,{get:(target,name)=>{
   }
   if(name==="preview_frame")return {value:{...previewTestRaster,sequence:++previewTestSequence}};
   if(name==="preview_input")return {value:{active:true}};
+  if(name==="preview_demo"){
+   if(uiState.capabilities.interactive_preview.session?.session_id!==args[0])return {error:"Stale preview"};
+   return {value:args[1]==="frame"?1:true};
+  }
  };
 }});
 '''.replace("PREVIEW_RASTER",json.dumps(raster()))
@@ -142,6 +150,47 @@ class RasterPreviewDockBrowserTests(BrowserHarness):
         self.assertEqual(self.page.evaluate("editor.id"),"doc1")
         self.assertEqual(self.page.locator("#document-title").input_value(),"Unsaved preview title")
         self.assertEqual(self.page.locator("#document-body").input_value(),"Unsaved preview paragraph")
+
+    def test_studio_leave_approval_precedes_replacing_its_active_preview(self):
+        page=self.page
+        page.locator("#studio-open").click()
+        page.locator("#studio-repo").fill("example/project")
+        page.locator("#studio-run").click()
+        page.wait_for_function("!document.getElementById('studio-screen').hidden")
+        page.locator("#studio-text").fill("Keep this pending Studio text")
+        page.locator("#studio-record").click()
+        page.wait_for_function("document.getElementById('studio-record').textContent.startsWith('Save demo')")
+        self.assertTrue(page.evaluate("window.aprilStudioBusy()"))
+
+        page.locator(".interactive-preview-open").click()
+        page.wait_for_function("document.getElementById('modal').open")
+        self.assertEqual(page.locator("#modal-title").inner_text(),"Close GitHub studio?")
+        self.assertEqual(page.locator("#modal-note").inner_text(),"The running preview or recording will stop.")
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>['open_interactive_preview','close_interactive_preview'].includes(call.name))"),[])
+        self.assertEqual(page.evaluate("uiState.capabilities.interactive_preview.session.session_id"),"studio-session")
+        page.locator('#modal button[value="cancel"]').click()
+        page.wait_for_function("!document.getElementById('modal').open")
+        self.assertFalse(page.locator("#studio").evaluate("node=>node.hidden"))
+        self.assertEqual(page.locator("#studio-text").input_value(),"Keep this pending Studio text")
+        self.assertTrue(page.locator("#studio-record").inner_text().startswith("Save demo"))
+        self.assertEqual(page.evaluate("uiState.capabilities.interactive_preview.session.session_id"),"studio-session")
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>['open_interactive_preview','close_interactive_preview'].includes(call.name))"),[])
+
+        page.locator(".interactive-preview-open").click()
+        page.locator("#modal-confirm").click()
+        page.wait_for_function("""() => {
+            const image=document.getElementById('interactive-preview-image');
+            return document.getElementById('interactive-preview-dialog').open && image.complete &&
+                image.naturalWidth===1100 && image.naturalHeight===760;
+        }""")
+        self.assertTrue(page.locator("#studio").evaluate("node=>node.hidden"))
+        self.assertEqual(page.locator("#studio-text").input_value(),"")
+        self.assertFalse(page.locator("#modal").evaluate("node=>node.open"))
+        self.assertEqual(page.evaluate("uiCalls.filter(call=>['open_interactive_preview','close_interactive_preview'].includes(call.name)).map(({name,args})=>({name,args}))"),[
+            {"name":"close_interactive_preview","args":["studio-session"]},
+            {"name":"open_interactive_preview","args":["chat1",21,0]},
+        ])
+        self.assertEqual(page.evaluate("uiState.capabilities.interactive_preview.session.session_id"),"preview-session-1")
 
     def test_cancelled_dock_closes_prepared_preview_without_losing_edits(self):
         page=self.page;self.open_dirty_document()

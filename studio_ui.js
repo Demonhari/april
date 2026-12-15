@@ -33,6 +33,7 @@
   $("main").after(panel);
   const note=$("studio-note"), image=$("studio-image"), prs=$("studio-prs");
   let seq=0, scope="", active=null, running=false, recording=false, refresh=false;
+  window.aprilStudioBusy=()=>!panel.hidden&&(running||!!active||recording||!!$("studio-text").value.trim());
   const feedback=(on)=>{$("studio-annotate").setAttribute("aria-pressed",String(on));image.style.cursor=on?"crosshair":"pointer";};
   let picking=false, selected=0, drag=null, dragged=false;
   const design=$("studio-design"), prop=$("design-prop"), rules=$("design-css");

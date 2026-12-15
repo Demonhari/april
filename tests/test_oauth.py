@@ -3,6 +3,7 @@ import errno
 import fcntl
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -126,16 +127,20 @@ class RefreshLockTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_at_acquisition_handoff_releases_the_descriptor(self):
         acquire = chatgpt_signin._acquire_shared_refresh_lock
-        loop = asyncio.get_running_loop()
+        acquired, cancelled = threading.Event(), threading.Event()
 
-        def cancel_after_acquiring():
+        def acquire_then_wait_for_cancel():
             descriptor = acquire()
             self.descriptors.append(descriptor)
-            loop.call_soon_threadsafe(task.cancel)
+            acquired.set()
+            cancelled.wait(2)  # hand the descriptor back only after the waiter is cancelled
             return descriptor
 
-        with patch("services.tri_triag.chatgpt_signin._acquire_shared_refresh_lock", cancel_after_acquiring):
+        with patch("services.tri_triag.chatgpt_signin._acquire_shared_refresh_lock", acquire_then_wait_for_cancel):
             task = asyncio.create_task(self.account.access_token())
+            self.assertTrue(await asyncio.to_thread(acquired.wait, 2))
+            task.cancel()
+            cancelled.set()
             with self.assertRaises(asyncio.CancelledError):
                 await task
             await self.assert_lock_available()
