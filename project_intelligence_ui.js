@@ -25,7 +25,7 @@
   result.append(details,actions);
   document.querySelector(".composer").before(result);
   const captions={
-    auto:"Local calculations, time and reminders. Other messages use ChatGPT unless you allow API suggestions below. Only a fresh standalone question can prompt for Free.",
+    auto:"Local commands stay on this Mac. With API routing enabled, new public questions can use Free. Follow-ups can use Private credits. Check the destination before sending.",
     local:"Runs on the Mac without adding to chat history. Try 8 * 12, date, list reminders or remind me in 5 minutes to stretch.",
     free:"One public message at a time. OpenAI can use this text and the reply for training. No history, memory, attachments or tools. Overages and ineligible calls can cost credits.",
     private:"Uses APRIL API credits with chat context and selected local tools. This is a cloud request. Use ChatGPT for web, image generation, desktop or coding execution.",
@@ -38,6 +38,57 @@
   const date=v=>new Date(v*1000).toISOString().slice(0,10);
   const regular=()=>state.connected&&!state.private&&!state.private_chat&&!state.temporary;
   const mode=()=>regular()?route.value:"chatgpt";
+
+  const notice=el("div","caption");
+  notice.id="intel-next";
+  notice.setAttribute("role","status");
+  notice.hidden=true;
+  document.querySelector(".composer").before(notice);
+  let draft=null, timer;
+  function showNotice(title="",detail=""){
+    if(title&&notice.textContent===title+" · "+detail)return;
+    notice.replaceChildren();
+    if(title)notice.append(el("strong","",title),document.createTextNode(" · "+detail));
+    notice.hidden=!title;
+  }
+  function describe(value){
+    const warning=value.warnings?.length?" "+value.warnings.join(" "):"";
+    if(value.route==="free")showNotice("Free","This message only. OpenAI may train on it and the reply. Charges possible."+warning);
+    else if(value.route==="private")showNotice("Private","Uses credits with chat, memory, selected files and tools. Est. "+money(value.left)+" left."+warning);
+    else if(value.route==="local")showNotice("On this Mac","No API usage");
+    else showNotice("ChatGPT","Uses your plan");
+  }
+  function previewDraft(text,options){
+    const project=$("project-filter").value;
+    const enabled=options.intelligence==="free"||options.intelligence==="private"||
+      (options.intelligence==="auto"&&options.auto_route&&state.api_auto);
+    const key=enabled&&JSON.stringify([scope,current,project,text,options,state.pending_files,state.pending_workspace,state.messages?.length]);
+    if(key&&draft?.key===key)return draft;
+    clearTimeout(timer);
+    draft=null;
+    showNotice();
+    if(!key||(!text&&!state.pending_files?.length))return null;
+    notice.hidden=false; // Reserve one line while typing so the composer stays put.
+    // Only the local bridge sees drafts. Resolve the destination before sending,
+    // and ignore delayed replies belonging to older text, accounts or chats.
+    const chat=current;
+    const item={key};
+    item.load=()=>item.promise??=(async()=>{
+      try{
+        const reply=await api().intelligence_preview(chat,project,text,options);
+        if(item!==draft)return;
+        if(reply?.error)return {error:reply.error};
+        if(reply?.value&&Object.prototype.hasOwnProperty.call(titles,reply.value.route)){
+          describe(reply.value);
+          return reply;
+        }
+      }catch{}
+      return {error:"Couldn’t check the destination. Your draft was kept."};
+    })();
+    draft=item;
+    timer=setTimeout(item.load,150);
+    return item;
+  }
 
   function paint(){
     const next=state.connected?(capabilities().account_scope||state.email||accountGeneration):null;
@@ -55,6 +106,14 @@
     if(activeChat!==current){
       if(activeChat || current===null){route.value=choice.value="auto";clearResult();}
       activeChat=current;
+    }
+    if(state.project_wait){
+      clearTimeout(timer);
+      draft=null;
+      showNotice("Waiting for Keychain",state.project_wait==="free"?"APRIL-FREE":"APRIL");
+    }else if(!localBusy){
+      const text=$("input").value.trim();
+      previewDraft(text,regular()&&!state.busy?composerOptions(text):{});
     }
     open.hidden=!state.connected||!!state.private_chat||!!state.private;
     open.disabled=!!localBusy;
@@ -103,6 +162,7 @@
       spend.value=data.grant?(data.grant/100).toFixed(2):"";
       expiry.value=data.active?date(data.expires):"";
       automatic.checked=data.auto;
+      state.api_auto=data.auto;
     }
     const keys=$("intel-keys");
     keys.replaceChildren();
@@ -183,6 +243,16 @@
     },
     independent:()=>["free","private","local"].includes(mode()),
     options:()=>regular()?{intelligence:route.value,api_model:choice.value}:{},
+    async prepare(text,options){
+      const item=previewDraft(text,options);
+      if(!item)return;
+      clearTimeout(timer);
+      const reply=await item.load();
+      if(item!==draft||!reply)return "The draft changed. Check it before sending.";
+      if(reply.error){draft=null;return reply.error;}
+      options.displayed_destination=[reply.value.route,reply.value.model??null];
+    },
+    invalidate(){clearTimeout(timer);draft=null;showNotice();},
     sent(response,text){
       if(response.local_result!==undefined){
         prompt.textContent=text;

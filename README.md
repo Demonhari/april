@@ -6,6 +6,9 @@ Open the **Auto** button next to APRIL or go to **Settings → Account → Intel
 The [project setup guide](docs/INTELLIGENCE_AND_USAGE.md) explains native Keychain entry,
 the two project roles, local commands, daily counters and monthly safety limits.
 Existing ChatGPT sign-in works without setting up any API keys.
+With API routing enabled, check the destination above the composer before sending.
+Send or Return approves that message without a second APRIL popup. Free shares text
+for model improvement. Follow-ups in Auto can use Private credits with chat context.
 
 ## Chat window
 

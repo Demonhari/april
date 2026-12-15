@@ -50,7 +50,7 @@ def save_key(backend, owner, route, secret):
 class ProjectKeys:
     """Native, per-Bridge cache. Only foreground actions may open Keychain.
 
-    Bridge.guard serializes approvals and edits. Workers only redeem an opaque
+    The bridge serializes foreground lookups and edits. Workers only redeem an opaque
     ticket for the same account, project and key generation. A late 401 cannot
     invalidate a replacement, and a locked turn cannot silently unlock again.
     """
@@ -59,6 +59,11 @@ class ProjectKeys:
         self._lock = threading.Lock()
         self._entries = {}
         self._generation = 0
+
+    @property
+    def generation(self):
+        with self._lock:
+            return self._generation
 
     def clear(self):
         with self._lock:

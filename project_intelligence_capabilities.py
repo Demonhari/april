@@ -5,7 +5,7 @@ import threading
 
 from chat import ChatError, Store
 from generation import generation_options
-from intelligence_budget import FULL, MINI, NANO, configure, overview, dollars
+from intelligence_budget import FULL, MINI, NANO, auto_enabled, configure, overview, preview_limits, dollars
 from local_tools import calculate
 from native_secrets import secret_prompt
 from project_access import PROJECTS, MODELS, ProjectSession
@@ -121,7 +121,8 @@ class ProjectIntelligenceMixin:
             if not self._confirm_native("Confirm local API limits?",
                     f"Allow up to 90% of ${cents/100:.2f} through the start of {expiry} UTC. "
                     "This Mac estimates usage. Other apps, non-eligible calls and provider charges may differ. "
-                    + ("Auto can propose Free or Private. Each API turn requires confirmation." if use_auto else
+                    + ("Auto sends eligible new public questions through Free, which shares data for training. "
+                       "Other eligible messages use Private credits. Check the destination above the composer before sending." if use_auto else
                        "Auto will keep using local commands and your ChatGPT plan.")):
                 return False
             if owner != self.owner:
@@ -154,10 +155,22 @@ class ProjectIntelligenceMixin:
             return "Reminder set for " + label
         raise ChatError("Local supports arithmetic, time, date, list reminders and ‘Remind me in 10 minutes to …’.")
 
-    def _choose_intelligence(self, chat_id, text, model, raw):
-        owner = self._require()
-        raw = dict(raw)
-        route = raw.pop("intelligence")
+    def intelligence_preview(self, chat_id, new_project, text, settings):
+        """Local destination only. Never unlock, reserve, retrieve history or send."""
+        # Draft updates must not reset errors or change the active chat.
+        with self.guard:
+            if self._exclusive_busy():
+                return {"error": "Wait for the current action to finish."}
+            if not isinstance(settings, dict) or not isinstance(new_project, str):
+                return {"error": "Invalid message settings."}
+            try:
+                preview, _ = self._destination(self._require(), chat_id, new_project, text, dict(settings))
+                return {"value": preview}
+            except ChatError as exc:
+                return {"error": str(exc)}
+
+    def _destination(self, owner, chat_id, new_project, text, raw):
+        route = raw.pop("intelligence", None)
         quality = raw.pop("api_model", "auto")
         if route not in ("free", "private", "local", "auto", "chatgpt") or not isinstance(text, str):
             raise ChatError("Invalid intelligence selection.")
@@ -165,28 +178,30 @@ class ProjectIntelligenceMixin:
         text = text.strip()
         if CREDENTIAL.search(text):
             raise ChatError("Remove credentials from your message. Use the native Keychain prompt for API keys.")
-        selected = self._chat_store(owner, chat_id)
+        selected = self.store if chat_id is None else self._chat_store(owner, chat_id)
         normal = selected is self.store and not self._voice_context
         materials = bool(self.pending_files or self.pending_workspace or any(options.get(k) for k in RICH))
         plain = normal and not materials and options.get("mode", "chat") == "chat"
-        kind = local_kind(text)
-        if route == "local" or (route == "auto" and plain and kind):
+        if route == "local" or (route == "auto" and plain and local_kind(text)):
             if not plain:
                 raise ChatError("Use Local in a regular text chat without selected tools or attachments.")
-            return {"value": True, "local_result": self._local_result(owner, text, kind)}
+            return {"route": "local"}, options
         if route == "auto":
             if (not normal or any(options.get(k) for k in PLAN_ONLY) or options.get("guided_auto")
                     or options.get("smart_web") or options.get("route_skills") or options.get("effort", "auto") != "auto"
-                    or not options.get("auto_route") or not overview(self.store, owner)["auto"]):
+                    or not options.get("auto_route") or not auto_enabled(self.store, owner)):
                 route = "chatgpt"
             else:
-                with selected.lock:
-                    project = selected._require(owner, chat_id)["project"]
-                    fresh = not project and not selected.messages(owner, chat_id)
+                fresh = not new_project
+                if chat_id is not None:
+                    with selected.lock:
+                        project = selected._require(owner, chat_id)["project"]
+                        fresh = not project and not selected.db.execute(
+                            "SELECT 1 FROM messages WHERE chat_id=? LIMIT 1", (chat_id,)).fetchone()
                 route = ("free" if plain and fresh and PUBLIC.match(text) and len(text) <= 1200
                          and not PROTECTED.search(text) else "private")
         if route == "chatgpt":
-            return self._start(chat_id, text, model, raw)
+            return {"route": route}, options
         if not normal:
             raise ChatError("API projects are for standard saved chats only. Keep voice and vault chats on ChatGPT.")
         if route == "free" and (not plain or not text or len(text) > 2400 or PROTECTED.search(text)):
@@ -194,32 +209,61 @@ class ProjectIntelligenceMixin:
         if route == "private" and any(options.get(k) for k in PLAN_ONLY):
             raise ChatError("Use ChatGPT for web, desktop, browser, image generation, parallel work or local coding execution.")
         selected_model = pick_model(route, quality, text, options, materials)
-        limits = overview(self.store, owner)
+        limits = preview_limits(self.store, owner)
         if not limits["active"]:
             raise ChatError("Confirm your API grant and renewal in Intelligence & Usage first.")
-        if route == "free":
-            question = ("OpenAI may use this text and its reply for training. Share only public material you can authorise. "
-                        "No history, tools or memory. Non-eligible requests may cost credits.\n\n" + text)
-        else:
-            question = ("This uses API credits. Includes this chat, relevant memory and selected files and tools. "
-                        "Up to 12 Responses API requests. No automatic continuations or hosted web search. "
-                        f"Estimated API budget left on this Mac: ${limits['left']:.2f}.")
-        if limits["warnings"]:
-            question = " ".join(limits["warnings"]) + "\n\n" + question
-        if not self._confirm_native("Send via " + PROJECTS[route] + " · " + selected_model + "?", question):
-            raise ChatError("Cancelled. Nothing was sent.")
-        if owner != self.owner or self._chat_busy(chat_id):
-            raise ChatError("Account or chat changed. Review again.")
-        project = ProjectSession(self.store, self._project_keys, owner, route, selected_model,
-                                 lambda: self.owner, text if route == "free" else None)
-        if route == "free":
-            return self._shared_text_turn(owner, chat_id, text, project)
-        # The user approved one bounded key-backed task. Never let extra
-        # model-based features, auto-resume or automatic tool selection expand it.
-        for key in ("long_session", "auto_continue", "guided_auto", "smart_web", "route_skills"):
-            options.pop(key, None)
-        options["effort"] = "auto"
-        return self._start(chat_id, text, selected_model, options, _project=project)
+        return {"route": route, "model": selected_model,
+                "warnings": limits["warnings"], "left": limits["left"]}, options
+
+    def _project_context(self, owner, chat_id):
+        # The app must remain responsive during a system password prompt. Check
+        # the session, conversation and selected materials again after it ends.
+        if (self.owner != owner or self._voice_context or self._private_view_chat or
+                self._private_closed or self._chat_busy(chat_id) or self._chat_store(owner, chat_id) is not self.store):
+            raise ChatError("Account or chat changed. Check the draft again.")
+        with self.store.lock:
+            chat = tuple(self.store._require(owner, chat_id))
+        return (self._project_keys.generation, chat, tuple(map(id, self.pending_files)), id(self.pending_workspace))
+
+    def _send_intelligence(self, chat_id, text, model, settings):
+        with self.guard:
+            if self._exclusive_busy() or self._chat_busy(chat_id):
+                raise ChatError("Wait for the current task to finish.")
+            self.error = ""
+            owner = self._require()
+            raw = dict(settings)
+            displayed = raw.pop("displayed_destination", None)
+            destination, options = self._destination(owner, chat_id, "", text, raw)
+            route = destination["route"]
+            # Send is the approval. Never silently switch a displayed Free
+            # message to Private credits (or the reverse) after an edit.
+            if (route in PROJECTS or displayed is not None) and displayed != [route, destination.get("model")]:
+                raise ChatError("The destination changed. Check the label above your message and send again.")
+            text = text.strip()
+            if route == "local":
+                return {"value": True, "local_result": self._local_result(owner, text, local_kind(text))}
+            if route == "chatgpt":
+                return self._start(chat_id, text, model, raw)
+            context = self._project_context(owner, chat_id)
+            self._project_wait = route
+        try:
+            project = ProjectSession(self.store, self._project_keys, owner, route, destination["model"],
+                                     lambda: self.owner, text if route == "free" else None)
+        except BaseException:
+            with self.guard:
+                self._project_wait = ""
+            raise
+        with self.guard:
+            self._project_wait = ""
+            if self._project_context(owner, chat_id) != context:
+                raise ChatError("Session locked or chat changed. Check your draft and send again.")
+            if route == "free":
+                return self._shared_text_turn(owner, chat_id, text, project)
+            # One bounded API turn. Never auto-resume or expand tool selection.
+            for key in ("long_session", "auto_continue", "guided_auto", "smart_web", "route_skills"):
+                options.pop(key, None)
+            options["effort"] = "auto"
+            return self._start(chat_id, text, project.model, options, _project=project)
 
     def _shared_text_turn(self, owner, chat_id, text, project):
         # No WorkspaceStore.begin_turn: it performs retrieval and memory extraction.

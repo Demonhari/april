@@ -6,7 +6,7 @@ Only the named owner-facing operations below are exported.
 """
 
 UI_METHODS = frozenset("""
-intelligence_key intelligence_budget intelligence_usage
+intelligence_key intelligence_budget intelligence_usage intelligence_preview
 accept_work add_reminder add_work_item approve_external_action approve_git_change
 set_responsibility_rule schedule_template responsibility_timer persistent_task begin_capture capture_progress meeting_events meeting_summary activity_log workflow_skill run_demonstration
 forget_preview_data development_report local_site_preview repository_preview cancel_repository_preview preview_demo review_marks pull_requests watch_pull gitlab_review restricted_analysis stop_analysis_copy

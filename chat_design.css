@@ -431,6 +431,12 @@ body[data-shell-expanded=true] #account-actions button .glyph { display: none; }
 }
 #main > header #intel-open[data-source=free] { background: #dfa32324; color: var(--ink); }
 body.intel-independent :is(#model-picker, #model, #refresh) { display: none !important; }
+#intel-next {
+  box-sizing: border-box; width: min(100%, 768px); margin: 0 auto 8px;
+  padding: 0 12px; font-size: 13px; line-height: 1.45; color: var(--muted);
+}
+#intel-next:empty { min-height: 1.45em; }
+#intel-next strong { color: var(--ink); font-weight: 550; }
 #intel-panel {
   width: min(620px, 95vw); border-radius: 20px; border-color: var(--outline); box-shadow: var(--shell-shadow);
 }

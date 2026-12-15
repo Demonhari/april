@@ -144,8 +144,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
      <label>Cycle grant in USD<input id="intel-amount" required type="number" min="0.01" max="100" step="0.01" placeholder="41.00"></label>
      <label>Next renewal (UTC)<input id="intel-expiry" required type="date"></label>
     </div>
-    <label class="intel-check"><input id="intel-auto" type="checkbox"> Let Auto suggest API projects for new turns</label>
-    <p class="caption">Confirm each API turn. Re-enter the grant at renewal. APRIL stops at 90% of the recorded grant or daily token allowance. These estimates exclude usage by other apps, other APRIL features and provider adjustments. Verify charges in the API dashboard.</p>
+    <label class="intel-check"><input id="intel-auto" type="checkbox"> Let Auto use Free or Private for eligible messages</label>
+    <p class="caption">Check the destination above the composer. Send approves sharing or credit use for that message. Re-enter the grant at renewal. APRIL stops at 90% of the recorded grant or daily token allowance. These estimates exclude usage by other apps, other APRIL features and provider adjustments. Verify charges in the API dashboard.</p>
     <button id="intel-save" type="submit" class="primary">Save limits</button>
    </form>
   </section>
@@ -338,7 +338,7 @@ function paintControls(){
  $("stop").hidden=!state.busy||!state.messages.some(m=>m.status==="streaming");
  $("hint").textContent=state.signing_in?"Finish signing in with ChatGPT in your browser…":state.connected?(ready?"Ask anything to get started.":state.models_refreshing||state.models_refresh_due?"Loading ChatGPT models…":"Refresh models or reconnect to continue."):"Continue with ChatGPT to start a conversation.";
  $("error").textContent=uiError||state.error||state.models_notice||(ready&&!model()?"Your previous model is unavailable. Choose a model to continue.":"")||(state.signing_in?(state.messages.length?"Finish signing in with ChatGPT in your browser…":""):
-  busy&&!followup&&!$("send").hidden?(state.connected&&!ready?"Loading ChatGPT models…":"Connecting or loading…"):"");
+  busy&&!state.project_wait&&!followup&&!$("send").hidden?(state.connected&&!ready?"Loading ChatGPT models…":"Connecting or loading…"):"");
  $("activity-open").disabled=!state.connected||!current;
  $("voice-open").disabled=!state.connected||(!(capabilities().voice?.active||capabilities().realtime_voice?.active)&&busy);
  paintTurnOptions();paintVoice();paintGeneratedImages();
@@ -628,6 +628,11 @@ async function refreshState(){
  }
 }
 $("retry-load").onclick=()=>refreshState();
+function composerOptions(text){
+ const options=genOptions();
+ if(text&&options.auto_route&&$("guided-auto").checked&&!state.temporary&&!state.private_chat&&!state.private)options.guided_auto=true;
+ return Object.assign(options,window.aprilProjectRoute?.options());
+}
 async function send(){
  const text=$("input").value.trim();if((!text&&!(state.pending_files||[]).length)||localBusy||followupSubmitting)return;
  if(state.busy){
@@ -639,12 +644,15 @@ async function send(){
   }finally{followupSubmitting=false;paintControls();}
   return;
  }
- await action(async()=>{if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
-  const options=genOptions();
-  if(text&&options.auto_route&&$("guided-auto").checked&&!state.temporary&&!state.private_chat&&!state.private)options.guided_auto=true;
-  const sending=current, generation=accountGeneration;
-  Object.assign(options,window.aprilProjectRoute?.options());
+ await action(async()=>{
+  const options=composerOptions(text), generation=accountGeneration, draftChat=current;
+  const error=await window.aprilProjectRoute?.prepare(text,options);
+  if(error)return {error};
+  if(current!==draftChat||accountGeneration!==generation||$("input").value.trim()!==text)return {error:"The draft changed. Check it before sending."};
+  if(!current){const created=await api().new_chat(false,$("project-filter").value);if(created.error)return created;current=created.value;version++;snapshot="";}
+  const sending=current;
   const result=await api().send(current,text,model(),options);
+  window.aprilProjectRoute?.invalidate();
   if(current!==sending||accountGeneration!==generation)return result;
   if(!result.error){window.aprilProjectRoute?.sent(result,text);window.aprilModelSelection?.(result.selection);$("input").value="";$("input").style.height="";resetTurnTools();}return result;});
 }

@@ -25,6 +25,7 @@ from workspace import WorkspaceStore
 from infinity_capabilities import InfinityCapabilitiesMixin
 import model_routing
 from project_access import ProjectKeys
+from intelligence_budget import auto_enabled
 from project_intelligence_capabilities import ProjectIntelligenceMixin, mark_turn, turn_labels
 from smart_work_capabilities import SmartWorkMixin, record_usage
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
@@ -183,6 +184,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
         self.owner = None
         self.email = None
         self.models = []
+        self._project_wait = ""
         self.busy = False
         self._signin_cancel = threading.Event()
         self._signin_url = None
@@ -255,8 +257,17 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
             event("Account status unavailable", error=exc)
             self.error = safe_error(exc)
 
+    @property
+    def busy(self):
+        # A different task finishing must not release a pending Keychain lookup.
+        return self._busy or bool(self._project_wait)
+
+    @busy.setter
+    def busy(self, value):
+        self._busy = value
+
     def _exclusive_busy(self):
-        return self.busy and not self.tasks.active()
+        return bool(self._project_wait) or (self.busy and not self.tasks.active())
 
     def _chat_busy(self, chat_id):
         return bool(self.tasks.active(self.owner, chat_id))
@@ -741,6 +752,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
             result={"connected":bool(self.owner),"email":self.email,"models":self.models,
                     "models_refresh_due":self._models_refresh_due(),"models_refreshing":self._models_refreshing,
                     "models_notice":self._models_notice,
+                    "api_auto":auto_enabled(self.store, self.owner), "project_wait":self._project_wait,
                     "chats":chats,"messages":messages,"busy":task_view["busy"] or self._exclusive_busy(),
                     "global_busy":self.busy,"signing_in":self.signing_in,"running_tasks":self.tasks.list(self.owner),
                     "queued_followups":self._followups_for(selected).list(self.owner,chat_id) if valid else [],
@@ -993,14 +1005,10 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
         if self._chat_busy(chat_id):
             return self.send_followup(chat_id,text)
         if isinstance(options, dict) and "intelligence" in options:
-            with self.guard:
-                if self._exclusive_busy() or self._chat_busy(chat_id):
-                    return {"error": "Wait for the current task to finish."}
-                try:
-                    self.error = ""
-                    return self._choose_intelligence(chat_id, text, model, options)
-                except Exception as exc:
-                    return {"error": safe_error(exc)}
+            try:
+                return self._send_intelligence(chat_id, text, model, options)
+            except Exception as exc:
+                return {"error": safe_error(exc)}
         return self._start(chat_id,text,model,options)
 
     def quick_chat(self, text, model):

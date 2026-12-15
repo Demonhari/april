@@ -5,6 +5,7 @@ import datetime as dt
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -54,6 +55,11 @@ class ProjectRouting(unittest.TestCase):
             kwargs["transport"] = httpx.MockTransport(receive)
             return client(**kwargs)
         opts = dict(auto_route=True, intelligence=route, **extra)
+        if "displayed_destination" not in opts:
+            result = self.bridge.intelligence_preview(self.chat, "", text, opts)
+            if "value" in result:
+                preview = result["value"]
+                opts["displayed_destination"] = [preview["route"], preview.get("model")]
         with patch("app.threading.Thread", base.ImmediateThread), patch("chat.httpx.AsyncClient", offline):
             return self.bridge.send(self.chat, text, "model", opts)
 
@@ -72,11 +78,12 @@ class ProjectRouting(unittest.TestCase):
         with patch.object(self.backend, "get_password", count):
             self.assertEqual(self.bridge.intelligence_usage()["value"]["connected"],
                              {"free": None, "private": None})
-            confirm.return_value = False
-            self.assertIn("Cancelled", self.send("What is a pulsar?")["error"])
+            # Abandoning a draft after the inline preview never opens Keychain.
+            self.assertEqual(self.bridge.intelligence_preview(None, "", "What is a pulsar?",
+                             {"intelligence": "auto", "auto_route": True})["value"]["route"], "free")
             self.send("2 + 2", "local")
             self.assertEqual(reads, [])
-            confirm.return_value = True
+            confirm.side_effect = AssertionError("Unexpected per-message confirmation")
             for question in ("What is a pulsar?", "Explain gravity.", "Compare stars and planets."):
                 self.assertTrue(self.send(question)["value"])
                 self.assertTrue(self.bridge.intelligence_usage()["value"]["connected"]["free"])
@@ -85,7 +92,7 @@ class ProjectRouting(unittest.TestCase):
             for _ in range(2):
                 self.assertTrue(self.send("Review this.", "private")["value"])
             self.assertEqual(reads, ["local.april.responses.free", "local.april.responses.private"])
-            self.assertEqual(confirm.call_count, 6)
+            confirm.assert_not_called()
             self.assertEqual(len(self.requests), 5)
             self.bridge._request_private_lock("session inactive")
             self.assertIsNone(self.bridge.intelligence_usage()["value"]["connected"]["free"])
@@ -171,7 +178,7 @@ class ProjectRouting(unittest.TestCase):
         for secret in (PRIVATE, SHARED):
             self.assertNotIn(secret, json.dumps([state, info]))
         self.assertNotIn(text, json.dumps(info))
-        self.assertIn(text, self.bridge._window.create_confirmation_dialog.call_args.args[1])
+        self.bridge._window.create_confirmation_dialog.assert_not_called()
 
     def test_free_discards_every_prior_turn_and_skips_retrieval(self):
         store = self.bridge.store
@@ -264,14 +271,17 @@ class ProjectRouting(unittest.TestCase):
         self.send("What is a pulsar?")
         self.assertFalse(self.requests)
         self.assertIn("safety limit",self.bridge.error)
-        self.assertIn("near its daily limit",self.bridge._window.create_confirmation_dialog.call_args.args[1])
+        preview = self.bridge.intelligence_preview(self.chat, "", "What is a pulsar?", {"intelligence": "free"})
+        self.assertIn("near its daily limit", preview["value"]["warnings"][0])
+        self.bridge._window.create_confirmation_dialog.assert_not_called()
 
     def test_changing_owner_after_consent_invalidates_the_turn(self):
         def change_owner(*args):
             self.bridge.owner="other"
-            return True
-        self.bridge._window.create_confirmation_dialog.side_effect=change_owner
-        self.assertIn("error",self.send("What is a pulsar?"))
+            return SHARED
+        self.bridge._project_keys.clear()
+        with patch("project_access.read_key", side_effect=change_owner):
+            self.assertIn("error",self.send("What is a pulsar?"))
         self.assertFalse(self.requests)
         self.assertFalse(self.bridge.store.messages("owner",self.chat))
 
@@ -297,12 +307,62 @@ class ProjectRouting(unittest.TestCase):
         self.assertGreater(holds[0],5.25)
         self.assertEqual(self.bridge.intelligence_usage()["value"]["spent"],1.5225)
 
-    def test_decline_does_not_consume_draft_or_trigger_plan_request(self):
-        self.bridge._window.create_confirmation_dialog.return_value = False
-        for route in ("private", "free", "auto"):
-            self.assertIn("error", self.send("Explain binary.", route))
+    def test_abandoned_or_changed_preview_does_not_consume_draft_or_trigger_plan_request(self):
+        with patch.object(self.bridge, "_start", side_effect=AssertionError) as start:
+            for route in ("private", "free", "auto"):
+                draft = self.bridge.intelligence_preview(self.chat, "", "Explain binary.",
+                                                         {"auto_route": True, "intelligence": route})
+                self.assertIn("value", draft)
+                self.assertIn("error", self.send("Explain binary.", route, displayed_destination=None))
+                self.assertIn("error", self.send("Explain binary.", route, displayed_destination=["chatgpt", None]))
+            start.assert_not_called()
+        self.bridge._window.create_confirmation_dialog.assert_not_called()
         self.assertFalse(self.requests)
         self.assertFalse(self.bridge.store.messages("owner", self.chat))
+
+    def test_auto_sequence_sends_once_without_popups_and_rejects_stale_free_preview(self):
+        options = {"intelligence": "auto", "auto_route": True}
+        first = "What is quantum computing?"
+        second = "Explain neural networks."
+        self.assertTrue(self.bridge.state(self.chat)["api_auto"])
+        self.assertEqual(self.bridge.intelligence_preview(None, "Work", first, options)["value"]["route"], "private")
+        self.assertTrue(self.send(first, "auto")["value"])
+        self.assertIn("destination changed", self.send(second, "auto", displayed_destination=["free", MINI])["error"])
+        self.assertEqual(len(self.requests), 1)
+        for message in (second, "Compare Python and JavaScript."):
+            self.assertEqual(self.bridge.intelligence_preview(self.chat, "", message, options)["value"]["route"], "private")
+            self.assertTrue(self.send(message, "auto")["value"])
+        self.bridge._window.create_confirmation_dialog.assert_not_called()
+        self.assertEqual([r.headers["Authorization"] for r in self.requests],
+                         ["Bearer " + s for s in (SHARED, PRIVATE, PRIVATE)])
+        self.assertEqual([json.loads(r.content)["model"] for r in self.requests], [NANO, MINI, FULL])
+
+    def test_state_remains_available_during_keychain_and_duplicate_sends_are_blocked(self):
+        waiting, release = threading.Event(), threading.Event()
+        self.bridge._project_keys.clear()
+        def slow_read(*args):
+            waiting.set()
+            release.wait(5)
+            raise ChatError("Keychain access denied.")
+        options = {"intelligence": "free", "displayed_destination": ["free", NANO]}
+        with patch("project_access.read_key", side_effect=slow_read) as read, ThreadPoolExecutor(max_workers=2) as pool:
+            sending = pool.submit(self.bridge.send, self.chat, "What is gravity?", "model", options)
+            try:
+                self.assertTrue(waiting.wait(2))
+                state = pool.submit(self.bridge.state, self.chat).result(timeout=2)
+                self.assertTrue(state["busy"])
+                self.assertEqual(state["project_wait"], "free")
+                self.assertFalse(state["messages"])
+                self.assertIn("error", self.bridge.send(self.chat, "What is gravity?", "model", options))
+                self.assertIn("error", self.bridge.intelligence_key("free", True))
+                read.assert_called_once()
+            finally:
+                release.set()
+            self.assertIn("denied", sending.result(timeout=2)["error"])
+        self.assertFalse(self.bridge.busy)
+        self.assertFalse(self.bridge.state(self.chat)["project_wait"])
+        self.assertFalse(self.bridge.store.messages("owner", self.chat))
+        self.assertFalse(self.bridge.intelligence_usage()["value"]["recent"])
 
     def test_key_is_owner_scoped_and_duplicate_substitution_denied(self):
         self.assertIsNone(read_key(self.backend, "someone", "free"))
@@ -409,7 +469,10 @@ class ProjectUI(BrowserHarness):
     EXPANDED_SHELL=False
     EXTRA_MOCK="""
     const original=window.pywebview.api;
-    window.pywebview.api=new Proxy(original,{get:(a,k)=>k==='intelligence_usage'?async()=>({
+    window.pywebview.api=new Proxy(original,{get:(a,k)=>k==='intelligence_preview'?async(chat,project,text,options)=>({
+        value:{route:options.intelligence==='auto'?(uiState.messages.length?'private':'free'):options.intelligence,
+               model:'gpt-5.4',left:35.9,warnings:[]}
+    }):k==='intelligence_usage'?async()=>({
         value:{active:true,cap:36.9,spent:1,left:35.9,grant:4100,expires:1800000000,auto:true,
         reset:1799000000,models:[],recent:[],connected:{free:true,private:false},
         pools:{light:{used:20,limit:2250000},advanced:{used:220000,limit:225000}}}}):a[k]});
@@ -450,6 +513,25 @@ class ProjectUI(BrowserHarness):
         p.wait_for_function("uiCalls.some(c=>c.name==='intelligence_key')")
         self.assertEqual(p.evaluate("uiCalls.find(c=>c.name==='intelligence_key').args"), ["free", True])
 
+    def test_composer_previews_auto_and_keeps_keychain_wait_distinct_from_timeout(self):
+        p = self.page
+        p.set_default_timeout(4000)
+        p.evaluate("uiState.api_auto=true;refreshState()")
+        p.locator("#input").fill("What is quantum computing?")
+        notice = p.locator("#intel-next")
+        notice.get_by_text("Free", exact=True).wait_for()
+        self.assertIn("train", notice.inner_text())
+        p.evaluate("""uiState.messages=[{id:1,role:'user',body:'First question'}];refreshState()""")
+        p.locator("#input").fill("Explain neural networks.")
+        notice.get_by_text("Private", exact=True).wait_for()
+        self.assertIn("credits", notice.inner_text())
+        self.assertIn("$35.90", notice.inner_text())
+        p.evaluate("uiState.project_wait='private';uiState.busy=true;refreshState()")
+        notice.get_by_text("Waiting for Keychain", exact=True).wait_for()
+        self.assertTrue(p.locator("#load-problem").is_hidden())
+        self.assertNotIn("Connecting", p.locator("#error").inner_text())
+        self.assertFalse(p.evaluate("uiCalls.some(c=>c.name==='send')"))
+
     def test_choose_and_send_without_credentials_in_webview(self):
         p=self.page
         p.set_default_timeout(4000)
@@ -465,3 +547,4 @@ class ProjectUI(BrowserHarness):
         p.wait_for_function("uiCalls.some(c=>c.name==='send')")
         opts=p.evaluate("uiCalls.find(c=>c.name==='send').args[3]")
         self.assertEqual((opts["intelligence"], opts["api_model"]), ("free","advanced"))
+        self.assertEqual(opts["displayed_destination"], ["free", "gpt-5.4"])

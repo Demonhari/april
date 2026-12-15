@@ -21,7 +21,7 @@
     const who=(state.connected?(capabilities().account_scope||state.email):"")+":"+current;
     if(who!==scope){scope=who;sequence++;status.textContent="";}
     const rows=state.queued_followups||[];
-    panel.hidden=!state.connected||!current||(!state.busy&&!rows.length);
+    panel.hidden=!state.connected||!current||!!state.project_wait||(!state.busy&&!rows.length);
     progress.disabled=checking||!state.connected||!current;
     const active=(state.running_tasks||[]).find(task=>task.chat_id===current);
     const key=JSON.stringify([rows,state.busy,active?.id,scope]);

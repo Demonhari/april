@@ -43,6 +43,22 @@ def _config(db, owner):
     return dict(row) if row else None
 
 
+def _configured(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intel_config'").fetchone()
+
+
+def auto_enabled(store, owner):
+    """Read the Auto preference without creating tables during UI polling."""
+    if not owner:
+        return False
+    with store.lock:
+        db = store.db
+        if not _configured(db):
+            return False
+        cfg = _config(db, owner)
+        return bool(cfg and cfg["use_auto"])
+
+
 def configure(store, owner, cents, expiry, use_auto, now=None):
     now = int(time.time() if now is None else now)
     try:
@@ -77,6 +93,26 @@ def _snapshot(db, owner, now):
     return cfg, valid, daily, spent, limit
 
 
+def _limits(valid, daily, spent, limit):
+    warnings = []
+    for name, used in daily.items():
+        if used * 5 >= CAPS[name] * 4:
+            warnings.append(("Mini + Nano" if name == "light" else "Advanced") + " is near its daily limit.")
+    if limit and spent * 5 >= limit * 4:
+        warnings.append("At least 80% of this Mac’s credit budget is reserved or spent.")
+    return {"active": valid, "warnings": warnings,
+            "left": dollars(max(0, limit - spent)) if valid else 0}
+
+
+def preview_limits(store, owner):
+    """Draft previews do not create tables, reserve funds or load past activity."""
+    with store.lock:
+        if not _configured(store.db):
+            return {"active": False}
+        _, valid, daily, spent, limit = _snapshot(store.db, owner, int(time.time()))
+        return _limits(valid, daily, spent, limit)
+
+
 def overview(store, owner, now=None):
     now = int(time.time() if now is None else now)
     with store.lock, store.db as db:
@@ -96,16 +132,9 @@ def overview(store, owner, now=None):
         for row in rows + recent:
             row.pop("turn", None)
             row["cost"] = dollars(row["cost"])
-    warnings = []
-    for name, used in daily.items():
-        if used * 5 >= CAPS[name] * 4:
-            warnings.append(("Mini + Nano" if name == "light" else "Advanced") + " is near its daily limit.")
-    if limit and spent * 5 >= limit * 4:
-        warnings.append("At least 80% of this Mac’s credit budget is reserved or spent.")
-    return {"if_billed": dollars(exposure), "warnings": warnings, "active": valid, "grant": cfg["grant_cents"] if cfg else 0,
+    return {"if_billed": dollars(exposure), **_limits(valid, daily, spent, limit), "grant": cfg["grant_cents"] if cfg else 0,
             "expires": cfg["expires"] if cfg else 0, "auto": bool(cfg and cfg["use_auto"]),
             "cap": dollars(limit), "spent": dollars(spent),
-            "left": dollars(max(0, limit - spent)) if valid else 0,
             "pools": {k: {"used": daily[k], "limit": n} for k, n in CAPS.items()},
             "reset": now // DAY * DAY + DAY, "models": rows, "recent": recent}
 
