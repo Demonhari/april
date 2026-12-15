@@ -109,11 +109,11 @@
     for(const name of ["private","free"]){
       const row=el("div","intel-line"), linked=data.connected[name];
       const label=el("span","intel-key-name",name==="private"?"APRIL":"APRIL-FREE");
-      label.append(el("span",linked?"intel-linked":"",linked?"Saved":"No key"));
-      const connect=el("button","",linked?"Replace":"Connect");
+      label.append(el("span",linked?"intel-linked":"",linked===null?"Checked on first use":linked?"Saved":"No key"));
+      const connect=el("button","",linked===null?"Set key":linked?"Replace":"Connect");
       connect.onclick=()=>run(()=>api().intelligence_key(name,false),"Key saved.",false);
       row.append(label,connect);
-      if(linked){
+      if(linked!==false){
         const remove=el("button","","Remove");
         remove.onclick=()=>run(()=>api().intelligence_key(name,true),"Local key removed.",false);
         row.append(remove);

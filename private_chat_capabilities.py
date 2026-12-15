@@ -251,6 +251,10 @@ class PrivateChatsMixin:
                 return {"error": "Private chats were locked, but the last encrypted save could not be confirmed. Preserve the vault and reopen APRIL before retrying."}
 
     def _request_private_lock(self, reason="inactive"):
+        # An ordinary app switch (including a Keychain dialog) only locks
+        # private chats. Sleep, screen lock and user switches also drop API keys.
+        if reason != "application inactive":
+            self._project_keys.clear()
         manager = getattr(self, "_private_chats", None)
         if manager is not None:
             manager.invalidate()

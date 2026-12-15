@@ -57,6 +57,100 @@ class ProjectRouting(unittest.TestCase):
         with patch("app.threading.Thread", base.ImmediateThread), patch("chat.httpx.AsyncClient", offline):
             return self.bridge.send(self.chat, text, "model", opts)
 
+    def test_one_lookup_per_project_across_messages_and_none_for_refresh_or_cancel(self):
+        self.bridge._identity()  # Both keys already exist in the Mac's Keychain.
+        self.bridge.models = [{"slug": "model"}]
+        confirm = self.bridge._window.create_confirmation_dialog
+        reads = []
+        original = self.backend.get_password
+
+        def count(service, account):
+            if service.startswith("local.april.responses."):
+                reads.append(service)
+            return original(service, account)
+
+        with patch.object(self.backend, "get_password", count):
+            self.assertEqual(self.bridge.intelligence_usage()["value"]["connected"],
+                             {"free": None, "private": None})
+            confirm.return_value = False
+            self.assertIn("Cancelled", self.send("What is a pulsar?")["error"])
+            self.send("2 + 2", "local")
+            self.assertEqual(reads, [])
+            confirm.return_value = True
+            for question in ("What is a pulsar?", "Explain gravity.", "Compare stars and planets."):
+                self.assertTrue(self.send(question)["value"])
+                self.assertTrue(self.bridge.intelligence_usage()["value"]["connected"]["free"])
+                self.bridge._request_private_lock("application inactive")
+            self.assertEqual(reads, ["local.april.responses.free"])
+            for _ in range(2):
+                self.assertTrue(self.send("Review this.", "private")["value"])
+            self.assertEqual(reads, ["local.april.responses.free", "local.april.responses.private"])
+            self.assertEqual(confirm.call_count, 6)
+            self.assertEqual(len(self.requests), 5)
+            self.bridge._request_private_lock("session inactive")
+            self.assertIsNone(self.bridge.intelligence_usage()["value"]["connected"]["free"])
+            self.assertTrue(self.send("What is gravity?")["value"])
+            self.assertEqual(reads.count("local.april.responses.free"), 2)
+
+    def test_keychain_denial_and_lock_during_read_do_not_start_a_turn(self):
+        keys = self.bridge._project_keys
+        keys.clear()
+        with patch.object(self.backend, "get_password", side_effect=RuntimeError(SHARED)) as read:
+            response = self.send("What is a pulsar?")
+            self.assertIn("Keychain", response["error"])
+            self.assertNotIn(SHARED, str(response))
+            self.bridge.intelligence_usage()
+            read.assert_called_once()
+
+        def interrupted(*args):
+            self.bridge._request_private_lock("session inactive")
+            return SHARED
+        with patch("project_access.read_key", side_effect=interrupted):
+            self.assertIn("locked", self.send("What is a pulsar?")["error"])
+        self.assertFalse(self.requests)
+        self.assertFalse(self.bridge.store.messages("owner", self.chat))
+        self.assertIsNone(keys.status("owner")["free"])
+        self.assertTrue(self.send("What is a pulsar?")["value"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_replacement_removal_and_identity_reset_revoke_old_tickets(self):
+        keys = self.bridge._project_keys
+        original = keys.unlock("owner", "free")
+        with self.assertRaises(ChatError):
+            keys.current("other", "free", original)
+        with self.assertRaises(ChatError):
+            keys.current("owner", "private", original)
+        replacement = "sk-proj-" + "replacement" * 4
+        with patch("project_intelligence_capabilities.secret_prompt", return_value=replacement):
+            self.assertTrue(self.bridge.intelligence_key("free")["value"])
+        with self.assertRaises(ChatError):
+            keys.current("owner", "free", original)
+        keys.reject("owner", "free", original)  # Late response on an old request.
+        with patch("project_access.read_key", side_effect=AssertionError):
+            self.send("Explain physics.")
+        self.assertEqual(self.requests[0].headers["Authorization"], "Bearer " + replacement)
+        current = keys.unlock("owner", "free")
+        self.assertTrue(self.bridge.intelligence_key("free", True)["value"])
+        self.assertFalse(keys.status("owner")["free"])
+        with self.assertRaises(ChatError):
+            keys.current("owner", "free", current)
+        private = keys.unlock("owner", "private")
+        self.bridge._identity()
+        with self.assertRaises(ChatError):
+            keys.current("owner", "private", private)
+
+    def test_unauthorised_response_forgets_only_that_project_without_retry(self):
+        self.send("Explain physics.", handler=lambda _: httpx.Response(401, text=SHARED))
+        self.assertEqual(len(self.requests), 1)
+        self.assertIn("401", self.bridge.error)
+        self.assertNotIn(SHARED, self.bridge.error)
+        self.assertEqual(self.bridge.intelligence_usage()["value"]["connected"],
+                         {"private": True, "free": None})
+        with patch("project_access.read_key", wraps=read_key) as read:
+            self.send("Explain physics.")
+            read.assert_called_once_with(self.backend, "owner", "free")
+        self.assertEqual(len(self.requests), 2)
+
     def test_fresh_public_question_routes_to_nano_and_makes_one_exact_request(self):
         text = "What is a pulsar?"
         self.assertTrue(self.send(text, "auto")["value"])
@@ -136,8 +230,11 @@ class ProjectRouting(unittest.TestCase):
                                "arguments":json.dumps({"expression":"2+3"}),"call_id":"calc1"}]}}
                 return httpx.Response(200, text="data: "+json.dumps(event)+"\n\n")
             return answer("Five")
-        with patch.object(self.bridge.account, "access_token", AsyncMock(side_effect=AssertionError)):
+        self.bridge._project_keys.clear()
+        with patch.object(self.bridge.account, "access_token", AsyncMock(side_effect=AssertionError)), \
+                patch("project_access.read_key", wraps=read_key) as read:
             self.send("Use the calculator", "private", handler=two_rounds)
+            read.assert_called_once_with(self.backend, "owner", "private")
         self.assertFalse(self.bridge.error, self.bridge.error)
         self.assertEqual(len(self.requests), 2)
         self.assertTrue(all(req.headers["Authorization"]=="Bearer "+PRIVATE for req in self.requests))
@@ -239,7 +336,7 @@ class ProjectRouting(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     def test_shared_wire_guard_rejects_injected_tools_and_second_request(self):
-        session = ProjectSession(self.bridge.store, self.backend, "owner", "free", MINI,
+        session = ProjectSession(self.bridge.store, self.bridge._project_keys, "owner", "free", MINI,
                                  lambda:"owner", "approved")
         body=[{"role":"user","content":"approved"}]
         transport = httpx.MockTransport(lambda request:answer())
@@ -335,6 +432,23 @@ class ProjectUI(BrowserHarness):
         p.evaluate("uiState.models=[];refreshState()")
         p.locator("#input").fill("2+2")
         self.assertTrue(p.locator("#send").is_enabled())
+
+    def test_unchecked_key_is_never_labelled_missing_and_can_still_be_removed(self):
+        p = self.page
+        p.set_default_timeout(4000)
+        p.evaluate("""() => {
+            const api = window.pywebview.api;
+            window.pywebview.api = new Proxy(api, {get:(a, k) => k === 'intelligence_usage'
+                ? async () => { const r = await a[k](); r.value.connected.free = null; return r; }
+                : a[k]});
+        }""")
+        p.locator("#intel-open").click()
+        row = p.locator("#intel-keys .intel-line").filter(has_text="APRIL-FREE")
+        row.get_by_text("Checked on first use").wait_for()
+        self.assertNotIn("No key", row.inner_text())
+        row.get_by_text("Remove", exact=True).click()
+        p.wait_for_function("uiCalls.some(c=>c.name==='intelligence_key')")
+        self.assertEqual(p.evaluate("uiCalls.find(c=>c.name==='intelligence_key').args"), ["free", True])
 
     def test_choose_and_send_without_credentials_in_webview(self):
         p=self.page

@@ -7,9 +7,17 @@ The desktop header now has two independent controls. **APRIL** selects the workf
 1. Rebuild with `./install.sh` and open the new APRIL app. Sign in with ChatGPT to establish your existing local identity. Your existing ChatGPT model list and chat history remain available.
 2. In your API organisation, check **Data controls → Sharing**. Only the dedicated **APRIL-FREE** project should be opted into sharing inputs and outputs. Check that **APRIL** is excluded. Look for the complimentary daily tokens enrolment notice. If there is any doubt about sharing or eligibility, leave Free disconnected.
 3. In Intelligence & Usage, scroll to **Project keys**. Connect **APRIL** with its APRIL-MAC key. Connect **APRIL-FREE** with its different APRIL-FREE-MAC key. Match each project in the provider dashboard before pasting. A key name cannot establish its project or eligibility. APRIL rejects a duplicate key across the two slots.
-4. Paste secrets only into the native secure macOS fields. Each signed-in account has separate Keychain entries. The panel shows whether a key is saved. Remove deletes the local copy. To revoke a key use the provider dashboard. Sign-out does not erase saved keys.
+4. Paste secrets only into the native secure macOS fields. Each signed-in account has separate Keychain entries. The panel checks saved keys on first use. You can keep using your existing keys after updating. Remove deletes the local copy. To revoke a key use the provider dashboard. Sign-out does not erase saved keys.
 5. Check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants). Enter the funds you want APRIL to use for this cycle and your next renewal date. Allow for other usage in the same organisation. Save and confirm the limit. For example, 41 USD produces a 36.90 USD ceiling. Reconfirm the next actual grant when it arrives. A 100 USD grant produces a 90 USD ceiling.
 6. Optionally allow Auto to suggest API projects. Every API turn still has a native confirmation. Cancel keeps the draft. A missing key, cancelled request or exhausted budget never starts another route.
+
+## Keychain access
+
+Opening or refreshing Usage does not read project secrets. The first approved message for each project can trigger a macOS Keychain dialog. If you trust the installed APRIL app and recognise the requested item (`local.april.responses.free` or `local.april.responses.private`), you can choose [Always Allow](https://support.apple.com/guide/mac-help/kychn002/mac) to give APRIL ongoing access to that item. Only enter the login keychain password in the macOS dialog. An app update may require fresh permission.
+
+APRIL reuses each unlocked key in native memory for later messages and tool calls. Signing out, changing accounts or quitting clears those copies. Native Mac lock, sleep and user-switch notifications also clear them. Switching apps leaves them available. Replacing or removing a key in APRIL revokes the old copy. If you edit Keychain outside APRIL, quit and reopen APRIL to pick up the change. Saving a key can check the other project for duplicates.
+
+Denying access stops the send. An HTTP 401 forgets the rejected key in memory without retrying. The separate review for each Free or Private message still controls sharing and spending.
 
 ## Choose a destination
 

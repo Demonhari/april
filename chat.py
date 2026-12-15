@@ -119,6 +119,10 @@ class ChatError(RuntimeError):
     pass
 
 
+class ProjectKeyRejected(ChatError):
+    """A project credential was rejected independently of the ChatGPT sign-in."""
+
+
 class ModelUnavailable(ChatError):
     """The Responses endpoint explicitly rejected the requested model."""
 
@@ -365,6 +369,8 @@ async def _send_response(token, request, on_delta, transport, options, on_activi
                 on_rates(rate_windows(response.headers))
             if response.status_code != 200:
                 if options.get("_project_request"):
+                    if response.status_code == 401:
+                        raise ProjectKeyRejected("API project key rejected (HTTP 401). Check the key in Intelligence & Usage.")
                     raise ChatError(f"API project request failed (HTTP {response.status_code}). Check the project key, model and limits. No fallback was attempted.")
                 if response.status_code in (400, 403, 404, 422):
                     payload = await http_failure(response, options)

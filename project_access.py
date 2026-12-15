@@ -2,11 +2,12 @@
 import hashlib
 import json
 import re
+import threading
 import uuid
 
 import httpx
 
-from chat import ChatError
+from chat import ChatError, ProjectKeyRejected
 from intelligence_budget import FULL, MINI, NANO, reserve, settle
 
 PROJECTS = {"private": "APRIL", "free": "APRIL-FREE"}
@@ -46,12 +47,87 @@ def save_key(backend, owner, route, secret):
         raise ChatError("Could not update the project key in macOS Keychain.") from None
 
 
+class ProjectKeys:
+    """Native, per-Bridge cache. Only foreground actions may open Keychain.
+
+    Bridge.guard serializes approvals and edits. Workers only redeem an opaque
+    ticket for the same account, project and key generation. A late 401 cannot
+    invalidate a replacement, and a locked turn cannot silently unlock again.
+    """
+    def __init__(self, backend):
+        self._backend = backend
+        self._lock = threading.Lock()
+        self._entries = {}
+        self._generation = 0
+
+    def clear(self):
+        with self._lock:
+            self._generation += 1
+            self._entries.clear()
+
+    def status(self, owner):
+        with self._lock:
+            # Unknown until first use. Refreshing the panel never reads a secret.
+            result = {}
+            for route in PROJECTS:
+                slot = _slot(owner, route)
+                result[route] = bool(self._entries[slot]) if slot in self._entries else None
+            return result
+
+    def save(self, owner, route, secret):
+        slot = _slot(owner, route)
+        with self._lock:
+            generation = self._generation
+            self._entries.pop(slot, None)
+        save_key(self._backend, owner, route, secret)
+        with self._lock:
+            if generation == self._generation:
+                self._entries[slot] = (object(), secret) if secret else None
+
+    def unlock(self, owner, route):
+        slot = _slot(owner, route)
+        with self._lock:
+            generation = self._generation
+            if self._entries.get(slot):
+                return self._entries[slot][0]
+        # A native dialog may be open when the Mac locks. Never hold the
+        # cache lock across that dialog or restore a revoked session.
+        secret = read_key(self._backend, owner, route)
+        with self._lock:
+            if generation != self._generation:
+                raise ChatError("Session locked. Review the message again.")
+            if not secret:
+                self._entries[slot] = None
+                raise ChatError("Connect " + PROJECTS[route] + " in Intelligence & Usage.")
+            ticket = object()
+            self._entries[slot] = (ticket, secret)
+            return ticket
+
+    def current(self, owner, route, ticket):
+        with self._lock:
+            entry = self._entries.get(_slot(owner, route))
+            if not entry or entry[0] is not ticket:
+                raise ChatError("Project key changed or locked. Review the message again.")
+            return entry[1]
+
+    def reject(self, owner, route, ticket):
+        slot = _slot(owner, route)
+        with self._lock:
+            entry = self._entries.get(slot)
+            if entry and entry[0] is ticket:
+                del self._entries[slot]
+
+
 class ProjectSession:
     """A per-turn permission. Never put a secret in task options or a callback."""
-    def __init__(self, store, backend, owner, route, model, current_owner, reviewed=None):
+    def __init__(self, store, keys, owner, route, model, current_owner, reviewed=None):
         if route not in PROJECTS or model not in MAX_OUTPUT or (route == "free") != bool(reviewed):
             raise ChatError("Invalid project selection.")
-        self.store, self.backend, self.owner = store, backend, owner
+        self.store, self._keys, self.owner = store, keys, owner
+        self._ticket = keys.unlock(owner, route)
+        if current_owner() != owner:
+            keys.clear()
+            raise ChatError("Account changed. Review again.")
         self.route, self.model, self.current_owner = route, model, current_owner
         self.turn = uuid.uuid4().hex
         self.reviewed = reviewed
@@ -85,9 +161,7 @@ class ProjectSession:
             bound = len(payload.encode("utf-8")) + 1024
             if bound > 240_000:
                 raise ChatError("This request exceeds APRIL’s API text budget. Reduce the context.")
-        key = read_key(self.backend, self.owner, self.route)
-        if not key or self.current_owner() != self.owner:
-            raise ChatError("Connect the correct project key in Intelligence & Usage.")
+        key = self._keys.current(self.owner, self.route, self._ticket)
         ticket = reserve(self.store, self.owner, self.turn, self.route, self.model,
                          bound, request["max_output_tokens"])
 
@@ -98,5 +172,8 @@ class ProjectSession:
         try:
             return await send(key, request, on_delta, transport,
                               {"_on_usage": usage, "_project_request": True}, on_activity)
+        except ProjectKeyRejected:
+            self._keys.reject(self.owner, self.route, self._ticket)
+            raise
         except httpx.HTTPError:
             raise ChatError("API connection interrupted. Check usage before trying again.") from None

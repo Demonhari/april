@@ -13,10 +13,12 @@ class PrivateLockObservers:
                             NSWorkspaceWillSleepNotification, NSWorkspaceSessionDidResignActiveNotification)
         from Foundation import NSDistributedNotificationCenter, NSNotificationCenter
 
-        def relock(_notification):
+        def relock(notification):
             # Do not block the Cocoa event loop behind an active bridge/native
             # dialog. The lease also expires independently of these events.
-            threading.Thread(target=callback, args=("application or session inactive",), daemon=True).start()
+            reason = ("application inactive" if notification.name() == NSApplicationDidResignActiveNotification
+                      else "session inactive")
+            threading.Thread(target=callback, args=(reason,), daemon=True).start()
 
         registrations = (
             (NSNotificationCenter.defaultCenter(), NSApplicationDidResignActiveNotification),

@@ -778,6 +778,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 self._voice_error("Voice paused after waiting for the response or playback. Start Voice again when you are ready.")
 
     def close_capabilities(self):
+        self._project_keys.clear()
         with self.guard:
             self._stop_reviews()
             self._stop_table()

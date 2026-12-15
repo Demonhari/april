@@ -24,6 +24,7 @@ from clipboard import copy_text
 from workspace import WorkspaceStore
 from infinity_capabilities import InfinityCapabilitiesMixin
 import model_routing
+from project_access import ProjectKeys
 from project_intelligence_capabilities import ProjectIntelligenceMixin, mark_turn, turn_labels
 from smart_work_capabilities import SmartWorkMixin, record_usage
 from artifacts import validate, file_bytes, suggested_name, write_selected, ArtifactError
@@ -169,6 +170,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
         self._window = None
         self._speaker=Speaker()
         self.connections=Connections()
+        self._project_keys = ProjectKeys(self.connections.backend)
         self.reviews=ReviewQueue()
         self.worker_reviews=ReviewQueue()
         self.action_reviews=ActionQueue()
@@ -200,6 +202,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
         self._identity()
 
     def _identity(self):
+        self._project_keys.clear()
         self._stop_reviews()
         self._stop_table()
         self._team_copy=self._team_board=None

@@ -8,7 +8,7 @@ from generation import generation_options
 from intelligence_budget import FULL, MINI, NANO, configure, overview, dollars
 from local_tools import calculate
 from native_secrets import secret_prompt
-from project_access import PROJECTS, MODELS, ProjectSession, read_key, save_key
+from project_access import PROJECTS, MODELS, ProjectSession
 
 PROTECTED = re.compile(
     r"\b(?:my|mine|me|our|we|us|I|gmail|inbox|calendar|contacts?|emails?|password|credential|"
@@ -84,8 +84,7 @@ class ProjectIntelligenceMixin:
     def intelligence_usage(self):
         def action():
             owner = self._require()
-            return {**overview(self.store, owner), "connected": {
-                r: bool(read_key(self.connections.backend, owner, r)) for r in PROJECTS}}
+            return {**overview(self.store, owner), "connected": self._project_keys.status(owner)}
         return self._action(action, allow_during_work=True)
 
     def intelligence_key(self, route, remove=False):
@@ -110,7 +109,7 @@ class ProjectIntelligenceMixin:
                 secret = secret.strip()
             if self.owner != owner:
                 raise ChatError("Account changed. Reopen Intelligence & Usage.")
-            save_key(self.connections.backend, owner, route, secret)
+            self._project_keys.save(owner, route, secret)
             return True
         return self._action(action)
 
@@ -195,8 +194,6 @@ class ProjectIntelligenceMixin:
         if route == "private" and any(options.get(k) for k in PLAN_ONLY):
             raise ChatError("Use ChatGPT for web, desktop, browser, image generation, parallel work or local coding execution.")
         selected_model = pick_model(route, quality, text, options, materials)
-        if not read_key(self.connections.backend, owner, route):
-            raise ChatError("Connect " + PROJECTS[route] + " in Intelligence & Usage.")
         limits = overview(self.store, owner)
         if not limits["active"]:
             raise ChatError("Confirm your API grant and renewal in Intelligence & Usage first.")
@@ -213,7 +210,7 @@ class ProjectIntelligenceMixin:
             raise ChatError("Cancelled. Nothing was sent.")
         if owner != self.owner or self._chat_busy(chat_id):
             raise ChatError("Account or chat changed. Review again.")
-        project = ProjectSession(self.store, self.connections.backend, owner, route, selected_model,
+        project = ProjectSession(self.store, self._project_keys, owner, route, selected_model,
                                  lambda: self.owner, text if route == "free" else None)
         if route == "free":
             return self._shared_text_turn(owner, chat_id, text, project)
