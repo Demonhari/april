@@ -40,7 +40,10 @@
     return button;
   }
   const check=wakeButton("check","Check “Hey April”"),clear=wakeButton("clear","Forget alternate phrase"),
+    test=wakeButton("test","Test greeting"),ask=wakeButton("ask","Ask now"),
     cancel=wakeButton("cancel","Cancel"),use=wakeButton("use","Use for this session");
+  ask.title="Skip the greeting for one question. Start speaking within five seconds.";
+  test.title="Check your greeting against your approved examples without sending a question.";
   use.className="primary";
   function discardCheck(){
     const voice=capabilities().voice;
@@ -117,7 +120,7 @@
   };
   function voiceLabel(voice){
     if(voice.state==="authorizing")return "Checking native speech permissions";
-    if(voice.wake_check==="review")return "Microphone paused · review wake phrase";
+    if(voice.wake_check==="review")return voice.wake_testing?"Microphone paused · greeting test":"Microphone paused · review wake phrase";
     if(voice.wake_check==="recording")return voice.state==="finalizing"?"Checking speech":"Say “Hey April” once";
     if(voice.wake_reply)return "Yes?";
     if(voice.state==="holding"&&voice.endpoint_reason==="language_review")return "Check the language · Send speech or Interrupt to retry";
@@ -130,20 +133,31 @@
     if(voice.monitoring_reply)return "Listening for a spoken interruption";
     if(voice.state!=="listening")return null;
     if(!voice.wake||voice.text)return "Listening";
+    if(voice.wake_notice==="unmatched"&&voice.wake_report)return "Greeting missed · waiting for “Hey April”";
     if(voice.health?.speech_detected||voice.wake_notice==="unmatched")return "Speech heard · waiting for “Hey April”";
     if(voice.wake_notice==="no_words")return "Audio received · no words recognised";
     if(voice.local_auto&&voice.example_count)return "Waiting for “Hey April” · "+voice.example_count+(voice.example_count===1?" example":" examples");
     return voice.wake_tuned?"Waiting for “Hey April” · alternate phrase enabled":"Waiting for “Hey April”";
   }
+  function exampleResult(report){
+    if(!report)return "";
+    if(report.status==="long")return "I heard a longer sound. Pause before and after “Hey April”.";
+    if(report.status==="short")return "I only heard part of the greeting. Wait for the microphone, then say “Hey April” once.";
+    if(report.status==="quiet")return "I couldn’t hear the greeting. Check your Mac microphone or move closer.";
+    if(report.status==="unclear")return "I couldn’t distinguish the greeting. Try again in a quieter place.";
+    if(!Number.isFinite(report.distance))return "";
+    return (report.matched?"Matched your example. ":"No example matched. ")+report.duration_ms+
+      " ms of sound · distance "+report.distance+" (closer to zero is better, below "+report.limit+" matches).";
+  }
   function exampleReview(voice){
+    const result=exampleResult(voice.wake_report);
+    if(voice.wake_testing)return (result||"No greeting detected.")+" Nothing was sent or added. Choose Done to resume listening.";
     if(!voice.example_ready){
-      if(voice.example_status==="short")return "I only heard part of the greeting. Wait for the microphone, then say “Hey April” once.";
-      if(voice.example_status==="long")return "I heard a longer sound. Say only “Hey April” and pause in a quiet spot.";
-      if(voice.example_status==="quiet")return "I couldn’t hear the greeting. Check your Mac microphone or move closer.";
-      return "I couldn’t distinguish the greeting. Try again in a quieter place.";
+      if(result)return result;
+      return exampleResult({status:voice.example_status})||"I couldn’t distinguish the greeting. Try again in a quieter place.";
     }
     const more=voice.example_count>=voice.example_limit?"This replaces the oldest example. ":"You can add another example at a different speed. ";
-    return "Use this only if you said “Hey April” on its own. "+more+"Sound patterns stay on this Mac until you end voice.";
+    return (result?result+" ":"")+"Use this only if you said “Hey April” on its own. "+more+"Sound patterns stay on this Mac until you end voice.";
   }
   function paint(){
     const owner=account(),voice=capabilities().voice||{},active=!!voice.active;
@@ -153,11 +167,15 @@
     const checking=voice.wake_check==="recording",review=voice.wake_check==="review";
     wakeActions.hidden=!(active&&voice.wake&&voice.mode==="turn"&&voice.utterance_id&&
       (checking||review||(voice.state==="listening"&&!voice.text&&!voice.wake_pending)));
-    check.hidden=checking;
+    check.hidden=checking||!!(review&&voice.wake_testing);
+    ask.hidden=!voice.local_auto||checking||review;
+    test.hidden=!voice.local_auto||!voice.example_count||checking||(review&&!voice.wake_testing);
+    test.textContent=review?"Test again":"Test greeting";
+    cancel.textContent=review&&voice.wake_testing?"Done":"Cancel";
     check.textContent=review?"Try again":!voice.local_auto?"Check “Hey April”":voice.example_count?"Teach another pace":"Teach my “Hey April”";
     clear.textContent=voice.local_auto?"Forget examples":"Forget alternate phrase";
     clear.hidden=!voice.wake_tuned||checking||review;
-    use.hidden=!review||!(voice.wake_sample||voice.example_ready);
+    use.hidden=!review||!!voice.wake_testing||!(voice.wake_sample||voice.example_ready);
     cancel.hidden=!checking&&!review;
     for(const button of wakeActions.children)button.disabled=localBusy||!state.connected;
     $("voice-interrupt").disabled=!active||checking||review;
@@ -184,6 +202,7 @@
       if(label){$("voice-status").textContent=label+" · "+(voice.malayalam_only?"Malayalam":voice.local_auto?"English / Malayalam":voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
       if(checking){
         $("voice-transcript").textContent=voice.state==="authorizing"?"Preparing the microphone…":
+          voice.wake_testing?"Say “Hey April” once, then pause. This test only compares your examples on this Mac. No question will be sent.":
           voice.local_auto?(voice.example_count?"Say “Hey April” once at a different speed, then pause.":"Say “Hey April” once at your usual speed, then pause."):
           "Say just “Hey April” and pause. This eight-second check stays on your Mac and sends no commands.";
       }else if(review){
@@ -195,7 +214,8 @@
       }else if(voice.wake&&!voice.text&&voice.state==="listening"){
         $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
           voice.wake_pending?"Ask your question now. You can say “What time is it?”":
-          voice.local_auto&&voice.example_count?"Say “Hey April” and wait for “Yes?”. If a faster greeting is missed, choose Teach another pace.":
+          voice.local_auto&&voice.example_count&&voice.wake_report?exampleResult(voice.wake_report)+" Choose Ask now to skip the greeting for one question.":
+          voice.local_auto&&voice.example_count?"Say “Hey April” and wait for “Yes?”. Test greeting checks your examples. Ask now skips the greeting for one question.":
           voice.wake_notice==="unmatched"&&voice.local_auto?(voice.mode==="turn"?"I heard speech but missed the greeting. Try Teach my “Hey April” or switch to the built-in mic in Voice settings after ending voice.":"Try “Hey April, what time is it?” To teach the greeting, start a new session in Take turns mode."):
           voice.wake_notice==="unmatched"?(voice.mode==="turn"?"Choose Check “Hey April” to see what your Mac heard and approve an alternate phrase.":"Try “April, what time is it?” To check recognition, choose End voice, then Dictate a message."):
           voice.wake_notice==="no_words"?"Your microphone picked up sound. Check your recognition language and microphone input.":

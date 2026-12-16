@@ -261,10 +261,11 @@ class LocalRequest:
     def _listen(self):
         import numpy as np
         detector = WakeDetector() if self.requires_wake else None
+        activity = wake_example.SpeechActivity() if self.checking or self.gate.wake else None
         frames = []
         total = last = voiced = 0
         first_signal = None
-        boundary = None
+        boundary = detected = None
         checked_through = 0
         while not self.cancelled.is_set():
             if self.overflow:
@@ -284,28 +285,34 @@ class LocalRequest:
             block = resample(data, rate)
             total += len(block)
             frames.append(block)
-            if not self.heard and total - last > RATE * .4:
-                first_signal = None
-                voiced = 0
-            if len(block) and np.mean(block * block) >= .003 ** 2:
+            if activity is not None:
+                activity.update(block)
+                first_signal, last, voiced = activity.first, activity.last, activity.voiced
+            elif len(block) and np.mean(block * block) >= .003 ** 2:
+                if not self.heard and total - last - len(block) > RATE * .4:
+                    first_signal = None
+                    voiced = 0
                 if first_signal is None:
                     first_signal = total - len(block)
                 last = total
                 voiced += len(block)
-                if not self.heard and voiced >= RATE * .1:
-                    self.heard = True
-                    if self.pending and not self.gate.pending:
-                        self.emit("", True)
-                        return
-                    if self.pending:
-                        self.gate.capturing = True
+            if not self.heard and voiced >= RATE * .1:
+                self.heard = True
+                if self.pending and not self.gate.pending:
+                    self.emit("", True)
+                    return
+                if self.pending:
+                    self.gate.capturing = True
             if detector is not None:
                 end = detector.accept(block)
-                if end is not None and 0 < end <= total and first_signal is not None and end - first_signal < 2.3 * RATE:
+                if end is not None and 0 < end <= total:
+                    detected = end
+                if (detected is not None and activity.recent is not None
+                        and 0 < detected - activity.recent < 2.3 * RATE):
                     if self.gate.echo and self.gate.echo.is_echo("Hey April"):
                         self.emit("", True)
                         return
-                    boundary = end
+                    boundary = detected
                     detector = None
                     self.triggered = True
                     self.emit("Hey April", False)
@@ -322,12 +329,16 @@ class LocalRequest:
                 pause = min(.85, pause)
             # Compare a complete, paused greeting before the longer dictation
             # endpoint. An example only wakes the assistant, never supplies text.
-            if (self.requires_wake and self.examples and self.heard and last > checked_through
-                    and total - last >= .65 * RATE and last - first_signal <= 2.3 * RATE):
+            if (detector is not None and self.examples and self.heard and last > checked_through
+                    and total - last >= .56 * RATE):
                 checked_through = last
-                utterance = np.concatenate(frames)[max(0, first_signal - RATE // 4):]
-                candidate = wake_example.features(utterance)
-                if any(wake_example.matches(ref, candidate) for ref in self.examples):
+                if last - activity.recent <= 2.3 * RATE:
+                    utterance = np.concatenate(frames)[max(0, activity.recent - RATE // 4):last + RATE // 2]
+                    candidate, reason = wake_example.analyse(utterance)
+                else:
+                    candidate, reason = None, "long"
+                report = self._example_result(candidate, reason, last - activity.recent)
+                if report.get("matched"):
                     self.endAudio()
                     if not self.cancelled.is_set():
                         event("Voice wake example matched")
@@ -335,7 +346,7 @@ class LocalRequest:
                     return
             if total >= RATE * (8 if self.checking else 50) or (not self.heard and total >= RATE * self.timeout):
                 break
-            if self.heard and total - last >= RATE * pause:
+            if self.heard and last and total - last >= RATE * pause:
                 # Wait for enough lookahead even with a short pause preference.
                 if detector is None or total - last >= RATE * .65:
                     break
@@ -347,17 +358,24 @@ class LocalRequest:
             # The final tap can extend past the eight-second recording limit.
             # Keep the same leading margin as recognition, within that limit.
             start = max(0, (first_signal or 0) - RATE // 4)
-            audio = np.concatenate(frames)[start:8 * RATE]
+            stop = min(8 * RATE, last + RATE // 2) if last else 8 * RATE
+            audio = np.concatenate(frames)[start:stop]
             pattern, reason = wake_example.analyse(audio)
             if not self.cancelled.is_set():
                 self.gate.example, self.gate.example_status = pattern, reason
+                self._example_result(pattern, reason, last - (first_signal or 0))
                 self.emit("", True)
             return
-        if not self.heard:
+        if not self.heard or first_signal is None:
             if self.gate.wake or self.timeout == 60:
                 self.emit("", True)
             else:
                 self.fail("No speech was detected. Check your microphone and try again.")
+            return
+        if boundary is not None and last <= boundary + .25 * RATE:
+            # Ambient sound beyond the last keyword can satisfy the raw
+            # energy check in has_speech. Never decode it as a command.
+            self.emit("Hey April", True)
             return
         if self.apple is not None:
             self.apple_done.wait(.55)
@@ -376,6 +394,12 @@ class LocalRequest:
                 self.fail("No speech was detected. Try again or choose a different microphone.")
             else:
                 self.emit(text, True)
+
+    def _example_result(self, candidate, status, samples):
+        report = {"status": status, "duration_ms": round(1000 * samples / RATE)}
+        report.update(wake_example.compare(self.examples, candidate) or {})
+        self.gate.example_report = report
+        return report
 
     def _command(self, audio, boundary):
         apple = self.english
