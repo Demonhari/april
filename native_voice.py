@@ -15,6 +15,7 @@ import time
 import uuid
 
 from continuous_dictation import MAX_SECONDS as DICTATION_SECONDS, RollingRecognition
+from runtime_log import event
 
 
 class VoiceError(Exception):
@@ -31,13 +32,16 @@ class VoiceSession:
     """
     def __init__(self, on_update=None, on_final=None, on_error=None, *, adapter=None,
                  silence_seconds=1.6, initial_timeout=12, max_seconds=50,
-                 finalize_seconds=1.5, clock=time.monotonic, text_filter=None,
+                 finalize_seconds=1.5, clock=time.monotonic, text_filter=None, wake_gate=None,
                  on_speech=None, on_empty=None, endpointing="fixed", continuous=False):
         self._adapter = adapter
         self._on_update = on_update
         self._on_final = on_final
         self._on_error = on_error
-        self._text_filter, self._on_speech, self._on_empty = text_filter, on_speech, on_empty
+        self._wake_gate = wake_gate
+        self._text_filter = wake_gate.filter if wake_gate is not None else text_filter
+        self._on_speech, self._on_empty = on_speech, on_empty
+        self._filtered_at = None
         self._silence = float(silence_seconds)
         self._initial_timeout = float(initial_timeout)
         self._max_seconds = float(max_seconds)
@@ -98,13 +102,24 @@ class VoiceSession:
         if self._on_update:
             self._on_update(self.status())
 
+    def input_health(self):
+        """Read counters from the running input tap without opening a device."""
+        read = getattr(self._adapter, "input_health", None)
+        health = read() if read else None
+        if health is None:
+            return None
+        with self._lock:
+            age = health["last_audio_ms"]
+            stalled = age > 3000 if age is not None else self._clock() - self._started > 3
+            return {**health, "stalled": stalled, "speech_detected": self._filtered_at is not None}
+
     def start(self, locale="en-US"):
         if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", locale):
             raise VoiceError("Choose a supported speech language.")
         if self._adapter is None:
             if sys.platform != "darwin":
                 raise VoiceError("On-device voice is available in the macOS app.")
-            self._adapter = _AppleSpeech(continuous=self._continuous)
+            self._adapter = _AppleSpeech(continuous=self._continuous, wake=self._wake_gate is not None)
         with self._lock:
             if self._state != "idle":
                 raise VoiceError("Voice is already listening. Stop it before starting again.")
@@ -119,6 +134,7 @@ class VoiceSession:
             self._captured_at = self._review_started_at = None
             self._intervals = []
             self._updates = 0
+            self._filtered_at = None
             self._utterance_id = uuid.uuid4().hex
             self._endpoint_reason = self._completion_reason = None
             self._wake.clear()
@@ -142,6 +158,8 @@ class VoiceSession:
                 return
             self._state = "listening"
             self._started = self._last_speech = self._clock()
+        if self._wake_gate is not None:
+            event("Voice wake listener ready", once=True)
         self._notify()
 
     def _result(self, generation, text, final):
@@ -161,8 +179,18 @@ class VoiceSession:
                 self._error(generation, "The voice input guard returned invalid text.")
                 return
             if not text.strip():
+                if self._wake_gate is not None:
+                    with self._lock:
+                        if generation != self._generation or self._state == "idle":
+                            return
+                        # A revised greeting can retract an earlier guess.
+                        # Never send that stale partial as a user request.
+                        if not self._wake_gate.awake:
+                            self._text = ""
+                        self._filtered_at = self._clock()
+                    self._notify()
                 if final:
-                    self._recognizer_final(generation)
+                    self._complete(generation)
                 return
         with self._lock:
             if generation != self._generation or self._state == "idle":
@@ -187,50 +215,34 @@ class VoiceSession:
                 return
         self._notify()
         if final:
-            self._recognizer_final(generation)
-
-    def _recognizer_final(self, generation):
-        # Filtered final callbacks can follow an accepted partial. They must
-        # obey the same manual-send rule instead of submitting that old text.
-        with self._lock:
-            if generation != self._generation or self._state == "idle":
-                return
-            hold = self._endpointing == "manual" and self._endpoint_reason != "manual" and bool(self._text)
-        if hold:
-            self._hold(generation)
-        else:
             self._complete(generation)
 
-    def _hold(self, generation):
-        """Hold a bounded manual turn with recognition stopped until Send speech.
-
-        A shared interruption audio engine may still own microphone input; the
-        host must describe that session's audio route separately.
-        """
-        with self._lock:
-            if generation != self._generation or self._state == "idle":
-                return
-            self._state = "holding"
-            self._generation += 1
-            self._captured_at = self._review_started_at = self._clock()
-            self._wake.set()
-        self._adapter.stop()
-        self._notify()
-
-    def _complete(self, generation, reason="recognizer_final"):
+    def _complete(self, generation, reason="recognizer_final", *, empty_only=False):
         with self._lock:
             if generation != self._generation or self._state == "idle":
                 return
             text = self._text
-            self._completed_at = self._clock()
-            if self._captured_at is None:
-                self._captured_at = self._completed_at
-            self._completion_reason = reason if text else "empty"
+            if empty_only and text:
+                return
+            # A late partial can turn an empty wake into a command between
+            # the timing check and completion. Decide under the same lock
+            # that closes the generation, including on finalization timeout.
+            hold = bool(text) and self._endpointing == "manual" and self._endpoint_reason != "manual"
+            if hold:
+                self._captured_at = self._review_started_at = self._clock()
+                self._state = "holding"
+            else:
+                self._completed_at = self._clock()
+                if self._captured_at is None:
+                    self._captured_at = self._completed_at
+                self._completion_reason = reason if text else "empty"
+                self._state = "idle"
             self._generation += 1
-            self._state = "idle"
             self._wake.set()
         self._adapter.stop()
         self._notify()
+        if hold:
+            return
         if text and self._on_final:
             self._on_final(text)
         elif not text and self._on_empty:
@@ -257,6 +269,18 @@ class VoiceSession:
             elif state == "finalizing":
                 timeout = min(self._finalize,.75) if self._endpointing == "fast" else self._finalize
                 action = "complete" if now - self._ending >= timeout else None
+            elif (not text and self._wake_gate is not None
+                  and self._wake_gate.pending_until and not self._wake_gate.pending):
+                action = "rotate"
+            elif (not text and self._filtered_at is not None
+                  and now - self._filtered_at >= min(1.5, self._silence_threshold())):
+                # Apple accumulates partials until the request ends. Give a
+                # greeting (or unrelated speech) its own boundary so it cannot
+                # mask the next wake phrase for the full 60-second wait.
+                self._state = "finalizing"
+                self._ending = now
+                self._endpoint_reason = "pause"
+                action = "finish_audio"
             elif not text and now - self._started >= self._initial_timeout:
                 action = "no_speech"
             elif text and (self._endpointing != "manual" and now - self._last_speech >= self._silence_threshold() or now - self._started >= self._max_seconds):
@@ -269,11 +293,12 @@ class VoiceSession:
         if action == "finish_audio":
             self._adapter.finish()
             self._notify()
+        elif action == "rotate":
+            # A command may have arrived after the timing check.
+            self._complete(generation, empty_only=True)
+            return not self._wake.is_set()
         elif action == "complete":
-            if self._endpointing == "manual" and self._endpoint_reason != "manual":
-                self._hold(generation)
-            else:
-                self._complete(generation,"finalization_timeout")
+            self._complete(generation,"finalization_timeout")
         elif action == "no_speech":
             self._error(generation, "No speech was detected. Check your microphone and try again.")
         elif action == "permission_timeout":
@@ -418,7 +443,7 @@ def transcribe_audio_file(path, locale="en-US", *, timeout=180):
 
 class _AppleSpeech:
     """AVAudioEngine and Speech objects are created/cleaned on the AppKit thread."""
-    def __init__(self, *, shared_audio=None, continuous=False):
+    def __init__(self, *, shared_audio=None, continuous=False, wake=False):
         try:
             import Speech
             import AVFoundation
@@ -436,11 +461,44 @@ class _AppleSpeech:
         self._generation = 0
         self._active = False
         self.shared_audio = shared_audio
+        self.wake = wake
+        self._last_buffer = None
+        self._format = None
+
+    def input_health(self):
+        audio_format = self._format
+        if not self.wake or self.shared_audio is not None or audio_format is None or not self._active:
+            return None
+        last = self._last_buffer
+        return {"sample_rate": audio_format[0], "channels": audio_format[1],
+                "last_audio_ms": round(max(0, time.monotonic() - last[0]) * 1000) if last else None,
+                "input_level": last[1] if last else None}
+
+    def _observe_input(self, buffer):
+        # Sample only a few frames for a coarse meter. Never retain a buffer
+        # or let unsupported PCM access interrupt speech recognition.
+        level = None
+        try:
+            count = int(buffer.frameLength())
+            channel = buffer.floatChannelData()[0]
+            peak = max(abs(float(channel[i])) for i in range(0, count, max(1, count // 32)))
+            if math.isfinite(peak):
+                level = round(min(1., peak), 4)
+        except Exception:
+            pass
+        # The UI polls more slowly than audio arrives. Let peaks decay
+        # between polls so a short word is visible even after a pause.
+        now = time.monotonic()
+        previous = self._last_buffer
+        if level is not None and previous and previous[1] is not None:
+            level = max(level, previous[1] * math.exp(-(now - previous[0]) / .5))
+        self._last_buffer = (now, level)
 
     def start(self, locale, on_result, on_error, on_ready):
         self._generation += 1
         generation = self._generation
         self._active = True
+        self._last_buffer = self._format = None
 
         def valid():
             return self._active and generation == self._generation
@@ -466,6 +524,8 @@ class _AppleSpeech:
                     request = self.speech.SFSpeechAudioBufferRecognitionRequest.alloc().init()
                     request.setRequiresOnDeviceRecognition_(True)
                     request.setShouldReportPartialResults_(True)
+                    if self.wake and hasattr(request, "setContextualStrings_"):
+                        request.setContextualStrings_(["Hey April", "Hi April", "Hello April", "OK April", "April"])
                     return request
 
                 request = self.request = make_request()
@@ -476,6 +536,7 @@ class _AppleSpeech:
                     audio_format = node.outputFormatForBus_(0)
                     if audio_format.sampleRate() <= 0 or audio_format.channelCount() <= 0:
                         raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
+                    self._format = (float(audio_format.sampleRate()), int(audio_format.channelCount()))
 
                 def result_handler(result, error):
                     if not valid():
@@ -500,6 +561,8 @@ class _AppleSpeech:
                     if valid() and self.request is not None:
                         try:
                             request.appendAudioPCMBuffer_(buffer)
+                            if self.shared_audio is None and self.wake:
+                                self._observe_input(buffer)
                         except Exception:
                             self.dispatch(fail, "The microphone stream was interrupted. Start voice again.")
 

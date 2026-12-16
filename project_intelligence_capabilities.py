@@ -159,18 +159,20 @@ class ProjectIntelligenceMixin:
         if kind == "reminders":
             return "\n".join(dt.datetime.fromtimestamp(r["due"]).strftime("%d %b %H:%M") + " · " + r["title"]
                              for r in self.store.reminders(owner) if not r["done"]) or "No pending reminders."
-        if kind == "add":
-            n, unit, title = REMINDER.fullmatch(text).groups()
-            unit = unit.lower().rstrip("s") + "s"
-            when = (now + dt.timedelta(**{unit: int(n)})).astimezone()
-            label = when.strftime("%d %b %H:%M %Z")
-            if not self._confirm_native("Add local reminder?", f"{title}\n{label}\nAPRIL must be open."):
-                raise ChatError("Reminder cancelled.")
-            if owner != self.owner:
-                raise ChatError("Account changed.")
-            self.store.add_reminder(owner, title, when.isoformat())
-            return "Reminder set for " + label
         raise ChatError("Local supports personal memory, my agenda, arithmetic, time, date, list reminders and ‘Remind me in 10 minutes to …’.")
+
+    def _review_reminder(self, owner, chat_id, text, context):
+        n, unit, title = REMINDER.fullmatch(text).groups()
+        unit = unit.lower().rstrip("s") + "s"
+        when = (dt.datetime.now().astimezone() + dt.timedelta(**{unit: int(n)})).astimezone()
+        label = when.strftime("%d %b %H:%M %Z")
+        if not self._confirm_native("Add local reminder?", f"{title}\n{label}\nAPRIL must be open."):
+            raise ChatError("Reminder cancelled.")
+        with self.guard:
+            if self._exclusive_busy() or self._project_context(owner, chat_id) != context:
+                raise ChatError("Session or chat changed. Check your reminder again.")
+            self.store.add_reminder(owner, title, when.isoformat())
+            return {"value": True, "local_result": "Reminder set for " + label}
 
     def intelligence_preview(self, chat_id, new_project, text, settings):
         """Local destination only. Never unlock, reserve, retrieve history or send."""
@@ -258,11 +260,16 @@ class ProjectIntelligenceMixin:
                 raise ChatError("The destination changed. Check the label above your message and send again.")
             text = text.strip()
             if route == "local":
-                return {"value": True, "local_result": self._local_result(owner, text, local_kind(text), chat_id)}
+                kind = local_kind(text)
+                if kind != "add":
+                    return {"value": True, "local_result": self._local_result(owner, text, kind, chat_id)}
             if route == "chatgpt":
                 return self._start(chat_id, text, model, raw)
             context = self._project_context(owner, chat_id)
-            self._project_wait = route
+            if route != "local":
+                self._project_wait = route
+        if route == "local":
+            return self._review_reminder(owner, chat_id, text, context)
         try:
             project = ProjectSession(self.store, self._project_keys, owner, route, destination["model"],
                                      lambda: self.owner, text if route == "free" else None)

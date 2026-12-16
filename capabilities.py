@@ -11,6 +11,7 @@ from attachments import prepare_file, metadata
 from chat import ChatError
 from execution import CodexAgent, ExecutionError
 from native_voice import VoiceSession, VoiceError
+from runtime_log import event
 from browser_tools import BrowserSession
 from mcp_client import Extensions
 from media import Images, IMAGE_MODEL
@@ -105,7 +106,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
 
     def _capability_state(self, chat_id=None):
         state = {"execution": self.execution.status(), "browser": bool(self.browser),
-                 "browser_available": BrowserSession.available(), "voice": {**self._voice_state, "active": bool(self._voice_context)},
+                 "browser_available": BrowserSession.available(), "voice": self._voice_snapshot(),
                  "images": False, "image_model": IMAGE_MODEL, "extensions": [],
                  "background": background_installed(), "documents": [], "generated_images": [],
                  "recall": None, "schedules": [], "sync": None}
@@ -501,13 +502,16 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         return self._action(uninstall_background)
 
     def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False, endpointing="fixed"):
-        def action():
+        def validate():
             owner = self._require()
-            self._chat_store(owner, chat_id)
+            store = self._chat_store(owner, chat_id)
+            if (getattr(self, "_private_view_chat", None) or getattr(self, "_private_closed", False)
+                    or getattr(store, "is_private", False) is True):
+                raise ChatError("Open a regular chat before starting voice.")
             from generation import generation_options
             checked = generation_options(options)
             from connections import selected_providers
-            selected_providers(checked.get("connector", ""), self.connection_state)
+            providers = selected_providers(checked.get("connector", ""), self.connection_state)
             if model not in {m["slug"] for m in self.models}:
                 raise ChatError("Choose an available model.")
             if self._voice_context or self._realtime_active() or getattr(self,"_dictation_active",lambda:False)():
@@ -522,18 +526,39 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 raise ChatError("Choose turn-based voice or spoken interruption and an explicit wake preference.")
             if endpointing not in ("fixed","fast","adaptive","manual"):
                 raise ChatError("Choose fixed, fast, adaptive or manual voice turn endings.")
+            return owner, store, self._voice_generation, checked, providers
+
+        def prepare():
+            session = validate()
             detail = "Speech recognition stays on your Mac. "
             detail += ("Review the transcript and choose Send speech to submit it to your selected model and apps. " if endpointing=="manual" else "After you stop speaking, the transcript is submitted to your selected model and apps. ")
             detail += ("Replies use the system voice. In regular saved chats, time, arithmetic, agenda and "
                        "reminder lists are answered aloud on this Mac. Say ‘end voice’ to stop. ")
             detail += ("Spoken interruption keeps the microphone open during replies. Input and native speech share an echo-cancelled audio engine; unsupported devices fail without enabling this mode. Speak to cancel the active reply and submit your new request after silence. " if mode=="interrupt" else "The microphone pauses while APRIL replies; Interrupt lets you speak again. ")
-            detail += ("Start each request with April, Hey April, Hi April, Hello April or OK April. Wake listening runs only in this explicitly started session, never on app launch or in the background. " if wake else "")
+            detail += ("Start a request with Hey April, or say it alone and ask within five seconds. Wake listening runs only in this session. " if wake else "")
             detail += {"fixed":"Turn endings use your saved pause. ","fast":"Fast endings use a pause of at most 0.8 seconds and may cut off a slower phrase. ","adaptive":"Adaptive endings may extend your pause to four seconds based on local transcript cadence. This is a heuristic. ","manual":"Choose Send speech to submit each turn. Recognition stops after 50 seconds or Apple's final result and holds your text for review. "}[endpointing]
             if endpointing=="manual" and mode=="interrupt":
                 detail += "The shared microphone remains active while text is held in spoken-interruption mode; End voice stops it. "
             detail += "End voice stops this session and its active reply. Unsupported on-device languages never fall back to cloud transcription."
-            if not self._confirm_native("Start on-device voice conversation?", detail):
-                return False
+            return session, detail
+
+        # Native review may stay open for minutes. Keep the state bridge
+        # readable and invalidate the review on End, sign-out or scope change.
+        prepared = self._action(prepare)
+        if "error" in prepared:
+            return prepared
+        session, detail = prepared["value"]
+        try:
+            approved = self._confirm_native("Start on-device voice conversation?", detail)
+        except Exception:
+            return {"error": "Could not confirm microphone access. Start voice again."}
+        if not approved:
+            return {"value": False}
+
+        def action():
+            if validate() != session:
+                raise ChatError("The voice session changed. Start voice again.")
+            owner, _, _, checked, _ = session
             audio = None
             if mode == "interrupt":
                 from native_duplex import DuplexAudio
@@ -590,6 +615,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if not self._voice_context:
                 return {"error": "Start a voice session first."}
             context = dict(self._voice_context)
+            context["wake_gate"] = None
             self._voice_generation += 1
             context["generation"] = self._voice_generation
             self._voice_context = context
@@ -615,7 +641,10 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         binding={"generation":generation}
         context["binding"]=binding
         from native_duplex import VoiceTextGate
-        gate=context.get("wake_gate") or VoiceTextGate(echo=context.get("audio").echo if context.get("audio") else None,wake=context.get("wake",False))
+        previous = context.get("wake_gate")
+        gate = VoiceTextGate(echo=context["audio"].echo if context.get("audio") else None,
+                             wake=context.get("wake", False),
+                             pending_until=previous.pending_until if previous and previous.pending else 0.)
         context["wake_gate"]=gate
         kwargs=self._voice_session_kwargs()
         kwargs["endpointing"]=context.get("endpointing","fixed")
@@ -623,14 +652,18 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             kwargs["initial_timeout"]=60
         if context.get("audio"):
             from native_voice import _AppleSpeech
-            kwargs["adapter"]=_AppleSpeech(shared_audio=context["audio"])
+            kwargs["adapter"]=_AppleSpeech(shared_audio=context["audio"], wake=gate.wake)
+        if gate.wake:
+            kwargs["wake_gate"] = gate
+        else:
+            kwargs["text_filter"] = gate.filter
         voice = VoiceSession(
             on_update=lambda status: self._voice_update(status, binding["generation"], voice),
             on_final=lambda text: self._voice_final(text, binding["generation"], voice),
             on_error=lambda message: self._voice_error(message, binding["generation"], voice),
             on_speech=lambda:self._voice_spoken_interrupt(context,binding,voice),
             on_empty=lambda:self._voice_empty(binding["generation"],voice),
-            text_filter=gate.filter,**kwargs)
+            **kwargs)
         self._voice = voice
         self._voice_state = voice.status()
         voice.start(context["locale"])
@@ -648,6 +681,17 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}
 
+    def _voice_snapshot(self):
+        context = self._voice_context
+        value = {**self._voice_state, "active": bool(context)}
+        if context and context.get("wake") and value.get("state") == "listening":
+            gate = context.get("wake_gate")
+            value["wake_pending"] = bool(gate and gate.pending)
+            health = getattr(self._voice, "input_health", lambda: None)()
+            if health is not None:
+                value["health"] = health
+        return value
+
     def voice_health(self):
         with self.guard:
             if not self.owner:return {"error":"Continue with ChatGPT first."}
@@ -656,7 +700,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             from voice_metrics import summarize_turns
             saved=getattr(self,"_last_voice_measurements",None)
             measurements=summarize_turns(context.get("measurements",[])) if context else saved[1] if saved and saved[0]==self.owner else summarize_turns([])
-            return {"value":{**self._voice_state,"active":bool(context),
+            return {"value":{**self._voice_snapshot(),
                 "measurements":measurements,
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}}
@@ -681,6 +725,14 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if not self._voice_matches(generation,voice):return
             context=self._voice_context
             if not (context.get("monitor") or context.get("wake")):return
+            gate = context.get("wake_gate")
+            if (gate and gate.bare_wake and gate.pending and context.get("mode") == "turn"
+                    and context.get("endpointing") != "manual" and not self._voice_chat_busy(context["chat_id"])):
+                # The input tap has stopped. Acknowledge once on this Mac,
+                # then carry only the remaining wake window into a fresh task.
+                self._voice_state = {**self._voice_state, "state": "speaking", "wake_reply": True}
+                threading.Thread(target=self._speak_local, args=(generation, voice, "Yes?"), daemon=True).start()
+                return
             # Apple recognition tasks are bounded. Rotate an empty wake/echo
             # utterance without uploading it, changing permissions or replaying.
             self._arm_voice(context,monitor=context.get("monitor",False))
@@ -697,6 +749,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if context:
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements=(context["owner"],summarize_turns(context.get("measurements",[])))
+                event("Voice input stopped after an error")
             self._voice_generation += 1
             self._voice_context = None
             self._voice.stop()
@@ -741,6 +794,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 return
             context["wake_gate"] = None
             generation = context["generation"]
+            event("Voice answering locally")
             self._voice_state = {**self._voice_state, "state": "speaking", "text": "", "local_reply": True}
             threading.Thread(target=self._speak_local, args=(generation, voice, answer), daemon=True).start()
             return

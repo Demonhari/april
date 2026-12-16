@@ -4,10 +4,14 @@
   const body=$("voice-dialog").querySelector(".dialog-body"),section=el("section","section-card");
   section.innerHTML='<label class="stack-field">Conversation style<select id="voice-conversation-mode"><option value="turn">Take turns · pause microphone during replies</option><option value="interrupt">Spoken interruption · native echo cancellation required</option></select></label><label class="check-label"><input id="voice-wake-session" type="checkbox"> Wait for “Hey April” before each request in this session</label><p class="caption">Spoken interruption listens during replies and keeps the first words of your interruption. It requires a supported Mac audio device. Try “Hey April, what’s on my agenda?” or “OK April, end voice”. Wake listening runs only in this session. Device changes require restarting voice.</p><button id="voice-audio-check">Check voice audio</button><p id="voice-audio-health" class="caption" role="status"></p>';
   body.append(section);
+  const level=el("label","caption","Microphone "),meter=el("meter");
+  level.hidden=true;
+  level.append(meter);
+  $("voice-status").after(level);
   const ending=el("label","stack-field");
   ending.innerHTML='Voice turn endings<select id="voice-endpointing"><option value="fixed">Saved pause</option><option value="fast">Fast · pause up to 0.8 seconds</option><option value="adaptive">Adaptive · allow slower phrases</option><option value="manual">Manual · choose Send speech</option></select><span class="caption">Fast endings may cut off slower speech. Adaptive uses local transcript cadence and can wait up to four seconds. Manual pauses recognition and holds text after a final result or 50 seconds. In spoken-interruption mode the shared microphone stays active until End voice; turn-based mode stops its microphone while text is held.</span>';
   section.prepend(ending);
-  let identity=null,dialogGeneration=0;
+  let identity=null,dialogGeneration=0,wasActive=false;
   const account=()=>state.connected?(capabilities().account_scope||state.email):null;
   const voiceDialog=$("voice-dialog"),invalidateStart=()=>{++dialogGeneration;};
   voiceDialog.querySelector('[data-close="voice-dialog"]').addEventListener("click",invalidateStart,true);
@@ -37,8 +41,14 @@
     if(health){
       parts.push(health.voice_processing?"Native echo cancellation active":"Native echo cancellation inactive");
       if(health.sample_rate)parts.push(Math.round(health.sample_rate/1000)+" kHz input");
-      parts.push("Input level "+Math.round((health.input_level||0)*100)+"%");
-      if(health.last_audio_ms!==null)parts.push("Last microphone buffer "+health.last_audio_ms+" ms ago");
+      if(health.stalled)parts.push("No recent microphone audio. Check Sound → Input in System Settings, then restart voice.");
+      else if(health.last_audio_ms==null)parts.push("Waiting for microphone audio");
+      else {
+        parts.push("Last microphone buffer "+health.last_audio_ms+" ms ago");
+        if(health.input_level!=null)parts.push("Input level "+(health.input_level*100).toFixed(1)+"%");
+      }
+      if(value.wake_pending)parts.push("Wake phrase detected");
+      else if(value.wake&&health.speech_detected&&!value.text)parts.push("Speech detected without a matching wake phrase");
       if(health.error)parts.push(health.error);
     }else parts.push(value.active?"Turn-based on-device recognition; audio devices are selected in macOS Sound.":"Start a voice session to check the active audio route. Checking does not open the microphone.");
     if(value.first_transcript_ms!==null&&value.first_transcript_ms!==undefined)parts.push("First transcript "+value.first_transcript_ms+" ms after listening began");
@@ -59,16 +69,43 @@
     if(value.speech?.notice)parts.push(value.speech.notice);
     $("voice-audio-health").textContent=parts.join(" · ");
   };
+  function voiceLabel(voice){
+    if(voice.state==="authorizing")return "Checking native speech permissions";
+    if(voice.wake_reply)return "Yes?";
+    if(voice.local_reply)return "Answering on this Mac";
+    if(voice.state==="holding")return "Speech ready · recognition paused · choose Send speech";
+    if(voice.state==="finalizing")return voice.text?"Finishing your speech":"Checking speech";
+    if(voice.health?.stalled)return "No microphone audio · check Sound → Input";
+    if(voice.wake_pending)return "I’m listening · ask now";
+    if(voice.monitoring_reply)return "Listening for a spoken interruption";
+    if(voice.state!=="listening")return null;
+    if(!voice.wake||voice.text)return "Listening";
+    if(voice.health?.speech_detected)return "Speech heard · waiting for “Hey April”";
+    return "Waiting for “Hey April”";
+  }
   function paint(){
     const owner=account(),voice=capabilities().voice||{},active=!!voice.active;
+    const input=voice.health?.input_level;
+    level.hidden=!active||!voice.wake||voice.state!=="listening"||!!voice.health?.stalled||!Number.isFinite(input);
+    meter.value=level.hidden?0:input;
     if(owner!==identity){identity=owner;$("voice-conversation-mode").value="turn";$("voice-wake-session").checked=false;$("voice-endpointing").value="fixed";$("voice-audio-health").textContent="";}
     $("voice-conversation-mode").disabled=$("voice-wake-session").disabled=$("voice-endpointing").disabled=active||localBusy||!state.connected;
     $("voice-audio-check").disabled=localBusy||!state.connected;
-    if(voice.error)$("voice-audio-health").textContent=voice.error;
-    else if(voice.speech?.fallback&&voice.speech.notice)$("voice-audio-health").textContent=voice.speech.notice;
+    if(active&&!wasActive)$("voice-audio-health").textContent="";
+    wasActive=active;
+    if(voice.error){
+      $("voice-audio-health").textContent=voice.error;
+      $("voice-status").textContent=voice.error;
+    }
+    else if(voice.speech?.fallback&&voice.speech.notice&&!$("voice-audio-health").textContent)$("voice-audio-health").textContent=voice.speech.notice;
     if(active){
-      const label=voice.local_reply?"Answering on this Mac":voice.state==="holding"?"Speech ready · recognition paused · choose Send speech":voice.monitoring_reply?"Listening for a spoken interruption":voice.wake&&!voice.text?"Waiting for “Hey April”":voice.state==="listening"?"Listening":voice.state==="authorizing"?"Checking native speech permissions":voice.state==="finalizing"?"Finishing your speech":null;
+      const label=voiceLabel(voice);
       if(label){$("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
+      if(voice.wake&&!voice.text&&voice.state==="listening"){
+        $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
+          voice.wake_pending?"Ask your question now. You can say “What time is it?”":
+          "Try “Hey April, what time is it?” Only the words after the greeting appear here.";
+      }
     }
   }
   document.addEventListener("april:state",paint);paint();

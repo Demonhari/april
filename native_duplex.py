@@ -13,6 +13,7 @@ from collections import deque
 from difflib import SequenceMatcher
 
 from native_voice import VoiceError
+from runtime_log import event
 from speech_language import detect_reply_language, select_installed_voice
 
 
@@ -57,26 +58,47 @@ class EchoGuard:
 
 
 class VoiceTextGate:
-    def __init__(self, *, echo=None, wake=False, clock=time.monotonic):
-        self.echo=echo
-        self.wake=wake
-        self.awake=not wake
-        self.clock=clock
-        self.pending_until=0.0
+    _prefix = re.compile(r"^(?:(?:(?:hey|hello|ok(?:ay)?|hi)[,\s]+)?april\b[\s,.:;!?…–—-]*)+", re.I)
+
+    def __init__(self, *, echo=None, wake=False, clock=time.monotonic, pending_until=0.0):
+        self.echo = echo
+        self.wake = wake
+        self.awake = not wake
+        self.clock = clock
+        self.pending_until = pending_until
+        self.bare_wake = False
+
+    @property
+    def pending(self):
+        return not self.awake and self.clock() < self.pending_until
 
     def filter(self, text):
-        if self.echo is not None and self.echo.is_echo(text):return ""
-        match=re.match(r"^\s*(?:(?:hey|hello|ok(?:ay)?|hi)[,\s]+)?april\b[\s,.:;!?-]*",text,re.I)
-        if self.wake and not self.awake:
-            # A wake phrase on its own can be followed by a short pause.
-            # Never leave an empty utterance armed for the rest of the session.
-            if match and not text[match.end():].strip():
-                self.pending_until=self.clock()+5
+        if self.echo is not None and self.echo.is_echo(text):
+            return ""
+        text = text.strip()
+        if not self.wake:
+            return text
+        # Apple revises the entire utterance. Repeated greetings and changes
+        # to punctuation must neither submit a greeting nor renew the timer.
+        matched = self._prefix.match(text)
+        command = text[matched.end():].strip() if matched else text
+        if self.bare_wake and not self.awake and not self.pending:
+            if not matched:
+                self.bare_wake = False
+            return ""
+        if matched and not command:
+            self.awake = False
+            if not self.bare_wake:
+                self.bare_wake = True
+                self.pending_until = self.clock() + 5
+                event("Voice wake detected")
+            return ""
+        if not self.awake:
+            if not command or (not matched and not self.pending):
                 return ""
-            if not match and self.clock()>=self.pending_until:return ""
-            if not text.strip():return ""
-            self.awake=True
-        return text[match.end():].strip() if self.wake and match else text.strip()
+            event("Voice command detected")
+            self.awake = True
+        return command
 
 
 class DuplexAudio:

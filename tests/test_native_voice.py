@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from native_voice import VoiceSession, VoiceError
 
@@ -174,6 +174,46 @@ class AppleAdapterTests(unittest.TestCase):
             adapter.start("en-US", lambda *_: None, errors.append, lambda: None)
         self.assertEqual(self.required_flags, [True])
         self.assertEqual(len(errors), 1)
+
+    def test_wake_hints_and_audio_health_are_scoped_to_opted_in_input(self):
+        from native_voice import _AppleSpeech
+        for wake in (False, True):
+            modules = self.modules(supported=True)
+            speech, audio = modules["Speech"], modules["AVFoundation"]
+            hints, append, results = Mock(), Mock(), Mock()
+            request = speech.SFSpeechAudioBufferRecognitionRequest
+            request.setContextualStrings_ = hints
+            request.appendAudioPCMBuffer_ = append
+            speech.SFSpeechRecognizer.recognitionTaskWithRequest_resultHandler_ = Mock()
+            audio.AVAudioEngine = Mock()
+            engine = audio.AVAudioEngine.alloc().init.return_value
+            node = engine.inputNode()
+            node.outputFormatForBus_.return_value = SimpleNamespace(sampleRate=lambda: 48000, channelCount=lambda: 1)
+            engine.startAndReturnError_.return_value = (True, None)
+            audio.AVAudioEngineConfigurationChangeNotification = "audio changed"
+            modules["Foundation"].NSNotificationCenter = Mock()
+            modules["Foundation"].NSOperationQueue = Mock()
+            with patch.dict("sys.modules", modules):
+                adapter = _AppleSpeech(wake=wake)
+                ready = Mock()
+                adapter.start("en-US", results, self.fail, ready)
+                ready.assert_called_once()
+                self.assertEqual(self.required_flags, [True])
+                tap = node.installTapOnBus_bufferSize_format_block_.call_args.args[-1]
+                buffer = SimpleNamespace(frameLength=lambda: 2, floatChannelData=lambda: [[.5, .1]])
+                tap(buffer, None)
+                append.assert_called_once_with(buffer)
+                if wake:
+                    self.assertIn("Hey April", hints.call_args.args[0])
+                    self.assertEqual(adapter.input_health()["input_level"], .5)
+                else:
+                    hints.assert_not_called()
+                    self.assertIsNone(adapter.input_health())
+                adapter.stop()
+                tap(buffer, None)
+                self.assertIsNone(adapter.input_health())
+                self.assertEqual(append.call_count, 1)
+                results.assert_not_called()
 
     def test_cancelled_permission_prompt_cannot_later_start_microphone(self):
         from native_voice import _AppleSpeech
