@@ -46,4 +46,7 @@ def matches(reference, candidate):
         for j, cost in enumerate(row, 1):
             if abs(i / len(reference) - j / len(candidate)) < .22:
                 distance[i, j] = cost + min(distance[i-1, j-1], .05 + distance[i-1, j], .05 + distance[i, j-1])
-    return distance[-1, -1] / max(len(reference), len(candidate)) < .34
+    # This optional example can arm a five-second command window by itself.
+    # Require close agreement even after time warping. A broad match also
+    # accepted similar-sounding phrases such as “hey people”.
+    return distance[-1, -1] / max(len(reference), len(candidate)) < .085

@@ -37,7 +37,7 @@ def spotter():
     from sherpa_onnx import KeywordSpotter
     return KeywordSpotter(
         tokens=str(MODELS / "tokens.txt"), keywords_file=str(MODELS / "keywords.txt"),
-        keywords_score=1.8, keywords_threshold=.25, num_trailing_blanks=0,
+        keywords_score=1.8, keywords_threshold=.33, num_trailing_blanks=0,
         num_threads=1, provider="cpu",
         **{name: str(MODELS / (name + ".onnx")) for name in ("encoder", "decoder", "joiner")})
 

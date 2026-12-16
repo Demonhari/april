@@ -211,6 +211,15 @@ class PipelineTests(unittest.TestCase):
         self.feed(19800)
         self.assertEqual(self.final,[("",False)])
 
+    def test_enrolled_greeting_rejects_a_similar_but_changed_ending(self):
+        # Normalized cepstral vectors. The first half matches exactly, the
+        # ending has cosine similarity 0.6 and must not arm the next turn.
+        reference = np.eye(36)
+        candidate = reference.copy()
+        candidate[18:] = .6 * reference[18:] + .8 * reference[:18]
+        self.assertFalse(wake_example.matches(reference, candidate))
+        self.assertTrue(wake_example.matches(reference, np.insert(reference, 9, reference[9], axis=0)))
+
 
 class PlaybackAndRouteTests(unittest.TestCase):
     def test_pitch_quality_and_explicit_choice(self):
