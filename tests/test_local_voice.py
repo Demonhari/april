@@ -87,6 +87,37 @@ class LocalBridgeTests(unittest.TestCase):
         self.paid.assert_not_called()
         self.plan.assert_not_called()
 
+    @unittest.skipIf(np is None, "PCM simulation requires NumPy")
+    def test_taught_fast_greeting_is_acknowledged_then_rearms_without_a_model_call(self):
+        self.start()
+        def act(name):
+            uid = self.bridge._voice_snapshot()["utterance_id"]
+            self.assertTrue(self.bridge.setup_voice_wake(name, uid)["value"])
+
+        def say(seconds):
+            errors = []
+            request = self.factories[-1](self.adapters[-1].result, errors.append)
+            audio = np.pad(PipelineTests.sweep(seconds), (2453, 32000))
+            for offset in range(0, len(audio), 1600):
+                request.queue.put_nowait((audio[offset:offset + 1600], 16000))
+            request._run()
+            self.assertFalse(errors)
+
+        with patch("local_voice.WakeDetector") as detector, patch("local_voice.transcribe") as decoder:
+            detector.return_value.accept.return_value = None
+            act("check")
+            say(.23)
+            self.assertEqual(self.bridge._voice_snapshot()["example_status"], "ready")
+            self.bridge._speaker.speak.assert_not_called()
+            act("use")
+            with patch("capabilities.threading.Thread", base.ImmediateThread):
+                say(.20)
+            self.assertEqual(self.bridge._speaker.speak.call_args.args[0], "Yes?")
+            self.assertTrue(self.bridge._voice_snapshot()["wake_pending"])
+            decoder.assert_not_called()
+        self.plan.assert_not_called()
+        self.paid.assert_not_called()
+
     def test_wake_example_is_local_reviewed_and_expires(self):
         self.start()
         def act(name):
@@ -95,17 +126,36 @@ class LocalBridgeTests(unittest.TestCase):
         self.assertTrue(act("check")["value"])
         request = self.factories[-1](Mock(), Mock())
         self.assertTrue(request.checking)
-        request.gate.example = object()
+        first = request.gate.example = object()
         self.adapters[-1].result("", True)
         snapshot = self.bridge._voice_snapshot()
         self.assertTrue(snapshot["example_ready"])
         self.assertFalse(snapshot["wake_sample"])
-        self.assertNotIn("wake_example", snapshot)
+        self.assertNotIn("wake_examples", snapshot)
         self.assertTrue(act("use")["value"])
         context = self.bridge._voice_context
-        self.assertIs(self.factories[-1](Mock(), Mock()).example, context["wake_example"])
+        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, (first,))
+        approved = [first]
+        for index in range(3):
+            self.assertTrue(act("check")["value"])
+            sample = object()
+            self.factories[-1](Mock(), Mock()).gate.example = sample
+            self.adapters[-1].result("", True)
+            self.assertTrue(act("use")["value"])
+            approved.append(sample)
+            self.assertEqual(self.factories[-1](Mock(), Mock()).examples, tuple(approved[-3:]))
+            self.assertEqual(self.bridge._voice_snapshot()["example_count"], min(3, index + 2))
+        self.assertTrue(act("check")["value"])
+        self.assertTrue(act("cancel")["value"])
+        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, tuple(approved[-3:]))
+        self.assertTrue(act("clear")["value"])
+        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, ())
+        self.assertTrue(act("check")["value"])
+        self.factories[-1](Mock(), Mock()).gate.example = object()
+        self.adapters[-1].result("", True)
+        self.assertTrue(act("use")["value"])
         self.bridge.end_voice()
-        self.assertNotIn("wake_example", context)
+        self.assertNotIn("wake_examples", context)
         self.plan.assert_not_called()
         self.paid.assert_not_called()
 
@@ -201,9 +251,63 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(wake_example.matches(pattern,wake_example.features(.4*a)))
         self.assertFalse(wake_example.matches(pattern,wake_example.features(a[::-1])))
         self.assertIsNone(wake_example.features(a*0))
-        self.request.example=pattern
-        self.assertEqual(self.request._command(a,None),"Hey April")
+        self.request.examples=(pattern,)
+        self.play(self.request, np.pad(a, (0, 12000)))
+        self.assertTrue(self.gate.pending)
         self.decode.assert_not_called()
+
+    def play(self, request, audio, block=2048):
+        for i in range(0, len(audio), block):
+            request.queue.put_nowait((audio[i:i+block], 16000))
+        request._run()
+        self.assertFalse(self.errors)
+
+    @staticmethod
+    def sweep(duration):
+        # Keep the same changing frequencies while varying articulation rate.
+        t = np.arange(round(duration * 16000)) / 16000
+        return (.5 * np.sin(2*np.pi*(240 + 350*t/duration)*t)).astype(np.float32)
+
+    def test_short_enrolment_and_fast_wake_work_in_both_directions(self):
+        for taught, spoken in ((.22,.23), (.62,.22), (.22,.62)):
+            with self.subTest(taught=taught, spoken=spoken):
+                check = VoiceTextGate(wake=True)
+                record = local_voice.LocalRequest(check, 1.6, "fixed", 8, Mock(), self.errors.append,
+                                                  self.interrupt, checking=True)
+                self.play(record, np.pad(self.sweep(taught), (5120, 32000)))
+                self.assertEqual(check.example_status, "ready")
+                self.assertIsNotNone(check.example)
+                gate = VoiceTextGate(wake=True)
+                events = []
+                listen = local_voice.LocalRequest(gate, 1.6, "fixed", 60,
+                    lambda text, end: events.append((gate.filter(text),end)), self.errors.append,
+                    self.interrupt, examples=(check.example,))
+                listen.english = "I am friend"
+                # Finish before the regular 1.6 s pause or any dictation call.
+                self.play(listen, np.pad(self.sweep(spoken)*.6, (3053, 16000)))
+                self.assertEqual(events, [("", True)])
+                self.assertTrue(gate.bare_wake and gate.pending)
+                self.assertFalse(gate.awake)
+        self.decode.assert_not_called()
+
+    def test_a_late_example_can_finish_in_the_last_partial_microphone_buffer(self):
+        check = local_voice.LocalRequest(self.gate, 1.6, "fixed", 8, Mock(), self.errors.append,
+                                         self.interrupt, checking=True)
+        self.play(check, np.pad(self.sweep(.23), (118000, 10000)), block=3096)
+        self.assertEqual(self.gate.example_status, "ready")
+        self.assertIsNotNone(self.gate.example)
+        self.decode.assert_not_called()
+
+    def test_click_silence_steady_tone_and_long_phrase_do_not_enrol(self):
+        for audio in (np.pad(self.sweep(.07), (1600, 3200)), np.zeros(16000), np.ones(16000), self.sweep(3)):
+            self.assertIsNone(wake_example.features(audio))
+
+    def test_joined_heyapril_only_matches_an_exact_name_at_the_start(self):
+        self.decode.return_value = ""
+        for words, expected in (("HeyApril",True), ("HeyApril, time",True),
+                                ("HeyApple",False), ("HeyAprils",False), ("ask HeyApril later", False)):
+            self.request.english = words
+            self.assertEqual(bool(self.request._command(self.sweep(.32), None)), expected)
 
     def test_cancel_during_decode_prevents_results(self):
         self.detector.accept.side_effect = [None] * 15 + [9600]
@@ -253,6 +357,24 @@ class PlaybackAndRouteTests(unittest.TestCase):
 
 class LocalVoiceBrowserTests(BrowserHarness):
     EXTRA_MOCK = "uiState.capabilities.local_voice_available=true;"
+
+    def test_example_count_review_guidance_and_session_reset(self):
+        page=self.page
+        page.locator("#voice-open").click()
+        def show(**changes):
+            page.evaluate("v=>{Object.assign(uiState.capabilities.voice,v);return refreshState()}",changes)
+        show(active=True, wake=True, local_auto=True, mode="turn", state="listening",
+             utterance_id="second",example_count=1,example_limit=3,wake_tuned=True)
+        self.assertEqual(page.locator("#voice-wake-check").text_content(),"Teach another pace")
+        self.assertIn("1 example",page.locator("#voice-status").text_content())
+        show(state="wake_review", wake_check="review",example_ready=False,example_status="short")
+        self.assertIn("part of the greeting",page.locator("#voice-transcript").text_content())
+        self.assertFalse(page.locator("#voice-wake-use").is_visible())
+        show(example_count=3,example_ready=True,example_status="ready")
+        self.assertIn("oldest",page.locator("#voice-transcript").text_content())
+        self.assertTrue(page.locator("#voice-wake-use").is_visible())
+        show(state="listening",wake_check=None,example_count=0,wake_tuned=False)
+        self.assertIn("Teach my",page.locator("#voice-wake-check").text_content())
 
     def test_local_default_and_no_activation_on_open(self):
         page=self.page

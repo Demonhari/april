@@ -677,8 +677,13 @@ Choose **Voice conversation → Automatic · English and Malayalam** and start
 a conversation. Say “Hey April, what time is it?” or say “Hey April” and wait
 for the acknowledgement before asking. Wake detection runs only in a session
 you start. If it misses your greeting, use **Teach my “Hey April”** in
-turn-based mode, say just the greeting and approve the example for this session.
-APRIL keeps the sound pattern in memory until you forget it or end voice.
+turn-based mode. Wait until the microphone is ready, say just the greeting at
+your natural pace and choose **Use for this session**. **Teach another pace**
+lets you add your fast or slow pronunciation. APRIL compares the complete
+greeting at a normalised speed. It keeps up to three approved sound patterns
+in memory. A fourth replaces the oldest. **Forget examples** or **End voice**
+clears them. During teaching you see a review instead of hearing “Yes?”.
+After approval, say “Hey April” again and wait for “Yes?” before asking.
 It does not save recordings or send microphone audio to a provider in this mode.
 
 The local engine uses sherpa-onnx for wake detection, on-device Apple Speech

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 
+from runtime_log import event
 from voice_wake import split_wake
 import wake_example
 
@@ -19,6 +20,9 @@ MODELS = BUILD / "voice-models"
 LIBRARY = BUILD / ("libapril_whisper.dylib" if sys.platform == "darwin" else "libapril_whisper.so")
 RATE = 16000
 _LOCK = threading.Lock()
+# Dictation can run a quick greeting together as "HeyApril". Require the
+# complete name at the start, including when the separator was dropped.
+_HEY_APRIL = re.compile(r"^hey[\s,.\-]*april\b", re.I)
 
 
 class ReviewText(str):
@@ -165,7 +169,7 @@ def has_speech(samples):
 class LocalRequest:
     """One bounded microphone turn. Only the worker may decode or emit results."""
     def __init__(self, gate, silence, endpointing, timeout, on_result, fail, interrupt, *,
-                 checking=False, example=None, language=""):
+                 checking=False, examples=(), language=""):
         self.gate, self.timeout = gate, timeout
         self.pause = min(.8, silence) if endpointing == "fast" else silence
         self.endpointing = endpointing
@@ -183,7 +187,7 @@ class LocalRequest:
         self.overflow = False
         self.review = False
         self.pending = gate.pending
-        self.checking, self.example = checking, example
+        self.checking, self.examples = checking, examples
         self.language = language
         self.requires_wake = gate.wake and not self.pending and not checking
         self.last_audio = time.monotonic()
@@ -239,7 +243,7 @@ class LocalRequest:
         self.cancelled.set()
         self.apple_done.set()
         self.english = ""
-        self.example = None
+        self.examples = ()
         if self.native_task is not None:
             self.native_task.cancel()
 
@@ -261,6 +265,7 @@ class LocalRequest:
         total = last = voiced = 0
         first_signal = None
         boundary = None
+        checked_through = 0
         while not self.cancelled.is_set():
             if self.overflow:
                 self.fail("Microphone audio arrived too quickly. Start voice again.")
@@ -315,6 +320,19 @@ class LocalRequest:
                 self.gate.capturing = True
             elif self.triggered:
                 pause = min(.85, pause)
+            # Compare a complete, paused greeting before the longer dictation
+            # endpoint. An example only wakes the assistant, never supplies text.
+            if (self.requires_wake and self.examples and self.heard and last > checked_through
+                    and total - last >= .65 * RATE and last - first_signal <= 2.3 * RATE):
+                checked_through = last
+                utterance = np.concatenate(frames)[max(0, first_signal - RATE // 4):]
+                candidate = wake_example.features(utterance)
+                if any(wake_example.matches(ref, candidate) for ref in self.examples):
+                    self.endAudio()
+                    if not self.cancelled.is_set():
+                        event("Voice wake example matched")
+                        self.emit("Hey April", True)
+                    return
             if total >= RATE * (8 if self.checking else 50) or (not self.heard and total >= RATE * self.timeout):
                 break
             if self.heard and total - last >= RATE * pause:
@@ -326,8 +344,14 @@ class LocalRequest:
         self.decoding = True
         self.endAudio()
         if self.checking:
-            self.gate.example = wake_example.features(np.concatenate(frames))
-            self.emit("", True)
+            # The final tap can extend past the eight-second recording limit.
+            # Keep the same leading margin as recognition, within that limit.
+            start = max(0, (first_signal or 0) - RATE // 4)
+            audio = np.concatenate(frames)[start:8 * RATE]
+            pattern, reason = wake_example.analyse(audio)
+            if not self.cancelled.is_set():
+                self.gate.example, self.gate.example_status = pattern, reason
+                self.emit("", True)
             return
         if not self.heard:
             if self.gate.wake or self.timeout == 60:
@@ -360,14 +384,12 @@ class LocalRequest:
             if boundary is None:
                 # An acoustic miss may recover via a complete, anchored greeting
                 # only. Never accept a fuzzy alias or look inside a conversation.
-                if self.example is not None and wake_example.matches(self.example, wake_example.features(audio)):
-                    return "Hey April"
-                if suffix is not None and re.match(r"^hey[\s,.-]+april\b", apple, re.I):
+                if suffix is not None and _HEY_APRIL.match(apple):
                     return apple
                 if len(audio) > 10 * RATE or not has_speech(audio):
                     return ""
                 words = transcribe(audio, "en")
-                return words if re.match(r"^hey[\s,.-]+april\b", words, re.I) else ""
+                return words if _HEY_APRIL.match(words) else ""
             # The detector emits with lookahead. Cut at the last keyword
             # token, not the callback time, so a joined command survives.
             audio = audio[boundary:]

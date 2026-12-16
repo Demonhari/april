@@ -11,6 +11,7 @@ from attachments import prepare_file, metadata
 from chat import ChatError
 from execution import CodexAgent, ExecutionError
 from native_voice import VoiceSession, VoiceError
+from wake_example import MAX_EXAMPLES
 from runtime_log import event
 from browser_tools import BrowserSession
 from mcp_client import Extensions
@@ -603,7 +604,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if context:
                 context.pop("wake_sample", None)
                 context.pop("wake_phrase", None)
-                context.pop("wake_example", None)
+                context.pop("wake_examples", None)
                 context.pop("wake_candidate", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements = (context["owner"],summarize_turns(context.get("measurements",[])))
@@ -642,6 +643,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context.pop("wake_notice_until", None)
             context.pop("wake_check", None)
             context.pop("wake_sample", None)
+            context.pop("wake_candidate", None)
+            context.pop("example_status", None)
             self._voice_generation += 1
             context["generation"] = self._voice_generation
             self._voice_context = context
@@ -687,7 +690,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             def create_request(result, fail):
                 return LocalRequest(gate, kwargs["silence_seconds"], kwargs["endpointing"], kwargs["initial_timeout"],
                                     result, fail, lambda: self._voice_spoken_interrupt(context, binding, voice),
-                                    checking=checking, example=context.get("wake_example"),
+                                    checking=checking, examples=context.get("wake_examples", ()),
                                     language="ml" if context["locale"] == "ml-IN" else "")
             kwargs["adapter"] = _AppleSpeech(shared_audio=context.get("audio"), wake=gate.wake,
                                              local_factory=create_request)
@@ -731,14 +734,18 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         if context and context.get("engine") == "local":
             value["local_auto"] = True
             value["malayalam_only"] = context["locale"] == "ml-IN"
+            value["example_count"] = len(context.get("wake_examples", ()))
+            value["example_limit"] = MAX_EXAMPLES
             request = getattr(getattr(self._voice, "_adapter", None), "request", None)
             value["decoding"] = bool(getattr(request, "decoding", False))
         if context and context.get("wake_check") and context["owner"] == self.owner:
             value["wake_check"] = context["wake_check"]
             value["example_ready"] = context.get("wake_candidate") is not None
+            if context.get("example_status"):
+                value["example_status"] = context["example_status"]
             if include_sample and context["wake_check"] == "review":
                 value["wake_sample"] = context.get("wake_sample", "")
-        if context and (context.get("wake_phrase") or context.get("wake_example") is not None) and context["owner"] == self.owner:
+        if context and (context.get("wake_phrase") or context.get("wake_examples")) and context["owner"] == self.owner:
             value["wake_tuned"] = True
         if context and (context.get("wake") or value.get("local_auto")) and value.get("state") == "listening":
             gate = context.get("wake_gate")
@@ -787,7 +794,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if action == "use" and context.get("engine") == "local":
                 if context.get("wake_candidate") is None:
                     raise ChatError("Say just the greeting and try again.")
-                context["wake_example"] = context["wake_candidate"]
+                examples = context.get("wake_examples", ()) + (context["wake_candidate"],)
+                context["wake_examples"] = examples[-MAX_EXAMPLES:]
+                event("Voice wake example enabled for this session")
             elif action == "use":
                 sample = context.get("wake_sample")
                 if not sample:
@@ -798,8 +807,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                     context.pop("wake_phrase", None)
             elif action == "clear":
                 context.pop("wake_phrase", None)
-                context.pop("wake_example", None)
+                context.pop("wake_examples", None)
             context.pop("wake_candidate", None)
+            context.pop("example_status", None)
             context.pop("wake_sample", None)
             context.pop("wake_notice_until", None)
             context.pop("wake_check", None)
@@ -818,6 +828,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         gate = context["wake_gate"]
         if context.get("engine") == "local":
             context["wake_candidate"] = getattr(gate, "example", None)
+            context["example_status"] = getattr(gate, "example_status", "unclear")
             gate.example = None
         context["wake_sample"], gate.sample = gate.sample, ""
         context["wake_check"] = "review"
@@ -890,7 +901,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if context:
                 context.pop("wake_sample", None)
                 context.pop("wake_phrase", None)
-                context.pop("wake_example", None)
+                context.pop("wake_examples", None)
                 context.pop("wake_candidate", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements=(context["owner"],summarize_turns(context.get("measurements",[])))
