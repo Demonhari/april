@@ -616,6 +616,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 return {"error": "Start a voice session first."}
             context = dict(self._voice_context)
             context["wake_gate"] = None
+            context.pop("wake_notice_until", None)
             self._voice_generation += 1
             context["generation"] = self._voice_generation
             self._voice_context = context
@@ -675,6 +676,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context=self._voice_context or {}
             from voice_metrics import collect_turn
             collect_turn(context,status)
+            if status.get("text") or getattr(context.get("wake_gate"), "pending", False):
+                context.pop("wake_notice_until", None)
             audio=context.get("audio")
             self._voice_state = {**status,"mode":context.get("mode","turn"),"wake":context.get("wake",False),
                 "monitoring_reply":context.get("monitor",False),"chat_id":context.get("chat_id"),
@@ -687,6 +690,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         if context and context.get("wake") and value.get("state") == "listening":
             gate = context.get("wake_gate")
             value["wake_pending"] = bool(gate and gate.pending)
+            if not value["wake_pending"] and not value.get("text") and time.monotonic() < context.get("wake_notice_until", 0):
+                value["wake_notice"] = context["wake_notice"]
             health = getattr(self._voice, "input_health", lambda: None)()
             if health is not None:
                 value["health"] = health
@@ -720,12 +725,28 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             chat_id=context["chat_id"]
         self._stop_voice_work(chat_id)
 
+    @staticmethod
+    def _wake_miss(context, voice):
+        gate = context.get("wake_gate")
+        if not gate or not gate.wake or gate.pending or context.get("monitor"):
+            return
+        if gate.missed:
+            context["wake_notice"] = "unmatched"
+            event("Voice speech recognised without wake phrase", once=True)
+        elif voice.status().get("wake_signal") and not gate.bare_wake:
+            context["wake_notice"] = "no_words"
+            event("Voice microphone signal without speech result", once=True)
+        else:
+            return
+        context["wake_notice_until"] = time.monotonic() + 12
+
     def _voice_empty(self, generation, voice):
         with self.guard:
             if not self._voice_matches(generation,voice):return
             context=self._voice_context
             if not (context.get("monitor") or context.get("wake")):return
             gate = context.get("wake_gate")
+            self._wake_miss(context, voice)
             if (gate and gate.bare_wake and gate.pending and context.get("mode") == "turn"
                     and context.get("endpointing") != "manual" and not self._voice_chat_busy(context["chat_id"])):
                 # The input tap has stopped. Acknowledge once on this Mac,
@@ -744,6 +765,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context=self._voice_context
             if (context and (context.get("monitor") or context.get("wake"))
                     and message.startswith("No speech was detected")):
+                self._wake_miss(context, self._voice)
                 self._arm_voice(context,monitor=context.get("monitor",False))
                 return
             if context:
@@ -814,6 +836,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 return
             if not self._speaker.speak(answer[:2400], can_start=current):
                 raise VoiceError("No local speech output.")
+            event("Voice local playback started")
             with self.guard:
                 if not current():
                     return

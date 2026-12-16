@@ -16,6 +16,7 @@ import uuid
 
 from continuous_dictation import MAX_SECONDS as DICTATION_SECONDS, RollingRecognition
 from runtime_log import event
+from voice_wake import wake_transcription
 
 
 class VoiceError(Exception):
@@ -42,6 +43,7 @@ class VoiceSession:
         self._text_filter = wake_gate.filter if wake_gate is not None else text_filter
         self._on_speech, self._on_empty = on_speech, on_empty
         self._filtered_at = None
+        self._signal_at = None
         self._silence = float(silence_seconds)
         self._initial_timeout = float(initial_timeout)
         self._max_seconds = float(max_seconds)
@@ -92,6 +94,7 @@ class VoiceSession:
                 "utterance_id":self._utterance_id,"endpointing":self._endpointing,
                 "active_silence_seconds":round(self._silence_threshold(),2),
                 "endpoint_reason":self._endpoint_reason,"completion_reason":self._completion_reason,
+                **({"wake_signal": True} if self._signal_at is not None else {}),
                 "transcript_updates":self._updates,
                 "utterance_ms":round(max(0,self._captured_at-self._started)*1000) if self._captured_at is not None else None,
                 "review_wait_ms":round(max(0,self._completed_at-self._review_started_at)*1000) if self._completed_at is not None and self._review_started_at is not None else None,
@@ -135,6 +138,7 @@ class VoiceSession:
             self._intervals = []
             self._updates = 0
             self._filtered_at = None
+            self._signal_at = None
             self._utterance_id = uuid.uuid4().hex
             self._endpoint_reason = self._completion_reason = None
             self._wake.clear()
@@ -170,6 +174,7 @@ class VoiceSession:
             if generation != self._generation or self._state == "idle":
                 return
         if self._text_filter is not None:
+            words_present = bool(text.strip())
             try:
                 text = self._text_filter(text)
             except Exception:
@@ -187,7 +192,8 @@ class VoiceSession:
                         # Never send that stale partial as a user request.
                         if not self._wake_gate.awake:
                             self._text = ""
-                        self._filtered_at = self._clock()
+                        if words_present:
+                            self._filtered_at = self._clock()
                     self._notify()
                 if final:
                     self._complete(generation)
@@ -262,6 +268,23 @@ class VoiceSession:
             if generation != self._generation or self._state == "idle":
                 return False
             now, state, text = self._clock(), self._state, self._text
+            # Some on-device recognition tasks only return words on endAudio.
+            # Ask for a final result after a sustained signal and a real pause.
+            # Signal alone must never arm a command or trigger a reply.
+            audio_end = None
+            if self._wake_gate is not None and state == "listening" and not text:
+                health = self.input_health()
+                quiet_ms = health.get("last_signal_ms") if health else None
+                if quiet_ms is not None and not health["stalled"]:
+                    if self._signal_at is None:
+                        event("Voice microphone signal detected", once=True)
+                        self._signal_at = now
+                    if self._filtered_at is None and health["last_audio_ms"] is not None and health["last_audio_ms"] < 500:
+                        if quiet_ms >= 1000 * max(1.25, self._silence_threshold()):
+                            audio_end = "audio_pause"
+                        elif now - self._signal_at >= 12:
+                            # A constant noise floor may prevent a quiet gap.
+                            audio_end = "audio_without_words"
             if state == "authorizing":
                 action = "permission_timeout" if now - self._started > 90 else None
             elif state == "holding":
@@ -272,14 +295,14 @@ class VoiceSession:
             elif (not text and self._wake_gate is not None
                   and self._wake_gate.pending_until and not self._wake_gate.pending):
                 action = "rotate"
-            elif (not text and self._filtered_at is not None
-                  and now - self._filtered_at >= min(1.5, self._silence_threshold())):
+            elif audio_end or (not text and self._filtered_at is not None
+                               and now - self._filtered_at >= min(1.5, self._silence_threshold())):
                 # Apple accumulates partials until the request ends. Give a
                 # greeting (or unrelated speech) its own boundary so it cannot
                 # mask the next wake phrase for the full 60-second wait.
                 self._state = "finalizing"
                 self._ending = now
-                self._endpoint_reason = "pause"
+                self._endpoint_reason = audio_end or "pause"
                 action = "finish_audio"
             elif not text and now - self._started >= self._initial_timeout:
                 action = "no_speech"
@@ -463,6 +486,7 @@ class _AppleSpeech:
         self.shared_audio = shared_audio
         self.wake = wake
         self._last_buffer = None
+        self._last_signal = self._signal_start = None
         self._format = None
 
     def input_health(self):
@@ -470,8 +494,11 @@ class _AppleSpeech:
         if not self.wake or self.shared_audio is not None or audio_format is None or not self._active:
             return None
         last = self._last_buffer
+        signal = getattr(self, "_last_signal", None)
+        now = time.monotonic()
         return {"sample_rate": audio_format[0], "channels": audio_format[1],
-                "last_audio_ms": round(max(0, time.monotonic() - last[0]) * 1000) if last else None,
+                "last_audio_ms": round(max(0, now - last[0]) * 1000) if last else None,
+                "last_signal_ms": round(max(0, now - signal) * 1000) if signal is not None else None,
                 "input_level": last[1] if last else None}
 
     def _observe_input(self, buffer):
@@ -489,6 +516,15 @@ class _AppleSpeech:
         # The UI polls more slowly than audio arrives. Let peaks decay
         # between polls so a short word is visible even after a pause.
         now = time.monotonic()
+        # Use the raw level before meter smoothing. Ignore isolated clicks
+        # and retain only timing, never samples or recognised speech.
+        if level is not None and level >= .008:
+            if getattr(self, "_signal_start", None) is None:
+                self._signal_start = now
+            if now - self._signal_start >= .06:
+                self._last_signal = now
+        else:
+            self._signal_start = None
         previous = self._last_buffer
         if level is not None and previous and previous[1] is not None:
             level = max(level, previous[1] * math.exp(-(now - previous[0]) / .5))
@@ -499,6 +535,7 @@ class _AppleSpeech:
         generation = self._generation
         self._active = True
         self._last_buffer = self._format = None
+        self._last_signal = self._signal_start = None
 
         def valid():
             return self._active and generation == self._generation
@@ -543,9 +580,20 @@ class _AppleSpeech:
                         return
                     if result is not None:
                         text = str(result.bestTranscription().formattedString())
-                        on_result(text, bool(result.isFinal()))
+                        final = bool(result.isFinal())
+                        if final and self.wake:
+                            text = wake_transcription(result, text)
+                        on_result(text, final)
                     if error is not None and valid():
                         # Never echo NSError.userInfo, audio or transcript into logs.
+                        if self.wake and self.audio_ended and self.shared_audio is None:
+                            try:
+                                no_speech = error.domain() == "kAFAssistantErrorDomain" and error.code() == 1110
+                            except Exception:
+                                no_speech = False
+                            if no_speech:
+                                self.dispatch(fail, "No speech was detected after the pause.")
+                                return
                         self.dispatch(fail, "On-device speech was interrupted. Check your microphone and try again.")
 
                 if self._later is not None:

@@ -206,14 +206,57 @@ class AppleAdapterTests(unittest.TestCase):
                 if wake:
                     self.assertIn("Hey April", hints.call_args.args[0])
                     self.assertEqual(adapter.input_health()["input_level"], .5)
+                    self.assertIsNone(adapter.input_health()["last_signal_ms"])
+                    with patch("native_voice.time.monotonic", return_value=adapter._last_buffer[0]+.1):
+                        tap(buffer, None)
+                        self.assertEqual(adapter.input_health()["last_signal_ms"], 0)
                 else:
                     hints.assert_not_called()
                     self.assertIsNone(adapter.input_health())
+                count = append.call_count
                 adapter.stop()
                 tap(buffer, None)
                 self.assertIsNone(adapter.input_health())
-                self.assertEqual(append.call_count, 1)
+                self.assertEqual(append.call_count, count)
                 results.assert_not_called()
+
+    def test_native_wake_alternatives_and_empty_audio_errors_stay_scoped(self):
+        from native_voice import _AppleSpeech
+        for wake, code in ((True, 1110), (True, 1107), (False, 1110)):
+            modules = self.modules(supported=True)
+            speech, audio = modules["Speech"], modules["AVFoundation"]
+            register = speech.SFSpeechRecognizer.recognitionTaskWithRequest_resultHandler_ = Mock()
+            audio.AVAudioEngine = Mock()
+            engine = audio.AVAudioEngine.alloc().init.return_value
+            engine.inputNode().outputFormatForBus_.return_value = SimpleNamespace(
+                sampleRate=lambda: 48000, channelCount=lambda: 1)
+            engine.startAndReturnError_.return_value = (True, None)
+            audio.AVAudioEngineConfigurationChangeNotification = "audio changed"
+            modules["Foundation"].NSNotificationCenter = Mock()
+            modules["Foundation"].NSOperationQueue = Mock()
+            with patch.dict("sys.modules", modules):
+                adapter = _AppleSpeech(wake=wake)
+                results, errors = Mock(), Mock()
+                adapter.start("en-US", results, errors, Mock())
+                callback = register.call_args.args[-1]
+                first = SimpleNamespace(formattedString=lambda: "Hey Apryl")
+                alternate = SimpleNamespace(formattedString=lambda: "Hey April")
+                result = SimpleNamespace(bestTranscription=lambda: first, isFinal=lambda: False,
+                                         transcriptions=Mock(return_value=[first, alternate]))
+                callback(result, None)
+                results.assert_called_once_with("Hey Apryl", False)
+                result.transcriptions.assert_not_called()
+                result.isFinal = lambda: True
+                callback(result, None)
+                self.assertEqual(results.call_args.args[0].strip(), "Hey April" if wake else "Hey Apryl")
+                self.assertEqual(result.transcriptions.call_count, int(wake))
+                adapter.finish()
+                callback(None, SimpleNamespace(domain=lambda: "kAFAssistantErrorDomain", code=lambda: code))
+                errors.assert_called_once()
+                self.assertEqual(errors.call_args.args[0].startswith("No speech was detected"), wake and code == 1110)
+                callback(result, None)
+                self.assertEqual(results.call_count, 2)
+                adapter.stop()
 
     def test_cancelled_permission_prompt_cannot_later_start_microphone(self):
         from native_voice import _AppleSpeech

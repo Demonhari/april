@@ -48,7 +48,10 @@
         if(health.input_level!=null)parts.push("Input level "+(health.input_level*100).toFixed(1)+"%");
       }
       if(value.wake_pending)parts.push("Wake phrase detected");
+      else if(value.wake_notice==="no_words")parts.push("The microphone picked up sound, but speech recognition returned no words.");
+      else if(value.wake_notice==="unmatched")parts.push("Speech recognised without a matching wake phrase.");
       else if(value.wake&&health.speech_detected&&!value.text)parts.push("Speech detected without a matching wake phrase");
+      else if(health.last_signal_ms!=null)parts.push("Microphone signal detected");
       if(health.error)parts.push(health.error);
     }else parts.push(value.active?"Turn-based on-device recognition; audio devices are selected in macOS Sound.":"Start a voice session to check the active audio route. Checking does not open the microphone.");
     if(value.first_transcript_ms!==null&&value.first_transcript_ms!==undefined)parts.push("First transcript "+value.first_transcript_ms+" ms after listening began");
@@ -80,7 +83,8 @@
     if(voice.monitoring_reply)return "Listening for a spoken interruption";
     if(voice.state!=="listening")return null;
     if(!voice.wake||voice.text)return "Listening";
-    if(voice.health?.speech_detected)return "Speech heard · waiting for “Hey April”";
+    if(voice.health?.speech_detected||voice.wake_notice==="unmatched")return "Speech heard · waiting for “Hey April”";
+    if(voice.wake_notice==="no_words")return "Audio received · no words recognised";
     return "Waiting for “Hey April”";
   }
   function paint(){
@@ -104,6 +108,8 @@
       if(voice.wake&&!voice.text&&voice.state==="listening"){
         $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
           voice.wake_pending?"Ask your question now. You can say “What time is it?”":
+          voice.wake_notice==="unmatched"?"Try “April, what time is it?” To see what your Mac hears, choose End voice, then Dictate a message.":
+          voice.wake_notice==="no_words"?"Your microphone picked up sound. Choose End voice, check the recognition language, then try Dictate a message.":
           "Try “Hey April, what time is it?” Only the words after the greeting appear here.";
       }
     }

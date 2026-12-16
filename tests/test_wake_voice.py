@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import native_voice
 from native_duplex import VoiceTextGate
+from voice_wake import wake_transcription
 from tests import test_capability_integration as base
 from tests.test_native_voice import FakeSpeech
 from tests.test_ui_workspace import BrowserHarness
@@ -93,6 +94,85 @@ class WakeConversationTests(unittest.TestCase):
         adapter.result("Hey April, hey April.", True)
         self.assertTrue(self.rearmed.wait(3))
         self.assertEqual(self.bridge._speaker.speak.call_args.args[0], "Yes?")
+        self.network.assert_not_called()
+
+    def test_microphone_activity_without_partials_requests_the_final_words(self):
+        adapter = self.start()
+        voice = self.bridge._voice
+        health = {"last_audio_ms": 5, "last_signal_ms": None}
+        adapter.input_health = lambda: health
+        for age, signal in ((3.0, None), (4.0, 20), (4.5, 520)):
+            self.now = 10 + age
+            health["last_signal_ms"] = signal
+            voice._tick(voice._generation)
+            self.assertEqual(adapter.finished, 0)
+        self.now += 2
+        health.update(last_signal_ms=2520, last_audio_ms=2400)
+        voice._tick(voice._generation)
+        self.assertEqual(adapter.finished, 0, "A stalled tap is not a pause.")
+        health["last_audio_ms"] = 5
+        voice._tick(voice._generation)
+        self.assertEqual(adapter.finished, 1)
+        self.assertEqual(voice.status()["endpoint_reason"], "audio_pause")
+        self.bridge._speaker.speak.assert_not_called()
+        adapter.result("Hey! April, what time is it?", True)
+        self.assertTrue(self.rearmed.wait(3))
+        self.assertRegex(self.bridge._speaker.speak.call_args.args[0], r"^\d\d:\d\d")
+        self.network.assert_not_called()
+
+    def test_signal_never_wakes_and_misses_are_visible_across_listener_restarts(self):
+        adapter = self.start()
+        voice = self.bridge._voice
+        adapter.input_health = lambda: {"last_audio_ms": 10, "last_signal_ms": 2500}
+        self.now += 3
+        voice._tick(voice._generation)
+        self.now += 2
+        voice._tick(voice._generation)
+        self.assertEqual(self.bridge._voice_snapshot()["wake_notice"], "no_words")
+        self.assertFalse(self.bridge._voice_snapshot()["wake_pending"])
+        self.assertEqual(len(self.adapters), 2)
+        adapter.result("Hey April, stale command", True)
+        with patch("capabilities.event") as log:
+            self.adapters[-1].result("Private conversation with a friend", True)
+            self.assertNotIn("Private conversation", str(log.call_args_list))
+        current = self.bridge.voice_health()["value"]
+        self.assertEqual(current["wake_notice"], "unmatched")
+        self.assertNotIn("Private conversation", str(current))
+        self.bridge._speaker.speak.assert_not_called()
+        self.adapters[-1].result("Hey April", True)
+        self.assertTrue(self.rearmed.wait(3))
+        self.assertNotIn("wake_notice", self.bridge._voice_snapshot())
+        self.network.assert_not_called()
+
+    def test_continuous_noise_and_empty_partials_never_become_a_command(self):
+        adapter = self.start()
+        voice = self.bridge._voice
+        adapter.input_health = lambda: {"last_audio_ms": 10, "last_signal_ms": 10}
+        for _ in range(13):
+            self.now += 1
+            adapter.result("", False)
+            voice._tick(voice._generation)
+        self.assertEqual(adapter.finished, 1)
+        self.assertEqual(voice.status()["endpoint_reason"], "audio_without_words")
+        adapter.result("", True)
+        self.assertEqual(self.bridge._voice_snapshot()["wake_notice"], "no_words")
+        self.assertEqual(len(self.adapters), 2)
+        self.assertFalse(self.bridge._voice_snapshot()["wake_pending"])
+        self.bridge._speaker.speak.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_silent_finalization_restarts_but_native_faults_end_the_session(self):
+        adapter = self.start()
+        voice = self.bridge._voice
+        adapter.input_health = lambda: {"last_audio_ms": 5, "last_signal_ms": 2100}
+        self.now += 3
+        voice._tick(voice._generation)
+        adapter.error("No speech was detected after the pause.")
+        self.assertEqual(self.bridge._voice_snapshot()["wake_notice"], "no_words")
+        self.assertEqual(len(self.adapters), 2)
+        self.adapters[-1].error("Device changed")
+        self.assertIsNone(self.bridge._voice_context)
+        self.assertEqual(self.bridge._voice_snapshot()["error"], "Device changed")
         self.network.assert_not_called()
 
     def test_acknowledgement_does_not_extend_the_five_second_window(self):
@@ -192,6 +272,34 @@ class WakeConversationTests(unittest.TestCase):
 
 
 class WakeGateTests(unittest.TestCase):
+    def test_formatted_greetings_and_name_boundaries(self):
+        for prefix in ("Hey! April", "…Hey—April", "HeyApril", "Hay April", "“Hey April”", "OK. April"):
+            with self.subTest(prefix=prefix):
+                gate = VoiceTextGate(wake=True)
+                self.assertEqual(gate.filter(prefix + ", what time is it?"), "what time is it?")
+        for unrelated in ("Yesterday, hey April", "Hey Apple", "Hey Aprils", "In April", "He said ‘Hey April’"):
+            gate = VoiceTextGate(wake=True)
+            self.assertEqual(gate.filter(unrelated + " test"), "")
+            self.assertFalse(gate.pending or gate.awake)
+
+    def test_alternatives_can_fix_the_name_but_never_replace_a_command(self):
+        def recover(best, alternative):
+            result = SimpleNamespace(transcriptions=lambda: [
+                SimpleNamespace(formattedString=lambda: best),
+                SimpleNamespace(formattedString=lambda: alternative)])
+            return wake_transcription(result, best).strip()
+        self.assertEqual(recover("Hey Apryl", "Hey April"), "Hey April")
+        self.assertEqual(recover("Hey Apple, what time is it?", "Hey April what time is it"),
+                         "Hey April what time is it?")
+        for original, candidate in [
+                ("Hey Apple", "Hey April"),
+                ("Hey Apple, tell me about my day", "Hey April tell me about my day"),
+                ("Some discussion", "Hey April some discussion"),
+                ("Hey Apryl delete my file", "Hey April review my file"),
+                ("Hey April open it", "Hey April close it"),
+                ("Hi Apryl what time is it", "Hey April what time is it")]:
+            self.assertEqual(recover(original, candidate), original)
+
     def test_repeated_greeting_does_not_become_a_command_or_match_mid_sentence(self):
         gate = VoiceTextGate(wake=True)
         self.assertEqual(gate.filter("We talked about Hey April yesterday"), "")
@@ -238,4 +346,8 @@ class WakeBrowserTests(BrowserHarness):
         check({"wake_pending": True}, "I’m listening")
         self.assertIn("What time is it?", page.locator("#voice-transcript").text_content())
         check({"wake_pending": False, "health": {}}, "Waiting for")
+        check({"wake_notice":"unmatched"}, "Speech heard")
+        self.assertIn("Dictate a message", page.locator("#voice-transcript").text_content())
+        check({"wake_notice":"no_words"}, "no words recognised")
+        self.assertIn("recognition language", page.locator("#voice-transcript").text_content())
         self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='start_realtime_voice')"))
