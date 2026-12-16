@@ -258,6 +258,113 @@ class AppleAdapterTests(unittest.TestCase):
                 self.assertEqual(results.call_count, 2)
                 adapter.stop()
 
+    def mock_route(self, *, wake=False):
+        from native_voice import _AppleSpeech
+        modules = self.modules(supported=True)
+        speech, audio = modules["Speech"], modules["AVFoundation"]
+        self.input = Mock()
+        self.input.uniqueID.return_value = "local-id-only"
+        audio.AVCaptureDevice.defaultDeviceWithMediaType_ = Mock(return_value=self.input)
+        self.register = speech.SFSpeechRecognizer.recognitionTaskWithRequest_resultHandler_ = Mock()
+        self.append = speech.SFSpeechAudioBufferRecognitionRequest.appendAudioPCMBuffer_ = Mock()
+        audio.AVAudioEngine = Mock()
+        self.engine = audio.AVAudioEngine.alloc().init.return_value
+        self.node = self.engine.inputNode()
+        self.node.outputFormatForBus_.return_value = SimpleNamespace(sampleRate=lambda: 48000, channelCount=lambda: 1)
+        self.engine.startAndReturnError_.return_value = (True, None)
+        self.engine.isRunning.return_value = True
+        audio.AVAudioEngineConfigurationChangeNotification = "configuration"
+        center = modules["Foundation"].NSNotificationCenter = Mock()
+        modules["Foundation"].NSOperationQueue = Mock()
+        self.results, self.errors, self.ready = Mock(), Mock(), Mock()
+        with patch.dict("sys.modules", modules):
+            self.adapter = _AppleSpeech(wake=wake)
+            self.adapter.start("en-US", self.results, self.errors, self.ready)
+        self.addCleanup(self.adapter.stop)
+        self.ready.assert_called_once()
+        self.tap = self.node.installTapOnBus_bufferSize_format_block_.call_args.args[-1]
+        self.callback = self.register.call_args.args[-1]
+        self.notice = center.defaultCenter().addObserverForName_object_queue_usingBlock_.call_args.args[-1]
+
+    @staticmethod
+    def recognition(words, final):
+        return SimpleNamespace(bestTranscription=lambda: SimpleNamespace(formattedString=lambda: words),
+                               isFinal=lambda: final)
+
+    def test_configuration_notice_preserves_dictation_on_the_same_input(self):
+        self.mock_route()
+        self.callback(self.recognition("Hey", False), None)
+        with patch("native_voice.event") as log:
+            self.notice(None)
+            self.assertEqual(self.engine.startAndReturnError_.call_count, 1)
+            self.engine.isRunning.return_value = False
+            self.notice(None)
+            self.assertEqual(self.engine.startAndReturnError_.call_count, 2)
+            self.tap("new buffer", None)
+            self.append.assert_called_once_with("new buffer")
+            self.callback(self.recognition("Hey April", True), None)
+            self.results.assert_called_with("Hey April", True)
+            self.assertNotIn("local-id-only", str(log.call_args_list))
+            self.assertNotIn("Hey", str(log.call_args_list))
+        self.register.assert_called_once()
+        self.errors.assert_not_called()
+
+    def test_format_refresh_replaces_empty_wake_request_and_rejects_stale_callbacks(self):
+        self.mock_route(wake=True)
+        self.node.outputFormatForBus_.return_value = SimpleNamespace(sampleRate=lambda: 44100, channelCount=lambda: 1)
+        self.notice(None)
+        self.assertEqual(self.required_flags, [True, True])
+        self.assertEqual(self.adapter.input_health()["sample_rate"], 44100)
+        self.ready.assert_called_once()
+        self.callback(self.recognition("old words", True), None)
+        self.notice(None)
+        self.tap("old buffer", None)
+        self.append.assert_not_called()
+        self.register.call_args.args[-1](self.recognition("Hey April", True), None)
+        self.results.assert_called_once_with("Hey April", True)
+        self.errors.assert_not_called()
+
+    def test_input_change_and_unknown_input_stop_without_restarting(self):
+        for device in ("another-device", None):
+            self.mock_route()
+            self.input.uniqueID.return_value = device
+            self.notice(None)
+            self.assertIn("Sound → Input", self.errors.call_args.args[0])
+            self.callback(self.recognition("late words", True), None)
+            self.results.assert_not_called()
+            self.engine.startAndReturnError_.assert_called_once()
+
+    def test_storm_and_queued_change_after_finish_or_stop_do_not_reopen_mic(self):
+        for action in ("stop", "finish"):
+            self.mock_route()
+            self.engine.isRunning.return_value = False
+            pending = []
+            self.adapter.dispatch = lambda fn, *args: pending.append(lambda: fn(*args))
+            self.notice(None)
+            self.notice(None)
+            self.assertEqual(len(pending), 1)
+            getattr(self.adapter, action)()
+            for run in pending:
+                run()
+            self.notice(None)
+            self.engine.startAndReturnError_.assert_called_once()
+            self.errors.assert_not_called()
+        self.mock_route()
+        self.engine.isRunning.return_value = False
+        for _ in range(4):
+            self.notice(None)
+        self.errors.assert_called_once()
+        self.assertEqual(self.engine.startAndReturnError_.call_count, 3)
+
+    def test_format_change_during_words_never_auto_submits_a_fragment(self):
+        self.mock_route()
+        self.callback(self.recognition("partial", False), None)
+        self.node.outputFormatForBus_.return_value = SimpleNamespace(sampleRate=lambda: 44100, channelCount=lambda: 1)
+        self.notice(None)
+        self.errors.assert_called_once()
+        self.results.assert_called_once_with("partial", False)
+        self.engine.startAndReturnError_.assert_called_once()
+
     def test_cancelled_permission_prompt_cannot_later_start_microphone(self):
         from native_voice import _AppleSpeech
         with patch.dict("sys.modules", self.modules(pending=True)):

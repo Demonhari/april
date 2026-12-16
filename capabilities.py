@@ -582,6 +582,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         with self.guard:
             context = self._voice_context
             if context:
+                context.pop("wake_sample", None)
+                context.pop("wake_phrase", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements = (context["owner"],summarize_turns(context.get("measurements",[])))
             self._voice_generation += 1
@@ -617,6 +619,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context = dict(self._voice_context)
             context["wake_gate"] = None
             context.pop("wake_notice_until", None)
+            context.pop("wake_check", None)
+            context.pop("wake_sample", None)
             self._voice_generation += 1
             context["generation"] = self._voice_generation
             self._voice_context = context
@@ -641,15 +645,19 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
         context["monitor"] = monitor
         binding={"generation":generation}
         context["binding"]=binding
-        from native_duplex import VoiceTextGate
+        from native_duplex import VoiceTextGate, WakeCheck
         previous = context.get("wake_gate")
-        gate = VoiceTextGate(echo=context["audio"].echo if context.get("audio") else None,
-                             wake=context.get("wake", False),
-                             pending_until=previous.pending_until if previous and previous.pending else 0.)
+        checking = context.get("wake_check") == "recording"
+        gate = WakeCheck() if checking else VoiceTextGate(
+            echo=context["audio"].echo if context.get("audio") else None,
+            wake=context.get("wake", False), phrase=context.get("wake_phrase", ""),
+            pending_until=previous.pending_until if previous and previous.pending else 0.)
         context["wake_gate"]=gate
         kwargs=self._voice_session_kwargs()
         kwargs["endpointing"]=context.get("endpointing","fixed")
-        if monitor or context.get("wake"):
+        if checking:
+            kwargs.update(initial_timeout=8, endpointing="fixed")
+        elif monitor or context.get("wake"):
             kwargs["initial_timeout"]=60
         if context.get("audio"):
             from native_voice import _AppleSpeech
@@ -660,7 +668,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             kwargs["text_filter"] = gate.filter
         voice = VoiceSession(
             on_update=lambda status: self._voice_update(status, binding["generation"], voice),
-            on_final=lambda text: self._voice_final(text, binding["generation"], voice),
+            on_final=None if checking else lambda text: self._voice_final(text, binding["generation"], voice),
             on_error=lambda message: self._voice_error(message, binding["generation"], voice),
             on_speech=lambda:self._voice_spoken_interrupt(context,binding,voice),
             on_empty=lambda:self._voice_empty(binding["generation"],voice),
@@ -684,9 +692,15 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}
 
-    def _voice_snapshot(self):
+    def _voice_snapshot(self, *, include_sample=True):
         context = self._voice_context
         value = {**self._voice_state, "active": bool(context)}
+        if context and context.get("wake_check") and context["owner"] == self.owner:
+            value["wake_check"] = context["wake_check"]
+            if include_sample and context["wake_check"] == "review":
+                value["wake_sample"] = context.get("wake_sample", "")
+        if context and context.get("wake_phrase") and context["owner"] == self.owner:
+            value["wake_tuned"] = True
         if context and context.get("wake") and value.get("state") == "listening":
             gate = context.get("wake_gate")
             value["wake_pending"] = bool(gate and gate.pending)
@@ -705,10 +719,61 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             from voice_metrics import summarize_turns
             saved=getattr(self,"_last_voice_measurements",None)
             measurements=summarize_turns(context.get("measurements",[])) if context else saved[1] if saved and saved[0]==self.owner else summarize_turns([])
-            return {"value":{**self._voice_snapshot(),
+            return {"value":{**self._voice_snapshot(include_sample=False),
                 "measurements":measurements,
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
                 **({"health":audio.health()} if audio else {})}}
+
+    def setup_voice_wake(self, action, utterance_id):
+        """Only the owner can start a fresh test or approve its exact result."""
+        def apply():
+            from voice_wake import split_wake
+            owner = self._require()
+            context = self._voice_context
+            status = self._voice_state
+            if (not context or context["owner"] != owner or context["mode"] != "turn"
+                    or not context.get("wake") or not utterance_id or status.get("utterance_id") != utterance_id):
+                raise ChatError("Start a turn-based wake session and try again.")
+            stage = context.get("wake_check")
+            if stage == "review":
+                if action not in ("check", "use", "cancel"):
+                    raise ChatError("Review the microphone check first.")
+            elif stage == "recording":
+                if action != "cancel":
+                    raise ChatError("Wait for the microphone check to finish.")
+            elif (action not in ("check", "clear") or status["state"] != "listening"
+                  or status["text"] or context["wake_gate"].pending):
+                raise ChatError("Wait until APRIL is listening for the wake phrase.")
+
+            if action == "use":
+                sample = context.get("wake_sample")
+                if not sample:
+                    raise ChatError("Say just the greeting and try again.")
+                if split_wake(sample) is None:
+                    context["wake_phrase"] = sample
+                else:
+                    context.pop("wake_phrase", None)
+            elif action == "clear":
+                context.pop("wake_phrase", None)
+            context.pop("wake_sample", None)
+            context.pop("wake_notice_until", None)
+            context.pop("wake_check", None)
+            if action == "check":
+                context["wake_check"] = "recording"
+            context["wake_gate"] = None
+            try:
+                self._arm_voice(context)
+            except Exception:
+                self.end_voice()
+                raise
+            return True
+        return self._action(apply)
+
+    def _review_wake_check(self, context):
+        gate = context["wake_gate"]
+        context["wake_sample"], gate.sample = gate.sample, ""
+        context["wake_check"] = "review"
+        self._voice_state = {**self._voice_state, "state": "wake_review", "text": ""}
 
     def _voice_spoken_interrupt(self, context, binding, voice):
         with self.guard:
@@ -745,6 +810,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if not self._voice_matches(generation,voice):return
             context=self._voice_context
             if not (context.get("monitor") or context.get("wake")):return
+            if context.get("wake_check"):
+                self._review_wake_check(context)
+                return
             gate = context.get("wake_gate")
             self._wake_miss(context, voice)
             if (gate and gate.bare_wake and gate.pending and context.get("mode") == "turn"
@@ -765,10 +833,15 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             context=self._voice_context
             if (context and (context.get("monitor") or context.get("wake"))
                     and message.startswith("No speech was detected")):
+                if context.get("wake_check"):
+                    self._review_wake_check(context)
+                    return
                 self._wake_miss(context, self._voice)
                 self._arm_voice(context,monitor=context.get("monitor",False))
                 return
             if context:
+                context.pop("wake_sample", None)
+                context.pop("wake_phrase", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements=(context["owner"],summarize_turns(context.get("measurements",[])))
                 event("Voice input stopped after an error")

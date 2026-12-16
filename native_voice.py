@@ -16,7 +16,7 @@ import uuid
 
 from continuous_dictation import MAX_SECONDS as DICTATION_SECONDS, RollingRecognition
 from runtime_log import event
-from voice_wake import wake_transcription
+from voice_wake import match_approved_phrase, wake_transcription
 
 
 class VoiceError(Exception):
@@ -176,6 +176,8 @@ class VoiceSession:
         if self._text_filter is not None:
             words_present = bool(text.strip())
             try:
+                if final and getattr(self._wake_gate, "phrase", ""):
+                    text = match_approved_phrase(text, self._wake_gate.phrase)
                 text = self._text_filter(text)
             except Exception:
                 self._error(generation, "The voice input guard stopped this session. Start voice again.")
@@ -335,6 +337,10 @@ class VoiceSession:
 
     def stop(self):
         with self._lock:
+            if hasattr(self._wake_gate, "phrase"):
+                self._wake_gate.phrase = ""
+                if hasattr(self._wake_gate, "sample"):
+                    self._wake_gate.sample = ""
             if self._state != "idle":
                 self._completion_reason = "cancelled"
             self._generation += 1
@@ -488,6 +494,15 @@ class _AppleSpeech:
         self._last_buffer = None
         self._last_signal = self._signal_start = None
         self._format = None
+        self._finishing = False
+
+    def _input_id(self):
+        """Compare the system input locally. Never expose the identifier."""
+        try:
+            device = self.audio.AVCaptureDevice.defaultDeviceWithMediaType_(self.audio.AVMediaTypeAudio)
+            return device.uniqueID() if device is not None else None
+        except Exception:
+            return None
 
     def input_health(self):
         audio_format = self._format
@@ -534,8 +549,10 @@ class _AppleSpeech:
         self._generation += 1
         generation = self._generation
         self._active = True
+        self._finishing = False
         self._last_buffer = self._format = None
         self._last_signal = self._signal_start = None
+        recoveries = 0
 
         def valid():
             return self._active and generation == self._generation
@@ -546,7 +563,7 @@ class _AppleSpeech:
                 self._cleanup()
                 on_error(message)
 
-        def begin():
+        def begin(expected_input=None):
             if not valid():
                 return
             try:
@@ -568,6 +585,9 @@ class _AppleSpeech:
                 request = self.request = make_request()
                 self.audio_ended = False
                 if self.shared_audio is None:
+                    input_id = self._input_id()
+                    if expected_input is not None and (input_id != expected_input or self._finishing):
+                        raise VoiceError("The microphone changed. Check Sound → Input and start voice again.")
                     self.engine = self.audio.AVAudioEngine.alloc().init()
                     node = self.engine.inputNode()
                     audio_format = node.outputFormatForBus_(0)
@@ -575,16 +595,28 @@ class _AppleSpeech:
                         raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
                     self._format = (float(audio_format.sampleRate()), int(audio_format.channelCount()))
 
+                saw_words = False
+                checking_input = False
+
+                def current():
+                    return valid() and self.request is request
+
+                def fail_current(message):
+                    if current():
+                        fail(message)
+
                 def result_handler(result, error):
-                    if not valid():
+                    nonlocal saw_words
+                    if not current():
                         return
                     if result is not None:
                         text = str(result.bestTranscription().formattedString())
+                        saw_words = saw_words or bool(text.strip())
                         final = bool(result.isFinal())
                         if final and self.wake:
                             text = wake_transcription(result, text)
                         on_result(text, final)
-                    if error is not None and valid():
+                    if error is not None and current():
                         # Never echo NSError.userInfo, audio or transcript into logs.
                         if self.wake and self.audio_ended and self.shared_audio is None:
                             try:
@@ -592,9 +624,9 @@ class _AppleSpeech:
                             except Exception:
                                 no_speech = False
                             if no_speech:
-                                self.dispatch(fail, "No speech was detected after the pause.")
+                                self.dispatch(fail_current, "No speech was detected after the pause.")
                                 return
-                        self.dispatch(fail, "On-device speech was interrupted. Check your microphone and try again.")
+                        self.dispatch(fail_current, "On-device speech was interrupted. Check your microphone and try again.")
 
                 if self._later is not None:
                     request = self.request = self.task = RollingRecognition(
@@ -606,28 +638,87 @@ class _AppleSpeech:
                     self.task = recognizer.recognitionTaskWithRequest_resultHandler_(request, result_handler)
 
                 def receive(buffer, _when):
-                    if valid() and self.request is not None:
+                    if current() and not checking_input and not self.audio_ended:
                         try:
                             request.appendAudioPCMBuffer_(buffer)
                             if self.shared_audio is None and self.wake:
                                 self._observe_input(buffer)
                         except Exception:
-                            self.dispatch(fail, "The microphone stream was interrupted. Start voice again.")
+                            self.dispatch(fail_current, "The microphone stream was interrupted. Start voice again.")
 
                 if self.shared_audio is not None:
                     self.shared_audio.start(receive,fail,request)
                 else:
+                    def check_input():
+                        nonlocal checking_input, recoveries
+                        if not current() or self._finishing or self.audio_ended:
+                            return
+                        if not input_id or self._input_id() != input_id:
+                            event("Voice microphone changed or unavailable")
+                            fail("The microphone changed or could not be verified. Check Sound → Input and start voice again.")
+                            return
+                        try:
+                            fmt = node.outputFormatForBus_(0)
+                            same_format = (float(fmt.sampleRate()), int(fmt.channelCount())) == self._format
+                            if same_format and self.engine.isRunning():
+                                checking_input = False
+                                event("Voice microphone unchanged", once=True)
+                                return
+                            if recoveries >= 2:
+                                raise VoiceError("The audio input keeps resetting. Select a stable microphone in Sound → Input and try again.")
+                            recoveries += 1
+                            if not same_format:
+                                # Never splice unlike formats, lose a draft or
+                                # carry part of a command into a new request.
+                                if saw_words or self._later is not None:
+                                    raise VoiceError("The microphone format changed during speech. Check Sound → Input and try again.")
+                                self._cleanup()
+                                if valid() and not self._finishing:
+                                    self._last_buffer = self._last_signal = self._signal_start = None
+                                    begin(input_id)
+                                return
+                            # A configuration change can stop I/O without
+                            # changing the mic or its format. Keep the tap
+                            # and outstanding on-device recognition request.
+                            self.engine.prepare()
+                            if not current() or self._finishing:
+                                return
+                            result = self.engine.startAndReturnError_(None)
+                            if not (result[0] if isinstance(result, tuple) else result) or self._input_id() != input_id:
+                                raise VoiceError("Could not resume the same microphone. Check Sound → Input and try again.")
+                            checking_input = False
+                            event("Voice microphone resumed")
+                        except Exception as exc:
+                            event("Voice microphone recovery stopped")
+                            fail(str(exc) if isinstance(exc, VoiceError) else "Could not resume audio. Check Sound → Input and try again.")
+
+                    def configuration_changed(_note):
+                        nonlocal checking_input
+                        if not current() or checking_input or self._finishing or self.audio_ended:
+                            return
+                        checking_input = True
+                        # Never tear down AVAudioEngine on its notification
+                        # stack. Coalesce notices until the main queue runs.
+                        self.dispatch(check_input)
+
                     node.installTapOnBus_bufferSize_format_block_(0, 1024, audio_format, receive)
                     self.tap_installed = True
                     self.engine.prepare()
+                    if not current() or self._finishing:
+                        return
                     started = self.engine.startAndReturnError_(None)
                     success = started[0] if isinstance(started, tuple) else started
                     if not success:
                         raise VoiceError("APRIL could not start the microphone. Check its permission and audio input.")
+                    if expected_input is not None:
+                        if self._input_id() != expected_input:
+                            raise VoiceError("The microphone changed. Check Sound → Input and start voice again.")
+                        event("Voice microphone format refreshed")
                     self.observer = self.center.defaultCenter().addObserverForName_object_queue_usingBlock_(
                         self.audio.AVAudioEngineConfigurationChangeNotification, self.engine,
-                        self.queue.mainQueue(), lambda _note: fail("Your audio device changed. Start voice again."))
-                on_ready()
+                        self.queue.mainQueue(), configuration_changed)
+                if expected_input is None:
+                    on_ready()
             except Exception as exc:
                 fail(str(exc) if isinstance(exc, VoiceError) else "Could not start on-device speech. Check microphone and speech permissions.")
 
@@ -664,9 +755,9 @@ class _AppleSpeech:
                 speech_authorized(status)
         self.dispatch(authorize)
 
-    def _stop_audio(self):
+    def _stop_audio(self, request):
         if self.shared_audio is not None:
-            self.shared_audio.detach_input(self.request)
+            self.shared_audio.detach_input(request)
         if self.engine is not None:
             try:
                 self.engine.stop()
@@ -678,19 +769,20 @@ class _AppleSpeech:
                     self.engine.inputNode().removeTapOnBus_(0)
                 except Exception:
                     pass
-        if self.request is not None and not self.audio_ended:
+        if request is not None and not self.audio_ended:
             self.audio_ended = True
             try:
-                self.request.endAudio()
+                request.endAudio()
             except Exception:
                 pass
 
     def finish(self):
+        self._finishing = True
         generation = self._generation
         def finish_audio():
             if generation != self._generation or not self._active:
                 return
-            self._stop_audio()
+            self._stop_audio(self.request)
             if self.task is not None:
                 try:
                     self.task.finish()
@@ -701,6 +793,9 @@ class _AppleSpeech:
         self.dispatch(finish_audio)
 
     def _cleanup(self):
+        # Invalidate callbacks before endAudio or cancel can deliver a
+        # synchronous result for an engine being replaced.
+        request, self.request = self.request, None
         if self.observer is not None:
             try:
                 self.center.defaultCenter().removeObserver_(self.observer)
@@ -708,7 +803,7 @@ class _AppleSpeech:
                 pass
             self.observer = None
         try:
-            self._stop_audio()
+            self._stop_audio(request)
         finally:
             if self.task is not None:
                 try:

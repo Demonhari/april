@@ -264,6 +264,89 @@ class WakeConversationTests(unittest.TestCase):
                 self.assertIsNone(bridge._voice_context)
                 self.assertEqual(bridge.store.reminders("owner"), [])
 
+    def wake_action(self, action):
+        ident = self.bridge._voice_snapshot()["utterance_id"]
+        self.assertEqual(self.bridge.setup_voice_wake(action, ident), {"value": True})
+        return self.adapters[-1]
+
+    def test_owner_can_check_then_approve_a_misheard_greeting_for_one_session(self):
+        old = self.start()
+        test = self.wake_action("check")
+        old.result("Hey April, stale speech", True)
+        self.assertEqual(self.bridge._voice_snapshot()["wake_check"], "recording")
+        test.result("Hey Apple", False)
+        self.assertNotIn("Apple", str(self.bridge._voice_snapshot()))
+        with patch("capabilities.event") as log:
+            test.result("Hey Apple.", True)
+            self.assertNotIn("Apple", str(log.call_args_list))
+        review = self.bridge._voice_snapshot()
+        self.assertEqual(review["wake_sample"], "Hey Apple")
+        self.assertEqual(review["state"], "wake_review")
+        self.assertNotIn("Apple", str(self.bridge.voice_health()))
+        self.assertTrue(test.stopped)
+        self.bridge._speaker.speak.assert_not_called()
+        listening = self.wake_action("use")
+        self.assertNotIn("Apple", str(self.bridge._voice_snapshot()))
+        self.assertIn("error", self.bridge.setup_voice_wake("use", review["utterance_id"]))
+        listening.result("hey, apple!", False)
+        self.assertFalse(self.bridge._voice_snapshot()["wake_pending"])
+        listening.result("hey, apple!", True)
+        self.assertTrue(self.rearmed.wait(3))
+        self.bridge._speaker.speak.assert_called_once()
+        self.assertEqual(self.bridge._speaker.speak.call_args.args[0], "Yes?")
+        self.rearmed.clear()
+        self.adapters[-1].result("what time is it?", True)
+        self.assertTrue(self.rearmed.wait(3))
+        self.assertRegex(self.bridge._speaker.speak.call_args.args[0], r"^\d\d:\d\d")
+        self.assertTrue(self.bridge._voice_snapshot()["wake_tuned"])
+        self.adapters[-1].result("We heard hey apple", True)
+        self.adapters[-1].result("Hey apples what time is it?", True)
+        self.assertEqual(self.bridge._speaker.speak.call_count, 2)
+        context = self.bridge._voice_context
+        self.bridge.end_voice()
+        self.assertNotIn("wake_phrase", context)
+        self.assertFalse(self.bridge._voice._wake_gate.phrase)
+        self.bridge.start_voice(self.chat, "model", {}, wake=True)
+        self.adapters[-1].result("Hey Apple", True)
+        self.assertEqual(self.bridge._speaker.speak.call_count, 2)
+        self.network.assert_not_called()
+
+    def test_check_cannot_submit_commands_and_keeps_manual_review_required(self):
+        self.start("manual")
+        self.wake_action("check").result("Hey April what time is it", True)
+        review = self.bridge._voice_snapshot()
+        self.assertFalse(review["wake_sample"])
+        self.assertIn("error", self.bridge.setup_voice_wake("use", review["utterance_id"]))
+        self.wake_action("check").result("Hay A Pryl", True)
+        self.wake_action("use").result("Hay A Pryl, what time is it?", True)
+        state = self.bridge._voice_snapshot()
+        self.assertEqual((state["state"], state["text"]), ("holding", "what time is it?"))
+        self.assertIn("error", self.bridge.setup_voice_wake("check", state["utterance_id"]))
+        self.network.assert_not_called()
+        self.bridge._speaker.speak.assert_not_called()
+
+    def test_cancel_timeout_and_late_events_never_approve_a_phrase(self):
+        self.start()
+        test = self.wake_action("check")
+        self.now += 8.1
+        self.bridge._voice._tick(self.bridge._voice._generation)
+        self.assertEqual(self.bridge._voice_snapshot()["wake_check"], "review")
+        self.assertFalse(self.bridge._voice_snapshot()["wake_sample"])
+        test.result("Hey Apple", True)
+        current = self.wake_action("check")
+        self.wake_action("cancel")
+        current.result("Hey April, what time is it?", True)
+        self.assertNotIn("wake_check", self.bridge._voice_snapshot())
+        self.wake_action("check").result("Hey Apple", True)
+        ident = self.bridge._voice_snapshot()["utterance_id"]
+        with patch.object(self.bridge, "owner", "other"):
+            self.assertNotIn("Apple", str(self.bridge._voice_snapshot()))
+            self.assertIn("error", self.bridge.setup_voice_wake("use", ident))
+        self.wake_action("cancel").result("Hey Apple", True)
+        self.assertNotIn("wake_tuned", self.bridge._voice_snapshot())
+        self.bridge._speaker.speak.assert_not_called()
+        self.network.assert_not_called()
+
     def test_declining_voice_does_not_start_capture(self):
         self.bridge._window.create_confirmation_dialog.return_value = False
         with patch("capabilities.VoiceSession") as capture:
@@ -330,6 +413,29 @@ class WakeGateTests(unittest.TestCase):
 
 
 class WakeBrowserTests(BrowserHarness):
+    def test_check_reviews_a_local_sample_and_submits_only_its_identifier(self):
+        page = self.page
+        page.locator("#voice-open").click()
+        def show(update):
+            page.evaluate("""v => { Object.assign(uiState.capabilities.voice, v); return refreshState(); }""", update)
+        show({"active":True, "wake":True, "mode":"turn", "state":"listening", "utterance_id":"old"})
+        page.locator("#voice-wake-check").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='setup_voice_wake'&&c.args[0]==='check')&&!localBusy")
+        show({"wake_check":"recording", "utterance_id":"fresh"})
+        self.assertIn("Say just", page.locator("#voice-transcript").text_content())
+        self.assertFalse(page.locator("#voice-wake-use").is_visible())
+        show({"wake_check":"review", "state":"wake_review", "wake_sample":"Hey Apple"})
+        self.assertIn("Hey Apple", page.locator("#voice-transcript").text_content())
+        self.assertNotIn("Apple", page.locator("#voice-banner").text_content())
+        page.locator("#voice-wake-use").click()
+        page.wait_for_function("uiCalls.some(c=>c.name==='setup_voice_wake'&&c.args[0]==='use')&&!localBusy")
+        self.assertEqual(page.evaluate("uiCalls.filter(c=>c.name==='setup_voice_wake').map(c=>c.args)"),
+                         [["check", "old"], ["use", "fresh"]])
+        show({"state":"listening", "wake_check":None, "wake_sample":None, "wake_tuned":True})
+        self.assertTrue(page.locator("#voice-wake-clear").is_visible())
+        self.assertNotIn("Apple", page.locator("#voice-transcript").text_content())
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='send'||c.name==='start_realtime_voice')"))
+
     def test_banner_and_voice_dialog_distinguish_wake_from_missing_audio(self):
         page = self.page
         page.locator("#voice-open").click()

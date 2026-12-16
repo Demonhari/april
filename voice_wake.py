@@ -19,6 +19,28 @@ def split_wake(text):
     return text[match.end():].strip() if match else None
 
 
+def sample_phrase(text):
+    """Limit a deliberate mic check to one short, reviewable greeting."""
+    if len(text) > 64:
+        return ""
+    words = re.split(_SEPARATOR, text.strip(" \t\n.,:;!?…–—-‘’“”\""))
+    if not (1 <= len(words) <= 3 and all(word.isalpha() for word in words)):
+        return ""
+    phrase = " ".join(words)
+    if not 5 <= len(phrase) <= 32 or split_wake(phrase):
+        return ""
+    return phrase
+
+
+def match_approved_phrase(text, phrase):
+    """Replace only a session-approved, word-bounded prefix on final results."""
+    if not phrase or split_wake(text) is not None:
+        return text
+    prefix = _SEPARATOR.join(map(re.escape, phrase.split()))
+    match = re.match(rf"^[\s….,“‘–—-]*(?:{prefix}\b(?:{_SEPARATOR})?)+", text, re.I)
+    return "Hey April " + text[match.end():] if match else text
+
+
 def wake_transcription(result, best):
     """Recover a name correction only when the rest of the request agrees.
 

@@ -108,6 +108,20 @@ class DictationTests(unittest.TestCase):
         self.assertEqual(self.d.take("owner",row["id"],"chat")["text"],"Final words")
         self.assertFalse(self.d.active())
 
+    def test_interrupted_short_dictation_keeps_its_words_for_explicit_review(self):
+        row=self.d.start("owner",None,"en-US")
+        self.adapter.result("Hey April",False)
+        self.adapter.error("The microphone changed.")
+        self.adapter.result("Late speech",True)
+        draft=self.d.status("owner")
+        self.assertEqual(draft["state"],"holding")
+        self.assertEqual(draft["text"],"Hey April")
+        self.assertIn("incomplete",draft["error"])
+        self.assertFalse(draft["ready"])
+        self.assertEqual(self.d.status("another"),{"active":False})
+        self.d.finish("owner",row["id"])
+        self.assertEqual(self.d.take("owner",row["id"],None)["text"],"Hey April")
+
     def test_cancel_rejects_stale_callbacks(self):
         row=self.d.start("owner",None,"en-US")
         callback=self.adapter.result

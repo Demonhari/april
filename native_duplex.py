@@ -15,7 +15,7 @@ from difflib import SequenceMatcher
 from native_voice import VoiceError
 from runtime_log import event
 from speech_language import detect_reply_language, select_installed_voice
-from voice_wake import split_wake
+from voice_wake import sample_phrase, split_wake
 
 
 class EchoGuard:
@@ -59,7 +59,7 @@ class EchoGuard:
 
 
 class VoiceTextGate:
-    def __init__(self, *, echo=None, wake=False, clock=time.monotonic, pending_until=0.0):
+    def __init__(self, *, echo=None, wake=False, clock=time.monotonic, pending_until=0.0, phrase=""):
         self.echo = echo
         self.wake = wake
         self.awake = not wake
@@ -67,6 +67,7 @@ class VoiceTextGate:
         self.pending_until = pending_until
         self.bare_wake = False
         self.missed = False
+        self.phrase = phrase
 
     @property
     def pending(self):
@@ -105,6 +106,18 @@ class VoiceTextGate:
             self.awake = True
         self.missed = False
         return command
+
+
+class WakeCheck(VoiceTextGate):
+    """A single, deliberately selected check. Never emit command text."""
+    def __init__(self):
+        super().__init__(wake=True)
+        self.sample = ""
+
+    def filter(self, text):
+        if text.strip():
+            self.sample = sample_phrase(text)
+        return ""
 
 
 class DuplexAudio:

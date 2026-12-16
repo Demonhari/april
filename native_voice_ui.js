@@ -8,6 +8,32 @@
   level.hidden=true;
   level.append(meter);
   $("voice-status").after(level);
+  const wakeActions=el("div","dialog-actions");
+  wakeActions.hidden=true;
+  $("voice-transcript").after(wakeActions);
+  function wakeButton(name,label){
+    const button=el("button","",label);
+    button.id="voice-wake-"+name;
+    button.onclick=async()=>{
+      const voice=capabilities().voice;
+      if(!voice?.utterance_id||!voiceDialog.open)return;
+      const id=voice.utterance_id;
+      await action(()=>api().setup_voice_wake(name,id));
+      if(!voiceDialog.open)discardCheck();
+    };
+    wakeActions.append(button);
+    return button;
+  }
+  const check=wakeButton("check","Check “Hey April”"),clear=wakeButton("clear","Forget alternate phrase"),
+    cancel=wakeButton("cancel","Cancel"),use=wakeButton("use","Use for this session");
+  use.className="primary";
+  function discardCheck(){
+    const voice=capabilities().voice;
+    if(voice?.wake_check&&voice.utterance_id&&state.connected){
+      $("voice-transcript").textContent="";
+      directAction(()=>api().setup_voice_wake("cancel",voice.utterance_id));
+    }
+  }
   const ending=el("label","stack-field");
   ending.innerHTML='Voice turn endings<select id="voice-endpointing"><option value="fixed">Saved pause</option><option value="fast">Fast · pause up to 0.8 seconds</option><option value="adaptive">Adaptive · allow slower phrases</option><option value="manual">Manual · choose Send speech</option></select><span class="caption">Fast endings may cut off slower speech. Adaptive uses local transcript cadence and can wait up to four seconds. Manual pauses recognition and holds text after a final result or 50 seconds. In spoken-interruption mode the shared microphone stays active until End voice; turn-based mode stops its microphone while text is held.</span>';
   section.prepend(ending);
@@ -16,7 +42,7 @@
   const voiceDialog=$("voice-dialog"),invalidateStart=()=>{++dialogGeneration;};
   voiceDialog.querySelector('[data-close="voice-dialog"]').addEventListener("click",invalidateStart,true);
   voiceDialog.addEventListener("cancel",invalidateStart);
-  voiceDialog.addEventListener("close",()=>{if(!voiceDialog.open)invalidateStart();});
+  voiceDialog.addEventListener("close",()=>{if(!voiceDialog.open){invalidateStart();discardCheck();}});
   $("voice-start").onclick=async()=>{
     const owner=account(),origin=current,lifetime=dialogGeneration,tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
     const chosenModel=model(),options=genOptions(),locale=$("voice-locale").value,endpointing=$("voice-endpointing").value;
@@ -74,6 +100,8 @@
   };
   function voiceLabel(voice){
     if(voice.state==="authorizing")return "Checking native speech permissions";
+    if(voice.wake_check==="review")return "Microphone paused · review wake phrase";
+    if(voice.wake_check==="recording")return voice.state==="finalizing"?"Checking speech":"Say “Hey April” once";
     if(voice.wake_reply)return "Yes?";
     if(voice.local_reply)return "Answering on this Mac";
     if(voice.state==="holding")return "Speech ready · recognition paused · choose Send speech";
@@ -85,13 +113,24 @@
     if(!voice.wake||voice.text)return "Listening";
     if(voice.health?.speech_detected||voice.wake_notice==="unmatched")return "Speech heard · waiting for “Hey April”";
     if(voice.wake_notice==="no_words")return "Audio received · no words recognised";
-    return "Waiting for “Hey April”";
+    return voice.wake_tuned?"Waiting for “Hey April” · alternate phrase enabled":"Waiting for “Hey April”";
   }
   function paint(){
     const owner=account(),voice=capabilities().voice||{},active=!!voice.active;
     const input=voice.health?.input_level;
     level.hidden=!active||!voice.wake||voice.state!=="listening"||!!voice.health?.stalled||!Number.isFinite(input);
     meter.value=level.hidden?0:input;
+    const checking=voice.wake_check==="recording",review=voice.wake_check==="review";
+    wakeActions.hidden=!(active&&voice.wake&&voice.mode==="turn"&&voice.utterance_id&&
+      (checking||review||(voice.state==="listening"&&!voice.text&&!voice.wake_pending)));
+    check.hidden=checking;
+    check.textContent=review?"Try again":"Check “Hey April”";
+    clear.hidden=!voice.wake_tuned||checking||review;
+    use.hidden=!review||!voice.wake_sample;
+    cancel.hidden=!checking&&!review;
+    for(const button of wakeActions.children)button.disabled=localBusy||!state.connected;
+    $("voice-interrupt").disabled=!active||checking||review;
+    $("voice-banner-interrupt").disabled=checking||review;
     if(owner!==identity){identity=owner;$("voice-conversation-mode").value="turn";$("voice-wake-session").checked=false;$("voice-endpointing").value="fixed";$("voice-audio-health").textContent="";}
     $("voice-conversation-mode").disabled=$("voice-wake-session").disabled=$("voice-endpointing").disabled=active||localBusy||!state.connected;
     $("voice-audio-check").disabled=localBusy||!state.connected;
@@ -105,11 +144,18 @@
     if(active){
       const label=voiceLabel(voice);
       if(label){$("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
-      if(voice.wake&&!voice.text&&voice.state==="listening"){
+      if(checking){
+        $("voice-transcript").textContent=voice.state==="authorizing"?"Preparing the microphone…":
+          "Say just “Hey April” and pause. This eight-second check stays on your Mac and sends no commands.";
+      }else if(review){
+        $("voice-transcript").textContent=!voiceDialog.open?"":voice.wake_sample?
+          "Your Mac heard “"+voice.wake_sample+"”. Use this only if it matches what you said. These words can wake APRIL and start a request until you end voice.":
+          "No short greeting recognised. Check Sound → Input and your recognition language, then try again.";
+      }else if(voice.wake&&!voice.text&&voice.state==="listening"){
         $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
           voice.wake_pending?"Ask your question now. You can say “What time is it?”":
-          voice.wake_notice==="unmatched"?"Try “April, what time is it?” To see what your Mac hears, choose End voice, then Dictate a message.":
-          voice.wake_notice==="no_words"?"Your microphone picked up sound. Choose End voice, check the recognition language, then try Dictate a message.":
+          voice.wake_notice==="unmatched"?(voice.mode==="turn"?"Choose Check “Hey April” to see what your Mac heard and approve an alternate phrase.":"Try “April, what time is it?” To check recognition, choose End voice, then Dictate a message."):
+          voice.wake_notice==="no_words"?"Your microphone picked up sound. Check your recognition language and microphone input.":
           "Try “Hey April, what time is it?” Only the words after the greeting appear here.";
       }
     }

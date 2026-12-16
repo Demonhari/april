@@ -57,7 +57,7 @@ class Dictation:
                 with self._lock:
                     if self._current is row:
                         row["error"]=message
-                        if continuous and row["last"]:
+                        if row["last"]:
                             row["interrupted"]=row["last"]
                             row["error"]+=" The draft is incomplete. Finish to review it or discard it."
             session=self._factory(on_final=completed,on_error=failed,on_update=progress,continuous=continuous,
