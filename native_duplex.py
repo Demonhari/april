@@ -66,12 +66,13 @@ class VoiceTextGate:
         self.clock = clock
         self.pending_until = pending_until
         self.bare_wake = False
+        self.capturing = False
         self.missed = False
         self.phrase = phrase
 
     @property
     def pending(self):
-        return not self.awake and self.clock() < self.pending_until
+        return not self.awake and (self.capturing or self.clock() < self.pending_until)
 
     def filter(self, text):
         if self.echo is not None and self.echo.is_echo(text):
@@ -96,6 +97,7 @@ class VoiceTextGate:
                 self.bare_wake = True
                 self.pending_until = self.clock() + 5
                 event("Voice wake detected")
+            self.capturing = False
             return ""
         if not self.awake:
             if not command or (not matched and not self.pending):
@@ -309,7 +311,7 @@ class DuplexAudio:
             try:
                 for item in self.audio.AVSpeechSynthesisVoice.speechVoices()[:250]:
                     inventory.append({"id":str(item.identifier()),"name":str(item.name()),"locale":str(item.language()),
-                                      "quality":int(item.quality())})
+                                      "quality":int(item.quality()), "female":getattr(item, "gender", lambda: 0)()==2})
             except Exception:
                 inventory=[]
             selection=select_installed_voice(inventory,language,settings_value.get("voice",""),
@@ -324,6 +326,8 @@ class DuplexAudio:
             if settings:
                 utterance.setRate_(min(.7,max(.15,float(settings.get("rate",175))/350)))
                 utterance.setVolume_(float(settings.get("volume",1)))
+                if hasattr(utterance, "setPitchMultiplier_"):
+                    utterance.setPitchMultiplier_(float(settings.get("pitch",1)))
             self.echo.spoken(text)
             def converted(buffer):
                 if not valid():return

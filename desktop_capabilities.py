@@ -13,7 +13,7 @@ from dictation import Dictation
 
 
 VOICE_DEFAULTS = {"voice": "", "rate": 175, "volume": 1.0, "silence_seconds": 1.6,
-    "initial_timeout": 12, "locale": "en-US"}
+    "initial_timeout": 12, "locale": "en-US", "pitch": 1.0}
 
 
 class DesktopCapabilitiesMixin:
@@ -56,12 +56,14 @@ class DesktopCapabilitiesMixin:
             return dict(VOICE_DEFAULTS)
 
     def _desktop_capability_state(self):
+        from local_voice import available
         preferences = self._voice_preferences()
         return {"desktop": self.desktop.status() if getattr(self, "desktop", None) else {
                     "enabled": False, "available": sys.platform == "darwin", "application": ""},
             "browser_session": self.browser.status() if self.browser else {"enabled": False},
             "side_chat":getattr(self, "_side_chat", None) is not None,
             "voice_preferences": preferences,
+            "local_voice_available": available(),
             "dictation": self._dictation.status(self.owner) if getattr(self,"_dictation",None) else {"active":False}}
 
     def configure_side_chat(self, model=None):
@@ -351,25 +353,49 @@ class DesktopCapabilitiesMixin:
 
     def voice_settings(self):
         def action():
+            from voice_devices import inventory
             self._require()
             return {"settings": self._voice_preferences(), "voices": self._speaker.voices(),
+                "devices":inventory(),
                 "speech":getattr(self._speaker,"voice_status",lambda:{})(),
-                "locales": on_device_locales(), "audio_route": "Uses the input and output selected in macOS Sound settings, including connected AirPods."}
+                "locales": on_device_locales(), "audio_route": "These devices are Mac-wide defaults. Try your built-in microphone for input and headphones for output. Pitch applies to modern Mac voices."}
         return self._action(action)
+
+    def choose_voice_device(self, direction, token):
+        from voice_devices import choose
+        with self.guard:
+            owner = self.owner
+            generation = self._voice_generation
+        def authorize(title, detail):
+            if not owner or owner != self.owner or not self._confirm_native(title, detail):
+                return False
+            with self.guard:
+                return (owner == self.owner and self._voice_generation == generation and not self._voice_context
+                        and not self._dictation_active() and not self._realtime_active())
+        if not owner:
+            return {"error":"Sign in first."}
+        try:
+            result = choose(direction, token, authorize)
+            if owner == self.owner:
+                return {"value":result}
+        except (OSError, ValueError, AttributeError):
+            pass
+        return {"error":"Reopen Voice settings to refresh the devices or choose one in macOS Sound."}
 
     def save_voice_settings(self, settings):
         def action():
             owner = self._require()
             if self._voice_context:
                 raise ChatError("End the current voice session before changing its settings.")
-            if not isinstance(settings, dict) or set(settings) != set(VOICE_DEFAULTS):
+            if not isinstance(settings, dict) or (set(settings) | {"pitch"}) != set(VOICE_DEFAULTS):
                 raise ChatError("Invalid voice settings.")
+            settings = {"pitch": 1.0, **settings}
             import re
             if not isinstance(settings["locale"], str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", settings["locale"]):
                 raise ChatError("Choose a supported voice language.")
             try:
                 VoiceSession(silence_seconds=settings["silence_seconds"], initial_timeout=settings["initial_timeout"])
-                self._speaker.configure(settings["voice"], settings["rate"], settings["volume"])
+                self._speaker.configure(settings["voice"], settings["rate"], settings["volume"], settings["pitch"])
             except (ValueError, TypeError, VoiceError) as exc:
                 raise ChatError(str(exc)) from None
             with self.store.lock, self.store.db:
@@ -385,7 +411,8 @@ class DesktopCapabilitiesMixin:
             try:
                 configure = getattr(self._speaker, "configure", None)
                 if callable(configure):
-                    configure(preferences["voice"], preferences["rate"], preferences["volume"])
+                    extras = {} if preferences["pitch"] == 1.0 else {"pitch": preferences["pitch"]}
+                    configure(preferences["voice"], preferences["rate"], preferences["volume"], **extras)
             except ValueError as exc:
                 raise VoiceError(str(exc)) from None
             self._voice_preference_cache = (self.owner, preferences)

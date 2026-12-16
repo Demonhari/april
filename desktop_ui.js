@@ -212,6 +212,36 @@
   settings.setAttribute("aria-labelledby", "voice-settings-title");
   settings.innerHTML = '<div class="dialog-head"><h2 id="voice-settings-title">On-device voice settings</h2><button id="voice-settings-close">Close</button></div><div class="dialog-body"><p id="voice-audio-route" class="note"></p><label class="stack-field">Mac speaking voice<select id="voice-preferred"><option value="">Automatic · match reply language</option></select></label><div class="field-grid"><label>Words per minute<input id="voice-rate" type="number" min="80" max="400" step="5"></label><label>Playback volume<input id="voice-volume" type="number" min="0" max="1" step="0.1"></label><label>Finish after silence (seconds)<input id="voice-silence" type="number" min="0.4" max="4" step="0.1"></label><label>Initial listening timeout (seconds)<input id="voice-wait" type="number" min="5" max="60" step="1"></label></div><label class="stack-field">Preferred recognition language<select id="voice-preferred-locale"></select></label><p class="caption">Recognition stays on this Mac. Replies pause the microphone; use Interrupt reply to speak again. Additional voices and dictation languages can be installed in macOS System Settings.</p><div id="voice-settings-error" class="inline-error" role="status"></div><button id="voice-settings-save" class="primary">Save voice settings</button></div>';
   document.body.append(settings);
+  const deviceBox=node("div","field-grid");
+  $("voice-audio-route").after(deviceBox);
+  const pitch=node("label","","Pitch · 1 is natural");
+  pitch.innerHTML+=' <input id="voice-pitch" type="number" min="0.7" max="1.4" step="0.05">';
+  $("voice-volume").parentElement.after(pitch);
+  function paintDevices(devices){
+    deviceBox.replaceChildren();
+    for(const direction of ["input","output"]){
+      const choices=devices?.[direction];
+      if(!choices?.length)continue;
+      const label=node("label","stack-field",direction==="input"?"Mac microphone":"Mac playback");
+      const menu=node("select"),apply=node("button","","Set Mac "+direction);
+      menu.id="voice-device-"+direction;
+      for(const device of choices){
+        const option=node("option","",device.name);
+        option.value=device.token;option.selected=device.selected;menu.append(option);
+      }
+      menu.onchange=()=>{apply.disabled=choices.some(d=>d.selected&&d.token===menu.value);};
+      menu.onchange();
+      apply.onclick=async()=>{
+        const generation=interfaceGeneration;
+        apply.disabled=true;
+        const result=await action(()=>api().choose_voice_device(direction,menu.value));
+        if(generation!==interfaceGeneration||!settings.open)return;
+        if(result)paintDevices(result);
+        else {$("voice-settings-error").textContent=uiError||"Reopen settings and try again.";menu.onchange();}
+      };
+      label.append(menu,apply);deviceBox.append(label);
+    }
+  }
   $("voice-settings-close").onclick = () => settings.close();
   tune.onclick = async () => {
     const generation = interfaceGeneration;
@@ -220,16 +250,19 @@
     const value = result.settings;
     const select = $("voice-preferred");
     select.replaceChildren();
-    const defaultVoice = node("option", "", "Automatic · match reply language");
+    const defaultVoice = node("option", "", "Automatic · prefer female voices in the reply language");
     defaultVoice.value = "";
     select.append(defaultVoice);
     for (const voice of result.voices || []) {
-      const option = node("option", "", voice.name + (voice.locale ? " · " + voice.locale : ""));
+      const quality=voice.quality>=3?" · Premium":voice.quality>=2?" · Enhanced":voice.modern?"":" · Legacy";
+      const option = node("option", "", voice.name + (voice.locale ? " · " + voice.locale : "")+quality);
       option.value = voice.id;
       select.append(option);
     }
     select.value = value.voice;
     $("voice-rate").value = value.rate;
+    $("voice-pitch").value = value.pitch??1;
+    paintDevices(result.devices);
     $("voice-volume").value = value.volume;
     $("voice-silence").value = value.silence_seconds;
     $("voice-wait").value = value.initial_timeout;
@@ -249,6 +282,7 @@
   $("voice-settings-save").onclick = async () => {
     const generation = interfaceGeneration;
     const value = {voice: $("voice-preferred").value, rate: Number($("voice-rate").value), volume: Number($("voice-volume").value),
+      pitch: Number($("voice-pitch").value),
       silence_seconds: Number($("voice-silence").value), initial_timeout: Number($("voice-wait").value), locale: $("voice-preferred-locale").value};
     const saved = await action(() => api().save_voice_settings(value));
     if (saved && generation === interfaceGeneration && state.connected) {

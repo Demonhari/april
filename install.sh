@@ -10,6 +10,8 @@ april_prepare_venv
 # bindings with static libraries so PyInstaller cannot flatten unlike copies.
 .venv-chat/bin/python packaging_checks.py --prepare-cryptography
 .venv-chat/bin/python packaging_checks.py --runtime-smoke
+.venv-chat/bin/python voice_engine/prepare.py
+.venv-chat/bin/python local_voice.py
 .venv-chat/bin/python build_identity.py --write-build
 set --
 if [ -n "${APRIL_SIGN_IDENTITY:-}" ]; then
@@ -23,6 +25,9 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import ASSETS; print("\n".join
   --distpath .april-build/dist --workpath .april-build/work --specpath .april-build \
   --add-data "$PWD/worktree_runtime.py:." --add-data "$PWD/site_runtime.py:." --add-data "$PWD/site_start.py:." --add-data "$PWD/site_releases.py:." --add-data "$PWD/site_gateway.py:." --add-data "$PWD/april.html:." --hidden-import webview.platforms.cocoa \
   --add-data "$PWD/.april-build/build_identity.json:." \
+  --add-data "$PWD/.april-build/voice-models:voice-models" \
+  --add-binary "$PWD/.april-build/libapril_whisper.dylib:." \
+  --collect-binaries sherpa_onnx --hidden-import sherpa_onnx.lib._sherpa_onnx \
   --add-data "$PWD/evals/response_cases.json:evals" \
   --add-data "$PWD/scripts/infinity_worker.py:scripts" \
   --add-data "$PWD/scripts/preview_seccomp.json:scripts" \

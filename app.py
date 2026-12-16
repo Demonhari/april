@@ -1861,6 +1861,9 @@ if __name__ == "__main__":
         # Keep this after normal imports: the smoke must catch failures that
         # would also prevent the actual application from opening.
         from packaging_checks import runtime_smoke
+        if getattr(sys, "frozen", False):
+            from local_voice import smoke
+            smoke()
         print(json.dumps(runtime_smoke(),sort_keys=True))
     else:
         main()

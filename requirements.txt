@@ -28,3 +28,7 @@ pyobjc-framework-AVFoundation>=10,<13; sys_platform == "darwin"
 pyobjc-framework-NaturalLanguage>=10,<13; sys_platform == "darwin"
 pyobjc-framework-Vision>=10,<13; sys_platform == "darwin"
 pyobjc-framework-ApplicationServices>=10,<13; sys_platform == "darwin"
+# Local voice CPU engines. CMake is used only when building from source.
+cmake==3.31.6; sys_platform == "darwin"
+numpy==2.3.5
+sherpa-onnx==1.13.8; sys_platform == "darwin"

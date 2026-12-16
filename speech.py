@@ -152,6 +152,32 @@ class SpeechStream:
                 self.done = True
                 self.queue.clear()
 
+class _MacVoice:
+    """Use AVFoundation for enhanced voices and per-utterance pitch."""
+    def __init__(self, audio):
+        self.audio = audio
+        self.synth = audio.AVSpeechSynthesizer.alloc().init()
+
+    def play(self, text, voice, settings):
+        utterance = self.audio.AVSpeechUtterance.speechUtteranceWithString_(text)
+        if voice:
+            selected = self.audio.AVSpeechSynthesisVoice.voiceWithIdentifier_(voice)
+            if selected is None:
+                return False
+            utterance.setVoice_(selected)
+        utterance.setPitchMultiplier_(settings.get("pitch", 1.))
+        utterance.setRate_(min(1., max(.15, settings.get("rate", 175) / 350)))
+        utterance.setVolume_(settings.get("volume", 1.))
+        self.synth.speakUtterance_(utterance)
+        return True
+
+    def isSpeaking(self):
+        return self.synth.isSpeaking()
+
+    def stopSpeaking(self):
+        self.synth.stopSpeakingAtBoundary_(self.audio.AVSpeechBoundaryImmediate)
+
+
 class Speaker:
     def __init__(self):
         self._synth=None
@@ -186,21 +212,34 @@ class Speaker:
             return []
         from AppKit import NSSpeechSynthesizer, NSVoiceName, NSVoiceLocaleIdentifier
         result=[]
+        try:
+            from AVFoundation import AVSpeechSynthesisVoice
+            for voice in AVSpeechSynthesisVoice.speechVoices():
+                result.append({"id":str(voice.identifier()), "name":str(voice.name()),
+                               "locale":str(voice.language()), "quality":int(voice.quality()),
+                               "female":getattr(voice, "gender", lambda: 0)()==2, "modern":True})
+        except (ImportError, AttributeError):
+            pass
+        modern = {row["id"] for row in result}
         default=getattr(NSSpeechSynthesizer,"defaultVoice",lambda:None)()
         for ident in NSSpeechSynthesizer.availableVoices()[:250]:
+            if str(ident) in modern:
+                continue
             attributes=NSSpeechSynthesizer.attributesForVoice_(ident)
             result.append({"id":str(ident),"name":str(attributes.get(NSVoiceName,ident)),
                 "locale":str(attributes.get(NSVoiceLocaleIdentifier,"")),"default":ident==default})
         return result
 
-    def configure(self,voice="",rate=175,volume=1.0):
+    def configure(self,voice="",rate=175,volume=1.0,pitch=1.0):
+        if type(pitch) not in (int,float) or not .7 <= pitch <= 1.4:
+            raise ValueError("Choose a pitch between 0.7 and 1.4.")
         if (not isinstance(voice,str) or len(voice)>250 or isinstance(rate,bool) or not isinstance(rate,(float,int))
                 or not 80<=rate<=400 or isinstance(volume,bool) or not isinstance(volume,(float,int)) or not 0<=volume<=1):
             raise ValueError("Choose a voice rate of 80–400 words per minute and a volume from 0 to 1.")
         if voice and voice not in {item["id"] for item in self.voices()}:
             raise ValueError("Choose an installed macOS voice.")
         with self._lock:
-            self._settings={"voice":voice,"rate":float(rate),"volume":float(volume)}
+            self._settings={"voice":voice,"rate":float(rate),"volume":float(volume),"pitch":float(pitch)}
             self._reply_language=""
             self._language_method=""
             self._voice_selection={}
@@ -286,15 +325,21 @@ class Speaker:
                     return False
                 if self._synth is not None:
                     self._synth.stopSpeaking()
-                if self._synth is None or self._reset_synth:
-                    self._synth=NSSpeechSynthesizer.alloc().init()
-                    self._reset_synth=False
                 try:
                     voices=self.voices()
                 except Exception:
                     voices=[]
                 selection=select_installed_voice(voices,language,(settings or {}).get("voice",""),self._voice_selection.get("voice",""),method)
                 self._voice_selection=selection
+                if any(row.get("modern") and (not selection["voice"] or row["id"] == selection["voice"]) for row in voices):
+                    import AVFoundation
+                    if not isinstance(self._synth, _MacVoice) or self._reset_synth:
+                        self._synth = _MacVoice(AVFoundation)
+                        self._reset_synth = False
+                    return self._synth.play(text, selection["voice"], settings or {})
+                if self._synth is None or isinstance(self._synth, _MacVoice) or self._reset_synth:
+                    self._synth=NSSpeechSynthesizer.alloc().init()
+                    self._reset_synth=False
                 set_voice=getattr(self._synth,"setVoice_",None)
                 if callable(set_voice):
                     if not set_voice(selection["voice"] or None):

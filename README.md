@@ -673,17 +673,41 @@ same opted-in project throughout parsing.
 
 ## Voice, desktop and browser
 
-Start Voice to authorize an on-device speech session. The Mac must support
-on-device recognition for the selected locale. Audio is not sent for cloud
-transcription. After a pause, the transcript is submitted to the selected model
-and apps. In default turn-based mode the microphone pauses, and reply sentences begin playing
+Choose **Voice conversation → Automatic · English and Malayalam** and start
+a conversation. Say “Hey April, what time is it?” or say “Hey April” and wait
+for the acknowledgement before asking. Wake detection runs only in a session
+you start. If it misses your greeting, use **Teach my “Hey April”** in
+turn-based mode, say just the greeting and approve the example for this session.
+APRIL keeps the sound pattern in memory until you forget it or end voice.
+It does not save recordings or send microphone audio to a provider in this mode.
+
+The local engine uses sherpa-onnx for wake detection, on-device Apple Speech
+when available, whisper.cpp for language detection and English fallback, and
+IndicConformer for Malayalam. Short phrases can be ambiguous. Check held
+transcripts before sending or interrupt to retry. Choose **Malayalam · on
+this Mac** to skip automatic language selection. Replies use installed Mac
+voices. Voice quality and Malayalam availability depend on the installed voices.
+In **Voice settings**, select the Mac microphone and headphones for playback
+before starting. Applying a device changes the default for the whole Mac.
+
+Local commands such as time and arithmetic can run on the Mac. Other questions
+in these two modes use the signed-in ChatGPT plan as text, subject to its limits.
+They cannot fall back to API credits, audio APIs or connected tools. **Real-time
+audio** is a separate, optional, metered service. Leave it off to avoid charges.
+The first source build with `./update.sh` needs the Xcode Command Line Tools
+and downloads about 830 MB of model data plus build dependencies. Subsequent
+builds reuse verified downloads. The app bundles the CPU engines and models.
+
+**Mac speech** uses the selected on-device Apple locale and retains the
+existing model and tool selections. After a pause the transcript is submitted
+to the selected model and apps. In default turn-based mode the microphone pauses, and reply sentences begin playing
 through the system voice while text is still arriving. Fenced code is not read.
 Interrupt
 stops the response/playback and returns to listening; Stop ends the session.
 Permission denial and unavailable on-device languages are reported without a
 cloud fallback. Native microphone and speech permissions must be tested on the
 owner's Mac; the local app bundle contains the required usage descriptions.
-Voice settings select an installed voice, rate, volume, language and pause
+Voice settings select an installed voice, rate, pitch, volume, language and pause
 threshold. **Send speech now** finishes the current utterance. **Transcribe audio**
 opens a native file picker for an ordinary supported audio file up to 50 MB and
 five minutes, performs on-device transcription, and places text in the composer

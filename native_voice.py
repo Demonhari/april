@@ -235,8 +235,11 @@ class VoiceSession:
             # A late partial can turn an empty wake into a command between
             # the timing check and completion. Decide under the same lock
             # that closes the generation, including on finalization timeout.
-            hold = bool(text) and self._endpointing == "manual" and self._endpoint_reason != "manual"
+            review = getattr(getattr(self._adapter, "request", None), "review", False) is True
+            hold = bool(text) and (self._endpointing == "manual" or review) and self._endpoint_reason != "manual"
             if hold:
+                if review:
+                    self._endpoint_reason = "language_review"
                 self._captured_at = self._review_started_at = self._clock()
                 self._state = "holding"
             else:
@@ -270,6 +273,11 @@ class VoiceSession:
             if generation != self._generation or self._state == "idle":
                 return False
             now, state, text = self._clock(), self._state, self._text
+            if state == "listening" and getattr(self._adapter, "local_endpoint", False) is True:
+                # The PCM worker owns silence, wake lookahead and turn limits.
+                # Never commit a partial while the offline decoder is still busy.
+                if now - self._started < 100:
+                    return True
             # Some on-device recognition tasks only return words on endAudio.
             # Ask for a final result after a sustained signal and a real pause.
             # Signal alone must never arm a command or trigger a reply.
@@ -287,7 +295,9 @@ class VoiceSession:
                         elif now - self._signal_at >= 12:
                             # A constant noise floor may prevent a quiet gap.
                             audio_end = "audio_without_words"
-            if state == "authorizing":
+            if state == "listening" and getattr(self._adapter, "local_endpoint", False) is True:
+                action = "local_timeout"
+            elif state == "authorizing":
                 action = "permission_timeout" if now - self._started > 90 else None
             elif state == "holding":
                 return False
@@ -328,6 +338,9 @@ class VoiceSession:
             self._error(generation, "No speech was detected. Check your microphone and try again.")
         elif action == "permission_timeout":
             self._error(generation, "Voice permission was not completed. Enable Microphone and Speech Recognition for APRIL in System Settings.")
+        elif action == "local_timeout":
+            self._error(generation, "Local transcription timed out. Start voice again.")
+            return False
         return action not in ("complete", "no_speech", "permission_timeout")
 
     def _watch(self, generation):
@@ -472,7 +485,10 @@ def transcribe_audio_file(path, locale="en-US", *, timeout=180):
 
 class _AppleSpeech:
     """AVAudioEngine and Speech objects are created/cleaned on the AppKit thread."""
-    def __init__(self, *, shared_audio=None, continuous=False, wake=False):
+    local_factory = None
+    voice_processing = False
+
+    def __init__(self, *, shared_audio=None, continuous=False, wake=False, local_factory=None):
         try:
             import Speech
             import AVFoundation
@@ -490,6 +506,8 @@ class _AppleSpeech:
         self._generation = 0
         self._active = False
         self.shared_audio = shared_audio
+        self.local_factory = local_factory
+        self.local_endpoint = local_factory is not None
         self.wake = wake
         self._last_buffer = None
         self._last_signal = self._signal_start = None
@@ -506,12 +524,13 @@ class _AppleSpeech:
 
     def input_health(self):
         audio_format = self._format
-        if not self.wake or self.shared_audio is not None or audio_format is None or not self._active:
+        if not (self.wake or self.local_factory) or self.shared_audio is not None or audio_format is None or not self._active:
             return None
         last = self._last_buffer
         signal = getattr(self, "_last_signal", None)
         now = time.monotonic()
         return {"sample_rate": audio_format[0], "channels": audio_format[1],
+                "voice_processing": self.voice_processing,
                 "last_audio_ms": round(max(0, now - last[0]) * 1000) if last else None,
                 "last_signal_ms": round(max(0, now - signal) * 1000) if signal is not None else None,
                 "input_level": last[1] if last else None}
@@ -569,9 +588,10 @@ class _AppleSpeech:
             try:
                 recognizer = self.speech.SFSpeechRecognizer.alloc().initWithLocale_(
                     self.locale_class.localeWithLocaleIdentifier_(locale))
-                if recognizer is None or not recognizer.supportsOnDeviceRecognition():
+                supported = recognizer is not None and recognizer.supportsOnDeviceRecognition()
+                if not supported and not self.local_factory:
                     raise VoiceError("On-device speech is unavailable for this language on this Mac. Enable its dictation language in System Settings or choose another language.")
-                if not recognizer.isAvailable():
+                if supported and not recognizer.isAvailable() and not self.local_factory:
                     raise VoiceError("Apple's on-device speech recognizer is currently unavailable. Try again shortly.")
                 self.recognizer = recognizer
                 def make_request():
@@ -582,7 +602,12 @@ class _AppleSpeech:
                         request.setContextualStrings_(["Hey April", "Hi April", "Hello April", "OK April", "April"])
                     return request
 
-                request = self.request = make_request()
+                if self.local_factory:
+                    request = self.request = self.local_factory(
+                        lambda text, final: on_result(text, final) if current() else None,
+                        lambda message: self.dispatch(fail_current, message))
+                else:
+                    request = self.request = make_request()
                 self.audio_ended = False
                 if self.shared_audio is None:
                     input_id = self._input_id()
@@ -590,6 +615,17 @@ class _AppleSpeech:
                         raise VoiceError("The microphone changed. Check Sound → Input and start voice again.")
                     self.engine = self.audio.AVAudioEngine.alloc().init()
                     node = self.engine.inputNode()
+                    if self.local_factory:
+                        # Enable Apple's voice processing before reading the tap
+                        # format. A headset may only support plain turn-taking.
+                        self.voice_processing = False
+                        try:
+                            node.setVoiceProcessingEnabled_error_(True, None)
+                            self.voice_processing = bool(node.isVoiceProcessingEnabled())
+                        except Exception:
+                            pass
+                        if input_id and self._input_id() != input_id:
+                            raise VoiceError("The microphone changed. Select the input in Sound and try again.")
                     audio_format = node.outputFormatForBus_(0)
                     if audio_format.sampleRate() <= 0 or audio_format.channelCount() <= 0:
                         raise VoiceError("No usable microphone is connected. Check your audio input in System Settings.")
@@ -628,7 +664,17 @@ class _AppleSpeech:
                                 return
                         self.dispatch(fail_current, "On-device speech was interrupted. Check your microphone and try again.")
 
-                if self._later is not None:
+                if self.local_factory:
+                    self.task = request
+                    if not request.checking and supported and recognizer.isAvailable():
+                        try:
+                            request.apple = make_request()
+                            request.native_task = recognizer.recognitionTaskWithRequest_resultHandler_(
+                                request.apple, request.apple_result)
+                        except Exception:
+                            request.apple = None
+                    request.start()
+                elif self._later is not None:
                     request = self.request = self.task = RollingRecognition(
                         recognizer, request, make_request, on_result, fail, valid, self.dispatch, self._later)
                     if not valid():
@@ -641,7 +687,7 @@ class _AppleSpeech:
                     if current() and not checking_input and not self.audio_ended:
                         try:
                             request.appendAudioPCMBuffer_(buffer)
-                            if self.shared_audio is None and self.wake:
+                            if self.shared_audio is None and (self.wake or self.local_factory):
                                 self._observe_input(buffer)
                         except Exception:
                             self.dispatch(fail_current, "The microphone stream was interrupted. Start voice again.")
@@ -670,7 +716,7 @@ class _AppleSpeech:
                             if not same_format:
                                 # Never splice unlike formats, lose a draft or
                                 # carry part of a command into a new request.
-                                if saw_words or self._later is not None:
+                                if saw_words or self._later is not None or (self.local_factory and (request.heard or request.triggered)):
                                     raise VoiceError("The microphone format changed during speech. Check Sound → Input and try again.")
                                 self._cleanup()
                                 if valid() and not self._finishing:

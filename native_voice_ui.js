@@ -4,6 +4,21 @@
   const body=$("voice-dialog").querySelector(".dialog-body"),section=el("section","section-card");
   section.innerHTML='<label class="stack-field">Conversation style<select id="voice-conversation-mode"><option value="turn">Take turns · pause microphone during replies</option><option value="interrupt">Spoken interruption · native echo cancellation required</option></select></label><label class="check-label"><input id="voice-wake-session" type="checkbox"> Wait for “Hey April” before each request in this session</label><p class="caption">Spoken interruption listens during replies and keeps the first words of your interruption. It requires a supported Mac audio device. Try “Hey April, what’s on my agenda?” or “OK April, end voice”. Wake listening runs only in this session. Device changes require restarting voice.</p><button id="voice-audio-check">Check voice audio</button><p id="voice-audio-health" class="caption" role="status"></p>';
   body.append(section);
+  const route=el("label","stack-field"),intro=body.querySelector("p.note"),original=intro.textContent;
+  route.innerHTML='Conversation recognition<select id="voice-local-engine"><option value="local">Automatic · English and Malayalam</option><option value="local-ml">Malayalam · on this Mac</option><option value="apple">Mac speech · selected language and tools</option></select>';
+  intro.before(route);
+  const engine=$("voice-local-engine"),language=$("voice-locale").parentElement;
+  const localMode=()=>!!capabilities().local_voice_available&&engine.value!=="apple";
+  function routeInfo(){
+    const local=localMode();
+    intro.textContent=local?"Wake detection, transcription and playback run on this Mac. Questions beyond local commands use your signed-in plan as text. No paid API fallback or connected tools.":original;
+    language.firstChild.textContent=local?"Language for dictation and Mac speech":"Recognition language";
+    $("voice-tools-note").hidden=local;
+    if(local&&!capabilities().voice?.active)$("voice-transcript").textContent=$("voice-wake-session").checked?
+      "Start a conversation, then say “Hey April, what time is it?” or pause after the greeting.":"Start a conversation and ask a question in English or Malayalam.";
+  }
+  engine.onchange=()=>{if(!localMode())$("voice-transcript").textContent="";routeInfo();};
+  $("voice-wake-session").addEventListener("change",routeInfo);
   const level=el("label","caption","Microphone "),meter=el("meter");
   level.hidden=true;
   level.append(meter);
@@ -46,6 +61,7 @@
   $("voice-start").onclick=async()=>{
     const owner=account(),origin=current,lifetime=dialogGeneration,tools=selectedToolLabels(),mode=$("voice-conversation-mode").value,wake=$("voice-wake-session").checked;
     const chosenModel=model(),options=genOptions(),locale=$("voice-locale").value,endpointing=$("voice-endpointing").value;
+    const local=localMode(),recognitionLocale=engine.value==="local-ml"?"ml-IN":locale.startsWith("en-")?locale:"en-US";
     let startedChat=origin;
     const result=await action(async()=>{
       if(!origin){
@@ -54,10 +70,11 @@
         startedChat=created.value;current=startedChat;version++;snapshot="";
       }
       if(owner!==account()||lifetime!==dialogGeneration||current!==startedChat||!voiceDialog.open)return {value:false};
+      if(local)return api().start_voice(startedChat,chosenModel,{effort:options.effort||"auto"},recognitionLocale,mode,wake,endpointing,"local");
       return api().start_voice(startedChat,chosenModel,options,locale,mode,wake,endpointing);
     });
     if(result&&owner===account()&&current===startedChat){
-      voiceToolDescription="This voice session · "+(tools.length?tools.join(" · "):"No connected tools");resetTurnTools();paintVoice();paint();
+      voiceToolDescription=local?"This voice session · Plan text only":"This voice session · "+(tools.length?tools.join(" · "):"No connected tools");if(!local)resetTurnTools();paintVoice();paint();
     }
   };
   $("voice-audio-check").onclick=async()=>{
@@ -103,6 +120,8 @@
     if(voice.wake_check==="review")return "Microphone paused · review wake phrase";
     if(voice.wake_check==="recording")return voice.state==="finalizing"?"Checking speech":"Say “Hey April” once";
     if(voice.wake_reply)return "Yes?";
+    if(voice.state==="holding"&&voice.endpoint_reason==="language_review")return "Check the language · Send speech or Interrupt to retry";
+    if(voice.decoding&&voice.state==="listening")return "Transcribing on this Mac";
     if(voice.local_reply)return "Answering on this Mac";
     if(voice.state==="holding")return "Speech ready · recognition paused · choose Send speech";
     if(voice.state==="finalizing")return voice.text?"Finishing your speech":"Checking speech";
@@ -113,25 +132,33 @@
     if(!voice.wake||voice.text)return "Listening";
     if(voice.health?.speech_detected||voice.wake_notice==="unmatched")return "Speech heard · waiting for “Hey April”";
     if(voice.wake_notice==="no_words")return "Audio received · no words recognised";
-    return voice.wake_tuned?"Waiting for “Hey April” · alternate phrase enabled":"Waiting for “Hey April”";
+    return voice.wake_tuned?(voice.local_auto?"Waiting for “Hey April” · example enabled":"Waiting for “Hey April” · alternate phrase enabled"):"Waiting for “Hey April”";
   }
   function paint(){
     const owner=account(),voice=capabilities().voice||{},active=!!voice.active;
     const input=voice.health?.input_level;
-    level.hidden=!active||!voice.wake||voice.state!=="listening"||!!voice.health?.stalled||!Number.isFinite(input);
+    level.hidden=!active||(!voice.wake&&!voice.local_auto)||voice.state!=="listening"||!!voice.health?.stalled||!Number.isFinite(input);
     meter.value=level.hidden?0:input;
     const checking=voice.wake_check==="recording",review=voice.wake_check==="review";
     wakeActions.hidden=!(active&&voice.wake&&voice.mode==="turn"&&voice.utterance_id&&
       (checking||review||(voice.state==="listening"&&!voice.text&&!voice.wake_pending)));
     check.hidden=checking;
-    check.textContent=review?"Try again":"Check “Hey April”";
+    check.textContent=review?"Try again":voice.local_auto?"Teach my “Hey April”":"Check “Hey April”";
+    clear.textContent=voice.local_auto?"Forget my example":"Forget alternate phrase";
     clear.hidden=!voice.wake_tuned||checking||review;
-    use.hidden=!review||!voice.wake_sample;
+    use.hidden=!review||!(voice.wake_sample||voice.example_ready);
     cancel.hidden=!checking&&!review;
     for(const button of wakeActions.children)button.disabled=localBusy||!state.connected;
     $("voice-interrupt").disabled=!active||checking||review;
     $("voice-banner-interrupt").disabled=checking||review;
-    if(owner!==identity){identity=owner;$("voice-conversation-mode").value="turn";$("voice-wake-session").checked=false;$("voice-endpointing").value="fixed";$("voice-audio-health").textContent="";}
+    const hasLocal=!!capabilities().local_voice_available;
+    if(owner!==identity||route.hidden===hasLocal){
+      identity=owner;route.hidden=!hasLocal;engine.value=hasLocal?"local":"apple";
+      $("voice-conversation-mode").value="turn";$("voice-wake-session").checked=hasLocal;
+      $("voice-endpointing").value="fixed";$("voice-audio-health").textContent="";
+    }
+    engine.disabled=active||localBusy||!state.connected;
+    routeInfo();
     $("voice-conversation-mode").disabled=$("voice-wake-session").disabled=$("voice-endpointing").disabled=active||localBusy||!state.connected;
     $("voice-audio-check").disabled=localBusy||!state.connected;
     if(active&&!wasActive)$("voice-audio-health").textContent="";
@@ -143,17 +170,20 @@
     else if(voice.speech?.fallback&&voice.speech.notice&&!$("voice-audio-health").textContent)$("voice-audio-health").textContent=voice.speech.notice;
     if(active){
       const label=voiceLabel(voice);
-      if(label){$("voice-status").textContent=label+" · "+(voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
+      if(label){$("voice-status").textContent=label+" · "+(voice.malayalam_only?"Malayalam":voice.local_auto?"English / Malayalam":voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
       if(checking){
         $("voice-transcript").textContent=voice.state==="authorizing"?"Preparing the microphone…":
           "Say just “Hey April” and pause. This eight-second check stays on your Mac and sends no commands.";
       }else if(review){
-        $("voice-transcript").textContent=!voiceDialog.open?"":voice.wake_sample?
+        $("voice-transcript").textContent=!voiceDialog.open?"":voice.local_auto?
+          (voice.example_ready?"Use this example if you said only “Hey April”. APRIL keeps a sound pattern in memory until End voice. Say the greeting alone and wait for “Yes?”.":"No clear short greeting. Try again in a quieter place."):
+          voice.wake_sample?
           "Your Mac heard “"+voice.wake_sample+"”. Use this only if it matches what you said. These words can wake APRIL and start a request until you end voice.":
           "No short greeting recognised. Check Sound → Input and your recognition language, then try again.";
       }else if(voice.wake&&!voice.text&&voice.state==="listening"){
         $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
           voice.wake_pending?"Ask your question now. You can say “What time is it?”":
+          voice.wake_notice==="unmatched"&&voice.local_auto?(voice.mode==="turn"?"I heard speech but missed the greeting. Try Teach my “Hey April” or switch to the built-in mic in Voice settings after ending voice.":"Try “Hey April, what time is it?” To teach the greeting, start a new session in Take turns mode."):
           voice.wake_notice==="unmatched"?(voice.mode==="turn"?"Choose Check “Hey April” to see what your Mac heard and approve an alternate phrase.":"Try “April, what time is it?” To check recognition, choose End voice, then Dictate a message."):
           voice.wake_notice==="no_words"?"Your microphone picked up sound. Check your recognition language and microphone input.":
           "Try “Hey April, what time is it?” Only the words after the greeting appear here.";

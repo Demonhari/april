@@ -501,7 +501,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def disable_background(self):
         return self._action(uninstall_background)
 
-    def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False, endpointing="fixed"):
+    def start_voice(self, chat_id, model, options, locale="en-US", mode="turn", wake=False, endpointing="fixed", engine="apple"):
         def validate():
             owner = self._require()
             store = self._chat_store(owner, chat_id)
@@ -510,6 +510,15 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 raise ChatError("Open a regular chat before starting voice.")
             from generation import generation_options
             checked = generation_options(options)
+            if engine not in ("apple", "local"):
+                raise ChatError("Choose an on-device voice engine.")
+            if engine == "local":
+                from local_voice import available
+                if not available():
+                    raise ChatError("Rebuild APRIL to install the local voice models, or choose Mac speech.")
+                # Voice never inherits credit-backed image tools, project routing,
+                # remote extensions, automation or automatic continuations.
+                checked = {"effort": checked.get("effort", "auto"), "mode": "chat"}
             from connections import selected_providers
             providers = selected_providers(checked.get("connector", ""), self.connection_state)
             if model not in {m["slug"] for m in self.models}:
@@ -540,6 +549,15 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if endpointing=="manual" and mode=="interrupt":
                 detail += "The shared microphone remains active while text is held in spoken-interruption mode; End voice stops it. "
             detail += "End voice stops this session and its active reply. Unsupported on-device languages never fall back to cloud transcription."
+            if engine == "local":
+                detail = ("English and Malayalam recognition and spoken replies run on this Mac. "
+                          "Local commands stay here. Other requests use text on your signed-in ChatGPT plan, "
+                          "with no connected tools or paid API fallback. "
+                          + ("Say Hey April first. " if wake else "")
+                          + ("Spoken interruption keeps the microphone open during replies. " if mode == "interrupt"
+                             else "The microphone pauses during replies. ")
+                          + ("Review each turn before sending. " if endpointing == "manual" else "A pause submits your request. ")
+                          + "End voice stops listening.")
             return session, detail
 
         # Native review may stay open for minutes. Keep the state bridge
@@ -566,7 +584,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             self._voice_generation += 1
             self._voice_context = {"owner": owner, "chat_id": chat_id, "model": model,
                 "options": {**checked, "speak": True}, "locale": locale, "generation": self._voice_generation,
-                "mode":mode,"wake":wake,"audio":audio,"monitor":False,"endpointing":endpointing,"measurements":[]}
+                "mode":mode,"wake":wake,"audio":audio,"monitor":False,"endpointing":endpointing,"measurements":[],
+                "engine":engine}
             self._last_voice_measurements = None
             try:
                 if audio is not None:
@@ -584,6 +603,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if context:
                 context.pop("wake_sample", None)
                 context.pop("wake_phrase", None)
+                context.pop("wake_example", None)
+                context.pop("wake_candidate", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements = (context["owner"],summarize_turns(context.get("measurements",[])))
             self._voice_generation += 1
@@ -659,7 +680,18 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             kwargs.update(initial_timeout=8, endpointing="fixed")
         elif monitor or context.get("wake"):
             kwargs["initial_timeout"]=60
-        if context.get("audio"):
+        local = context.get("engine") == "local"
+        if local:
+            from local_voice import LocalRequest
+            from native_voice import _AppleSpeech
+            def create_request(result, fail):
+                return LocalRequest(gate, kwargs["silence_seconds"], kwargs["endpointing"], kwargs["initial_timeout"],
+                                    result, fail, lambda: self._voice_spoken_interrupt(context, binding, voice),
+                                    checking=checking, example=context.get("wake_example"),
+                                    language="ml" if context["locale"] == "ml-IN" else "")
+            kwargs["adapter"] = _AppleSpeech(shared_audio=context.get("audio"), wake=gate.wake,
+                                             local_factory=create_request)
+        elif context.get("audio"):
             from native_voice import _AppleSpeech
             kwargs["adapter"]=_AppleSpeech(shared_audio=context["audio"], wake=gate.wake)
         if gate.wake:
@@ -675,7 +707,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             **kwargs)
         self._voice = voice
         self._voice_state = voice.status()
-        voice.start(context["locale"])
+        locale = context["locale"]
+        voice.start(locale if not local or locale in ("en-GB", "en-IN", "en-US") else "en-US")
 
     def _voice_update(self, status, generation=None, voice=None):
         with self.guard:
@@ -695,13 +728,19 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def _voice_snapshot(self, *, include_sample=True):
         context = self._voice_context
         value = {**self._voice_state, "active": bool(context)}
+        if context and context.get("engine") == "local":
+            value["local_auto"] = True
+            value["malayalam_only"] = context["locale"] == "ml-IN"
+            request = getattr(getattr(self._voice, "_adapter", None), "request", None)
+            value["decoding"] = bool(getattr(request, "decoding", False))
         if context and context.get("wake_check") and context["owner"] == self.owner:
             value["wake_check"] = context["wake_check"]
+            value["example_ready"] = context.get("wake_candidate") is not None
             if include_sample and context["wake_check"] == "review":
                 value["wake_sample"] = context.get("wake_sample", "")
-        if context and context.get("wake_phrase") and context["owner"] == self.owner:
+        if context and (context.get("wake_phrase") or context.get("wake_example") is not None) and context["owner"] == self.owner:
             value["wake_tuned"] = True
-        if context and context.get("wake") and value.get("state") == "listening":
+        if context and (context.get("wake") or value.get("local_auto")) and value.get("state") == "listening":
             gate = context.get("wake_gate")
             value["wake_pending"] = bool(gate and gate.pending)
             if not value["wake_pending"] and not value.get("text") and time.monotonic() < context.get("wake_notice_until", 0):
@@ -745,7 +784,11 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                   or status["text"] or context["wake_gate"].pending):
                 raise ChatError("Wait until APRIL is listening for the wake phrase.")
 
-            if action == "use":
+            if action == "use" and context.get("engine") == "local":
+                if context.get("wake_candidate") is None:
+                    raise ChatError("Say just the greeting and try again.")
+                context["wake_example"] = context["wake_candidate"]
+            elif action == "use":
                 sample = context.get("wake_sample")
                 if not sample:
                     raise ChatError("Say just the greeting and try again.")
@@ -755,6 +798,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                     context.pop("wake_phrase", None)
             elif action == "clear":
                 context.pop("wake_phrase", None)
+                context.pop("wake_example", None)
+            context.pop("wake_candidate", None)
             context.pop("wake_sample", None)
             context.pop("wake_notice_until", None)
             context.pop("wake_check", None)
@@ -771,6 +816,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
 
     def _review_wake_check(self, context):
         gate = context["wake_gate"]
+        if context.get("engine") == "local":
+            context["wake_candidate"] = getattr(gate, "example", None)
+            gate.example = None
         context["wake_sample"], gate.sample = gate.sample, ""
         context["wake_check"] = "review"
         self._voice_state = {**self._voice_state, "state": "wake_review", "text": ""}
@@ -815,7 +863,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 return
             gate = context.get("wake_gate")
             self._wake_miss(context, voice)
-            if (gate and gate.bare_wake and gate.pending and context.get("mode") == "turn"
+            if (gate and gate.bare_wake and gate.pending and (context.get("mode") == "turn" or context.get("engine") == "local")
                     and context.get("endpointing") != "manual" and not self._voice_chat_busy(context["chat_id"])):
                 # The input tap has stopped. Acknowledge once on this Mac,
                 # then carry only the remaining wake window into a fresh task.
@@ -842,6 +890,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             if context:
                 context.pop("wake_sample", None)
                 context.pop("wake_phrase", None)
+                context.pop("wake_example", None)
+                context.pop("wake_candidate", None)
                 from voice_metrics import summarize_turns
                 self._last_voice_measurements=(context["owner"],summarize_turns(context.get("measurements",[])))
                 event("Voice input stopped after an error")
@@ -870,10 +920,12 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
     def _submit_voice_text(self, text, context, voice):
         from project_intelligence_capabilities import local_kind
         phrase = text.strip().rstrip("?.!")
-        if phrase.casefold() in ("end voice", "stop listening", "end voice session", "go to sleep"):
+        if phrase.casefold() in ("end voice", "stop listening", "end voice session", "go to sleep", "നിർത്തൂ", "ശബ്ദം നിർത്തുക"):
             self.end_voice()
             return
-        kind = local_kind(phrase)
+        local_ml = {"സമയം എത്രയായി": "time", "ഇപ്പോൾ സമയം എത്രയായി": "time", "സമയം എത്ര": "time",
+                    "ഇപ്പോൾ സമയം എത്ര": "time", "ഇന്നത്തെ തീയതി": "date", "ഇന്ന് ഏത് ദിവസമാണ്": "date"}
+        kind = local_ml.get(phrase) or local_kind(phrase)
         if kind == "memory":
             self._voice_error("Use the text composer to manage saved memories.", context["generation"], voice)
             return
@@ -884,6 +936,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                 if self._chat_store(context["owner"], context["chat_id"]) is not self.store:
                     raise ChatError("Local voice commands require a regular saved chat.")
                 answer = self._local_result(context["owner"], phrase, kind)
+                if phrase in local_ml:
+                    answer = ("ഇപ്പോൾ സമയം " if kind == "time" else "ഇന്നത്തെ തീയതി ") + answer
             except Exception:
                 self._voice_error("Could not answer locally. Try a regular saved chat.", context["generation"], voice)
                 return
@@ -893,7 +947,9 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             self._voice_state = {**self._voice_state, "state": "speaking", "text": "", "local_reply": True}
             threading.Thread(target=self._speak_local, args=(generation, voice, answer), daemon=True).start()
             return
-        result = self._start(context["chat_id"], text, context["model"], context["options"])
+        # A spoken question must not consume attachments staged for a typed turn.
+        isolated = {"_turn_materials": ((), None)} if context.get("engine") == "local" else {}
+        result = self._start(context["chat_id"], text, context["model"], context["options"], **isolated)
         if result.get("error"):
             self._voice_error(result["error"])
         elif self._voice_matches(context["generation"],voice):
@@ -913,7 +969,7 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
             with self.guard:
                 if not current():
                     return
-                if self._voice_context.get("mode") == "interrupt":
+                if self._voice_context.get("mode") == "interrupt" and not self._voice_state.get("wake_reply"):
                     self._arm_voice(self._voice_context, monitor=True)
             self._resume_voice(generation)
         except Exception:
@@ -960,6 +1016,8 @@ class CapabilitiesMixin(RealtimeVoiceCapabilitiesMixin):
                                     current["monitor"]=False
                                     self._voice_update(self._voice.status(),generation,self._voice)
                                     return
+                                if self._voice_state.get("wake_reply") and current.get("engine") == "local":
+                                    current["wake_gate"].pending_until = time.monotonic() + 5
                                 self._arm_voice(current)
                             except Exception as exc:
                                 self._voice_error(str(exc) if isinstance(exc, VoiceError) else "Voice could not resume. Start it again.")

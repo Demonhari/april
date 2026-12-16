@@ -54,8 +54,9 @@ def select_installed_voice(voices,language,explicit="",previous="",method=""):
                 "language":language,"method":"owner selection","fallback":False,
                 "notice":"Using your selected installed voice." if chosen else "The selected voice is unavailable for this playback mode."}
     matching=[row for row in inventory if row.get("locale","").replace("_","-").split("-")[0].lower()==language and language]
-    matching.sort(key=lambda row:(row["id"]!=previous,not row.get("default",False),
-                                  -row.get("quality",0) if type(row.get("quality")) in (int,float) else 0,row["id"]))
+    matching.sort(key=lambda row:(row["id"]!=previous, not row.get("female", False),
+                                  -row.get("quality",0) if type(row.get("quality")) in (int,float) else 0,
+                                  not row.get("default",False), row["id"]))
     if matching:
         row=matching[0]
         label=LANGUAGES.get(language,language)
