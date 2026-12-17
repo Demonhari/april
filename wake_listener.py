@@ -10,7 +10,16 @@ import wake_example
 
 FRAME = 512
 LOOKBACK = 2 * RATE
-JOIN = round(.350 * RATE)
+# A joined question may follow a short breath after the name. Acknowledge
+# only after this much quiet, so a slow "Hey April, what time is it?" is
+# captured instead of being talked over by "Yes?".
+ACK_WAIT = round(.950 * RATE)
+# Without a pause, speech must run this far past the detected name to count
+# as a joined question. A detector can fire before the last syllable ends,
+# and Silero keeps reporting speech briefly after it.
+CONTINUE = round(.400 * RATE)
+# Two 32 ms VAD frames of silence count as a real pause between name and question.
+PAUSE_FRAMES = 2
 WINDOW = 5 * RATE
 TAIL = round(.300 * RATE)
 
@@ -67,6 +76,7 @@ class WakeListener:
         self.state = "LISTENING"
         self.checking = False
         self.deadline = self.tail = None
+        self.window = False
         self.remaining = np.empty(0, np.float32)
         self._clear()
         self._new_attempt()
@@ -127,7 +137,9 @@ class WakeListener:
         self.examples = examples
         self.checking = checking
         self.remaining = np.empty(0, np.float32)
-        self.deadline = self.position + WINDOW if acknowledged or ask else None
+        # The five-second window starts after playback and its echo tail.
+        self.window = bool(acknowledged or ask)
+        self.deadline = self.position + WINDOW if self.window and not playback else None
         self.tail = self.position + TAIL if playback else None
         if playback:
             self.state = "PLAYBACK_GATED"
@@ -168,7 +180,9 @@ class WakeListener:
                 if self.position == self.tail:
                     self.tail = None
                     self._reset()
-                    self.state = "QUESTION_WINDOW" if self.deadline else "LISTENING"
+                    if self.window:
+                        self.deadline = self.position + WINDOW
+                    self.state = "QUESTION_WINDOW" if self.window else "LISTENING"
                 continue
             if len(data) < FRAME:
                 self.remaining = data.copy()
@@ -181,6 +195,7 @@ class WakeListener:
 
     def _expire(self):
         self.deadline = None
+        self.window = False
         self.state = "LISTENING"
         self._finish("window_expired")
         self.first = self.last = None
@@ -201,6 +216,7 @@ class WakeListener:
     def _capture(self, start):
         self.state = "CAPTURING"
         self.deadline = None
+        self.window = False
         self.start = start
         self.capture = [self._audio(start)]
         self.voiced = sum(FRAME for end, _, active in self.history if active and end > start)
@@ -270,21 +286,26 @@ class WakeListener:
                 self.voiced = 0
                 return
 
-        if self.boundary is not None and end >= self.boundary + JOIN:
+        if self.boundary is not None:
             cut = self.boundary
-            # Inspect look-back too: KWS can report a token *after* the join
-            # interval. Ignore Silero's short hangover on the last syllable.
-            continued = False
-            paused = False
+            # Inspect look-back too: a detector can report the name after
+            # speech has resumed. Ignore the tail of the name and Silero's
+            # hangover, but accept any speech that follows a real pause.
+            continued = paused = False
+            quiet_frames = 0
             for stamp, _, speech in self.history:
-                if cut < stamp <= cut + JOIN + FRAME:
-                    if speech and (paused or stamp > cut + .16 * RATE):
+                if stamp > cut:
+                    if speech and (paused or stamp > cut + CONTINUE):
                         continued = True
-                    paused |= not speech
+                        break
+                    quiet_frames = 0 if speech else quiet_frames + 1
+                    paused |= quiet_frames >= PAUSE_FRAMES
             if continued:
                 self.decision = "joined"
                 self._capture(cut)
-            else:
+            elif end >= max(cut, self.last or cut) + ACK_WAIT:
+                # Count the quiet from the end of the spoken name, not from
+                # the detector's estimate, which can come early.
                 self.decision = "wake"
                 self.state = "ACKNOWLEDGING"
                 self.emit("ack", None)

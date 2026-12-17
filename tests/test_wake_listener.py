@@ -12,8 +12,8 @@ import numpy as np
 
 import local_voice
 from native_duplex import LocalGate
-from voice_pcm import TapConverter, resample
-from wake_listener import FRAME, LOOKBACK, RATE, TAIL, WINDOW, Silero, WakeListener
+from voice_pcm import ChannelChoice, TapConverter, resample
+from wake_listener import ACK_WAIT, FRAME, LOOKBACK, RATE, TAIL, WINDOW, Silero, WakeListener
 import wake_model
 
 
@@ -48,6 +48,10 @@ class Vad:
         self.resets += 1
 
 
+# Blocks of quiet that always pass the acknowledgement wait.
+AFTER = ACK_WAIT // FRAME + 2
+
+
 def blocks(count, value=0):
     return np.full(count * FRAME, value, np.float32)
 
@@ -70,8 +74,8 @@ class ListenerTests(unittest.TestCase):
         listener.feed(blocks(14, .2))
         listener.feed(np.zeros(4800, np.float32))
         listener.feed(np.full(30 * FRAME - 4800, .3, np.float32))
-        listener.feed(blocks(15))
-        self.assertEqual(self.detector.position, 55 * FRAME)
+        listener.feed(blocks(AFTER))
+        self.assertEqual(self.detector.position, (44 + -(-ACK_WAIT // FRAME)) * FRAME)
         self.assertFalse(self.detector.resets)
         self.assertEqual(listener.counters["none"], 1)
         self.assertEqual(self.emitted("ack"), [None])
@@ -80,7 +84,7 @@ class ListenerTests(unittest.TestCase):
     def test_single_ack_and_one_command_even_with_repeated_hits(self):
         listener = self.make([(20 * FRAME, 20 * FRAME), (22 * FRAME, 21 * FRAME)])
         listener.feed(blocks(20, 1))
-        listener.feed(blocks(25))
+        listener.feed(blocks(AFTER))
         self.assertEqual(listener.state, "ACKNOWLEDGING")
         listener.playback_started()
         listener.feed(blocks(40, 1))
@@ -114,13 +118,56 @@ class ListenerTests(unittest.TestCase):
         listener.playback_started()
         listener.feed(blocks(200, .3))
         listener.resume(acknowledged=True, playback=True)
-        listener.feed(np.zeros(WINDOW - 1, np.float32))
+        # The echo tail is not taken from the owner's five seconds.
+        listener.feed(np.zeros(TAIL + WINDOW - 1, np.float32))
         self.assertEqual(listener.state, "QUESTION_WINDOW")
         listener.feed(np.zeros(1, np.float32))
         self.assertEqual(listener.state, "LISTENING")
         self.assertEqual(listener.counters["window_expired"], 1)
         self.assertFalse(self.emitted("command"))
         self.assertIn("decision=window_expired", self.log.call_args.args[0])
+
+    def test_slow_joined_question_after_a_breath_is_captured_not_acknowledged(self):
+        listener = self.make([(20 * FRAME, 20 * FRAME)])
+        listener.feed(blocks(20, 1))
+        listener.feed(blocks(15))          # 480 ms breath after the name
+        listener.feed(blocks(20, .3))      # "what time is it"
+        listener.feed(blocks(20))
+        self.assertFalse(self.emitted("ack"))
+        command, = self.emitted("command")
+        self.assertEqual(listener.decision, "joined")
+        self.assertTrue(np.any(command == np.float32(.3)))
+
+    def test_hangover_alone_never_counts_as_a_joined_question(self):
+        listener = self.make([(20 * FRAME, 20 * FRAME)])
+        listener.feed(blocks(20, 1))
+        listener.feed(blocks(4, .2))       # 128 ms Silero hangover
+        listener.feed(blocks(AFTER))
+        self.assertEqual(self.emitted("ack"), [None])
+        self.assertFalse(self.emitted("command"))
+
+    def test_early_detection_tail_of_the_name_is_not_a_joined_question(self):
+        listener = self.make([(20 * FRAME, 20 * FRAME)])
+        listener.feed(blocks(20, 1))
+        listener.feed(blocks(9, .2))       # 288 ms of "-ril" after an early hit
+        listener.feed(blocks(AFTER))
+        self.assertEqual(self.emitted("ack"), [None])
+        self.assertFalse(self.emitted("command"))
+
+    def test_single_vad_dropout_is_not_a_pause(self):
+        listener = self.make([(20 * FRAME, 20 * FRAME)])
+        listener.feed(blocks(20, 1))
+        listener.feed(np.concatenate((blocks(3, .2), blocks(1), blocks(3, .2))))
+        listener.feed(blocks(AFTER))
+        self.assertEqual(self.emitted("ack"), [None])
+
+    def test_question_without_any_pause_is_joined(self):
+        listener = self.make([(20 * FRAME, 20 * FRAME)])
+        listener.feed(blocks(20, 1))
+        listener.feed(blocks(30, .3))
+        listener.feed(blocks(20))
+        self.assertFalse(self.emitted("ack"))
+        self.assertEqual(len(self.emitted("command")), 1)
 
     def test_playback_and_tail_never_reach_vad_or_detector(self):
         listener = self.make([(FRAME, FRAME)])
@@ -168,7 +215,7 @@ class ListenerTests(unittest.TestCase):
         listener = self.make()
         t = np.arange(12 * FRAME) / RATE
         greeting = np.sin(2 * np.pi * (240 + 900 * t) * t).astype(np.float32)
-        clip = np.concatenate([blocks(5), greeting, blocks(20)])
+        clip = np.concatenate([blocks(5), greeting, blocks(AFTER + 2)])
         listener.resume(checking=True)
         listener.feed(clip)
         pattern, report = self.emitted("example")[0]
@@ -216,7 +263,7 @@ class WorkerTests(unittest.TestCase):
             def feed(audio):
                 worker._put("pcm", (audio, (RATE, 1), None))
             try:
-                feed(np.concatenate((blocks(20, 1), blocks(12))))
+                feed(np.concatenate((blocks(20, 1), blocks(AFTER))))
                 self.assertTrue(ready.wait(2))
                 decoder.assert_not_called()
                 self.assertTrue(gate.bare_wake)
@@ -242,6 +289,37 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(worker.worker.is_alive())
             self.assertFalse(worker.gate.examples)
             failure.assert_not_called()
+
+    def test_empty_joined_decode_becomes_one_greeting_acknowledgement(self):
+        from native_voice import VoiceSession
+        ready = threading.Event()
+        gate = LocalGate(wake=True)
+        final = Mock()
+        adapter = Mock(local_endpoint=True)
+        def start(locale, result, error, on_ready):
+            adapter.request = local_voice.LocalRequest(gate, .4, "fixed", result, error, Mock())
+            adapter.request.start()
+            on_ready()
+        adapter.start.side_effect = start
+        adapter.stop.side_effect = lambda: adapter.request.cancel()
+        voice = VoiceSession(adapter=adapter, on_empty=ready.set, on_final=final, on_error=Mock())
+        with patch("local_voice.make_detector", return_value=Detector([(20 * FRAME, 20 * FRAME)])), \
+                patch("local_voice.Decoder") as decoder, patch("local_voice.Silero", return_value=Vad()):
+            decoder.return_value.decode.return_value = ""
+            voice.start()
+            worker = adapter.request
+            try:
+                worker._put("pcm", (np.concatenate((blocks(20, 1), blocks(8), blocks(6, .2), blocks(30))),
+                                    (RATE, 1), None))
+                self.assertTrue(ready.wait(2))
+                decoder.return_value.decode.assert_called_once()
+                self.assertTrue(gate.bare_wake)
+                self.assertTrue(gate.pending)
+                self.assertEqual(worker.listener.decision, "wake")
+                final.assert_not_called()
+            finally:
+                voice.stop()
+                worker.worker.join(2)
 
     def test_cancel_in_flight_never_emits_and_frees_models(self):
         entered, release = threading.Event(), threading.Event()
@@ -372,6 +450,24 @@ class InputTests(unittest.TestCase):
                 else:
                     spectrum = abs(np.fft.rfft(converted))
                     self.assertLess(spectrum[7000] / spectrum[1000], .01)
+
+    def test_channel_choice_holds_and_switches_only_on_sustained_difference(self):
+        def buffer(left, right, frames=4800):
+            data = [np.full(frames, left, np.float32), np.full(frames, right, np.float32)]
+            return SimpleNamespace(frameLength=lambda: frames, floatChannelData=lambda: data)
+        choice = ChannelChoice()
+        self.assertEqual(choice.select(buffer(0, 0), 2, 48000), 0)      # nothing heard yet
+        self.assertEqual(choice.select(buffer(0, .1), 2, 48000), 1)     # first signal locks
+        for i in range(20):                                             # similar mics, 2 dB apart
+            louder = .126 if i % 2 else .1
+            self.assertEqual(choice.select(buffer(louder, .1), 2, 48000), 1)
+        for _ in range(9):                                              # 0.9 s clearly louder
+            self.assertEqual(choice.select(buffer(.5, .1), 2, 48000), 1)
+        self.assertEqual(choice.select(buffer(.1, .1), 2, 48000), 1)    # interruption resets
+        for _ in range(9):
+            choice.select(buffer(.5, .1), 2, 48000)
+        self.assertEqual(choice.select(buffer(.5, .1), 2, 48000), 0)    # 1.0 s sustained
+        self.assertEqual(choice.select(buffer(.1, 0, 3), 1, 48000), 0)
 
     def test_native_converter_supplies_once_and_selects_non_silent_channel(self):
         fmt = SimpleNamespace(sampleRate=lambda: 48000, channelCount=lambda: 2, isEqual_=lambda _: True)

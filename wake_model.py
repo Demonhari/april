@@ -74,6 +74,45 @@ class KeywordDetector:
         return None
 
 
+class Features:
+    """Batch form of Dedicated's streaming features, for owner-run training.
+
+    Row k equals the embedding Dedicated computes after its k-th 80 ms hop.
+    The melspectrogram model is frame-local, so one call over the whole clip
+    yields the same rows as the streaming calls.
+    """
+    STEP = 1280
+
+    def __init__(self, directory, threads=1):
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = opts.inter_op_num_threads = threads
+        directory = Path(directory)
+        self.mel = ort.InferenceSession(str(directory / "melspectrogram.onnx"), opts, providers=["CPUExecutionProvider"])
+        self.embedding = ort.InferenceSession(str(directory / "embedding_model.onnx"), opts,
+                                              providers=["CPUExecutionProvider"])
+
+    def _mels(self, pcm):
+        if len(pcm) < 400:
+            return np.empty((0, 32), np.float32)
+        return Dedicated._run(self.mel, pcm[None]).reshape(-1, 32) / 10 + 2
+
+    def __call__(self, audio):
+        pcm = np.clip(np.asarray(audio, np.float32) * 32768, -32768, 32767).astype(np.int16).astype(np.float32)
+        hops = len(pcm) // self.STEP
+        if not hops:
+            return np.empty((0, 96), np.float32)
+        first = self._mels(pcm[:self.STEP])
+        rest = self._mels(pcm[self.STEP - 480:hops * self.STEP])[:8 * (hops - 1)]
+        mels = np.concatenate((np.ones((76, 32), np.float32), first, rest))
+        ends = len(first) + 76 + 8 * np.arange(hops)
+        windows = np.stack([mels[end - 76:end] for end in ends])[:, :, :, None]
+        out = []
+        for i in range(0, len(windows), 256):
+            out.append(Dedicated._run(self.embedding, windows[i:i + 256]).reshape(-1, 96))
+        return np.concatenate(out).astype(np.float32)
+
+
 class Dedicated:
     name = "dedicated"
     STEP = 1280

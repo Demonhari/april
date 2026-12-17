@@ -180,6 +180,14 @@ class LocalRequest:
             finally:
                 self.listener.decode_ms = round((time.monotonic() - start) * 1000)
                 self.decoding = False
+            if not text.strip() and self.listener.decision == "joined":
+                # Breath or room sound after the name looked like a joined
+                # question but decoded to nothing. Treat it as the greeting.
+                self.listener.decision = "wake"
+                if self._current():
+                    self.gate.bare_wake = True
+                    self.result("", True)
+                return
             if self._current():
                 self.result(text, True)
 

@@ -105,7 +105,11 @@ class ConcurrentTaskTests(unittest.TestCase):
                 self.assertEqual([row[1] for row in observed], [(), ()])
             finally:
                 release.set()
-            self.wait_until(lambda: not self.bridge.busy)
+            # Idle is not the same as both results being saved. Wait for the
+            # results themselves, so a loaded machine cannot read one early.
+            self.wait_until(lambda: not self.bridge.busy
+                            and "value" in self.bridge.realtime_task_result(first["id"], self.chat)
+                            and "value" in self.bridge.realtime_task_result(second["id"], second["chat_id"]))
         a = self.bridge.realtime_task_result(first["id"], self.chat)["value"]
         b = self.bridge.realtime_task_result(second["id"], second["chat_id"])["value"]
         self.assertEqual((a["text"], b["text"]), ("First result", "Second result"))
