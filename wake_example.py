@@ -6,47 +6,6 @@ MAX_EXAMPLES = 3
 MATCH_LIMIT = .058
 
 
-class SpeechActivity:
-    """Locate speech in a bounded 16 kHz turn independently of the tap size."""
-    STEP = 320  # 20 ms
-
-    def __init__(self):
-        self.tail = None
-        self.power = []
-        self.first = self.recent = None
-        self.last = self.voiced = 0
-
-    def update(self, block):
-        import numpy as np
-        if self.tail is not None and self.tail.size:
-            block = np.concatenate((self.tail, block))
-        size = len(block) // self.STEP * self.STEP
-        self.tail = block[size:]
-        if not size:
-            return
-        frames = block[:size].reshape(-1, self.STEP)
-        self.power.extend(np.mean(frames * frames, axis=1).tolist())
-        # A fan or headset can keep every tap above an absolute threshold.
-        # Reclassify the onset too, so the first noisy buffer cannot anchor
-        # all subsequent greetings. Cap the floor for immediate, loud starts.
-        levels = np.asarray(self.power)
-        quiet = min(len(levels) // 10, 15)
-        floor = np.partition(levels[-150:], quiet)[quiet]
-        threshold = max(.003 ** 2, min(.018 ** 2, floor * 5))
-        active = np.flatnonzero(levels >= threshold)
-        self.voiced = len(active) * self.STEP
-        if not len(active):
-            self.first = self.recent = None
-            self.last = 0
-            return
-        self.first = int(active[0]) * self.STEP
-        self.last = (int(active[-1]) + 1) * self.STEP
-        # Only a genuine pause can start a new attempt. Never slide over
-        # arbitrary suffixes of an uninterrupted conversation.
-        gaps = np.flatnonzero(np.diff(active) > 28)
-        self.recent = int(active[gaps[-1] + 1]) * self.STEP if len(gaps) else self.first
-
-
 @lru_cache(maxsize=1)
 def _filters():
     import numpy as np

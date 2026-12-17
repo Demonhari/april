@@ -14,6 +14,37 @@ class EndpointTests(unittest.TestCase):
     def start(self,mode):
         self.session=VoiceSession(adapter=self.adapter,clock=lambda:self.now,on_final=self.finals.append,endpointing=mode)
         self.session.start();return self.session
+    def test_pcm_endpoints_use_saved_pause_and_manual_review_never_auto_sends(self):
+        from wake_listener import WakeListener
+        from tests.test_wake_listener import Vad, blocks
+        for mode, quiet in (("fast", 25), ("fixed", 50), ("adaptive", 54), ("manual", 50)):
+            events = []
+            listener = WakeListener(None, Vad(), lambda kind, _: events.append(kind),
+                                    wake=False, pause=1.6, endpointing=mode)
+            listener.feed(blocks(32, .3))
+            listener.feed(blocks(quiet - 1))
+            self.assertEqual(events, ["capturing"], mode)
+            listener.feed(blocks(1))
+            self.assertEqual(events, ["capturing", "command"], mode)
+
+    def test_local_session_rearms_without_stopping_adapter_or_accepting_stale_final(self):
+        from unittest.mock import Mock
+        self.adapter.local_endpoint = True
+        self.adapter.request = Mock(review=False)
+        session = self.start("manual")
+        stale = self.adapter.result
+        stale("Review", True)
+        self.assertEqual(session.status()["state"], "holding")
+        self.assertFalse(self.finals)
+        session.finish_utterance()
+        session.rearm_local(Mock())
+        stale("stale", True)
+        self.assertEqual(self.finals, ["Review"])
+        self.assertEqual(self.adapter.stopped, 0)
+        self.now = 7200
+        session._tick(session._generation)
+        self.assertEqual(session.status()["state"], "listening")
+
     def test_fast_mode_has_bounded_pause_and_records_partial_timeout(self):
         session=self.start("fast");self.now=.2;self.adapter.result("A quick request",False)
         self.now=1.01;session._tick(session._generation)

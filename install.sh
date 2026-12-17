@@ -27,6 +27,7 @@ done < <(.venv-chat/bin/python -c 'from ui_bundle import ASSETS; print("\n".join
   --add-data "$PWD/.april-build/build_identity.json:." \
   --add-data "$PWD/.april-build/voice-models:voice-models" \
   --add-binary "$PWD/.april-build/libapril_whisper.dylib:." \
+  --collect-binaries onnxruntime \
   --collect-binaries sherpa_onnx --hidden-import sherpa_onnx.lib._sherpa_onnx \
   --add-data "$PWD/evals/response_cases.json:evals" \
   --add-data "$PWD/scripts/infinity_worker.py:scripts" \

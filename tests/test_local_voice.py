@@ -7,7 +7,6 @@ import local_voice
 import native_voice
 import voice_devices
 import wake_example
-from native_duplex import VoiceTextGate
 from speech import Speaker, _MacVoice
 from speech_language import select_installed_voice
 from tests import test_capability_integration as base
@@ -31,6 +30,13 @@ class LocalBridgeTests(unittest.TestCase):
         def adapter(**kwargs):
             self.factories.append(kwargs["local_factory"])
             speech = FakeSpeech()
+            speech.local_endpoint = True
+            speech.request = SimpleNamespace(review=False, listener=None, playback_started=Mock())
+            def arm(gate, result, **options):
+                speech.result = result
+                speech.request.gate = gate
+                speech.request.options = options
+            speech.request.arm = arm
             self.adapters.append(speech)
             return speech
         self.enterContext(patch.object(native_voice, "_AppleSpeech", side_effect=adapter))
@@ -47,7 +53,7 @@ class LocalBridgeTests(unittest.TestCase):
         speech = self.start()
         self.assertTrue(self.bridge.voice_health()["value"]["local_auto"])
         self.assertIn("no connected tools", self.bridge._window.create_confirmation_dialog.call_args.args[1])
-        speech.result("Hey April, explain rain", True)
+        speech.result("explain rain", True)
         self.plan.assert_called_once_with(self.chat, "explain rain", "model",
                                         {"mode":"chat", "effort":"auto", "speak":True}, _turn_materials=((), None))
         self.bridge.end_voice()
@@ -66,7 +72,7 @@ class LocalBridgeTests(unittest.TestCase):
     def test_uncertain_language_requires_a_manual_send(self):
         adapter = self.start()
         adapter.request = SimpleNamespace(review=True)
-        adapter.result("Hey April, ഒരു കഥ പറയൂ", True)
+        adapter.result("ഒരു കഥ പറയൂ", True)
         snapshot = self.bridge._voice_snapshot()
         self.assertEqual(snapshot["state"], "holding")
         self.assertEqual(snapshot["endpoint_reason"], "language_review")
@@ -78,7 +84,7 @@ class LocalBridgeTests(unittest.TestCase):
 
     def test_local_malayalam_time_and_manual_review(self):
         adapter = self.start(endpointing="manual")
-        adapter.result("Hey April, ഇപ്പോൾ സമയം എത്രയായി?", True)
+        adapter.result("ഇപ്പോൾ സമയം എത്രയായി?", True)
         self.assertEqual(self.bridge._voice_snapshot()["state"], "holding")
         self.bridge._speaker.speak.assert_not_called()
         with patch.object(self.bridge, "_resume_voice"), patch("capabilities.threading.Thread", base.ImmediateThread):
@@ -87,34 +93,25 @@ class LocalBridgeTests(unittest.TestCase):
         self.paid.assert_not_called()
         self.plan.assert_not_called()
 
-    @unittest.skipIf(np is None, "PCM simulation requires NumPy")
-    def test_taught_fast_greeting_is_acknowledged_then_rearms_without_a_model_call(self):
-        self.start()
-        def act(name):
-            uid = self.bridge._voice_snapshot()["utterance_id"]
-            self.assertTrue(self.bridge.setup_voice_wake(name, uid)["value"])
-
-        def say(seconds):
-            errors = []
-            request = self.factories[-1](self.adapters[-1].result, errors.append)
-            audio = np.pad(PipelineTests.sweep(seconds), (2453, 32000))
-            for offset in range(0, len(audio), 1600):
-                request.queue.put_nowait((audio[offset:offset + 1600], 16000))
-            request._run()
-            self.assertFalse(errors)
-
-        with patch("local_voice.WakeDetector") as detector, patch("local_voice.transcribe") as decoder:
-            detector.return_value.accept.return_value = None
-            act("check")
-            say(.23)
-            self.assertEqual(self.bridge._voice_snapshot()["example_status"], "ready")
-            self.bridge._speaker.speak.assert_not_called()
-            act("use")
-            with patch("capabilities.threading.Thread", base.ImmediateThread):
-                say(.20)
+    def test_acknowledgement_and_local_answer_share_the_same_tap(self):
+        adapter = self.start()
+        old_result = adapter.result
+        gate = self.bridge._voice_context["wake_gate"]
+        gate.pending = gate.bare_wake = True
+        with patch("capabilities.threading.Thread", base.ImmediateThread):
+            old_result("", True)
+            old_result("", True)
+            self.bridge._speaker.speak.assert_called_once()
             self.assertEqual(self.bridge._speaker.speak.call_args.args[0], "Yes?")
+            self.assertEqual(adapter.request.options, {"acknowledged": True, "playback": True})
             self.assertTrue(self.bridge._voice_snapshot()["wake_pending"])
-            decoder.assert_not_called()
+            adapter.result("What time is it?", True)
+            self.assertEqual(self.bridge._speaker.speak.call_count, 2)
+            self.assertFalse(self.bridge._voice_snapshot()["wake_pending"])
+        self.assertEqual(len(self.adapters), 1)
+        self.assertEqual(adapter.stopped, 0)
+        self.bridge.end_voice()
+        self.assertEqual(adapter.stopped, 1)
         self.plan.assert_not_called()
         self.paid.assert_not_called()
 
@@ -124,8 +121,8 @@ class LocalBridgeTests(unittest.TestCase):
             uid = self.bridge._voice_snapshot()["utterance_id"]
             return self.bridge.setup_voice_wake(name, uid)
         self.assertTrue(act("check")["value"])
-        request = self.factories[-1](Mock(), Mock())
-        self.assertTrue(request.checking)
+        request = self.adapters[-1].request
+        self.assertTrue(request.gate.checking)
         first = request.gate.example = object()
         self.adapters[-1].result("", True)
         snapshot = self.bridge._voice_snapshot()
@@ -134,24 +131,24 @@ class LocalBridgeTests(unittest.TestCase):
         self.assertNotIn("wake_examples", snapshot)
         self.assertTrue(act("use")["value"])
         context = self.bridge._voice_context
-        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, (first,))
+        self.assertEqual(request.gate.examples, (first,))
         approved = [first]
         for index in range(3):
             self.assertTrue(act("check")["value"])
             sample = object()
-            self.factories[-1](Mock(), Mock()).gate.example = sample
+            request.gate.example = sample
             self.adapters[-1].result("", True)
             self.assertTrue(act("use")["value"])
             approved.append(sample)
-            self.assertEqual(self.factories[-1](Mock(), Mock()).examples, tuple(approved[-3:]))
+            self.assertEqual(request.gate.examples, tuple(approved[-3:]))
             self.assertEqual(self.bridge._voice_snapshot()["example_count"], min(3, index + 2))
         self.assertTrue(act("check")["value"])
         self.assertTrue(act("cancel")["value"])
-        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, tuple(approved[-3:]))
+        self.assertEqual(request.gate.examples, tuple(approved[-3:]))
         self.assertTrue(act("clear")["value"])
-        self.assertEqual(self.factories[-1](Mock(), Mock()).examples, ())
+        self.assertEqual(request.gate.examples, ())
         self.assertTrue(act("check")["value"])
-        self.factories[-1](Mock(), Mock()).gate.example = object()
+        request.gate.example = object()
         self.adapters[-1].result("", True)
         self.assertTrue(act("use")["value"])
         self.bridge.end_voice()
@@ -159,54 +156,27 @@ class LocalBridgeTests(unittest.TestCase):
         self.plan.assert_not_called()
         self.paid.assert_not_called()
 
-    @unittest.skipIf(np is None, "PCM tests require the local NumPy runtime")
-    def test_greeting_test_cannot_wake_send_or_train_and_explains_a_live_miss(self):
-        self.start()
-        snapshot = self.bridge._voice_snapshot
-        def act(name):
-            return self.bridge.setup_voice_wake(name, snapshot()["utterance_id"])
-
-        def play(clip):
-            request = self.factories[-1](self.adapters[-1].result, self.fail)
-            audio = np.pad(clip, (4000, 32000))
-            for i in range(0, len(audio), 1600):
-                request.queue.put_nowait((audio[i:i+1600], 16000))
-            request._listen()
-
-        clip = PipelineTests.sweep(.3)
+    def test_test_greeting_is_review_only_and_does_not_add_examples(self):
+        adapter = self.start()
+        def act(action):
+            return self.bridge.setup_voice_wake(action, self.bridge._voice_snapshot()["utterance_id"])
         self.assertIn("error", act("test"))
-        with patch("local_voice.transcribe", return_value="") as decode, patch("local_voice.WakeDetector") as kws:
-            self.assertTrue(act("check")["value"])
-            play(clip)
-            self.assertTrue(act("use")["value"])
-            self.assertTrue(act("test")["value"])
-            self.assertTrue(snapshot()["wake_testing"])
-            self.assertIn("error", act("ask"))
-            play(clip)
-            report = snapshot()["wake_report"]
-            self.assertTrue(report["matched"])
-            self.assertLess(report["distance"], report["limit"])
-            self.assertAlmostEqual(report["duration_ms"], 300, delta=20)  # 20 ms frames
-            self.assertNotIn("wake_report", self.bridge.voice_health()["value"])
-            self.assertFalse(snapshot()["example_ready"])
-            self.assertIn("error", act("use"))
-            self.assertTrue(act("test")["value"])
-            play(clip[::-1])
-            miss = snapshot()["wake_report"]
-            self.assertFalse(miss["matched"])
-            self.assertTrue(act("cancel")["value"])
-            self.assertNotIn("wake_report", snapshot())
-            self.assertEqual(snapshot()["example_count"], 1)
-            decode.assert_not_called()
-            kws.assert_not_called()
-            kws.return_value.accept.return_value = None
-            play(clip[::-1])
-            self.assertEqual(snapshot()["wake_notice"], "unmatched")
-            self.assertEqual(snapshot()["wake_report"], miss)
-            self.assertFalse(snapshot()["wake_pending"])
-        self.bridge._speaker.speak.assert_not_called()
+        act("check")
+        adapter.request.gate.example = object()
+        adapter.result("", True)
+        act("use")
+        act("test")
+        self.assertIn("error", act("ask"))
+        adapter.request.gate.example_report = {"matched": True}
+        adapter.result("", True)
+        self.assertTrue(self.bridge._voice_snapshot()["wake_report"]["matched"])
+        self.assertNotIn("wake_report", self.bridge.voice_health()["value"])
+        self.assertIn("error", act("use"))
+        act("cancel")
+        self.assertEqual(self.bridge._voice_snapshot()["example_count"], 1)
+        self.assertEqual(len(self.adapters), 1)
         self.plan.assert_not_called()
-        self.paid.assert_not_called()
+        self.bridge._speaker.speak.assert_not_called()
 
     def test_ask_now_only_accepts_a_fresh_turn_and_restores_wake_after_one_question(self):
         old = self.start()
@@ -214,9 +184,10 @@ class LocalBridgeTests(unittest.TestCase):
         def ask():
             return bridge.setup_voice_wake("ask", bridge._voice_snapshot()["utterance_id"])
         uid = bridge._voice_snapshot()["utterance_id"]
+        stale = old.result
         self.assertTrue(ask()["value"])
-        self.assertTrue(old.stopped)
-        old.result("Hey April, ignore this", True)
+        self.assertFalse(old.stopped)
+        stale("Hey April, ignore this", True)
         self.assertTrue(bridge._voice_snapshot()["wake_pending"])
         self.assertIn("error", ask())
         with patch("capabilities.threading.Thread", base.ImmediateThread):
@@ -227,94 +198,38 @@ class LocalBridgeTests(unittest.TestCase):
         self.assertTrue(ask()["value"])
         self.adapters[-1].result("", True)
         self.assertFalse(bridge._voice_snapshot()["wake_pending"])
-        self.adapters[-1].result("background conversation", True)
+        self.assertEqual(len(self.adapters), 1)
         self.plan.assert_not_called()
         self.paid.assert_not_called()
 
 
 @unittest.skipIf(np is None, "PCM tests require the local NumPy runtime")
 class PipelineTests(unittest.TestCase):
-    def setUp(self):
-        self.final, self.errors = [], []
-        self.interrupt = Mock()
-        self.gate = VoiceTextGate(wake=True)
-        self.request = local_voice.LocalRequest(self.gate, .4, "fixed", 5,
-            lambda text, end: self.final.append((self.gate.filter(text), end)), self.errors.append, self.interrupt)
-        self.detector = self.enterContext(patch("local_voice.WakeDetector")).return_value
-        self.detector.accept.return_value = None
-        self.decode = self.enterContext(patch("local_voice.transcribe", return_value="What time is it?"))
+    def test_decoder_is_lazy_and_reused_for_the_session(self):
+        with patch("local_voice.c.CDLL") as load:
+            lib = load.return_value
+            lib.april_decode_command.return_value = 0
+            decoder = local_voice.Decoder()
+            lib.april_load.assert_not_called()
+            for _ in range(2):
+                decoder.decode(np.zeros(8000, np.float32))
+            lib.april_load.assert_called_once()
+            decoder.close()
+            decoder.close()
+            lib.april_free.assert_called_once()
 
-    def feed(self, speech):
-        audio = np.concatenate((np.full(speech, .05, dtype=np.float32), np.zeros(16000, dtype=np.float32)))
-        for i in range(0, len(audio), 800):
-            self.request.queue.put((audio[i:i+800], 16000))
-        self.request._run()
-        self.assertFalse(self.errors)
-
-    def test_apple_misheard_greeting_cannot_override_acoustic_command(self):
-        self.request.english = "I am friend"
-        self.detector.accept.side_effect = [None] * 15 + [9600]
-        self.feed(20800)
-        self.assertEqual(self.final, [("", False), ("What time is it?", True)])
-        self.assertEqual(self.decode.call_args.kwargs["english"], "")
-        self.assertAlmostEqual(self.decode.call_args.args[0][0], .05)
-        self.interrupt.assert_called_once()
-
-    def test_greeting_alone_never_transcribes_silence(self):
-        self.detector.accept.side_effect = [None] * 15 + [9600]
-        self.feed(10400)
-        self.assertEqual(self.final, [("", False), ("", True)])
-        self.assertTrue(self.gate.pending)
-        self.decode.assert_not_called()
-
-    def test_unmatched_room_audio_and_cancellation_do_not_submit(self):
-        self.decode.return_value = "Please say Hey April later"
-        self.feed(11200)
-        self.assertEqual(self.final, [("",True)])
-        self.assertTrue(self.gate.missed)
-        self.interrupt.assert_not_called()
-        self.request.cancel()
-        self.request.appendAudioPCMBuffer_(None)
-        self.assertTrue(self.request.queue.empty())
-
-    def test_explicit_malayalam_uses_only_the_local_malayalam_engine(self):
-        self.request.language = "ml"
-        self.detector.accept.side_effect = [None] * 15 + [9600]
-        self.decode.return_value = "സമയം"
-        self.feed(20800)
-        self.assertEqual(self.decode.call_args.kwargs["language"], "ml")
-        self.assertEqual(self.final[-1], ("സമയം", True))
-
-    def test_speech_started_in_window_survives_decoder_latency(self):
-        clock=[1.]
-        gate=VoiceTextGate(wake=True, clock=lambda:clock[0], pending_until=5.)
-        self.request=local_voice.LocalRequest(gate, .4, "fixed", 5,
-            lambda text,end:self.final.append(gate.filter(text)),self.errors.append,self.interrupt)
-        def slow(*args, **kwargs):
-            clock[0]=12.
-            return "time"
-        self.decode.side_effect=slow
-        self.feed(8800)
-        self.assertEqual(self.final, ["time"])
-        self.detector.accept.assert_not_called()
-
-    def test_cpu_backlog_fails_closed_instead_of_splicing_audio(self):
-        self.request.overflow = True
-        self.request._run()
-        self.assertTrue(self.errors)
-        self.assertFalse(self.final)
-        self.decode.assert_not_called()
-
-    def test_48k_mic_is_copied_and_resampled(self):
-        pcm=np.linspace(-1,1,4800,dtype=np.float32)
-        buffer=SimpleNamespace(frameLength=lambda:len(pcm), floatChannelData=lambda:[pcm],
-                               format=lambda:SimpleNamespace(sampleRate=lambda:48000))
-        data, rate = local_voice.mono(buffer)
-        pcm.fill(0)
-        self.assertEqual(len(local_voice.resample(data, rate)), 1600)
-        self.assertAlmostEqual(data[-1], 1.)
-        with self.assertRaises(ValueError):
-            local_voice.resample(np.array([np.nan]), 16000)
+    def test_malayalam_only_reuses_recognizer_without_loading_whisper(self):
+        factory = Mock()
+        factory.return_value.create_stream.return_value.result.text = "ഒരു കഥ"
+        sherpa = SimpleNamespace(OfflineRecognizer=SimpleNamespace(from_nemo_ctc=factory))
+        with patch.dict("sys.modules", sherpa_onnx=sherpa), patch("local_voice.c.CDLL") as load:
+            decoder = local_voice.Decoder()
+            for _ in range(2):
+                self.assertEqual(decoder.decode(np.zeros(8000, np.float32), "ml"), "ഒരു കഥ")
+            load.return_value.april_load.assert_not_called()
+            factory.assert_called_once()
+            decoder.close()
+            self.assertIsNone(decoder.indic)
 
     def test_explicit_example_accepts_level_change_but_not_silence_or_different_audio(self):
         t=np.arange(16000)/16000
@@ -323,16 +238,6 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(wake_example.matches(pattern,wake_example.features(.4*a)))
         self.assertFalse(wake_example.matches(pattern,wake_example.features(a[::-1])))
         self.assertIsNone(wake_example.features(a*0))
-        self.request.examples=(pattern,)
-        self.play(self.request, np.pad(a, (0, 12000)))
-        self.assertTrue(self.gate.pending)
-        self.decode.assert_not_called()
-
-    def play(self, request, audio, block=2048):
-        for i in range(0, len(audio), block):
-            request.queue.put_nowait((audio[i:i+block], 16000))
-        request._run()
-        self.assertFalse(self.errors)
 
     @staticmethod
     def sweep(duration):
@@ -340,107 +245,14 @@ class PipelineTests(unittest.TestCase):
         t = np.arange(round(duration * 16000)) / 16000
         return (.5 * np.sin(2*np.pi*(240 + 350*t/duration)*t)).astype(np.float32)
 
-    def test_short_enrolment_and_fast_wake_work_in_both_directions(self):
-        for taught, spoken in ((.22,.23), (.62,.22), (.22,.62)):
-            with self.subTest(taught=taught, spoken=spoken):
-                check = VoiceTextGate(wake=True)
-                record = local_voice.LocalRequest(check, 1.6, "fixed", 8, Mock(), self.errors.append,
-                                                  self.interrupt, checking=True)
-                self.play(record, np.pad(self.sweep(taught), (5120, 32000)))
-                self.assertEqual(check.example_status, "ready")
-                self.assertIsNotNone(check.example)
-                gate = VoiceTextGate(wake=True)
-                events = []
-                listen = local_voice.LocalRequest(gate, 1.6, "fixed", 60,
-                    lambda text, end: events.append((gate.filter(text),end)), self.errors.append,
-                    self.interrupt, examples=(check.example,))
-                listen.english = "I am friend"
-                # Finish before the regular 1.6 s pause or any dictation call.
-                self.play(listen, np.pad(self.sweep(spoken)*.6, (3053, 16000)))
-                self.assertEqual(events, [("", True)])
-                self.assertTrue(gate.bare_wake and gate.pending)
-                self.assertFalse(gate.awake)
-        self.decode.assert_not_called()
-
-    def test_a_late_example_can_finish_in_the_last_partial_microphone_buffer(self):
-        check = local_voice.LocalRequest(self.gate, 1.6, "fixed", 8, Mock(), self.errors.append,
-                                         self.interrupt, checking=True)
-        self.play(check, np.pad(self.sweep(.23), (118000, 10000)), block=3096)
-        self.assertEqual(self.gate.example_status, "ready")
-        self.assertIsNotNone(self.gate.example)
-        self.decode.assert_not_called()
-
-    def test_steady_headset_noise_does_not_anchor_a_greeting_to_the_start_of_listening(self):
-        clip = np.pad(self.sweep(.3), (55000, 15000))
-        hum = .007 * np.sin(2*np.pi*120*np.arange(len(clip)) / 16000)
-        self.request.examples = (wake_example.features(self.sweep(.32)),)
-        self.play(self.request, (clip + hum).astype(np.float32), block=1733)
-        self.assertTrue(self.gate.pending)
-        self.assertTrue(self.gate.example_report["matched"])
-        self.decode.assert_not_called()
-
-    def test_keyword_after_hum_does_not_turn_the_hum_into_a_question(self):
-        clip = np.pad(self.sweep(.36), (48000, 19000))
-        hum = .007 * np.sin(2*np.pi*120*np.arange(len(clip)) / 16000)
-        self.detector.accept.side_effect = [None] * 35 + [52800]
-        self.play(self.request, (clip + hum).astype(np.float32), block=1600)
-        self.assertEqual(self.final, [("", False), ("", True)])
-        self.assertTrue(self.gate.bare_wake and self.gate.pending)
-        self.decode.assert_not_called()
-
-    def test_test_and_live_use_the_same_window_under_noise(self):
-        clip = np.pad(self.sweep(.32), (10000, 31000))
-        audio = clip + np.random.default_rng(4).normal(0, .004, len(clip)).astype(np.float32)
-        examples = (wake_example.features(clip),)
-        gate = VoiceTextGate(wake=True)
-        check = local_voice.LocalRequest(gate, 1.6, "fixed", 8, Mock(), self.errors.append,
-                                         self.interrupt, checking=True, examples=examples)
-        self.play(check, audio)
-        self.request.examples = examples
-        self.play(self.request, audio)
-        self.assertEqual(gate.example_report, self.gate.example_report)
-        self.assertFalse(gate.pending)
-        self.assertTrue(self.gate.pending)
-        self.decode.assert_not_called()
-
-    def test_paused_retry_can_match_but_continuous_suffix_cannot(self):
-        clip = self.sweep(.32)
-        self.request.pause = 1.6
-        self.request.examples = (wake_example.features(clip),)
-        self.play(self.request, np.concatenate((clip[::-1], np.zeros(12500), clip, np.zeros(15000))))
-        self.assertTrue(self.gate.bare_wake)
-        self.decode.assert_not_called()
-        gate = VoiceTextGate(wake=True)
-        request = local_voice.LocalRequest(gate, .4, "fixed", 60, lambda t, end: gate.filter(t),
-            self.errors.append, self.interrupt, examples=self.request.examples)
-        self.play(request, np.concatenate((self.sweep(2.7), clip, np.zeros(16000))))
-        self.assertFalse(gate.pending or gate.awake)
-        self.assertEqual(gate.example_report["status"], "long")
-
-    def test_noise_only_does_not_train_a_pattern_or_submit_a_question(self):
-        request = local_voice.LocalRequest(self.gate, 1.6, "fixed", 8, Mock(), self.errors.append,
-            self.interrupt, checking=True)
-        self.play(request, np.random.default_rng(5).normal(0, .006, 128000).astype(np.float32))
-        self.assertIsNone(self.gate.example)
-        self.assertEqual(self.gate.example_status, "quiet")
-        self.decode.assert_not_called()
+    def test_short_and_fast_examples_compare_at_the_same_threshold(self):
+        for taught, spoken in ((.22, .23), (.62, .22), (.22, .62)):
+            left, right = [wake_example.features(np.pad(self.sweep(x), (2000, 6400))) for x in (taught, spoken)]
+            self.assertTrue(wake_example.matches(left, right))
 
     def test_click_silence_steady_tone_and_long_phrase_do_not_enrol(self):
         for audio in (np.pad(self.sweep(.07), (1600, 3200)), np.zeros(16000), np.ones(16000), self.sweep(3)):
             self.assertIsNone(wake_example.features(audio))
-
-    def test_joined_heyapril_only_matches_an_exact_name_at_the_start(self):
-        self.decode.return_value = ""
-        for words, expected in (("HeyApril",True), ("HeyApril, time",True),
-                                ("HeyApple",False), ("HeyAprils",False), ("ask HeyApril later", False)):
-            self.request.english = words
-            self.assertEqual(bool(self.request._command(self.sweep(.32), None)), expected)
-
-    def test_cancel_during_decode_prevents_results(self):
-        self.detector.accept.side_effect = [None] * 15 + [9600]
-        self.decode.side_effect = lambda *a, **kw: self.request.cancel() or "late"
-        self.feed(19800)
-        self.assertEqual(self.final,[("",False)])
 
     def test_enrolled_greeting_rejects_a_similar_but_changed_ending(self):
         # Normalized cepstral vectors. The first half matches exactly, the

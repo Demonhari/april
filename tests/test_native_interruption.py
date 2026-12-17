@@ -30,6 +30,18 @@ class TextGateTests(unittest.TestCase):
         normal=VoiceTextGate()
         self.assertEqual(normal.filter("Hey April, hello"),"Hey April, hello")
 
+    def test_local_acoustic_echo_cannot_interrupt_the_shared_reply(self):
+        from wake_listener import WakeListener
+        from tests.test_wake_listener import Detector, Vad, blocks, FRAME
+        echo = EchoGuard()
+        echo.spoken("You can say Hey April to ask another question")
+        emit = Mock()
+        listener = WakeListener(Detector([(12 * FRAME, 12 * FRAME)]), Vad(), emit, echo=echo)
+        listener.feed(blocks(12, .3))
+        listener.feed(blocks(20))
+        emit.assert_not_called()
+        self.assertEqual(listener.state, "LISTENING")
+
     def test_filtered_speech_never_triggers_interrupt_or_submission(self):
         adapter=FakeSpeech();interrupt=[];final=[];empty=[]
         echo=EchoGuard();echo.spoken("An answer that must not submit itself")

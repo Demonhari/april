@@ -308,7 +308,47 @@ the repository. A skipped check remains unverified.
    review and confirm publication fails closed. Changing the saved goal's target
    must remove an unrelated repository/branch's publication and CI from its view.
 
-## Voice
+## Local Hey April acceptance
+
+**Pending on a real Mac.** Use the built application on the 2019 Intel MacBook Pro.
+Record the build, macOS version, detector, mode and saved pause. Use a separate
+explicit **Start voice** session for each input. Begin with **Take turns** and
+the automatic English / Malayalam engine. Keep the log terminal open. Allow
+enough time between trials to stay below 30 attempts per minute.
+
+| Input | Slow | Natural | Fast | Joined | False accepts / negative hours | Miss retry | Mic off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Built-in | — / 20 | — / 20 | — / 20 | — / 20 | Pending | Pending | Pending |
+| Headset | — / 20 | — / 20 | — / 20 | — / 20 | Pending | Pending | Pending |
+
+1. For each of 20 slow, 20 natural and 20 fast greetings, say just “Hey April”.
+   Expect exactly one “Yes?” and a five-second window starting when playback
+   ends. Alternate English and Malayalam questions. Check for one answer.
+2. For each of 20 joined trials, speak the greeting and question continuously.
+   Expect the first question word to survive, no “Yes?” and one answer.
+3. Leave one acknowledged window silent for five seconds. Check that listening
+   resumes without a send. Try **Ask now** once and confirm the next question
+   needs the greeting again. Check fixed, fast, adaptive and manual review.
+4. Test silence, room speech, “Hey Apple”, “Hey able” and “Hey people”.
+   Record durations, counts and any unexpected wakes separately. Retry a
+   missed greeting after 300 ms. Check for immediate detection and review
+   `gap_ms`. Verify that APRIL's own replies cannot trigger a new request.
+5. Try **Teach my “Hey April”**, **Test greeting** and **Forget examples**.
+   End and restart. Check that examples are gone and the Mac microphone
+   indicator turns off at **End voice**, including during playback and decoding.
+   Confirm no late acknowledgement or request. Check VPIO is off in Take turns.
+6. Repeat the interruption and input-change checks below. Verify that the
+   selected microphone can recover a format change, and that an unverifiable
+   device change stops capture.
+
+Keep one row per attempt locally. Copy only its content-free diagnostic line.
+Record an absent log row as missing. Never add recordings or transcripts here.
+
+| Input | Trial / category | Detected | Acknowledgements | Answers | Diagnostic line |
+| --- | --- | --- | --- | --- | --- |
+| Pending | — | — | — | — | — |
+
+## Mac speech and spoken interruption
 
 1. Use the built application so macOS can present its microphone and Speech
    permission prompts. Start turn-based voice in a supported on-device locale.

@@ -58,7 +58,19 @@ class EchoGuard:
         return False
 
 
+class LocalGate:
+    """Per-turn state shared with the acoustic worker. No transcript matching."""
+    def __init__(self, *, wake, echo=None, checking=False, pending=False, examples=()):
+        self.wake, self.echo = wake, echo
+        self.checking, self.pending = checking, pending
+        self.examples = examples
+        self.bare_wake = False
+        self.example = self.example_report = None
+        self.sample = ""
+
+
 class VoiceTextGate:
+    """Apple Speech only. Local voice uses LocalGate instead."""
     def __init__(self, *, echo=None, wake=False, clock=time.monotonic, pending_until=0.0, phrase=""):
         self.echo = echo
         self.wake = wake
@@ -175,7 +187,7 @@ class DuplexAudio:
         return result[0]
 
     def start(self, receiver, error, request):
-        """Called only after both native microphone and Speech permissions succeed."""
+        """Called only after permission for the selected input path succeeds."""
         with self.lock:
             if self._closed:raise VoiceError("This voice session has ended.")
             self._receiver,self._error,self._input_owner=receiver,error,request

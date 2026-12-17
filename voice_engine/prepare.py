@@ -60,9 +60,35 @@ def compile_library(source):
     stamp.write_text(signature + digest(BUILD/LIB))
 
 
+def prepare_wake():
+    release = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
+    for name, url, expected in (
+        ("silero_vad.onnx", "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/",
+         "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+        ("melspectrogram.onnx", release, "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"),
+        ("embedding_model.onnx", release, "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"),
+    ):
+        asset(name, url + name, expected, directory=MODELS)
+    # A previously installed head must never survive a removal or failed pin.
+    model, pin = HERE / "hey_april.onnx", HERE / "hey_april.sha256"
+    for path in (model, pin):
+        (MODELS / path.name).unlink(missing_ok=True)
+    if model.is_file() and pin.is_file():
+        try:
+            valid = digest(model) == pin.read_text("ascii").split()[0].lower()
+        except (IndexError, UnicodeError):
+            valid = False
+        if valid:
+            for path in (model, pin):
+                shutil.copyfile(path, MODELS / path.name)
+            return
+        print("Optional wake model failed verification. Using the pinned keyword spotter.")
+
+
 def prepare():
     CACHE.mkdir(parents=True, exist_ok=True)
     MODELS.mkdir(exist_ok=True)
+    prepare_wake()
     source = asset("whisper.tar.gz", "https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.8.3",
                    "870ba21409cdf66697dc4db15ebdb13bc67037d76c7cc63756c81471d8f1731a")
     compile_library(source)

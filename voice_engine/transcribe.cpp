@@ -14,10 +14,9 @@ whisper_context * april_load(const char * model) {
 
 void april_free(whisper_context * context) { whisper_free(context); }
 
-// Automatic mode compares only the two requested languages. A confident
-// English Apple result can skip Whisper decoding after language detection.
-int april_decode(whisper_context * ctx, const float * pcm, int samples, const char * lang,
-                 bool apple_ready, char * output, int capacity) {
+// Automatic mode compares only the two requested languages.
+int april_decode_command(whisper_context * ctx, const float * pcm, int samples, const char * lang,
+                 char * output, int capacity) {
     if (!ctx || samples < 1600 || samples > 16000 * 55 || capacity < 2) return -1;
     try {
         const int threads = 4;
@@ -29,8 +28,7 @@ int april_decode(whisper_context * ctx, const float * pcm, int samples, const ch
             const auto ml = scores[whisper_lang_id("ml")];
             // Short Malayalam inputs can scatter probability over many
             // languages. Only these two are enabled in automatic mode.
-            if (ml > en || (en < .10f && !apple_ready)) return ml >= .50f ? 2 : 3;
-            if (apple_ready) return 1;
+            if (ml > en || en < .10f) return ml >= .50f ? 2 : 3;
             lang = "en";
         }
         if (whisper_lang_id(lang) < 0) return -1;

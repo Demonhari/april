@@ -7,3 +7,7 @@ __pycache__/
 .DS_Store
 .env
 *.sqlite*
+# Owner-only voice examples and generated wake head
+*.wav
+voice_engine/hey_april.onnx
+voice_engine/hey_april.sha256

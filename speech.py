@@ -181,6 +181,7 @@ class _MacVoice:
 class Speaker:
     def __init__(self):
         self._synth=None
+        self.playback_count = 0
         self._lock=threading.RLock()
         self._generation=0
         self._settings=None
@@ -303,6 +304,9 @@ class Speaker:
             finally:
                 with self._lock:
                     if self._pending_say==generation:self._pending_say=None
+            if result:
+                with self._lock:
+                    self.playback_count += 1
             return result
         def start():
             from AppKit import NSSpeechSynthesizer
@@ -352,9 +356,11 @@ class Speaker:
                 return self._synth.startSpeakingString_(text)
         try:
             result=self._run(start)
-            if not result:
-                with self._lock:
-                    if generation==self._generation:self._generation+=1
+            with self._lock:
+                if result:
+                    self.playback_count += 1
+                elif generation == self._generation:
+                    self._generation += 1
             return result
         finally:
             with self._lock:

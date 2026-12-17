@@ -10,19 +10,15 @@ import sys
 import threading
 import time
 
-from runtime_log import event
-from voice_wake import split_wake
-import wake_example
+from wake_listener import Silero, WakeListener
+from wake_model import make_detector
+from voice_pcm import TapConverter
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT if getattr(sys, "frozen", False) else ROOT / ".april-build"
 MODELS = BUILD / "voice-models"
 LIBRARY = BUILD / ("libapril_whisper.dylib" if sys.platform == "darwin" else "libapril_whisper.so")
 RATE = 16000
-_LOCK = threading.Lock()
-# Dictation can run a quick greeting together as "HeyApril". Require the
-# complete name at the start, including when the separator was dropped.
-_HEY_APRIL = re.compile(r"^hey[\s,.\-]*april\b", re.I)
 
 
 class ReviewText(str):
@@ -33,33 +29,7 @@ class ReviewText(str):
 def available():
     return LIBRARY.is_file() and all((MODELS / name).is_file() for name in (
         "indicconformer-ml.int8.onnx", "indicconformer-tokens.txt",
-        "tokens.txt", "keywords.txt", "encoder.onnx", "decoder.onnx", "joiner.onnx", "ggml-base.bin"))
-
-
-@lru_cache(maxsize=1)
-def spotter():
-    from sherpa_onnx import KeywordSpotter
-    return KeywordSpotter(
-        tokens=str(MODELS / "tokens.txt"), keywords_file=str(MODELS / "keywords.txt"),
-        keywords_score=1.8, keywords_threshold=.33, num_trailing_blanks=0,
-        num_threads=1, provider="cpu",
-        **{name: str(MODELS / (name + ".onnx")) for name in ("encoder", "decoder", "joiner")})
-
-
-class WakeDetector:
-    def __init__(self):
-        self.engine = spotter()
-        self.stream = self.engine.create_stream()
-
-    def accept(self, audio):
-        self.stream.accept_waveform(RATE, audio)
-        while self.engine.is_ready(self.stream):
-            self.engine.decode_stream(self.stream)
-            # Fetch once. The binding consumes the match (including timestamps).
-            match = self.engine.keyword_spotter.get_result(self.stream)
-            if match.keyword == "APRIL" and match.timestamps:
-                return round(match.timestamps[-1] * RATE)
-        return None
+        "silero_vad.onnx", "tokens.txt", "keywords.txt", "encoder.onnx", "decoder.onnx", "joiner.onnx", "ggml-base.bin"))
 
 
 class Decoder:
@@ -69,32 +39,40 @@ class Decoder:
         self.lib.april_load.restype = c.c_void_p
         self.lib.april_free.argtypes = [c.c_void_p]
         self.lib.april_free.restype = None
-        self.lib.april_decode.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_char_p,
-                                           c.c_bool, c.c_char_p, c.c_int]
+        self.lib.april_decode_command.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_char_p,
+                                           c.c_char_p, c.c_int]
+        self.context = self.indic = None
+
+    def _load(self):
         self.context = self.lib.april_load(bytes(MODELS / "ggml-base.bin"))
         if not self.context:
             raise RuntimeError("Local voice model unavailable.")
 
     def close(self):
+        self.indic = None
         if self.context:
             self.lib.april_free(self.context)
             self.context = None
 
-    def decode(self, audio, language="", english=""):
+    def decode(self, audio, language=""):
         import numpy as np
         samples = np.ascontiguousarray(audio, dtype=np.float32)
         output = c.create_string_buffer(65536)
-        if samples.ndim != 1 or not self.context:
+        if samples.ndim != 1 or not 1600 <= len(samples) <= 55 * RATE:
             raise ValueError("Invalid local voice input.")
-        status = self.lib.april_decode(self.context, samples.ctypes.data, len(samples),
-                                       language.encode("ascii"), bool(english), output, len(output))
+        if language == "ml":
+            return self.malayalam(samples)
+        if not self.context:
+            self._load()
+        status = self.lib.april_decode_command(self.context, samples.ctypes.data, len(samples),
+                                       language.encode("ascii"), output, len(output))
         if status < 0:
             raise RuntimeError("Local speech decoding failed.")
         if status in (2, 3):
-            text = malayalam(samples)
+            text = self.malayalam(samples)
             return ReviewText(text) if status == 3 else text
         try:
-            words = english if status == 1 else output.value.decode("utf-8").strip()
+            words = output.value.decode("utf-8").strip()
         except UnicodeDecodeError:
             return ""
         # Suppress silence loops and out-of-language guesses before any send.
@@ -104,349 +82,181 @@ class Decoder:
             return ""
         return words
 
-
-def malayalam(samples):
-    from sherpa_onnx import OfflineRecognizer
-    recognizer = OfflineRecognizer.from_nemo_ctc(
-        model=str(MODELS / "indicconformer-ml.int8.onnx"), tokens=str(MODELS / "indicconformer-tokens.txt"),
-        num_threads=4, provider="cpu")
-    stream = recognizer.create_stream()
-    stream.accept_waveform(RATE, samples)
-    recognizer.decode_stream(stream)
-    text = stream.result.text.strip()
-    return text if re.search(r"[\u0d00-\u0d7f]", text) else ""
-
-
-def transcribe(samples, language="", english=""):
-    # Free the native context on each turn. No previous owner's model state,
-    # audio features or decoder cache can survive into another session.
-    with _LOCK:
-        if language == "ml":
-            return malayalam(samples)
-        decoder = Decoder()
-        try:
-            return decoder.decode(samples, language, english)
-        finally:
-            decoder.close()
-
-
-def mono(buffer):
-    """Copy from the tap before AVFoundation recycles the buffer."""
-    import numpy as np
-    count = int(buffer.frameLength())
-    rate = float(buffer.format().sampleRate())
-    if not 0 < count <= 32768 or not 8000 <= rate <= 192000:
-        raise ValueError("Invalid microphone format.")
-    channel = buffer.floatChannelData()[0]
-    try:
-        samples = np.frombuffer(channel.as_buffer(count), dtype=np.float32, count=count).copy()
-    except (AttributeError, BufferError, TypeError, ValueError):
-        samples = np.fromiter((channel[i] for i in range(count)), dtype=np.float32, count=count)
-    return samples, rate
-
-
-def resample(samples, rate):
-    import numpy as np
-    if not np.isfinite(samples).all():
-        raise ValueError("Bad microphone data.")
-    if rate == RATE:
-        return samples
-    if rate % RATE == 0:
-        width = int(rate / RATE)
-        used = len(samples) // width * width
-        return samples[:used].reshape(-1, width).mean(axis=1)
-    return np.interp(np.arange(0, len(samples), rate / RATE), np.arange(len(samples)), samples).astype(np.float32)
-
-
-def has_speech(samples):
-    """Require sustained signal, not a residual syllable, a tap or digital silence."""
-    import numpy as np
-    size = len(samples) // 320 * 320
-    frames = samples[:size].reshape(-1, 320)
-    return np.count_nonzero(np.mean(frames * frames, axis=1) >= .003 ** 2) >= 8
+    def malayalam(self, samples):
+        if self.indic is None:
+            from sherpa_onnx import OfflineRecognizer
+            self.indic = OfflineRecognizer.from_nemo_ctc(
+                model=str(MODELS / "indicconformer-ml.int8.onnx"),
+                tokens=str(MODELS / "indicconformer-tokens.txt"), num_threads=4, provider="cpu")
+        stream = self.indic.create_stream()
+        stream.accept_waveform(RATE, samples)
+        self.indic.decode_stream(stream)
+        text = stream.result.text.strip()
+        return text if re.search(r"[\u0d00-\u0d7f]", text) else ""
 
 
 class LocalRequest:
-    """One bounded microphone turn. Only the worker may decode or emit results."""
-    def __init__(self, gate, silence, endpointing, timeout, on_result, fail, interrupt, *,
-                 checking=False, examples=(), language=""):
-        self.gate, self.timeout = gate, timeout
-        self.pause = min(.8, silence) if endpointing == "fast" else silence
-        self.endpointing = endpointing
-        self.emit, self.fail, self.interrupt = on_result, fail, interrupt
-        self.queue = queue.Queue(maxsize=64)
-        self.cancelled = threading.Event()
-        self.finished = threading.Event()
-        self.apple_done = threading.Event()
-        self.apple = None
-        self.native_task = None
-        self.english = ""
-        self.decoding = False
-        self.heard = False
-        self.triggered = False
-        self.overflow = False
-        self.review = False
-        self.pending = gate.pending
-        self.checking, self.examples = checking, examples
+    """One tap and one serial consumer for the entire explicit voice session."""
+    def __init__(self, gate, silence, endpointing, on_result, fail, interrupt, *, language=""):
+        self.gate, self.silence, self.endpointing = gate, silence, endpointing
+        self.result, self.fail, self.interrupt = on_result, fail, interrupt
         self.language = language
-        self.requires_wake = gate.wake and not self.pending and not checking
-        self.last_audio = time.monotonic()
+        self.queue = queue.Queue(maxsize=128)
+        self.cancelled = threading.Event()
+        self.converter = TapConverter()
+        self.listener = self.decoder = None
+        self.revision = self.active = 0
+        self.review = self.decoding = False
+        self.overflow = False
 
     def start(self):
-        threading.Thread(target=self._run, name="april-local-voice", daemon=True).start()
+        self.worker = threading.Thread(target=self._run, name="april-local-voice", daemon=True)
+        self.worker.start()
 
-    def apple_result(self, result, error):
+    def _put(self, kind, value=None):
+        if not self.cancelled.is_set():
+            try:
+                self.queue.put_nowait((self.revision, kind, value))
+            except queue.Full:
+                self.overflow = True
+
+    def appendAudioPCMBuffer_(self, buffer, when=None):
+        revision = self.revision
         if self.cancelled.is_set():
             return
-        try:
-            if (result is not None and not self.requires_wake and self.gate.echo is not None
-                    and not self.checking and self.heard):
-                partial = str(result.bestTranscription().formattedString()).strip()
-                if partial and not self.gate.echo.is_echo(partial):
-                    self.interrupt()
-            if result is not None and result.isFinal():
-                best = result.bestTranscription()
-                words = str(best.formattedString()).strip()
-                scores = [float(s.confidence()) for s in best.segments()]
-                if scores and sum(scores) / len(scores) >= .75 and len(words) <= 4096:
-                    self.english = words
-                self.apple_done.set()
-        except Exception:
-            self.apple_done.set()
-        if error is not None:
-            self.apple_done.set()
+        samples = self.converter.convert(buffer)
+        timing = None
+        if when is not None and when.isSampleTimeValid():
+            timing = (int(when.sampleTime()), int(buffer.frameLength()), self.converter.format[0])
+        if self.revision == revision and not self.decoding:
+            self._put("pcm", (samples, self.converter.format, timing))
 
-    def appendAudioPCMBuffer_(self, buffer):
-        if self.cancelled.is_set() or self.finished.is_set():
-            return
-        try:
-            self.queue.put_nowait(mono(buffer))
-        except queue.Full:
-            self.overflow = True
-            return
-        if self.apple is not None and not self.apple_done.is_set():
-            try:
-                self.apple.appendAudioPCMBuffer_(buffer)
-            except Exception:
-                self.apple_done.set()
+    def arm(self, gate, result, *, playback=False, acknowledged=False):
+        self.revision += 1
+        self._put("arm", (gate, result, playback, acknowledged))
 
-    def endAudio(self):
-        if not self.finished.is_set():
-            self.finished.set()
-            if self.apple is not None:
-                try:
-                    self.apple.endAudio()
-                except Exception:
-                    self.apple_done.set()
+    def suspend(self):
+        self.revision += 1
+
+    def playback_started(self):
+        self._put("playback")
 
     def cancel(self):
         self.cancelled.set()
-        self.apple_done.set()
-        self.english = ""
-        self.examples = ()
-        if self.native_task is not None:
-            self.native_task.cancel()
+        try:
+            self.queue.put_nowait((0, "stop", None))
+        except queue.Full:
+            pass
+
+    endAudio = cancel
+
+    def _current(self):
+        return self.active == self.revision and not self.cancelled.is_set()
+
+    def _emit(self, kind, data):
+        if not self._current():
+            return
+        if kind in ("detected", "capturing"):
+            self.gate.pending = True
+            self.interrupt()
+            return
+        if kind == "ack":
+            self.gate.bare_wake = True
+            self.result("", True)
+        elif kind == "example":
+            self.gate.example, self.gate.example_report = data
+            self.gate.example_status = data[1]["status"]
+            self.result("", True)
+        elif kind == "command":
+            self.decoding = True
+            start = time.monotonic()
+            try:
+                if self.decoder is None:
+                    self.decoder = Decoder()
+                text = self.decoder.decode(data, self.language)
+                self.review = isinstance(text, ReviewText)
+                if self.gate.echo and self.gate.echo.is_echo(text):
+                    text = ""
+            finally:
+                self.listener.decode_ms = round((time.monotonic() - start) * 1000)
+                self.decoding = False
+            if self._current():
+                self.result(text, True)
 
     def _run(self):
         try:
-            self._listen()
+            detector = make_detector(MODELS) if self.gate.wake else None
+            self.listener = WakeListener(detector, Silero(MODELS), self._emit, pause=self.silence,
+                                         endpointing=self.endpointing, wake=self.gate.wake, echo=self.gate.echo)
+            last = time.monotonic()
+            while not self.cancelled.is_set():
+                if self.overflow:
+                    self.fail("Microphone audio arrived too quickly. Start voice again.")
+                    return
+                try:
+                    revision, kind, value = self.queue.get(timeout=.2)
+                except queue.Empty:
+                    if time.monotonic() - last > 5:
+                        self.fail("No microphone audio. Check Sound → Input and restart voice.")
+                        return
+                    continue
+                if self.cancelled.is_set():
+                    return
+                if kind == "playback" and revision == self.active:
+                    self.listener.playback_started()
+                    continue
+                if revision != self.revision:
+                    continue
+                if kind == "arm":
+                    self.gate, self.result, playback, acknowledged = value
+                    self.active, self.review = revision, False
+                    self.listener.resume(acknowledged=acknowledged, playback=playback,
+                                         ask=self.gate.pending, checking=self.gate.checking,
+                                         examples=self.gate.examples)
+                elif kind == "pcm":
+                    last = time.monotonic()
+                    if self._current():
+                        samples, self.listener.input_format, timing = value
+                        if timing:
+                            self.listener.note_input(*timing)
+                        self.listener.feed(samples)
+                        last = time.monotonic()
+                        if self.listener.state == "LISTENING":
+                            self.gate.pending = False
         except Exception:
             if not self.cancelled.is_set():
                 self.fail("Local voice stopped. Check the input or choose Mac speech in Voice conversation.")
         finally:
-            self.english = ""
+            self.cancelled.set()
+            if self.decoder is not None:
+                self.decoder.close()
+                self.decoder = None
+            if self.listener is not None:
+                listener, self.listener = self.listener, None
+                listener.close()
+            self.gate.examples = ()
+            self.gate.example = None
+            self.converter = self.result = self.interrupt = self.fail = None
             while not self.queue.empty():
                 self.queue.get_nowait()
-
-    def _listen(self):
-        import numpy as np
-        detector = WakeDetector() if self.requires_wake else None
-        activity = wake_example.SpeechActivity() if self.checking or self.gate.wake else None
-        frames = []
-        total = last = voiced = 0
-        first_signal = None
-        boundary = detected = None
-        checked_through = 0
-        while not self.cancelled.is_set():
-            if self.overflow:
-                self.fail("Microphone audio arrived too quickly. Start voice again.")
-                return
-            if self.pending and not self.heard and not self.gate.pending:
-                self.emit("", True)
-                return
-            try:
-                data, rate = self.queue.get(timeout=.2)
-            except queue.Empty:
-                if time.monotonic() - self.last_audio > 5:
-                    self.fail("No microphone audio. Check Sound → Input and restart voice.")
-                    return
-                continue
-            self.last_audio = time.monotonic()
-            block = resample(data, rate)
-            total += len(block)
-            frames.append(block)
-            if activity is not None:
-                activity.update(block)
-                first_signal, last, voiced = activity.first, activity.last, activity.voiced
-            elif len(block) and np.mean(block * block) >= .003 ** 2:
-                if not self.heard and total - last - len(block) > RATE * .4:
-                    first_signal = None
-                    voiced = 0
-                if first_signal is None:
-                    first_signal = total - len(block)
-                last = total
-                voiced += len(block)
-            if not self.heard and voiced >= RATE * .1:
-                self.heard = True
-                if self.pending and not self.gate.pending:
-                    self.emit("", True)
-                    return
-                if self.pending:
-                    self.gate.capturing = True
-            if detector is not None:
-                end = detector.accept(block)
-                if end is not None and 0 < end <= total:
-                    detected = end
-                if (detected is not None and activity.recent is not None
-                        and 0 < detected - activity.recent < 2.3 * RATE):
-                    if self.gate.echo and self.gate.echo.is_echo("Hey April"):
-                        self.emit("", True)
-                        return
-                    boundary = detected
-                    detector = None
-                    self.triggered = True
-                    self.emit("Hey April", False)
-                    if self.gate.pending:
-                        self.interrupt()
-                    else:
-                        return
-            pause = self.pause
-            if self.endpointing == "adaptive":
-                pause = min(4., self.pause + min(1., voiced / RATE / 8))
-            if self.triggered and last > boundary + .25 * RATE:
-                self.gate.capturing = True
-            elif self.triggered:
-                pause = min(.85, pause)
-            # Compare a complete, paused greeting before the longer dictation
-            # endpoint. An example only wakes the assistant, never supplies text.
-            if (detector is not None and self.examples and self.heard and last > checked_through
-                    and total - last >= .56 * RATE):
-                checked_through = last
-                if last - activity.recent <= 2.3 * RATE:
-                    utterance = np.concatenate(frames)[max(0, activity.recent - RATE // 4):last + RATE // 2]
-                    candidate, reason = wake_example.analyse(utterance)
-                else:
-                    candidate, reason = None, "long"
-                report = self._example_result(candidate, reason, last - activity.recent)
-                if report.get("matched"):
-                    self.endAudio()
-                    if not self.cancelled.is_set():
-                        event("Voice wake example matched")
-                        self.emit("Hey April", True)
-                    return
-            if total >= RATE * (8 if self.checking else 50) or (not self.heard and total >= RATE * self.timeout):
-                break
-            if self.heard and last and total - last >= RATE * pause:
-                # Wait for enough lookahead even with a short pause preference.
-                if detector is None or total - last >= RATE * .65:
-                    break
-        if self.cancelled.is_set():
-            return
-        self.decoding = True
-        self.endAudio()
-        if self.checking:
-            # The final tap can extend past the eight-second recording limit.
-            # Keep the same leading margin as recognition, within that limit.
-            start = max(0, (first_signal or 0) - RATE // 4)
-            stop = min(8 * RATE, last + RATE // 2) if last else 8 * RATE
-            audio = np.concatenate(frames)[start:stop]
-            pattern, reason = wake_example.analyse(audio)
-            if not self.cancelled.is_set():
-                self.gate.example, self.gate.example_status = pattern, reason
-                self._example_result(pattern, reason, last - (first_signal or 0))
-                self.emit("", True)
-            return
-        if not self.heard or first_signal is None:
-            if self.gate.wake or self.timeout == 60:
-                self.emit("", True)
-            else:
-                self.fail("No speech was detected. Check your microphone and try again.")
-            return
-        if boundary is not None and last <= boundary + .25 * RATE:
-            # Ambient sound beyond the last keyword can satisfy the raw
-            # energy check in has_speech. Never decode it as a command.
-            self.emit("Hey April", True)
-            return
-        if self.apple is not None:
-            self.apple_done.wait(.55)
-        if self.cancelled.is_set():
-            return
-        audio = np.concatenate(frames)
-        # Drop leading idle time but keep the detector's stream-relative
-        # boundary for continuous phrases.
-        if boundary is None:
-            audio = audio[max(0, first_signal - RATE // 4):]
-        text = self._command(audio, boundary)
-        if not self.cancelled.is_set():
-            if self.requires_wake and not text and not self.triggered:
-                self.gate.missed = True
-            if not self.gate.wake and not text:
-                self.fail("No speech was detected. Try again or choose a different microphone.")
-            else:
-                self.emit(text, True)
-
-    def _example_result(self, candidate, status, samples):
-        report = {"status": status, "duration_ms": round(1000 * samples / RATE)}
-        report.update(wake_example.compare(self.examples, candidate) or {})
-        self.gate.example_report = report
-        return report
-
-    def _command(self, audio, boundary):
-        apple = self.english
-        if self.requires_wake:
-            suffix = split_wake(apple)
-            if boundary is None:
-                # An acoustic miss may recover via a complete, anchored greeting
-                # only. Never accept a fuzzy alias or look inside a conversation.
-                if suffix is not None and _HEY_APRIL.match(apple):
-                    return apple
-                if len(audio) > 10 * RATE or not has_speech(audio):
-                    return ""
-                words = transcribe(audio, "en")
-                return words if _HEY_APRIL.match(words) else ""
-            # The detector emits with lookahead. Cut at the last keyword
-            # token, not the callback time, so a joined command survives.
-            audio = audio[boundary:]
-            if not has_speech(audio[int(.10 * RATE):]):
-                return "Hey April"
-            apple = suffix or ""
-        if not has_speech(audio):
-            return ""
-        if apple and not self.language:
-            from project_intelligence_capabilities import local_kind
-            if local_kind(apple.rstrip("?.!")) in {"time", "date", "reminders", "agenda", "math"}:
-                return "Hey April " + apple if self.requires_wake else apple
-        command = transcribe(audio, language=self.language, english=apple)
-        self.review = isinstance(command, ReviewText)
-        if self.requires_wake:
-            command = re.sub(r"^[\s,.:;!?\-]+", "", command)
-            if command and self.gate.echo and self.gate.echo.is_echo(command):
-                return ""
-            return ("Hey April " + command).strip()
-        return command
 
 
 def smoke():
     import numpy as np
     if not available():
         raise RuntimeError("Missing bundled voice models.")
-    detector = WakeDetector()
-    if detector.accept(np.zeros(RATE, dtype=np.float32)) is not None:
+    detector, vad = make_detector(MODELS), Silero(MODELS)
+    silence = np.zeros(RATE, dtype=np.float32)
+    if detector.accept(silence) is not None or vad.accept(silence[:512]):
         raise RuntimeError("Unexpected wake from silence.")
-    transcribe(np.zeros(RATE, dtype=np.float32), "en")
-    malayalam(np.zeros(RATE, dtype=np.float32))
+    decoder = Decoder()
+    try:
+        decoder.decode(silence, "en")
+        decoder.decode(silence, "ml")
+    finally:
+        decoder.close()
+    print(f"APRIL local voice CPU engines loaded. Wake detector: {detector.name}")
 
 
 if __name__ == "__main__":
     smoke()
-    print("APRIL local voice CPU engines loaded.")

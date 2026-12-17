@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const body=$("voice-dialog").querySelector(".dialog-body"),section=el("section","section-card");
-  section.innerHTML='<label class="stack-field">Conversation style<select id="voice-conversation-mode"><option value="turn">Take turns · pause microphone during replies</option><option value="interrupt">Spoken interruption · native echo cancellation required</option></select></label><label class="check-label"><input id="voice-wake-session" type="checkbox"> Wait for “Hey April” before each request in this session</label><p class="caption">Spoken interruption listens during replies and keeps the first words of your interruption. It requires a supported Mac audio device. Try “Hey April, what’s on my agenda?” or “OK April, end voice”. Wake listening runs only in this session. Device changes require restarting voice.</p><button id="voice-audio-check">Check voice audio</button><p id="voice-audio-health" class="caption" role="status"></p>';
+  section.innerHTML='<label class="stack-field">Conversation style<select id="voice-conversation-mode"><option value="turn">Take turns · ignore input during replies</option><option value="interrupt">Spoken interruption · native echo cancellation required</option></select></label><label class="check-label"><input id="voice-wake-session" type="checkbox"> Wait for “Hey April” before each request in this session</label><p class="caption">Spoken interruption listens during replies and keeps the first words of your interruption. It requires a supported Mac audio device. Try “Hey April, what’s on my agenda?” or “Hey April, end voice”. Wake listening runs only in this session. Device changes require restarting voice.</p><button id="voice-audio-check">Check voice audio</button><p id="voice-audio-health" class="caption" role="status"></p>';
   body.append(section);
   const route=el("label","stack-field"),intro=body.querySelector("p.note"),original=intro.textContent;
   route.innerHTML='Conversation recognition<select id="voice-local-engine"><option value="local">Automatic · English and Malayalam</option><option value="local-ml">Malayalam · on this Mac</option><option value="apple">Mac speech · selected language and tools</option></select>';
@@ -84,6 +84,8 @@
     const owner=account(),value=await readAction(()=>api().voice_health());
     if(!value||owner!==account())return;
     const health=value.health,parts=[];
+    if(value.wake&&value.detector)parts.push("Wake detector · "+value.detector);
+    if(value.wake_counts?.attempts)parts.push(value.wake_counts.attempts+" attempts");
     if(health){
       parts.push(health.voice_processing?"Native echo cancellation active":"Native echo cancellation inactive");
       if(health.sample_rate)parts.push(Math.round(health.sample_rate/1000)+" kHz input");
@@ -120,6 +122,7 @@
   };
   function voiceLabel(voice){
     if(voice.state==="authorizing")return "Checking native speech permissions";
+    if(voice.local_auto&&voice.wake_check==="review")return voice.wake_testing?"Greeting test · input ignored":"Review greeting · input ignored";
     if(voice.wake_check==="review")return voice.wake_testing?"Microphone paused · greeting test":"Microphone paused · review wake phrase";
     if(voice.wake_check==="recording")return voice.state==="finalizing"?"Checking speech":"Say “Hey April” once";
     if(voice.wake_reply)return "Yes?";
@@ -129,6 +132,13 @@
     if(voice.state==="holding")return "Speech ready · recognition paused · choose Send speech";
     if(voice.state==="finalizing")return voice.text?"Finishing your speech":"Checking speech";
     if(voice.health?.stalled)return "No microphone audio · check Sound → Input";
+    if(voice.local_auto){
+      if(voice.listener_state==="CAPTURING")return "Listening to your question";
+      if(voice.listener_state==="QUESTION_WINDOW"||voice.wake_pending)return "Heard you — ask now (5 s)";
+      if(voice.monitoring_reply)return "Listening for a spoken interruption";
+      if(voice.state!=="listening"||voice.listener_state==="PLAYBACK_GATED")return "Answering";
+      if(voice.wake)return "Listening for Hey April"+(voice.example_count?" · "+voice.example_count+(voice.example_count===1?" example":" examples"):"");
+    }
     if(voice.wake_pending)return "I’m listening · ask now";
     if(voice.monitoring_reply)return "Listening for a spoken interruption";
     if(voice.state!=="listening")return null;
@@ -136,7 +146,6 @@
     if(voice.wake_notice==="unmatched"&&voice.wake_report)return "Greeting missed · waiting for “Hey April”";
     if(voice.health?.speech_detected||voice.wake_notice==="unmatched")return "Speech heard · waiting for “Hey April”";
     if(voice.wake_notice==="no_words")return "Audio received · no words recognised";
-    if(voice.local_auto&&voice.example_count)return "Waiting for “Hey April” · "+voice.example_count+(voice.example_count===1?" example":" examples");
     return voice.wake_tuned?"Waiting for “Hey April” · alternate phrase enabled":"Waiting for “Hey April”";
   }
   function exampleResult(report){
@@ -199,7 +208,7 @@
     else if(voice.speech?.fallback&&voice.speech.notice&&!$("voice-audio-health").textContent)$("voice-audio-health").textContent=voice.speech.notice;
     if(active){
       const label=voiceLabel(voice);
-      if(label){$("voice-status").textContent=label+" · "+(voice.malayalam_only?"Malayalam":voice.local_auto?"English / Malayalam":voice.locale||$("voice-locale").value);$("voice-banner-label").textContent=label;}
+      if(label){$("voice-status").textContent=label+" · "+(voice.malayalam_only?"Malayalam":voice.local_auto?"English / Malayalam":voice.locale||$("voice-locale").value)+(voice.wake&&voice.detector?" · "+voice.detector:"");$("voice-banner-label").textContent=label;}
       if(checking){
         $("voice-transcript").textContent=voice.state==="authorizing"?"Preparing the microphone…":
           voice.wake_testing?"Say “Hey April” once, then pause. This test only compares your examples on this Mac. No question will be sent.":
@@ -213,10 +222,10 @@
           "No short greeting recognised. Check Sound → Input and your recognition language, then try again.";
       }else if(voice.wake&&!voice.text&&voice.state==="listening"){
         $("voice-transcript").textContent=voice.health?.stalled?"Select a working microphone in macOS, then end and restart voice.":
+          voice.listener_state==="CAPTURING"?"Finish your question and pause.":
           voice.wake_pending?"Ask your question now. You can say “What time is it?”":
           voice.local_auto&&voice.example_count&&voice.wake_report?exampleResult(voice.wake_report)+" Choose Ask now to skip the greeting for one question.":
           voice.local_auto&&voice.example_count?"Say “Hey April” and wait for “Yes?”. Test greeting checks your examples. Ask now skips the greeting for one question.":
-          voice.wake_notice==="unmatched"&&voice.local_auto?(voice.mode==="turn"?"I heard speech but missed the greeting. Try Teach my “Hey April” or switch to the built-in mic in Voice settings after ending voice.":"Try “Hey April, what time is it?” To teach the greeting, start a new session in Take turns mode."):
           voice.wake_notice==="unmatched"?(voice.mode==="turn"?"Choose Check “Hey April” to see what your Mac heard and approve an alternate phrase.":"Try “April, what time is it?” To check recognition, choose End voice, then Dictate a message."):
           voice.wake_notice==="no_words"?"Your microphone picked up sound. Check your recognition language and microphone input.":
           "Try “Hey April, what time is it?” Only the words after the greeting appear here.";

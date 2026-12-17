@@ -258,7 +258,7 @@ class AppleAdapterTests(unittest.TestCase):
                 self.assertEqual(results.call_count, 2)
                 adapter.stop()
 
-    def mock_route(self, *, wake=False):
+    def mock_route(self, *, wake=False, local_factory=None):
         from native_voice import _AppleSpeech
         modules = self.modules(supported=True)
         speech, audio = modules["Speech"], modules["AVFoundation"]
@@ -278,18 +278,43 @@ class AppleAdapterTests(unittest.TestCase):
         modules["Foundation"].NSOperationQueue = Mock()
         self.results, self.errors, self.ready = Mock(), Mock(), Mock()
         with patch.dict("sys.modules", modules):
-            self.adapter = _AppleSpeech(wake=wake)
+            self.adapter = _AppleSpeech(wake=wake, local_factory=local_factory)
             self.adapter.start("en-US", self.results, self.errors, self.ready)
         self.addCleanup(self.adapter.stop)
         self.ready.assert_called_once()
         self.tap = self.node.installTapOnBus_bufferSize_format_block_.call_args.args[-1]
-        self.callback = self.register.call_args.args[-1]
+        self.callback = self.register.call_args.args[-1] if self.register.called else None
         self.notice = center.defaultCenter().addObserverForName_object_queue_usingBlock_.call_args.args[-1]
 
     @staticmethod
     def recognition(words, final):
         return SimpleNamespace(bestTranscription=lambda: SimpleNamespace(formattedString=lambda: words),
                                isFinal=lambda: final)
+
+    def test_local_session_has_no_speech_task_or_vpio_and_refreshes_same_graph(self):
+        request = Mock()
+        self.mock_route(wake=True, local_factory=Mock(return_value=request))
+        self.register.assert_not_called()
+        self.assertFalse(self.required_flags)
+        self.node.setVoiceProcessingEnabled_error_.assert_not_called()
+        request.start.assert_called_once()
+        self.tap("first", None)
+        self.node.outputFormatForBus_.return_value = SimpleNamespace(sampleRate=lambda: 44100, channelCount=lambda: 2)
+        self.notice(None)
+        self.assertIs(self.adapter.engine, self.engine)
+        self.assertIs(self.adapter.request, request)
+        request.start.assert_called_once()
+        self.assertEqual(self.adapter.input_health()["sample_rate"], 44100)
+        self.assertFalse(self.adapter.input_health()["voice_processing"])
+        self.engine.isRunning.return_value = False
+        self.adapter.stop()
+        self.tap("late", None)
+        request.appendAudioPCMBuffer_.assert_called_once_with("first", None)
+        self.assertIsNone(self.adapter.engine)
+        self.assertFalse(self.adapter.tap_installed)
+        self.assertEqual(self.engine.stop.call_count, 2)
+        self.assertEqual(self.node.removeTapOnBus_.call_count, 2)
+        self.errors.assert_not_called()
 
     def test_configuration_notice_preserves_dictation_on_the_same_input(self):
         self.mock_route()
