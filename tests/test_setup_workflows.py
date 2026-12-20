@@ -121,6 +121,27 @@ class BootstrapTests(unittest.TestCase):
         exec(compile(PROGRAM, "exported_setup", "exec"), scope)
         return scope
 
+    def test_dev_requirement_include_and_npm_shrinkwrap_are_pinned(self):
+        (self.folder / "requirements.txt").write_text("httpx==0.28.1\n")
+        dev = self.folder / "requirements-dev.txt"
+        dev.write_text("-r requirements.txt\npytest==8.0.0\n")
+        lock = self.folder / "npm-shrinkwrap.json"
+        lock.write_text('{"lockfileVersion":3,"packages":{}}')
+        with self.assertRaisesRegex(RuntimeError,"shrinkwrap"):
+            self.runner()["checked_root"](self.plan)
+        plan = dependency_plan(self.workspace, "owner")
+        scope = self.runner(plan)
+        with patch("shutil.which", return_value="/usr/bin/npm"):
+            commands = scope["setup_commands"](plan, self.folder, {"PATH": "/usr/bin"})
+        self.assertIn("requirements-dev.txt", commands[-1])
+        self.assertIn("--only-binary=:all:", commands[-1])
+        dev.write_text("-r other.txt")
+        with self.assertRaises(RuntimeError):
+            scope["checked_root"](plan)
+        plan = dependency_plan(self.workspace, "owner")
+        with patch("shutil.which", return_value="/usr/bin/npm"), self.assertRaises(RuntimeError):
+            scope["setup_commands"](plan, self.folder, {"PATH": "/usr/bin"})
+
     def test_export_is_inspectable_and_cancel_runs_no_commands(self):
         source = program(self.plan).decode()
         self.assertIn(self.plan["manifests"]["package.json"], source)

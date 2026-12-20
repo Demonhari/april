@@ -191,6 +191,16 @@ class AssistantTests(unittest.TestCase):
 class AssistantUI(BrowserHarness):
     EXPANDED_SHELL = False
 
+    def test_contextual_suggestions_are_separately_enabled(self):
+        p = self.page
+        p.evaluate("uiState.next_step={enabled:true,start:9,end:20};refreshState()")
+        p.wait_for_function("state.next_step?.start===9")
+        p.locator("#intel-open").click()
+        p.locator("#agenda-followups").check()
+        p.locator("#agenda-save").click()
+        p.wait_for_function("uiCalls.some(c=>c.name==='configure_next_steps')")
+        self.assertEqual(p.evaluate("uiCalls.find(c=>c.name==='configure_next_steps').args"), [True, 9, 20, False, True])
+
     def test_local_suggestion_and_settings(self):
         p = self.page
         p.set_default_timeout(4000)

@@ -62,14 +62,55 @@ def _reviews(store, owner, work, now):
             yield "task", task["id"], task["updated"], label, task["title"]
 
 
-def configure(store, owner, enabled, start, end, reviews=False):
-    if (type(reviews) is not bool or type(enabled) is not bool or type(start) is not int or type(end) is not int
+def _followups(store, owner, now):
+    """Local titles and statuses only. No new background requests or actions."""
+    rows = []
+    with store.lock:
+        db = store.db
+        tables = {r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('action_receipts','draft_documents')")}
+        if "action_receipts" in tables:
+            receipts = db.execute("""SELECT a.id,a.created,c.title,c.id,a.status FROM action_receipts a
+                JOIN chats c ON c.owner=a.owner AND c.id=a.chat_id
+                WHERE a.owner=? AND c.archived=0 AND a.created BETWEEN ? AND ?
+                AND (a.status='uncertain' OR (a.provider='browser' AND a.action='site_page_checks'
+                    AND a.status='failed' AND NOT EXISTS (
+                        SELECT 1 FROM action_receipts newer WHERE newer.owner=a.owner AND newer.chat_id=a.chat_id
+                        AND newer.action=a.action AND newer.provider=a.provider AND newer.created>a.created)))
+                ORDER BY a.created DESC LIMIT 10""", (owner, now - 7*86400, now))
+            for ident, stamp, title, chat, status in receipts:
+                label = "Verify external action" if status == "uncertain" else "Review failed site checks"
+                rows.append(("conversation", chat, (ident, stamp), label, title))
+        stalled = db.execute("""SELECT c.id,c.title,m.id,m.status FROM chats c
+            JOIN messages m ON m.id=(SELECT id FROM messages WHERE chat_id=c.id ORDER BY id DESC LIMIT 1)
+            WHERE c.owner=? AND c.archived=0 AND c.updated BETWEEN ? AND ?
+                AND m.role='assistant' AND m.status IN ('failed','paused')
+            ORDER BY c.updated DESC LIMIT 10""", (owner, now - 7*86400, now - 900))
+        for chat, title, message, status in stalled:
+            if not any(previous[1] == chat for previous in rows):
+                label = "Revisit failed reply" if status == "failed" else "Continue paused chat"
+                rows.append(("conversation", chat, (message, status), label, title))
+        if "draft_documents" in tables:
+            drafts = db.execute("""SELECT d.id,d.title,d.revision FROM draft_documents d
+                JOIN chats c ON c.id=d.chat_id AND c.owner=d.owner
+                WHERE d.owner=? AND c.archived=0 AND d.updated BETWEEN ? AND ?
+                ORDER BY d.updated DESC LIMIT 8""", (owner, now - 14*86400, now - 2*86400))
+            rows.extend(("document", ident, revision, "Revisit draft", title)
+                        for ident, title, revision in drafts)
+    return rows
+
+
+def configure(store, owner, enabled, start, end, reviews=False, followups=False):
+    if (type(followups) is not bool or type(reviews) is not bool or type(enabled) is not bool or type(start) is not int or type(end) is not int
             or not 0 <= start < end <= 24):
         raise ChatError("Choose a start and a later end hour between 0 and 24.")
     with store.lock, store.db as db:
         db.execute("INSERT OR REPLACE INTO agenda_preferences VALUES(?,?,?,?)",
                    (owner, int(enabled), start, end))
         db.execute("DELETE FROM agenda_reviews WHERE owner=?", (owner,))
+        db.execute("DELETE FROM agenda_followups WHERE owner=?", (owner,))
+        if enabled and followups:
+            db.execute("INSERT INTO agenda_followups VALUES(?)", (owner,))
         if enabled and reviews:
             db.execute("INSERT INTO agenda_reviews VALUES(?)", (owner,))
         if not enabled:
@@ -85,20 +126,25 @@ def next_step(store, owner, reminders, work, now=None):
                                (owner,)).fetchone()
         enabled, start, end = row or (0, 8, 21)
         reviews = bool(enabled and store.db.execute("SELECT 1 FROM agenda_reviews WHERE owner=?", (owner,)).fetchone())
-        state = {"enabled": bool(enabled), "reviews": reviews, "start": start, "end": end, "item": None}
+        followups = bool(enabled and store.db.execute(
+            "SELECT 1 FROM agenda_followups WHERE owner=?", (owner,)).fetchone())
+        state = {"enabled": bool(enabled), "reviews": reviews, "followups": followups, "start": start, "end": end, "item": None}
         if not enabled or not start <= local.hour < end:
             return state
         hidden = {r[0] for r in store.db.execute(
             "SELECT occurrence FROM agenda_hidden WHERE owner=? AND until>?", (owner, now))}
     from itertools import chain
     candidates = chain(_items(reminders, [], now, proactive=True),
+                       _followups(store, owner, now) if followups else (),
                        _reviews(store, owner, work, now) if reviews else (),
                        _items([], work, now, proactive=True))
     for kind, ident, stamp, label, title in candidates:
         raw = repr((owner, kind, ident, stamp, local.date()))
         token = hashlib.sha256(raw.encode()).hexdigest()
         if token not in hidden:
-            state["item"] = {"key": token, "kind": kind, "label": label, "title": title}
+            state["item"] = {"key": token, "kind": kind, "label": label, "title": title[:160]}
+            if kind == "conversation":
+                state["item"]["chat_id"] = ident
             break
     return state
 

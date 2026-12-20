@@ -132,10 +132,12 @@
   hint.hidden=true;
   hint.setAttribute("aria-label","Suggested next step");
   const view=el("button","","View");
-  const destinations=new Map([["reminder","reminders"],["task","work-board"],["monitor","schedules"],["responsibility","responsibilities-open"]]);
+  const destinations=new Map([["document","documents"],["reminder","reminders"],["task","work-board"],["monitor","schedules"],["responsibility","responsibilities-open"]]);
   view.onclick=()=>{
     const item=state.next_step?.item;
-    if(shown&&shown===item?.key&&destinations.has(item.kind))$(destinations.get(item.kind))?.click();
+    if(!regular()||!shown||shown!==item?.key)return;
+    if(item.kind==="conversation"&&item.chat_id)select(item.chat_id);
+    else if(destinations.has(item.kind))$(destinations.get(item.kind))?.click();
   };
   hint.append(label,view,later,today);
   notice.before(hint);
@@ -145,7 +147,7 @@
     const visible=item&&!state.busy&&!localBusy&&result.hidden&&!$("input").value.trim();
     hint.hidden=!visible;
     shown=visible?item.key:null;
-    view.hidden=!visible||!destinations.has(item.kind);
+    view.hidden=!visible||(!destinations.has(item.kind)&&item.kind!=="conversation");
     label.textContent=label.title=visible?item.label+" · "+item.title:"";
   }
   function hideHint(mode){
@@ -161,7 +163,8 @@
     const before=scope, message=$("agenda-status");
     if(start>=end){message.textContent="Choose an end hour later than the start.";return;}
     const reviews=$("agenda-reviews").checked;
-    const saved=await action(()=>api().configure_next_steps(enabled,start,end,...(reviews?[true]:[])));
+    const followups=$("agenda-followups").checked;
+    const saved=await action(()=>api().configure_next_steps(enabled,start,end,...(followups?[reviews,true]:reviews?[true]:[])));
     if(before===scope)message.textContent=saved?"Saved on this Mac.":uiError||"Couldn’t save preferences.";
   };
 
@@ -301,6 +304,7 @@
     const prefs=state.next_step;
     $("agenda-enabled").checked=!!prefs?.enabled;
     $("agenda-reviews").checked=!!prefs?.reviews;
+    $("agenda-followups").checked=!!prefs?.followups;
     $("agenda-from").value=prefs?.start??8;
     $("agenda-until").value=prefs?.end??21;
     $("agenda-status").textContent="";

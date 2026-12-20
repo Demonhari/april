@@ -21,6 +21,53 @@
   summary.setAttribute("role","status");
   toolbar.append(filter,batch);
   $("response-eval-cases").before(toolbar,summary);
+  const comparison=el("section","section-card"), comparisonStatus=el("div","caption");
+  const coverageButton=el("button","","Check coverage"), nextButton=el("button","","Select missing text cases");
+  const templateButton=el("button","","Export missing captures"), combineButton=el("button","","Save combined review");
+  const controls=el("div","section-row"), chosenRuns=new Set();
+  comparisonStatus.setAttribute("role","status");
+  controls.append(coverageButton,nextButton,templateButton,combineButton);
+  comparison.append(el("h3","","Compare APRIL and ChatGPT"),
+    el("p","note","Choose saved runs below. Each side uses its latest complete response with the same prompt. Export a JSONL checklist for missing responses and import the completed rows. Saving creates a local copy for review. Only reviewed text runs use your plan."),
+    controls,comparisonStatus);
+  $("response-eval-runs").before(comparison);
+  let comparisonEpoch=0;
+  function invalidateComparison(){
+    comparisonEpoch++;
+    comparisonStatus.replaceChildren();
+    combineButton.disabled=!chosenRuns.size;
+  }
+  invalidateComparison();
+  async function compare(operation,choose=false){
+    const stamp=generation,token=++comparisonEpoch;
+    const result=await action(()=>api().desktop_comparison([...chosenRuns],operation));
+    if(!same(stamp)||token!==comparisonEpoch||!panel.open)return;
+    if(!result){comparisonStatus.textContent=uiError||"No comparison saved.";return;}
+    if(operation==="template"){comparisonStatus.textContent=result.saved?"Checklist exported.":"Checklist was not saved.";return;}
+    if(operation==="save"){
+      if(result.id){baseline=null;$("response-eval-baseline").textContent="";await refresh();if(same(stamp)&&panel.open)await show(result.id);}
+      return;
+    }
+    const summary=el("p","note",result.matched+" of "+result.total+" pairs match · "+result.reviewed+" fully reviewed · "+result.failed_checks+" failed checks · "+result.excluded+" duplicate, incomplete or out-of-scope records skipped");
+    comparisonStatus.replaceChildren(summary);
+    for(const [label,ids] of [["Missing APRIL",result.missing.april],["Missing ChatGPT",result.missing.chatgpt],
+                               ["Different settings or context",result.mismatched],["Needs changes",result.needs_changes]]){
+      const detail=el("details");
+      detail.append(el("summary","",label+" · "+ids.length),el("p","caption",ids.join(", ")||"None"));
+      comparisonStatus.append(detail);
+    }
+    if(choose){
+      filter.value="text";page=0;
+      const wanted=new Set(result.next_batch);
+      for(const input of $("response-eval-cases").querySelectorAll("input"))input.checked=!input.disabled&&wanted.has(input.value);
+      updateFilter();
+      comparisonStatus.prepend(el("p","note",wanted.size?wanted.size+" of "+result.missing_text+" missing text cases selected. Review them above before starting.":"All APRIL text responses were captured."));
+    }
+  }
+  coverageButton.onclick=()=>compare("coverage");
+  nextButton.onclick=()=>compare("coverage",true);
+  templateButton.onclick=()=>compare("template");
+  combineButton.onclick=()=>compare("save");
   let page=0;
   function updateFilter() {
     const eligible = [];
@@ -73,8 +120,19 @@
     const stamp = generation, runs = await readAction(() => api().response_evaluation_runs());
     if (!Array.isArray(runs) || !same(stamp)) return;
     const root = $("response-eval-runs"); root.replaceChildren();
+    for(const id of chosenRuns)if(!runs.some(run=>run.id===id&&run.status!=="running")){
+      chosenRuns.delete(id);invalidateComparison();
+    }
     for (const run of runs) {
       const row = el("section", "section-card");
+      const include=el("input"), label=el("label","check-label");
+      include.type="checkbox"; include.checked=chosenRuns.has(run.id); include.disabled=run.status==="running";
+      include.onchange=()=>{
+        if(include.checked)chosenRuns.add(run.id);else chosenRuns.delete(run.id);
+        invalidateComparison();
+      };
+      label.append(include,document.createTextNode("Include in comparison"));
+      row.append(label);
       row.append(el("strong", "", (run.settings?.model || "Imported captures") + " · " + run.status), el("p", "caption", new Date(run.created * 1000).toLocaleString() + " · " + run.captured + " captured responses · " + run.source));
       if (run.error) row.append(el("p", "note", run.error));
       const view = el("button", "", "Review responses"), use = el("button", "", "Use as baseline");
@@ -171,7 +229,10 @@
   $("response-eval-clear-baseline").onclick = async () => { baseline = null; $("response-eval-baseline").textContent = ""; if (active) await show(active); };
   function paint() {
     const identity = state.connected ? capabilities().account_scope || state.email : "";
-    if (identity !== scope) { filter.value="desktop";summary.textContent="";page=0;scope = identity; generation++; active = baseline = null; panel.close(); for (const id of ["response-eval-cases", "response-eval-runs", "response-eval-report", "response-eval-message", "response-eval-baseline"]) $(id).replaceChildren(); }
+    if (identity !== scope) { chosenRuns.clear();invalidateComparison();filter.value="desktop";summary.textContent="";page=0;scope = identity; generation++; active = baseline = null; panel.close(); for (const id of ["response-eval-cases", "response-eval-runs", "response-eval-report", "response-eval-message", "response-eval-baseline"]) $(id).replaceChildren(); }
+    for(const button of [coverageButton,nextButton,templateButton,combineButton]){
+      button.disabled=!state.connected||localBusy||state.busy||(button===combineButton&&!chosenRuns.size);
+    }
     open.disabled = !state.connected || localBusy;
     $("response-eval-model").textContent = "Selected model: " + model() + " · thinking: " + (genOptions().effort || "auto");
     $("response-eval-run").disabled = !state.connected || localBusy || state.busy || !state.models?.length;

@@ -279,12 +279,19 @@ class CodingLifecycleMixin:
             if not after["deployment_succeeded"]:
                 raise ChatError("The deployment changed during observation. No result was accepted for the previous commit.")
             current()
-            result = {**observed, "deploy_id": deploy_id, "service_id": receipt["service_id"],
+            results = observed.get("checks", [])
+            complete = len(results) == len(selected) and all(
+                row.get("matched") is True and not row.get("controls_incomplete")
+                and row.get("path") == check["path"] and row.get("text") == check["text"]
+                and row.get("kind", "text") == check.get("kind", "text")
+                for row, check in zip(results, selected))
+            passed = complete and observed.get("all_matched") is True
+            result = {**observed, "all_matched": passed, "deploy_id": deploy_id, "service_id": receipt["service_id"],
                 "commit": receipt["commit"], "site_url": receipt["url"]}
             chat_id = receipt.get("chat_id")
             if chat_id:
                 self.store._require(owner, chat_id)
-                result["receipt_id"] = self.ledger.receipt(owner, chat_id, "browser", "site_page_checks", "succeeded",
+                result["receipt_id"] = self.ledger.receipt(owner, chat_id, "browser", "site_page_checks", "succeeded" if passed else "failed",
                     {"deploy_id": deploy_id, "commit": receipt["commit"], "checks": selected}, result)
             return result
         return self._action(action)

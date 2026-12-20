@@ -12,6 +12,12 @@ _TEST = re.compile(r"(?:\./verify\.sh|(?:python3?|\.venv/bin/python) -m (?:pytes
                    r"(?: [a-zA-Z0-9_./:-]+)*\Z")
 
 
+def repeatable_check(name):
+    """Share the existing simple test allowlist with coordinated repairs."""
+    return (isinstance(name, str) and len(name) <= 1000 and bool(_TEST.fullmatch(name))
+            and not re.search(r"(?:^| )(?:--(?:fix|write|update|updateSnapshot|watch|install|yes|exec)|-u|-y)(?: |$)", name))
+
+
 def failed_test(proof, root, expected=None):
     """Use only the final observed command. Stop on partial or stale evidence."""
     if not isinstance(proof,dict) or proof.get("status")!="completed" or proof.get("limited") or proof.get("note"):
@@ -33,8 +39,7 @@ def failed_test(proof, root, expected=None):
         if len(parts)!=3:return None
         name=parts[2]
     cwd=last.get("cwd")
-    if (not isinstance(name,str) or len(name)>1000 or not _TEST.fullmatch(name) or
-            re.search(r"(?:^| )(?:--(?:fix|write|update|updateSnapshot|watch|install|yes|exec)|-u|-y)(?: |$)",name) or
+    if (not repeatable_check(name) or
             not isinstance(cwd,str) or not Path(cwd).is_relative_to(root) or ".." in Path(cwd).parts):
         return None
     if expected is not None and (name,cwd)!=expected:return None

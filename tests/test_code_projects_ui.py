@@ -5,10 +5,11 @@ from test_ui_workspace import BrowserHarness
 MOCK = r'''
 Object.assign(uiState.capabilities,{account_scope:"account-a",code_projects:{projects:[],maximum:3}});
 const projectsBase=window.pywebview.api;
-window.pywebview.api=new Proxy(projectsBase,{get:(target,name)=>!["add_code_project","remove_code_project","code_projects_readiness"].includes(name)?target[name]:async(...args)=>{
+window.pywebview.api=new Proxy(projectsBase,{get:(target,name)=>!["add_code_project","remove_code_project","configure_repository_repair","code_projects_readiness"].includes(name)?target[name]:async(...args)=>{
  uiCalls.push({name,args});
  if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>uiPendingActions[name]=resolve);delete uiPendingActions[name];return result;}
  if(name==="add_code_project"){uiState.capabilities.code_projects.projects.push({id:"a".repeat(32),label:args[0]||"API",folder:"/selected/api",enabled:true,running:false});return {value:uiState.capabilities.code_projects};}
+ if(name==="configure_repository_repair"){uiState.capabilities.code_projects.projects[0].repair=args[1];return {value:true};}
  if(name==="remove_code_project"){uiState.capabilities.code_projects.projects=[];return {value:true};}
  return {value:{next_step:"The restricted runtime protocol is ready."}};
 }});
@@ -30,6 +31,16 @@ class CodeProjectsUITests(BrowserHarness):
         self.assertEqual(self.page.evaluate("genOptions().code_projects"), [])
         self.assertEqual(self.page.evaluate("uiCalls.find(row=>row.name==='add_code_project').args"), ["API"])
         self.assertFalse(self.page.evaluate("uiCalls.some(row=>row.name==='send')"))
+
+    def test_repair_opt_in_does_not_select_the_repository_or_start_work(self):
+        self.add_project()
+        toggle = self.page.get_by_label("Allow one repair and retest", exact=False)
+        self.assertFalse(toggle.is_checked())
+        toggle.check()
+        self.page.wait_for_function("!localBusy && uiState.capabilities.code_projects.projects[0].repair")
+        self.assertEqual(self.page.evaluate("uiCalls.find(c=>c.name==='configure_repository_repair').args"), ["a"*32, True])
+        self.assertEqual(self.page.evaluate("genOptions().code_projects"), [])
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='send')"))
 
     def test_repository_turn_grant_resets_after_send(self):
         page = self.page

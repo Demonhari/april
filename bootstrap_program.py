@@ -18,7 +18,7 @@ import time
 
 
 def read_manifest(root, name):
-    if name not in {"package.json", "package-lock.json", "requirements.txt"}:
+    if name not in {"package.json", "package-lock.json", "npm-shrinkwrap.json", "requirements.txt", "requirements-dev.txt"}:
         raise RuntimeError("Unsupported setup manifest.")
     fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -47,6 +47,8 @@ def checked_root(plan):
     for name, digest in plan["manifests"].items():
         if hashlib.sha256(read_manifest(root, name)).hexdigest() != digest:
             raise RuntimeError("Project dependencies changed. Export a new setup program.")
+    if "npm" in plan["recipes"] and "npm-shrinkwrap.json" not in plan["manifests"] and os.path.lexists(root / "npm-shrinkwrap.json"):
+        raise RuntimeError("A new npm shrinkwrap file could override the reviewed lock. Export a fresh program.")
     if "npm" in plan["recipes"] and ((root / ".npmrc").exists() or (root / ".npmrc").is_symlink()):
         raise RuntimeError("Project npm configuration needs separate review.")
     return root
@@ -81,9 +83,10 @@ def setup_commands(plan, root, env):
     if "npm" in plan["recipes"]:
         if (root / ".npmrc").exists() or (root / ".npmrc").is_symlink():
             raise RuntimeError("This project has .npmrc settings. Review and install its dependencies in your own terminal.")
-        lock = json.loads(read_manifest(root, "package-lock.json"))
-        if not isinstance(lock.get("packages"), dict) or lock.get("lockfileVersion") not in (2, 3):
-            raise RuntimeError("Use a package-lock.json version 2 or 3.")
+        lock_name = "npm-shrinkwrap.json" if "npm-shrinkwrap.json" in plan["manifests"] else "package-lock.json"
+        lock = json.loads(read_manifest(root, lock_name))
+        if not isinstance(lock, dict) or not isinstance(lock.get("packages"), dict) or lock.get("lockfileVersion") not in (2, 3):
+            raise RuntimeError("Use npm lockfile version 2 or 3.")
         pending = [lock]
         while pending:
             package = pending.pop()
@@ -103,12 +106,17 @@ def setup_commands(plan, root, env):
             command.append("--ignore-scripts")
         commands.append(command)
     if "python" in plan["recipes"]:
-        raw = read_manifest(root, "requirements.txt").decode("utf-8")
-        for line in raw.splitlines():
-            line = line.split("#", 1)[0].strip()
-            if line and (not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,.-]+\])?(?:\s*(?:[<>=!~]|;).*)?$", line)
-                         or any(part in line for part in ("://", "@", "\\", "/", "--"))):
-                raise RuntimeError("Requirements with local paths, includes or custom sources need separate review.")
+        names = [name for name in ("requirements.txt", "requirements-dev.txt") if name in plan["manifests"]]
+        for name in names:
+            raw = read_manifest(root, name).decode("utf-8")
+            for line in raw.splitlines():
+                line = line.split("#", 1)[0].strip()
+                if (name == "requirements-dev.txt" and line == "-r requirements.txt"
+                        and "requirements.txt" in names):
+                    continue
+                if line and (not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,.-]+\])?(?:\s*(?:[<>=!~]|;).*)?$", line)
+                             or any(part in line for part in ("://", "@", "\\", "/", "--"))):
+                    raise RuntimeError("Requirements with local paths, includes or custom sources need separate review.")
         venv = root / ".venv"
         if venv.is_symlink() or venv.exists() and not venv.is_dir():
             raise RuntimeError("The virtual environment is not an ordinary project folder.")
@@ -119,7 +127,9 @@ def setup_commands(plan, root, env):
             # code before dependency setup. Existing environments are left alone.
             raise RuntimeError("A .venv already exists. Use your project's environment update procedure; this setup program only creates a new environment.")
         command = [str(venv / "bin" / "python"), "-I", "-m", "pip", "install", "--no-input",
-                   "--disable-pip-version-check", "--index-url=https://pypi.org/simple", "-r", "requirements.txt"]
+                   "--disable-pip-version-check", "--index-url=https://pypi.org/simple"]
+        for name in names:
+            command.extend(["-r", name])
         if not plan["allow_scripts"]:
             command.append("--only-binary=:all:")
         commands.append(command)

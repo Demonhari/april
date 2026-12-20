@@ -64,17 +64,22 @@ def review_run(ledger, owner, run_id):
             WHERE owner=? AND run_id=? AND kind IN ('tool','execution','code_projects')
             AND label NOT LIKE 'work.%' GROUP BY status""", (owner, run_id)).fetchall())
         issues = []
+        from repository_checks import missing_plan_checks
         items = plan.get("items", [])
         for item in items:
-            missing = []
+            missing, linked = [], []
             for ident in item.get("evidence_ids", []):
-                source = ledger.store.db.execute("""SELECT kind,status,label FROM work_steps
+                source = ledger.store.db.execute("""SELECT kind,status,label,evidence FROM work_steps
                     WHERE owner=? AND run_id=? AND id=?""", (owner, run_id, ident)).fetchone()
-                if not source or source["kind"] not in {"tool", "execution"} or source["status"] != "complete" or source["label"].startswith("work."):
+                if not source or source["kind"] not in {"tool", "execution", "code_projects"} or source["status"] != "complete" or source["label"].startswith("work."):
                     missing.append(ident)
-            if item["status"] != "ready_for_review" or missing or item["evidence_required"] and not item.get("evidence_ids"):
+                else:
+                    linked.append(source)
+            missing_checks = missing_plan_checks(item, linked)
+            if item["status"] != "ready_for_review" or missing_checks or missing or item["evidence_required"] and not item.get("evidence_ids"):
                 issues.append({"id": item["id"], "title": item["title"], "status": item["status"],
                                "acceptance": item["acceptance"], "missing_evidence_ids": missing,
+                               "missing_checks": missing_checks,
                                "evidence_required": item["evidence_required"]})
         failures = [dict(row) for row in ledger.store.db.execute("""SELECT id,label,status FROM work_steps
             WHERE owner=? AND run_id=? AND kind IN ('tool','execution','code_projects')

@@ -104,6 +104,22 @@ class WorkPlanEvidenceTests(unittest.TestCase):
         return self.ledger.run_tool("owner", self.run, "plan_progress", {"item_id": ident, "expected_revision": revision,
                 "status": status, "observation": observation, "evidence_ids": list(evidence)})
 
+    def test_test_gate_needs_a_real_command_from_this_run(self):
+        self.items[0].update(title="Run API tests", acceptance="All tests pass")
+        self.save()
+        event = {"kind": "tool", "phase": "completed", "item": {
+            "type": "commandExecution", "command": "pytest", "exitCode": 0}}
+        for kind, data in (("execution", {"message": "The tests passed"}), ("tool", event),
+                           ("code_projects", dict(event, item=dict(event["item"], command="ls")))):
+            receipt = self.ledger.step("owner", self.run, "Evidence", data, kind=kind)
+            with self.assertRaisesRegex(ChatError, "command receipts"):
+                self.update("read", 1, "ready_for_review", [receipt])
+        receipt = self.ledger.step("owner", self.run, "Command", event, kind="code_projects")
+        self.assertEqual(self.update("read", 1, "ready_for_review", [receipt])["next_steps"], ["write"])
+        self.store.db.execute("UPDATE work_steps SET evidence='{}' WHERE id=?", (receipt,))
+        review = self.ledger.run_tool("owner", self.run, "review", {})
+        self.assertEqual(review["unfinished_steps"][0]["missing_checks"], ["test"])
+
     def test_persisted_plan_routes_dependencies_and_actual_evidence_without_auto_completion(self):
         plan = self.save()
         self.assertEqual(plan["next_steps"], ["read"])

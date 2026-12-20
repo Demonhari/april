@@ -132,6 +132,37 @@ class ResponseEvaluationMixin:
                 self.tasks.finish(running, state, error)
                 self.busy = bool(self.tasks.active())
 
+    def desktop_comparison(self, identifiers, operation="coverage"):
+        """Local comparison only. No model call, external read or automatic replay."""
+        from desktop_evaluation import combine, missing_template
+
+        def action():
+            if operation not in ("coverage", "template", "save"):
+                raise ChatError("Unknown comparison operation.")
+            owner = self._require()
+            runs = self._evaluation_store()
+            rows, records, coverage, sources = combine(runs, owner, identifiers)
+            if self._require() != owner or self.store is not runs.store:
+                raise ChatError("The signed-in account changed.")
+            if operation == "coverage":
+                return coverage
+            if operation == "template":
+                data = missing_template(rows, coverage)
+                path = self._pick("SAVE", save_filename="april-missing-captures.jsonl")
+                if path is None:
+                    return False
+                if self._require() != owner or self.store is not runs.store:
+                    raise ChatError("The account changed. Export the checklist again.")
+                return {"saved": bool(self._save_bytes(path, data))}
+            if not records:
+                raise ChatError("Select runs with complete matching captures first.")
+            chat_id = self.store.create(owner)
+            self.store.rename(owner, chat_id, "Non-voice comparison · " + time.strftime("%Y-%m-%d %H:%M"))
+            ident = runs.begin(owner, chat_id, rows, {"sources": sources, "coverage": coverage},
+                               source="desktop_comparison", records=records)
+            return {"id": ident, "chat_id": chat_id, "coverage": coverage}
+        return self._action(action)
+
     def import_response_evaluation(self):
         def action():
             owner = self._require()

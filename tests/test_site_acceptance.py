@@ -118,6 +118,7 @@ class DeployedSiteChecksTests(unittest.TestCase):
         self.assertEqual(read.await_count, 2)
         observe.assert_awaited_once()
         host.ledger.receipt.assert_called_once()
+        self.assertEqual(host.ledger.receipt.call_args.args[4], "failed")
         self.assertIn("Welcome", host._confirm_native.call_args.args[1])
 
     def test_unverified_commit_cancel_and_connection_swap_prevent_browser_reads(self):

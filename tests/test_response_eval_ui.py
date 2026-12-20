@@ -5,10 +5,11 @@ from test_ui_workspace import BrowserHarness
 EVALUATION_MOCK = r'''
 const evaluationBase=window.pywebview.api;
 window.pywebview.api=new Proxy(evaluationBase,{get:(target,name)=>{
- if(!["response_evaluation_cases","response_evaluation_runs","run_response_evaluation","response_evaluation_report","save_response_review"].includes(name))return target[name];
+ if(!["desktop_comparison","response_evaluation_cases","response_evaluation_runs","run_response_evaluation","response_evaluation_report","save_response_review"].includes(name))return target[name];
  return async(...args)=>{
   uiCalls.push({name,args});
   if(uiHoldActions.includes(name)){const result=await new Promise(resolve=>{uiPendingActions[name]=resolve;});delete uiPendingActions[name];return result;}
+  if(name==="desktop_comparison")return {value:{matched:2,total:94,reviewed:0,failed_checks:0,excluded:0,missing:{april:["math_case"],chatgpt:[]},mismatched:[],needs_changes:[],missing_text:1,next_batch:["math_case"]}};
   if(name==="response_evaluation_cases")return {value:{cases:[{id:"math_case",prompt:"12 times 8 minus 27",history:[],review:["Correct answer"],live_text:true},{id:"tool_case",prompt:"Inspect a repository",history:[],review:[],live_text:false}]}};
   if(name==="response_evaluation_runs")return {value:[{id:"run-one",chat_id:"eval-chat",created:100,status:"complete",source:"live_text",captured:1,settings:{model:"model1"}}]};
   if(name==="run_response_evaluation")return {value:{id:"run-new",chat_id:"eval-new",cases:args[0].length}};
@@ -21,6 +22,16 @@ window.pywebview.api=new Proxy(evaluationBase,{get:(target,name)=>{
 
 class EvaluationUITests(BrowserHarness):
     EXTRA_MOCK = EVALUATION_MOCK
+
+    def test_combining_known_runs_only_selects_missing_cases_until_reviewed(self):
+        page = self.page
+        page.locator("#response-eval-open").click()
+        page.get_by_label("Include in comparison").check()
+        page.get_by_role("button", name="Select missing text cases").click()
+        page.get_by_text("2 of 94 pairs match", exact=False).wait_for()
+        self.assertTrue(page.locator('#response-eval-cases input[value="math_case"]').is_checked())
+        self.assertEqual(page.evaluate("uiCalls.find(c=>c.name==='desktop_comparison').args"), [["run-one"], "coverage"])
+        self.assertFalse(page.evaluate("uiCalls.some(c=>c.name==='run_response_evaluation')"))
 
     def test_nonvoice_catalogue_and_filter_deselects_hidden_cases(self):
         from response_evaluation import cases

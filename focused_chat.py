@@ -1,8 +1,9 @@
 """Deterministic text-only API routing and bounded, in-chat retrieval."""
+import json
 import re
 import time
 
-from conversation_context import is_contextual_followup, retrieval_query
+from conversation_context import is_contextual_followup, resets_context, retrieval_query
 from memory_autosave import memory_opted_out
 from memory_language import terms
 from memory_selection import rank_memories
@@ -64,17 +65,17 @@ def focused_question(text):
 def relevant_groups(groups):
     """Keep the current prompt intact and at most two complete exchanges."""
     query = groups[-1][0]["body"]
-    if re.search(r"\b(?:new topic|new question|unrelated question|ignore (?:all )?(?:prior|previous))\b", query, re.I):
+    if resets_context(query):
         return groups[-1:]
     contextual = is_contextual_followup(query)
     # Retain the original goal across short continuation chains. Never search
     # beyond an explicit topic reset and never use assistant text as an anchor.
     previous = groups[-81:-1]
     for index in range(len(previous) - 1, -1, -1):
-        if re.search(r"\b(?:new topic|new question|unrelated question|switch topics)\b", previous[index][0]["body"], re.I):
+        if resets_context(previous[index][0]["body"]):
             previous = previous[index:]
             break
-    anchor = None
+    anchor, context = None, None
     if contextual:
         history = [{"id": i, "role": "user", "status": "complete", "body": pair[0]["body"]}
                    for i, pair in enumerate(previous) if len(pair) == 2]
@@ -102,7 +103,44 @@ def relevant_groups(groups):
             remaining -= size
         if len(selected) == 2:
             break
-    return [group for _, group in sorted(selected)] + groups[-1:]
+    chosen = [group for _, group in sorted(selected)]
+    if not context or memory_opted_out(query):
+        return chosen + groups[-1:]
+
+    # A short correction between the goal and the latest turn otherwise
+    # disappears before the prompt reaches the model. Carry only verbatim
+    # user text. Never splice assistant replies, attachments or partial quotes.
+    selected_indices = {len(previous) - 1 + order for order, _ in selected}
+    candidates = list(context["retained_constraints"])
+    if anchor is not None and anchor not in selected_indices:
+        candidates.append(context["task_anchor"])
+    remaining = 1800
+    excerpts = {}
+    for item in sorted(candidates, key=lambda c: c["message_id"], reverse=True):
+        i = item["message_id"]
+        if i in selected_indices or i in excerpts:
+            continue
+        original = previous[i][0]["body"]
+        if (not original.strip() or len(original) > remaining or memory_opted_out(original)
+                or any(original == pair[0]["body"] for pair in chosen)):
+            continue
+        excerpts[i] = original
+        remaining -= len(original)
+    if not excerpts:
+        return chosen + groups[-1:]
+
+    # Keep the chronological position of each correction. A later user
+    # instruction (including a reversal) must always have the last word.
+    result = []
+    for i, group in [*zip(sorted(selected_indices), chosen), (len(previous), groups[-1])]:
+        prior = [excerpts.pop(j) for j in sorted(excerpts) if j < i]
+        if prior:
+            prefix = ("Earlier user messages in order (context only, no new permissions). "
+                      "Later corrections take priority.\n" + json.dumps(prior, ensure_ascii=False)
+                      + "\n\nUser message:\n")
+            group = [dict(group[0], body=prefix + group[0]["body"]), *group[1:]]
+        result.append(group)
+    return result
 
 
 def focused_input(store, owner, prompt):

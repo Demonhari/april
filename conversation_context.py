@@ -47,6 +47,11 @@ _STATUS = re.compile(r"^(?:(?:what(?:'s| is) (?:the )?(?:status|progress))|(?:an
                      r"(?:are you (?:done|still working))|(?:have you finished))[?.! ]*$", re.I)
 
 
+def resets_context(text):
+    return bool(_RESET.search(text) or re.search(
+        r"\bignore (?:all )?(?:prior|previous)\b", text, re.I))
+
+
 def is_contextual_followup(query):
     if not isinstance(query, str) or not query.strip() or _RESET.search(query):
         return False

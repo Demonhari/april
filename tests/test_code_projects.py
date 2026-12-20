@@ -27,7 +27,7 @@ class FakeAgent(CodexAgent):
         FakeAgent.live += 1
         FakeAgent.peak = max(FakeAgent.live, FakeAgent.peak)
         try:
-            on_event({"kind": "tool", "phase": "completed", "item": {"exitCode": 0, "command": "project check"}})
+            on_event({"kind": "tool", "phase": "completed", "item": {"exitCode": 0, "command": "make check"}})
             await asyncio.sleep(.01)
             return {"status": "failed" if prompt.startswith("FAIL") else "completed",
                     "text": "Observed check in " + folder.name, "thread_id": "thread_" + folder.name,
@@ -80,8 +80,8 @@ class CodeProjectsTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_same_command_in_same_directory_clears_a_failed_check(self):
         original = FakeAgent.run
         for command, cwd, expected in (("pytest", "", "blocked"),
-                                        ("project check", "/other", "blocked"),
-                                        ("project check", "", "completed")):
+                                        ("make check", "/other", "blocked"),
+                                        ("make check", "", "completed")):
             async def check(agent, owner, model, prompt, token, delta, event, approve, **kwargs):
                 event({"kind": "tool", "phase": "completed",
                        "item": {"exitCode": 1, "command": command, "cwd": cwd}})
@@ -272,6 +272,69 @@ class CodeProjectsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tool_events)
         self.assertTrue(all(row["project"] == self.ids[0] and row["task"] == "actual" and row["label"] == "api" for row in tool_events))
 
+
+class VerificationTests(unittest.IsolatedAsyncioTestCase):
+    setUp = CodeProjectsTests.setUp
+    tearDown = CodeProjectsTests.tearDown
+    run_plan = CodeProjectsTests.run_plan
+    task = CodeProjectsTests.task
+
+    async def simulate(self, sequences, task="Run the API test suite and confirm it passed", repair=False):
+        self.manager.set_repair("owner", self.ids[0], repair)
+        self.scope = self.manager.scope("owner", self.ids)
+        calls = []
+        async def runtime(agent, owner, model, prompt, token, delta, event, approve, **kwargs):
+            repo = agent._require(owner).workspace.name
+            sequence = sequences[len(calls)] if repo == "api" else []
+            calls.append((repo, kwargs.get("thread_id")))
+            for command, code in sequence:
+                item = ({"type": "commandExecution", "exitCode": code, "command": command} if command else
+                        {"type": "fileChange", "status": "completed"})
+                event({"kind": "tool", "phase": "completed", "item": item})
+            return {"status": "completed", "text": "All tests passed", "thread_id": "api-thread"}
+        with patch.object(FakeAgent, "run", runtime):
+            result = await self.run_plan([self.task("api", task=task),
+                self.task("web", 1, "Inspect web integration", ("api",))])
+        return result["tasks"], calls
+
+    async def test_claim_or_unrelated_success_does_not_release_dependencies(self):
+        for sequence in ([], [("echo pytest", 0)], [("pytest --version", 0)], [("pytest || true", 0)],
+                         [("python -m pytest", 0), (None, None)], [("ls", 0)], [("cat check", 0)]):
+            rows, calls = await self.simulate([sequence])
+            self.assertEqual([r["status"] for r in rows], ["needs_review", "blocked"])
+            self.assertEqual(len(calls), 1)
+            self.assertIn("test", rows[0]["verification"]["missing_checks"])
+
+    def test_zero_collected_tests_and_non_test_commands_do_not_count(self):
+        from repository_checks import Evidence, may_repair
+        observed = Evidence("Run tests but do not build")
+        observed.observe("pytest", True, "no tests ran in 0.03s")
+        self.assertEqual(observed.summary()["missing_checks"], ["test"])
+        observed.observe("/bin/zsh -lc 'python -m unittest discover'", True, "Ran 14 tests")
+        self.assertFalse(observed.summary()["missing_checks"])
+        for command in ("npm publish", "npm run test --fix", "pytest || true", "sh -c 'echo hello'"):
+            self.assertFalse(may_repair(command, "", self.root))
+        self.assertFalse(may_repair("pytest", "/outside", self.root))
+
+    async def test_successful_repair_reuses_thread_and_unblocks_after_retest(self):
+        rows, calls = await self.simulate([[("pytest", 1)], [(None, None), ("pytest", 0)]], repair=True)
+        self.assertEqual([r["status"] for r in rows], ["completed", "completed"])
+        self.assertEqual(calls, [("api", None), ("api", "api-thread"), ("web", None)])
+        self.assertEqual(rows[0]["verification"]["repair_attempts"], 1)
+        self.assertTrue(rows[0]["verification"]["test_command_passed"])
+
+    async def test_repairs_are_opt_in_limited_and_skip_unknown_or_non_check_failures(self):
+        for command, code, opt, total in [("pytest", 1, False, 1), ("pytest", None, True, 1),
+                                          ("npm publish", 1, True, 1), ("pytest", 1, True, 2)]:
+            rows, calls = await self.simulate([[(command, code)], [("pytest", 1)]], repair=opt)
+            self.assertEqual(len(calls), total)
+            self.assertEqual(rows[1]["status"], "blocked")
+
+    async def test_exact_test_and_build_both_required(self):
+        task = "Run `pytest tests/api` and build the app"
+        for command, expected in [("pytest tests/other", "blocked"), ("pytest tests/api", "completed")]:
+            rows, calls = await self.simulate([[(command, 0), ("npm run build", 0)]], task)
+            self.assertEqual(rows[1]["status"], expected)
 
 if __name__ == "__main__":
     unittest.main()

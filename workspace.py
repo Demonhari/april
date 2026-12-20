@@ -158,6 +158,8 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                 CREATE TABLE IF NOT EXISTS agenda_preferences(
                     owner TEXT PRIMARY KEY, enabled INTEGER, start_hour INTEGER, end_hour INTEGER);
                 CREATE TABLE IF NOT EXISTS agenda_reviews(owner TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS agenda_followups(owner TEXT PRIMARY KEY);
+                CREATE INDEX IF NOT EXISTS agenda_last_message ON messages(chat_id,id DESC);
                 CREATE TABLE IF NOT EXISTS agenda_hidden(
                     owner TEXT, occurrence TEXT, until REAL, PRIMARY KEY(owner,occurrence));
                 CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,

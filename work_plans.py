@@ -151,7 +151,7 @@ class WorkPlans:
         with self.store.lock:
             run, _, row = self._scope(owner, run_id)
             evidence = self.store.db.execute("""SELECT id,label,status,kind,created FROM work_steps
-                WHERE owner=? AND run_id=? AND kind IN ('tool','execution')
+                WHERE owner=? AND run_id=? AND kind IN ('tool','execution','code_projects')
                 AND label NOT LIKE 'work.%' ORDER BY id DESC LIMIT 80""", (owner, run_id)).fetchall()
             if row:
                 result = {"revision": row["revision"], "goal": row["goal"], "items": json.loads(row["items"]),
@@ -188,15 +188,22 @@ class WorkPlans:
             ready = {item["id"] for item in items if item["status"] == "ready_for_review"}
             if status in {"running", "ready_for_review"} and set(target["depends_on"]) - ready:
                 raise ChatError("Resolve the prerequisite steps before advancing this step.")
+            linked = []
             for ident in evidence_ids:
-                evidence = self.store.db.execute("""SELECT status,label,kind FROM work_steps
+                evidence = self.store.db.execute("""SELECT status,label,kind,evidence FROM work_steps
                     WHERE owner=? AND run_id=? AND id=?""", (owner, run_id, ident)).fetchone()
-                if not evidence or evidence["kind"] not in {"tool", "execution"} or evidence["label"].startswith("work."):
+                if not evidence or evidence["kind"] not in {"tool", "execution", "code_projects"} or evidence["label"].startswith("work."):
                     raise ChatError("Evidence must refer to this run's recorded tool or execution results.")
+                linked.append(evidence)
                 if status == "ready_for_review" and evidence["status"] != "complete":
                     raise ChatError("A failed or unfinished receipt cannot support readiness for review.")
             if status == "ready_for_review" and (not observation.strip() or target["evidence_required"] and not evidence_ids):
                 raise ChatError("Describe the observed result and link required evidence before marking it ready for review.")
+            if status == "ready_for_review":
+                from repository_checks import missing_plan_checks
+                missing = missing_plan_checks(target, linked)
+                if missing:
+                    raise ChatError("Link the completed command receipts for " + ", ".join(missing) + " before advancing.")
             previous_state = target["status"]
             target.update(status=status, evidence_ids=list(evidence_ids),
                           observation=json.loads(bounded(observation.strip(), 8000)))

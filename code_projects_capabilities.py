@@ -31,6 +31,9 @@ class CodeProjectsCapabilitiesMixin:
     def remove_code_project(self, ident):
         return self._action(lambda: self.code_projects.remove(self._require(), ident))
 
+    def configure_repository_repair(self, ident, enabled):
+        return self._action(lambda: self.code_projects.set_repair(self._require(), ident, enabled))
+
     def code_projects_readiness(self, ident):
         def action():
             owner = self._require()
@@ -54,7 +57,7 @@ class CodeProjectsCapabilitiesMixin:
                 item = value.get("item") if isinstance(value.get("item"), dict) else {}
                 failed = value.get("status") in {"failed", "interrupted", "blocked", "needs_review"} or item.get("status") in {"failed", "declined"} or item.get("exitCode") not in (None, 0)
                 ledger.step(owner, run_id, str(value.get("label", "Repository"))[:80] + " · " + str(value.get("task", kind)), value,
-                    status="failed" if failed else "running" if value.get("phase") == "started" else "complete", kind="code_projects")
+                    status="failed" if failed else "running" if value.get("phase") in ("started", "repair") else "complete", kind="code_projects")
             activity("Repositories · " + str(value.get("label", ""))[:80] + " · " + str(value.get("task", kind))[:80])
 
         async def approve(value):

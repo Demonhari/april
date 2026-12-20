@@ -171,8 +171,8 @@ class ProjectIntelligenceMixin:
             return True
         return self._action(action)
 
-    def configure_next_steps(self, enabled, start, end, reviews=False):
-        return self._action(lambda: local_agenda.configure(self.store, self._require(), enabled, start, end, reviews))
+    def configure_next_steps(self, enabled, start, end, reviews=False, followups=False):
+        return self._action(lambda: local_agenda.configure(self.store, self._require(), enabled, start, end, reviews, followups))
 
     def hide_next_step(self, key, mode):
         return self._action(lambda: local_agenda.hide(self.store, self._require(), key, mode))

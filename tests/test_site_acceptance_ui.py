@@ -47,6 +47,14 @@ class SiteAcceptanceUITests(BrowserHarness):
         self.assertEqual(self.page.locator("#coding-site-observations img").count(), 0)
         self.assertEqual(self.page.evaluate("uiCalls.filter(c=>c.name==='check_site_pages').length"), 1)
 
+    def test_watch_checks_status_only_and_stops_on_exact_live_commit(self):
+        self.deploy()
+        self.page.locator("#coding-site-watch").click()
+        self.page.wait_for_function("uiCalls.filter(c=>c.name==='site_deployment_status').length===2 && !localBusy")
+        self.assertIn("Watch for", self.page.locator("#coding-site-watch").text_content())
+        self.assertEqual(self.page.evaluate("uiCalls.filter(c=>c.name==='approve_site_deployment').length"), 1)
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='check_site_pages')"))
+
     def test_changed_checks_or_account_cannot_display_a_late_result(self):
         self.deploy()
         self.page.locator("#coding-site-page-checks").fill("/ | Welcome")

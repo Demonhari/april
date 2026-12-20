@@ -53,7 +53,17 @@
         const value=await action(()=>api().export_dependency_bootstrap(false,row.id));
         if(value?.saved&&valid(token))$("code-project-status").textContent=value.next_step;
       };
-      controls.append(ready, setup, remove); card.append(controls); list.append(card);
+      const repair=el("label","check-label"), retry=el("input");
+      retry.type="checkbox"; retry.checked=!!row.repair;
+      retry.disabled=busy||!row.enabled||row.running;
+      retry.onchange=async()=>{
+        const token=generation;
+        retry.disabled=true;
+        const value=await action(()=>api().configure_repository_repair(row.id,retry.checked));
+        if(valid(token)&&!value){retry.checked=!!row.repair;retry.disabled=false;}
+      };
+      repair.append(retry,document.createTextNode("Allow one repair and retest per failed task in this repository session. Uses an extra plan request."));
+      controls.append(ready, setup, remove); card.append(controls,repair); list.append(card);
       if (row.enabled) {
         const label = el("label", "check-label"), check = el("input"); check.type = "checkbox";
         check.checked = selected.has(row.id); check.disabled = busy || row.running; check.dataset.project = row.id;

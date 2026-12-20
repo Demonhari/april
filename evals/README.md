@@ -6,6 +6,8 @@ prompt fingerprints, response status, and elapsed time. It also compares
 explicitly captured APRIL/ChatGPT responses and previous APRIL runs. None of
 these checks produces a percentage of ChatGPT parity.
 
+For the 94-case desktop set, follow [the multi-run comparison workflow](../docs/DESKTOP_WORKFLOWS.md#compare-all-94-non-voice-cases). Check coverage, export a missing-capture checklist, and combine selected runs without making any model requests. A combined review is an independent copy. Delete its chat separately if you want to remove the copy.
+
 ## Run text cases in APRIL
 
 1. Open **Response checks** in the sidebar. Inspect each case's exact prompt,
