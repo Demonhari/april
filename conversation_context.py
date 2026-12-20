@@ -22,6 +22,26 @@ _CONSTRAINT = re.compile(
     r"|(?:മാത്രം|வேண்டும்|மட்டும்|केवल|सिर्फ)", re.I)
 _STEERING = re.compile(r"^(?:use only|keep (?:the|all|my|our)|preserve\b|avoid\b|do not\b|don't\b|"
                        r"make sure\b|the (?:output|format|language|limit) (?:should|must)\b)", re.I)
+# Anchored to the entire utterance. A status question following a new named
+# topic must not pull a previous, unrelated conversation into the new topic.
+_PRIORITY = re.compile(
+    r"^(?:(?:please|let['’]?s|let us|we can|can we|could we)[, ]+)*(?:leave|keep|save|do|put|work on|defer|skip|postpone)"
+    r"\s+[^.!?\n]{1,100}?\s+(?:for (?:now|last|later)|until later|at last|last|later)"
+    r"(?=\s*(?:$|[.!?,]|\n))", re.I)
+_REMAINING = re.compile(
+    r"^(?:so[ ,]+|now[ ,]+)?(?:where (?:are we(?: now)?|did we (?:stop|leave off))|"
+    r"what(?:(?:['’]?s| (?:else )?is) (?:still )?(?:left|remaining|pending|outstanding|missing|unfinished)| (?:else )?remains?)"
+    r"(?: to (?:do|finish|complete|implement))?|what (?:else )?(?:do we|is there to) (?:still )?(?:need to )?(?:do|finish|complete)|"
+    r"(?:how|what) about the (?:rest|others?)|what(?:['’]?s| is) next|"
+    r"ഇനി എന്താണ് ബാക്കി|ഇനി എന്തൊക്കെ ബാക്കിയുണ്ട്|ഇനി എന്ത് ബാക്കി)[?.! ]*$", re.I)
+
+def _progress_request(text):
+    if len(text) > 500:
+        return False
+    remainder = _PRIORITY.sub("", text, count=1).strip(" .!?,\n")
+    parts = re.split(r"[?.!]+\s*", remainder)
+    return bool(remainder) and all(_REMAINING.fullmatch(part) for part in parts if part)
+
 _STATUS = re.compile(r"^(?:(?:what(?:'s| is) (?:the )?(?:status|progress))|(?:any (?:updates?|progress))|"
                      r"(?:how (?:is it going|far along are you|much is left))|"
                      r"(?:are you (?:done|still working))|(?:have you finished))[?.! ]*$", re.I)
@@ -32,7 +52,7 @@ def is_contextual_followup(query):
         return False
     text = query.strip()
     if len(text) <= 500 and len(text.split()) <= 55:
-        return bool(_FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text) or _EXPLICIT_CONTINUATION.search(text))
+        return bool(_progress_request(text) or _PRIORITY.search(text) or _FOLLOWUP.search(text) or _STEERING.search(text) or _STATUS.search(text) or _EXPLICIT_CONTINUATION.search(text))
     # Long explicit continuations can contain important corrections. A stray
     # "this" in a long standalone request is deliberately insufficient.
     return len(text) <= 4000 and len(text.split()) <= 450 and bool(_EXPLICIT_CONTINUATION.search(text) or _STEERING.search(text))
@@ -103,7 +123,7 @@ def retrieval_query(query, messages, *, max_chars=6000):
               "history_rows_examined": 0, "history_limit": 80, "history_truncated": False,
               "retained_constraints": [], "sources": [], "omitted_followup_messages": 0,
               "context_truncated": len(query) > max_chars, "task_anchor": None,
-              "followup_kind": "status" if _STATUS.fullmatch(query.strip()) else "steering" if _STEERING.search(query.strip()) else "continuation",
+              "followup_kind": "status" if _STATUS.fullmatch(query.strip()) or _progress_request(query.strip()) else "steering" if _STEERING.search(query.strip()) or _PRIORITY.search(query.strip()) else "continuation",
               "grants_changed": False,
               "scope": "current conversation; completed user messages only"}
     if len(query) > max_chars or not is_contextual_followup(query):
@@ -133,7 +153,7 @@ def retrieval_query(query, messages, *, max_chars=6000):
         chain.append(index)
         if len(tail) < 2:
             tail.append((index, text, ident))
-        if _CONSTRAINT.search(text) and len(constraints) < 6:
+        if (_CONSTRAINT.search(text) or _PRIORITY.search(text.strip())) and len(constraints) < 6:
             constraints.append((index, text, ident))
     # A substantive opening request can itself contain "this" or "that".
     # When the bounded history contains no standalone anchor, retaining its
@@ -141,7 +161,8 @@ def retrieval_query(query, messages, *, max_chars=6000):
     # collapsing to only "tell me more" and "continue". This remains an exact
     # user quote, with no claim that unavailable earlier context was recovered.
     if anchor is None and chain:
-        candidates = [index for index in reversed(chain) if not _STATUS.fullmatch(previous[index][0].strip())]
+        candidates = [index for index in reversed(chain) if not _STATUS.fullmatch(previous[index][0].strip())
+                      and not _progress_request(previous[index][0].strip())]
         if candidates:
             index = candidates[0]
             anchor = (index, *previous[index])

@@ -12,7 +12,7 @@ from generation import generation_options
 from intelligence_budget import FULL, MINI, NANO, auto_enabled, configure, overview, preview_limits, dollars
 from local_tools import calculate
 from native_secrets import secret_prompt
-from project_access import PROJECTS, MODELS, ProjectSession
+from project_access import PROJECTS, MODELS, ProjectSession, shared_estimate
 
 PROTECTED = re.compile(
     r"\b(?:my|mine|me|our|we|us|I|gmail|inbox|calendar|contacts?|emails?|password|credential|"
@@ -58,7 +58,9 @@ def pick_model(route, quality, text, options, materials):
     if (len(text) > 800 or materials or options.get("mode") in ("code", "work", "research")
             or re.search(r"\b(?:design|architecture|debug|proof|prove|analyse|analyze|optimi[sz]e|trade-?offs)\b", text, re.I)):
         return FULL
-    if route == "free" and len(text) < 96 and re.match(r"^(define|what is|translate)\b", text, re.I):
+    if route == "free" and len(text) < 96 and re.fullmatch(
+            r"(?:(?:can|could|would) you )?(?:please )?(?:define|what is|translate) [^?!.;]+[?!.]?", text, re.I
+    ) and not re.search(r"\b(?:compare|and|then|why)\b", text, re.I):
         return NANO
     return MINI
 
@@ -88,6 +90,37 @@ def turn_labels(store, owner, chat_id):
 
 
 class ProjectIntelligenceMixin:
+    def ask_ai_pc(self, account_scope, text):
+        """Independent scratch question. Never consume the composer, stored context or tools."""
+        import asyncio
+        import hashlib
+        import pc_inference
+
+        with self.guard:
+            owner = self.owner
+            if (not owner or self._private_view_chat or self._voice_context
+                    or account_scope != hashlib.sha256(owner.encode()).hexdigest()):
+                return {"error": "Open the AI PC panel from your current signed-in account."}
+            if not isinstance(text, str) or CREDENTIAL.search(text):
+                return {"error": "Remove credentials from the AI PC question."}
+            if self._pc_request_active:
+                return {"error": "An AI PC question is already running."}
+            self._pc_request_active = True
+            generation = self._project_keys.generation
+        try:
+            answer = asyncio.run(pc_inference.ask(text))
+            with self.guard:
+                if owner != self.owner or self._private_view_chat or generation != self._project_keys.generation:
+                    return {"error": "The account or session changed. The response was discarded."}
+                return {"value": answer}
+        except ChatError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            return {"error": "The AI PC request could not finish."}
+        finally:
+            with self.guard:
+                self._pc_request_active = False
+
     def intelligence_usage(self):
         def action():
             owner = self._require()
@@ -138,8 +171,8 @@ class ProjectIntelligenceMixin:
             return True
         return self._action(action)
 
-    def configure_next_steps(self, enabled, start, end):
-        return self._action(lambda: local_agenda.configure(self.store, self._require(), enabled, start, end))
+    def configure_next_steps(self, enabled, start, end, reviews=False):
+        return self._action(lambda: local_agenda.configure(self.store, self._require(), enabled, start, end, reviews))
 
     def hide_next_step(self, key, mode):
         return self._action(lambda: local_agenda.hide(self.store, self._require(), key, mode))
@@ -217,7 +250,7 @@ class ProjectIntelligenceMixin:
                     or not options.get("auto_route") or not auto_enabled(self.store, owner)):
                 route = "chatgpt"
             else:
-                route = "free" if plain and not in_project and standalone_public(text) else "private"
+                route = "free" if plain and not in_project and not PROTECTED.search(text) and standalone_public(text) else "private"
         if route == "chatgpt":
             return {"route": route}, options
         if not normal:
@@ -230,7 +263,13 @@ class ProjectIntelligenceMixin:
         limits = preview_limits(self.store, owner)
         if not limits["active"]:
             raise ChatError("Confirm your API grant and renewal in Intelligence & Usage first.")
-        return {"route": route, "model": selected_model,
+        estimate = None
+        if route == "free":
+            estimate = shared_estimate(selected_model, text)
+            remaining = limits["remaining_tokens"][estimate["pool"]]
+            if estimate["tokens"] > remaining or estimate["hold"] > limits["left"]:
+                limits["warnings"].append("This request exceeds a safety limit. Reduce the message or review your route.")
+        return {"route": route, "model": selected_model, "estimate": estimate,
                 "focused": route == "private" and plain and not in_project and focused_question(text),
                 "warnings": limits["warnings"], "left": limits["left"]}, options
 

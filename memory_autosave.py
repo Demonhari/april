@@ -33,6 +33,24 @@ _UNITS = re.compile(
 )
 
 
+_DIRECT_PREFERENCES = {
+    "response language": re.compile(
+        r"(?:please )?(?:always )?(?:reply|respond|answer) in (?:the )?same language (?:as (?:my (?:message|question)|me)|I (?:write in|use|speak))"
+        r"|(?:please )?(?:always )?match (?:my language|the language of my (?:question|message))"
+        r"|ഞാൻ ഉപയോഗിക്കുന്ന ഭാഷയിൽ (?:തന്നെ )?മറുപടി (?:തരണം|വേണം)", re.I),
+    "response style": re.compile(
+        r"(?:please )?(?:always )?keep (?:your |the )?(?:replies|answers|responses|explanations) "
+        r"(?:short|concise|brief|detailed|step[- ]by[- ]step)", re.I),
+    "comparison format": re.compile(
+        r"(?:please )?(?:always )?use (?:a table|tables) (?:when comparing|for comparisons)", re.I),
+}
+
+
+def direct_preference(text):
+    value = text.strip().rstrip(".!")
+    return next((key for key, pattern in _DIRECT_PREFERENCES.items() if pattern.fullmatch(value)), None)
+
+
 def memory_opted_out(text):
     return isinstance(text, str) and bool(_OPT_OUT.search(text))
 
@@ -44,6 +62,8 @@ def eligible_preference(candidate, source):
             or source.strip() != candidate.get("content") or len(source.strip()) > 400):
         return False
     text, key = source.strip(), candidate.get("key")
+    if direct_preference(text) == key and key:
+        return True
     formats = {"comparison format": r"comparisons in tables",
                "date format": r"dates in (?:DD/MM/YYYY|MM/DD/YYYY|YYYY-MM-DD) format",
                "time format": r"(?:12|24)[ -]hour time",

@@ -219,12 +219,16 @@
     const value = await action(() => api().check_site_pages(id, checks));
     if (!same(stamp) || checkStamp !== checkEpoch || deployment?.deploy_id !== id) return;
     if (!value) { $("coding-site-observation-status").textContent = "No new website observations were recorded."; return; }
-    $("coding-site-observation-status").textContent = `${value.all_matched ? "All expected phrases observed" : "Some expected phrases were not observed"} · commit ${value.commit}. ${value.note}`;
+    $("coding-site-observation-status").textContent = `${value.all_matched ? "All requested page checks passed" : "Some requested items were not observed or need review"} · commit ${value.commit}. ${value.note}`;
     const table = el("table"), head = el("tr"), rows = el("tbody");
     for (const name of ["Page", "Expected text", "Observation"]) head.append(el("th", "", name));
     const thead = el("thead"); thead.append(head); table.append(thead, rows);
     for (const check of value.checks || []) {
-      const row = el("tr"); row.append(el("td", "", check.path), el("td", "", (check.kind && check.kind !== "text" ? check.kind + " · " : "") + check.text), el("td", "", check.matched ? "Observed" : "Not observed")); rows.append(row);
+      const row = el("tr");
+      const observation = check.controls_incomplete ? "Partial control list · inspect the page" :
+        check.matched ? "Observed" : check.text_truncated ? "Partial page text · inspect the page" : "Not observed";
+      row.append(el("td", "", check.path), el("td", "", (check.kind && check.kind !== "text" ? check.kind + " · " : "") + check.text), el("td", "", observation));
+      rows.append(row);
     }
     $("coding-site-observations").append(table);
   };

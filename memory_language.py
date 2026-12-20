@@ -21,6 +21,11 @@ def words(value):
 
 
 CONCEPTS = {
+    "repository": {"repo", "repos", "repository", "repositories", "റിപ്പോസിറ്ററി"},
+    "release": {"deploy", "deployed", "deployment", "releases", "release", "വിന്യാസം"},
+    "blocker": {"blocker", "blockers", "obstacle", "obstacles", "blocked", "തടസ്സം"},
+    "priority": {"priorities", "priority", "മുൻഗണന"},
+    "decision": {"decide", "decided", "decision", "decisions", "തീരുമാനം", "തീരുമാനങ്ങൾ"},
     "response": {"answer", "answers", "response", "responses", "reply", "replies", "பதில்", "பதில்கள்", "பதில்களை", "pathil", "pathilgal", "മറുപടി", "മറുപടികൾ", "മറുപടികള്", "ഉത്തരം", "ഉത്തരങ്ങൾ", "പറയണം", "marupadi", "जवाब", "उत्तर"},
     "language": {"language", "மொழி", "மொழியில்", "mozhi", "ഭാഷ", "ഭാഷയിൽ", "bhasha", "भाषा"},
     "tamil": {"tamil", "தமிழ்", "தமிழில்", "tamizh", "തമിഴ്", "തമിഴിൽ", "തമിഴിലല്ല", "तमिल"},

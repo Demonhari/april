@@ -8,6 +8,44 @@
   document.body.append(panel);
   let scope = null, generation = 0, active = null, baseline = null;
   const same = stamp => stamp === generation && state.connected;
+  const filter = el("select"), batch = el("button", "", "Select 10 text cases");
+  filter.id = "response-eval-filter";
+  filter.setAttribute("aria-label", "Case group");
+  for (const [key,title] of [["desktop","Non-voice"],["text","Text"],["memory","Memory"],["tool","Tools"],
+                              ["artifact","Files"],["evidence","Evidence"],["all","All cases"]]) {
+    filter.append(new Option(title,key));
+  }
+  const summary = el("p","caption"), toolbar=el("div","section-row");
+  batch.id = "response-eval-batch";
+  summary.id = "response-eval-count";
+  summary.setAttribute("role","status");
+  toolbar.append(filter,batch);
+  $("response-eval-cases").before(toolbar,summary);
+  let page=0;
+  function updateFilter() {
+    const eligible = [];
+    let shown=0;
+    for (const row of $("response-eval-cases").children){
+      const checkbox=row.querySelector("input"), voice=row.dataset.voice==="yes";
+      row.hidden=filter.value!=="all"&&(voice||(filter.value!=="desktop"&&row.dataset.kind!==filter.value));
+      if(row.hidden){checkbox.checked=false;continue;}
+      shown++;
+      if(!checkbox.disabled)eligible.push(checkbox);
+    }
+    const selected=eligible.filter(input=>input.checked).length;
+    summary.textContent=shown+" cases · "+eligible.length+" runnable · "+(shown-eligible.length)+" manual · "+selected+" selected";
+    batch.hidden=!eligible.length;
+    if(eligible.length)batch.textContent="Select text cases "+(page+1)+"–"+Math.min(page+10,eligible.length);
+    return eligible;
+  }
+  filter.onchange=()=>{page=0;updateFilter();};
+  batch.onclick=()=>{
+    const eligible=updateFilter();
+    eligible.forEach((input,i)=>{input.checked=i>=page&&i<page+10;});
+    page=page+10<eligible.length?page+10:0;
+    updateFilter();
+  };
+  $("response-eval-cases").onchange=updateFilter;
   $("response-eval-close").onclick = () => panel.close();
   open.onclick = async () => {
     panel.showModal(); const stamp = generation;
@@ -16,6 +54,8 @@
     const root = $("response-eval-cases"); root.replaceChildren();
     for (const item of value.cases || []) {
       const row = el("details", "section-card"), heading = el("summary"), checkbox = el("input"), label = el("label", "", item.id.replace(/_/g, " "));
+      row.dataset.kind=item.kind||(item.live_text?"text":"tool");
+      row.dataset.voice=/^(?:real_time_audio_|realtime_)/.test(item.id)?"yes":"no";
       checkbox.type = "checkbox"; checkbox.value = item.id; checkbox.disabled = !item.live_text; checkbox.dataset.liveText = item.live_text ? "yes" : "no";
       label.prepend(checkbox); heading.append(label, document.createTextNode(item.live_text ? "" : " · manual capture"));
       row.append(heading, el("pre", "evidence-json", JSON.stringify(item.history, null, 2)), el("p", "", item.prompt));
@@ -25,6 +65,8 @@
       for (const criterion of item.review || []) row.append(el("p", "caption", criterion));
       root.append(row);
     }
+    page=0;
+    updateFilter();
     await refresh(); paint();
   };
   async function refresh() {
@@ -119,6 +161,7 @@
   }
   $("response-eval-run").onclick = async () => {
     const stamp = generation, selected = [...$("response-eval-cases").querySelectorAll("input:checked")].map(input => input.value);
+    if (selected.length>10) { $("response-eval-message").textContent="Select at most ten text cases per run."; return; }
     if (!selected.length) { $("response-eval-message").textContent = "Select at least one text case."; return; }
     const value = await action(() => api().run_response_evaluation(selected, model(), genOptions().effort));
     if (value?.id && same(stamp)) { active = value.id; $("response-eval-message").textContent = "Evaluation started. Refresh saved runs to review completed captures. Stop evaluation cancels the current request and retains partial output."; await refresh(); }
@@ -128,7 +171,7 @@
   $("response-eval-clear-baseline").onclick = async () => { baseline = null; $("response-eval-baseline").textContent = ""; if (active) await show(active); };
   function paint() {
     const identity = state.connected ? capabilities().account_scope || state.email : "";
-    if (identity !== scope) { scope = identity; generation++; active = baseline = null; panel.close(); for (const id of ["response-eval-cases", "response-eval-runs", "response-eval-report", "response-eval-message", "response-eval-baseline"]) $(id).replaceChildren(); }
+    if (identity !== scope) { filter.value="desktop";summary.textContent="";page=0;scope = identity; generation++; active = baseline = null; panel.close(); for (const id of ["response-eval-cases", "response-eval-runs", "response-eval-report", "response-eval-message", "response-eval-baseline"]) $(id).replaceChildren(); }
     open.disabled = !state.connected || localBusy;
     $("response-eval-model").textContent = "Selected model: " + model() + " · thinking: " + (genOptions().effort || "auto");
     $("response-eval-run").disabled = !state.connected || localBusy || state.busy || !state.models?.length;

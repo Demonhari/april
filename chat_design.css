@@ -516,3 +516,12 @@ body.intel-independent :is(#model-picker, #model, #refresh) { display: none !imp
   .intel-answer { font-size: 18px; }
   .intel-question { margin-top: 5px; font-size: 14px; }
 }
+
+#pc-panel summary { cursor: pointer; font-weight: 550; }
+#pc-question { width: 100%; box-sizing: border-box; resize: vertical; }
+#pc-answer { max-height: 34vh; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; line-height: 1.55; }
+#pc-answer:empty { display: none; }
+@media (max-width: 620px) {
+  .agenda-hint:not([hidden]) { flex-wrap: wrap; gap: 4px 8px; }
+  .agenda-hint span { flex: 1 0 100%; }
+}

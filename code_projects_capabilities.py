@@ -52,7 +52,7 @@ class CodeProjectsCapabilitiesMixin:
             kind = value.get("kind", "")
             if kind in {"tool", "plan", "diff", "agent", "repository_task", "input_needed"}:
                 item = value.get("item") if isinstance(value.get("item"), dict) else {}
-                failed = value.get("status") in {"failed", "interrupted", "blocked"} or item.get("status") in {"failed", "declined"} or item.get("exitCode") not in (None, 0)
+                failed = value.get("status") in {"failed", "interrupted", "blocked", "needs_review"} or item.get("status") in {"failed", "declined"} or item.get("exitCode") not in (None, 0)
                 ledger.step(owner, run_id, str(value.get("label", "Repository"))[:80] + " · " + str(value.get("task", kind)), value,
                     status="failed" if failed else "running" if value.get("phase") == "started" else "complete", kind="code_projects")
             activity("Repositories · " + str(value.get("label", ""))[:80] + " · " + str(value.get("task", kind))[:80])

@@ -127,18 +127,41 @@ class ProductionCapabilitiesMixin:
                     "next_step": "Run the saved program with Python 3.11+ in Terminal. Review its displayed command and type SET UP to install. Then return here and enable Local work."}
         return self._action(action)
 
-    def export_dependency_bootstrap(self, allow_scripts=False):
+    def export_dependency_bootstrap(self, allow_scripts=False, project_id=None):
         def action():
             owner = self._require()
-            plan = setup_bootstrap.dependency_plan(self.code_workspace, owner, allow_scripts)
+            scope = None
+            if project_id is not None:
+                if allow_scripts is not False:
+                    raise ChatError("Per-repository setup requires install scripts to remain disabled.")
+                scope = self.code_projects.scope(owner, [project_id])
+
+            def prepare():
+                if self._require() != owner:
+                    raise ChatError("The signed-in account changed. Review setup again.")
+                if scope is None:
+                    return setup_bootstrap.dependency_plan(self.code_workspace, owner, allow_scripts)
+                with self.code_projects.lock:
+                    self.code_projects.revalidate(owner, scope)
+                    if project_id in self.code_projects.leases:
+                        raise ChatError("Wait for this repository task to finish.")
+                    project = self.code_projects.require(owner, project_id)
+                    return setup_bootstrap.repository_dependency_plan(project.agent._require(owner))
+
+            plan = prepare()
             if not self._confirm_native("Save dependency setup program?", setup_bootstrap.summary(plan)):
                 return False
             # Rebuild after approval; a changed manifest invalidates this review.
-            current = setup_bootstrap.dependency_plan(self.code_workspace, owner, allow_scripts)
-            if any(current[key] != plan[key] for key in ("workspace", "identity", "manifests", "recipes")):
-                raise ChatError("The project changed during review. Prepare setup again.")
+            def recheck():
+                current = prepare()
+                if any(current[key] != plan[key] for key in ("workspace", "identity", "manifests", "recipes")):
+                    raise ChatError("The project changed during review. Prepare setup again.")
+            recheck()
             path = self._pick("SAVE", save_filename="april-setup-dependencies.py")
-            if path is None or not self._save_bytes(path, setup_bootstrap.program(plan)):
+            if path is None:
+                return False
+            recheck()
+            if not self._save_bytes(path, setup_bootstrap.program(plan)):
                 return False
             return {"saved": True, "name": path.name, "manifest_hashes": plan["manifests"],
                     "next_step": "Run the saved program with Python 3.11+ in Terminal. It checks the reviewed manifests and asks before downloading. Return here to check readiness and run a project test."}

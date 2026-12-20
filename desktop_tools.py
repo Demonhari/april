@@ -51,9 +51,12 @@ DESKTOP_TOOLS = [{"type": "namespace", "name": "desktop", "description":
     "Every write, button action, window switch and screenshot requires native approval. "
     "Never enter credentials. Only use IDs and the token from the latest snapshot.", "tools": [
     _function("applications", "List only the explicitly granted native applications.", {}),
+    _function("find_windows", "Look for a title across already selected Mac apps without switching apps. Use the application ID and refresh windows before selecting.", {"query": {"type": "string"}}),
     _function("find_applications", "Find explicitly granted apps by name or bundle ID and read their current window titles, without switching applications or expanding access.", {"query": {"type": "string"}}),
     _function("select_application", "Switch to a granted application after native review.", {"application": {"type": "string"}}),
     _function("snapshot", "Read a bounded Accessibility tree for the selected app window.", {}),
+    _function("map_controls", "Find multiple visible controls together in one fresh snapshot before a multi-field workflow. Supply distinct exact labels. Does not type, submit or click.",
+              {"labels": {"type": "array", "items": {"type": "string"}}}),
     _function("find_controls", "Find current controls by label and role words in the selected window. Start at offset zero and follow next_offset; only the returned snapshot token and IDs are current. Inspect ambiguity before acting.", {"query": {"type": "string"}, "offset": {"type": "integer"}}),
     _function("recover", "Read fresh selected-window evidence after a stale or uncertain action. Invalidates old controls, never retries an action and preserves uncertainty.", {}),
     _function("windows", "List windows in the selected application only.", {}),
@@ -150,6 +153,7 @@ class DesktopSession:
         nodes, queue, seen = [], [(root, 0)], set()
         # Bounds prevent large app trees from blocking the native host.
         deadline, text_budget, visited = self.clock() + 8, 24000, 0
+        omitted = False
         while queue and len(nodes) < 160 and visited < offset + 350 and self.clock() < deadline:
             ref, depth = queue.pop(0)
             visited += 1
@@ -161,12 +165,19 @@ class DesktopSession:
             if _sensitive(info):
                 continue
             if depth < 12 and text_budget > 0:
-                queue.extend((child, depth + 1) for child in self.adapter.children(ref)[:60])
+                children = self.adapter.children(ref)
+                omitted |= len(children) > 60
+                queue.extend((child, depth + 1) for child in children[:60])
+            else:
+                omitted = True
             if visited <= offset or not all(term in (str(info.get("label", "")) + " " + str(info.get("role", ""))).casefold() for term in terms):
                 continue
             exposed = {key: info[key] for key in ("role", "label", "value", "enabled", "actions", "editable") if key in info}
             for key in ("label", "value"):
-                exposed[key] = str(exposed.get(key, ""))[:min(1500, max(0, text_budget))]
+                raw = str(exposed.get(key, ""))
+                exposed[key] = raw[:min(1500, max(0, text_budget))]
+                if key == "label" and exposed[key] != raw:
+                    omitted = True
                 text_budget -= len(exposed[key])
             ident = len(nodes) + 1
             self._elements[ident] = (ref, _signature(info))
@@ -181,7 +192,7 @@ class DesktopSession:
             nodes.sort(key=lambda row: (" ".join(row.get("label", "").casefold().split()) != phrase, row.get("enabled") is False))
         self._ambiguous = {row["id"] for row in nodes if row["ambiguous"]}
         return {"application": self.application["name"], "window": self._window[1].get("label", ""),
-            "guide_enabled": self.guide is not None, "snapshot": self._snapshot_id, "controls": nodes, "truncated": bool(queue),
+            "guide_enabled": self.guide is not None, "snapshot": self._snapshot_id, "controls": nodes, "truncated": omitted or bool(queue),
             "coverage": {"offset": offset, "examined": max(0, visited - offset),
                 "next_offset": visited if queue and offset < visited <= 2000 else None},
             **({"query": query, "matches_in_range": len(nodes)} if query is not None else {}),
@@ -292,6 +303,10 @@ class DesktopSession:
                 return self._list_windows()
             if name == "snapshot":
                 return self._snapshot()
+            if name == "map_controls":
+                from control_map import map_controls, validate_labels
+                labels = validate_labels(args.get("labels"), DesktopError)
+                return map_controls(self._snapshot(), labels)
             if name == "find_controls":
                 return self._snapshot(args["query"], args["offset"])
             if name == "recover":
@@ -375,7 +390,7 @@ class DesktopSession:
                 raise DesktopError("Invalid desktop tool arguments.")
             name = str(call.get("name", "")).removeprefix("desktop.")
             args = json.loads(call.get("arguments", "{}"))
-            allowed = {"snapshot": set(), "recover": set(), "find_controls": {"query", "offset"}, "windows": set(), "select_window": {"window"},
+            allowed = {"snapshot": set(), "recover": set(), "map_controls": {"labels"}, "find_controls": {"query", "offset"}, "windows": set(), "select_window": {"window"},
                 "point_at": {"snapshot", "element", "cue"},
                 "act": {"snapshot", "element", "action"}, "set_text": {"snapshot", "element", "text"}, "screenshot": set()}
             if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
@@ -484,7 +499,8 @@ class AppleAccessibility:
         error, count = self.ax.AXUIElementGetAttributeValueCount(ref, "AXChildren", None)
         if error != 0 or not count:
             return []
-        error, values = self.ax.AXUIElementCopyAttributeValues(ref, "AXChildren", 0, min(60, count), None)
+        # Fetch a single lookahead element so the caller can flag omissions.
+        error, values = self.ax.AXUIElementCopyAttributeValues(ref, "AXChildren", 0, min(61, count), None)
         return list(values or []) if error == 0 else []
 
     def act(self, ref, action):

@@ -185,6 +185,7 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
         self.email = None
         self.models = []
         self._project_wait = ""
+        self._pc_request_active = False
         self.busy = False
         self._signin_cancel = threading.Event()
         self._signin_url = None
@@ -1731,13 +1732,15 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
                     try:
                         from work_continuation import continuation_prompt,safe_options
                         saved=ledger.continuation(owner,chat_id,run_id)
-                        blocked=(task_checkpoint.get("status") in {"blocked","awaiting_approval","awaiting_review"}
+                        from work_review import review_run
+                        recovery = review_run(ledger, owner, run_id)["recovery"]
+                        blocked=(recovery["requires_review"] or task_checkpoint.get("status") in {"blocked","awaiting_approval","awaiting_review"}
                                  or ledger.unresolved_receipts(owner,chat_id)["count"]>0)
                         reason=automatic_continuation(options,saved["checkpoint"],options["_automation"],
                             cancelled=running.cancelled,blocked=blocked)
                         if reason is None:
                             ledger.step(owner,run_id,"Continue authorized task",{"next_segment":saved["checkpoint"]["segment"]+1},kind="continuation")
-                            result=self._start(chat_id,continuation_prompt(saved["checkpoint"]),model,safe_options(options),
+                            result=self._start(chat_id,continuation_prompt(saved["checkpoint"], recovery),model,safe_options(options),
                                 work_id=options.get("work_id"),resume_run_id=run_id,_automation=options["_automation"])
                             if result.get("error"):self.error=result["error"]
                             else:continued=True

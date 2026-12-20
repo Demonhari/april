@@ -13,7 +13,7 @@ import threading
 import uuid
 
 from chat import ChatError
-from execution import CodexAgent, ExecutionError
+from execution import CodexAgent, ExecutionError, MAX_TEXT
 from local_tools import _function
 from work_engine import bounded
 
@@ -206,6 +206,9 @@ class CodeProjects:
                                 for dependency in row["depends_on"]]
                 prompt = (row["task"] + "\n\nThis is one task in a coordinated repository run. Work only in your own authorized folder. "
                           "Do not access another repository, publish, install dependencies or widen permissions. "
+                          "Check the repository manifest and lockfile before building. If a command fails, "
+                          "diagnose the failure, make only in-scope repairs, then rerun that exact check "
+                          "in the same working directory. Unresolved failures block dependents. "
                           "Report observed commands, exit codes, changed files and remaining blockers. "
                           "A completed agent turn is not proof that tests passed.")
                 if dependencies:
@@ -216,19 +219,42 @@ class CodeProjects:
                 diff_events = 0
                 command_count = 0
                 failed_commands = 0
+                outstanding = {}
+                unattributed = unknown = 0
 
                 def on_event(value):
-                    nonlocal diff_events, command_count, failed_commands
+                    nonlocal diff_events, command_count, failed_commands, unattributed, unknown
                     current()
                     item = value.get("item") if isinstance(value.get("item"), dict) else {}
-                    if value.get("kind") == "tool" and value.get("phase") == "completed" and type(item.get("exitCode")) is int:
+                    code = item.get("exitCode")
+                    if (value.get("kind") == "tool" and value.get("phase") == "completed"
+                            and (item.get("type") == "commandExecution" or type(code) is int)):
                         receipt_id = item.get("id")
                         receipt_key = (str(value.get("thread_id", ""))[:200], receipt_id) if isinstance(receipt_id, str) else None
                         if receipt_key is None or receipt_key not in receipt_ids:
                             if receipt_key is not None:receipt_ids.add(receipt_key)
                             command_count += 1
-                            failed_commands += int(item["exitCode"] != 0)
-                            command_receipts.append(json.loads(bounded({"command": str(item.get("command", ""))[:2000], "exit_code": item["exitCode"]}, 6000)))
+                            uncertain = type(code) is not int or (code == 0 and item.get("status") in ("failed", "declined", "cancelled"))
+                            failed_commands += int(type(code) is int and code != 0)
+                            # Compare before receipt redaction. A truncated or
+                            # already redacted identity cannot prove a rerun.
+                            command = item.get("command")
+                            cwd = item.get("cwd", "")
+                            if (isinstance(command, str) and command.strip() and isinstance(cwd, str)
+                                    and max(len(command), len(cwd)) < MAX_TEXT
+                                    and "[redacted]" not in command and "[redacted]" not in cwd):
+                                signature = (command, cwd)
+                                if uncertain or code:
+                                    outstanding[signature] = "unknown" if uncertain else "failed"
+                                else:
+                                    outstanding.pop(signature, None)
+                            elif uncertain:
+                                unknown += 1
+                            elif code:
+                                unattributed += 1
+                            command_receipts.append(json.loads(bounded({
+                                "command": str(command or "")[:2000], "exit_code": code if type(code) is int else None,
+                                "uncertain": uncertain}, 6000)))
                             del command_receipts[:-20]
                     if value.get("kind") == "diff":diff_events += 1
                     event({**value, "project": ident, "label": project.label, "task": row["id"]})
@@ -265,9 +291,16 @@ class CodeProjects:
                 except Exception:
                     result = {"id": row["id"], "project": ident, "label": project.label,
                               "status": "failed", "error": "The repository task could not finish. Inspect its saved activity before retrying."}
+                unknown += sum(status == "unknown" for status in outstanding.values())
+                remaining = sum(status == "failed" for status in outstanding.values()) + unattributed
+                if (remaining or unknown) and result["status"] == "completed" and not result.get("error"):
+                    result["status"] = "needs_review"
+                    result["error"] = ("A command failed or has an unknown outcome. Inspect the command and dependency setup, "
+                                       "correct the cause and rerun the same check before continuing.")
                 result["verification"] = {"commands_observed": command_count, "nonzero_exits": failed_commands,
                     "recent_commands": command_receipts, "commands_truncated": command_count > len(command_receipts),
-                    "diff_events": diff_events, "tests_verified": False,
+                    "diff_events": diff_events, "tests_verified": False, "unresolved_nonzero": remaining,
+                    "unresolved_unknown": unknown,
                     "note": "These are observed command exits, not inferred test coverage. Nonzero exits may be intentional; review their purpose and later results. No observed commands means validation has not been demonstrated."}
                 event({"kind": "repository_task", "phase": "completed", **result})
                 return result
@@ -321,7 +354,7 @@ CODE_PROJECT_TOOLS = [{"type": "namespace", "name": "code_projects",
     "description": "Separately selected local repositories, each with its own restricted Codex runtime. Use a bounded dependency graph for coordinated changes.",
     "tools": [
         _function("list", "List only repositories explicitly selected for this turn.", {}),
-        _function("run", "Run up to six repository tasks. Independent repositories can run concurrently; dependencies wait for successful agent completion. Inspect real command evidence before claiming verification.", {
+        _function("run", "Run up to six repository tasks. Independent repositories can run concurrently; dependencies wait for successful agent completion and no unresolved nonzero exits. Inspect real command evidence before claiming verification.", {
             "tasks": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                 "properties": {"id": {"type": "string"}, "project": {"type": "string"}, "task": {"type": "string"},
                                "depends_on": {"type": "array", "items": {"type": "string"}}},

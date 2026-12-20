@@ -6,7 +6,7 @@
   dialog.innerHTML = `<div class="dialog-head"><h2 id="code-projects-title">Repository tasks</h2><button id="code-projects-close">Close</button></div>
     <div class="dialog-body"><p class="note">Select up to three distinct project folders. Each gets its own restricted Local work runtime. Select the repositories again in Turn tools for each request.</p>
     <div class="section-row"><label class="stack-field grow">Repository label<input id="code-project-label" maxlength="80" placeholder="Frontend, API or shared package"></label><button id="code-project-add">Choose and enable repository</button></div>
-    <p class="caption">Independent tasks can run together. Tasks that depend on another repository wait for its agent result. Review actual command evidence in Activity before accepting the work. Network access and publication stay disabled.</p>
+    <p class="caption">Independent tasks can run together. Tasks that depend on another repository wait for its result and any unresolved command failures. Prepare dependencies exports a reviewed program for that folder. Review actual command evidence in Activity before accepting the work. Network access and publication stay disabled.</p>
     <p id="code-project-status" class="note" role="status"></p><div id="code-project-list"></div></div>`;
   document.body.append(dialog);
   const open = el("button", "", "Repository tasks"); open.id = "code-projects-open";
@@ -46,7 +46,14 @@
         if (value && valid(token)) $("code-project-status").textContent = value.next_step || value.setup_error || "Runtime checked.";
       };
       remove.onclick = async () => { const token = generation; const value = await action(() => api().remove_code_project(row.id)); if (value && valid(token)) { selected.delete(row.id); last = ""; paint(); } };
-      controls.append(ready, remove); card.append(controls); list.append(card);
+      const setup=el("button","","Prepare dependencies");
+      setup.disabled=busy||!row.enabled||row.running;
+      setup.onclick=async()=>{
+        const token=generation;
+        const value=await action(()=>api().export_dependency_bootstrap(false,row.id));
+        if(value?.saved&&valid(token))$("code-project-status").textContent=value.next_step;
+      };
+      controls.append(ready, setup, remove); card.append(controls); list.append(card);
       if (row.enabled) {
         const label = el("label", "check-label"), check = el("input"); check.type = "checkbox";
         check.checked = selected.has(row.id); check.disabled = busy || row.running; check.dataset.project = row.id;

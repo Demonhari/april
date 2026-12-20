@@ -52,6 +52,34 @@ def _cell(value):
     return "" if value is None else str(value)
 
 
+def _line_width(value):
+    from unicodedata import combining, east_asian_width
+    return sum(2 if east_asian_width(char) in ("W", "F") else 1
+               for char in value if not combining(char))
+
+
+def _column_shares(rows):
+    """Reserve a readable floor per column, then distribute by text pressure."""
+    import math
+    widths = [math.sqrt(min(80, max(4, max(_line_width(line) for value in column
+                                             for line in _cell(value).split("\n")))))
+              for column in zip(*rows)]
+    total = sum(widths)
+    return [.4 / len(widths) + .6 * width / total for width in widths]
+
+
+def _display(value):
+    if isinstance(value, dict):
+        return _cell(value.get("value", ""))  # formula results are unknown
+    return _cell(value)
+
+
+def _wrapped_lines(value, width, points):
+    import math
+    capacity = max(1, (width - 2) * 10 / points)
+    return sum(max(1, math.ceil(_line_width(line) / capacity)) for line in _display(value).split("\n"))
+
+
 def render_file(spec, assets=None):
     fmt = spec["format"]
     if fmt in ("txt", "md"):
@@ -85,11 +113,12 @@ def render_file(spec, assets=None):
         for name in ("Title","Heading 1","Heading 2","Heading 3"):
             doc.styles[name].font.color.rgb=RGBColor.from_string(design["accent"])
             doc.styles[name].font.name=design["font"]
-        doc.add_heading(spec["title"], 0)
+        doc.styles["Normal"].paragraph_format.widow_control = True
+        doc.add_heading(spec["title"], 0).paragraph_format.keep_with_next = True
         for block in _blocks(spec):
             kind = block["type"]
             if kind == "heading":
-                doc.add_heading(block["text"], block["level"])
+                doc.add_heading(block["text"], block["level"]).paragraph_format.keep_with_next = True
             elif kind in {"paragraph","quote"}:
                 paragraph=doc.add_paragraph(block["text"],style="Quote" if kind=="quote" else None)
                 paragraph.alignment={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,"right":WD_ALIGN_PARAGRAPH.RIGHT,"justify":WD_ALIGN_PARAGRAPH.JUSTIFY}[block.get("align","left")]
@@ -103,13 +132,20 @@ def render_file(spec, assets=None):
             elif kind == "table":
                 table = doc.add_table(rows=1, cols=len(block["headers"]))
                 table.style = "Table Grid"
+                table.autofit = False
+                shares = _column_shares([block["headers"], *block["rows"]])
+                for column, first, share in zip(table.columns, table.rows[0].cells, shares):
+                    column.width = first.width = Inches((width - 2 * design["margin"]) * share)
                 repeat=OxmlElement("w:tblHeader");table.rows[0]._tr.get_or_add_trPr().append(repeat)
                 for cell, text in zip(table.rows[0].cells, block["headers"]):
                     cell.text = text
                     for run in cell.paragraphs[0].runs:
                         run.bold = True
                 for values in block["rows"]:
-                    for cell, value in zip(table.add_row().cells, values):
+                    added = table.add_row()
+                    if max(len(_cell(v)) for v in values) <= 180:
+                        added._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+                    for cell, value in zip(added.cells, values):
                         cell.text = _cell(value)
                 doc.add_paragraph()
             elif kind == "image":
@@ -117,6 +153,7 @@ def render_file(spec, assets=None):
                 image_width = min(width-2*design["margin"], size[0]/max(size[1],1)*5.5)
                 doc.add_picture(io.BytesIO(data), width=Inches(image_width))
                 if block["caption"]:
+                    doc.paragraphs[-1].paragraph_format.keep_with_next = True
                     doc.add_paragraph(block["caption"], style="Caption")
         doc.save(buf)
     elif fmt == "pdf":
@@ -167,7 +204,9 @@ def render_file(spec, assets=None):
                 story.append(PageBreak())
             elif kind=="table":
                 values=[[para(v) for v in block["headers"]]]+[[para(v) for v in row] for row in block["rows"]]
-                table=Table(values,colWidths=[width/len(block["headers"])]*len(block["headers"]),repeatRows=1,hAlign="LEFT")
+                shares = _column_shares([block["headers"], *block["rows"]])
+                table=Table(values,colWidths=[(width-12)*share for share in shares],
+                            repeatRows=1,splitByRow=1,splitInRow=1,hAlign="LEFT")
                 table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#e3edf4")),
                     ("GRID",(0,0),(-1,-1),0.5,colors.HexColor("#c8d3df")),("VALIGN",(0,0),(-1,-1),"TOP"),
                     ("LEFTPADDING",(0,0),(-1,-1),6),("RIGHTPADDING",(0,0),(-1,-1),6),
@@ -223,9 +262,17 @@ def _workbook(spec,buf):
         ws.print_title_rows="1:1"
         if layout.get("tab_color"):ws.sheet_properties.tabColor=layout["tab_color"]
         for ci in range(1,width+1):
-            values=[row[ci-1] for row in item["rows"][:100]]
-            ws.column_dimensions[get_column_letter(ci)].width=layout["column_widths"][ci-1] if "column_widths" in layout else min(46,max(12,max(len(str(value or "")) for value in values)+2))
+            if "column_widths" in layout:
+                size = layout["column_widths"][ci-1]
+            else:
+                size = min(46, max(12, max(_line_width(line) for row in item["rows"]
+                                            for line in _display(row[ci-1]).split("\n")) + 2))
+            ws.column_dimensions[get_column_letter(ci)].width = size
+        widths = [ws.column_dimensions[get_column_letter(i+1)].width for i in range(width)]
         for ri,row in enumerate(item["rows"],1):
+            lines = max(_wrapped_lines(value, size, design["body_size"]) for value, size in zip(row, widths))
+            if lines > 1 or ri == 1:
+                ws.row_dimensions[ri].height = min(409, 6 + lines * design["body_size"] * 1.4)
             cells=[]
             for ci,value in enumerate(row,1):
                 raw=value.get("formula",value.get("value")) if isinstance(value,dict) else value
@@ -343,10 +390,13 @@ def _presentation(spec,buf,assets):
             elif layout=="table":
                 values=[row["headers"],*row["rows"]]
                 table=slide.shapes.add_table(len(values),len(row["headers"]),Inches(.7),Inches(1.7),Inches(11.9),Inches(min(4.9,.42*len(values)))).table
+                for column, share in zip(table.columns, _column_shares(values)):
+                    column.width = Inches(11.9 * share)
                 for ri,values_row in enumerate(values):
                     for ci,value in enumerate(values_row):
                         cell=table.cell(ri,ci)
                         cell.text=_cell(value)
+                        cell.text_frame.word_wrap = True
                         cell.fill.solid();cell.fill.fore_color.rgb=RGBColor.from_string("28485E" if ri==0 else ("E8EFF4" if ri%2 else "F8FAFC"))
                         for paragraph in cell.text_frame.paragraphs:
                             paragraph.font.size=Pt(13 if len(values)>8 else 16)

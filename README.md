@@ -10,6 +10,9 @@ With API routing enabled, check the destination above the composer before sendin
 Send or Return approves that message without a second APRIL popup. Free shares text
 for model improvement. Follow-ups in Auto can use Private credits with chat context.
 
+For follow-ups, task recovery, multi-repository setup, page checks and the optional AI PC,
+see [Desktop workflows](docs/DESKTOP_WORKFLOWS.md).
+
 ## Personal assistant
 
 Try three independent public questions in one projectless Auto chat, then a follow-up like “Compare them”. Check the route and model before sending. The [personal assistant guide](docs/INTELLIGENCE_AND_USAGE.md#personal-assistant) covers local memory commands, wake phrases, optional next-step suggestions and reviewed Mac window workflows.

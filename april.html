@@ -135,6 +135,14 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
    </div>
    <p class="caption" id="intel-description"></p>
   </section>
+  <details class="section-card" id="pc-panel">
+   <summary>AI PC · one-off question</summary>
+   <p class="caption">Use your own local model or private tunnel on 127.0.0.1 port 11434. Only this question goes to april-local. Check where your tunnel points before sending. Your chats, files and keys stay out of this request.</p>
+   <label class="stack-field">Question for your PC<textarea id="pc-question" rows="3" maxlength="8000" placeholder="Type a separate question"></textarea></label>
+   <div class="section-row"><button id="pc-ask" type="button">Ask AI PC</button><button id="pc-clear" type="button">Clear</button></div>
+   <p class="caption" id="pc-status" role="status"></p>
+   <div id="pc-answer" tabindex="0" aria-label="AI PC response"></div>
+  </details>
   <div role="status" id="intel-status"></div>
   <section class="section-card">
    <div class="intel-line"><h3>Allowance on this Mac</h3><button id="intel-refresh">Refresh</button></div>
@@ -154,6 +162,8 @@ body{overflow:hidden}#side{overflow-y:auto;max-height:100vh}#history{min-height:
    <p class="caption">In Auto or Local, try “Remember that my time zone is Europe/London”, “What do you remember about my time zone?” or “Forget my time zone”. Project memories stay in that project.</p>
    <form id="agenda-config">
     <label class="intel-check"><input id="agenda-enabled" type="checkbox"> Show my next reminder or ready task above an empty composer</label>
+    <label class="intel-check"><input id="agenda-reviews" type="checkbox"> Include due reviews, paused or failed work and changes from saved monitors</label>
+    <p class="caption">APRIL checks local titles and the last day of alerts from your existing schedules. It does not open your email or run a task.</p>
     <p class="caption">Local reminders appear up to an hour ahead. Ask “What’s on my agenda?” any time. No cloud calls or notifications.</p>
     <div class="intel-grid">
      <label>From hour on this Mac<input id="agenda-from" type="number" min="0" max="23" required value="8"></label>
@@ -1037,7 +1047,7 @@ function paintActivity(){
  for(const run of data.runs||[]){const section=el("section","activity-run");section.append(el("h3","",run.status.replaceAll("_"," ")+" · "+new Date(run.started*1000).toLocaleString()));
   if(run.checkpoint?.summary)section.append(el("p","note",run.checkpoint.summary));if(run.checkpoint?.next_step)section.append(el("p","caption","Next: "+run.checkpoint.next_step));
   if(run.checkpoint?.steps?.length)section.append(evidenceDetails("Saved plan",run.checkpoint.steps));
-  if(run.outcome_review){const review=run.outcome_review,box=el("section","section-card");box.append(el("h4","","Outcome review"),el("p","note",review.plan_steps?review.ready_for_review+" of "+review.plan_steps+" plan steps ready for your review.":"No structured acceptance plan was recorded."));for(const part of review.unfinished_steps||[])box.append(el("p","caption",part.title+" · "+part.status.replaceAll("_"," ")+" · "+part.acceptance));if(review.failed_attempts?.length)box.append(el("p","caption",review.failed_attempts.length+" recent failed or blocked attempts. Check later receipts for recovery."));if(review.unresolved_actions?.count)box.append(el("p","inline-error",review.unresolved_actions.count+" action outcomes require a provider check before retrying."));const timing=review.measurements;if(timing){box.append(el("p","caption","Observed duration: "+(timing.elapsed_ms/1000).toFixed(1)+" s"+(timing.first_output_ms==null?" · no output observed":" · first output: "+(timing.first_output_ms/1000).toFixed(1)+" s")+" · "+timing.tool_calls+" tool calls · "+timing.cache_hits+" cached reads · "+timing.repeated_reads_avoided+" repeated failures avoided."),el("p","caption",timing.note));}box.append(el("p","caption",review.note));section.append(box);}
+  if(run.outcome_review){const review=run.outcome_review,box=el("section","section-card");box.append(el("h4","","Outcome review"),el("p","note",review.plan_steps?review.ready_for_review+" of "+review.plan_steps+" plan steps ready for your review.":"No structured acceptance plan was recorded."));if(review.recovery)box.append(el('p',review.recovery.requires_review?'inline-error':'note',review.recovery.note));for(const part of review.unfinished_steps||[])box.append(el("p","caption",part.title+" · "+part.status.replaceAll("_"," ")+" · "+part.acceptance));if(review.failed_attempts?.length)box.append(el("p","caption",review.failed_attempts.length+" recent failed or blocked attempts. Check later receipts for recovery."));if(review.unresolved_actions?.count)box.append(el("p","inline-error",review.unresolved_actions.count+" action outcomes require a provider check before retrying."));const timing=review.measurements;if(timing){box.append(el("p","caption","Observed duration: "+(timing.elapsed_ms/1000).toFixed(1)+" s"+(timing.first_output_ms==null?" · no output observed":" · first output: "+(timing.first_output_ms/1000).toFixed(1)+" s")+" · "+timing.tool_calls+" tool calls · "+timing.cache_hits+" cached reads · "+timing.repeated_reads_avoided+" repeated failures avoided."),el("p","caption",timing.note));}box.append(el("p","caption",review.note));section.append(box);}
   if(run.plan?.items?.length){const plan=el("section","section-card");plan.append(el("h4","","Task plan · revision "+run.plan.revision),el("p","note",run.plan.goal));for(const part of run.plan.items){const row=el("div","activity-step");row.append(el("span","pill",part.status.replaceAll("_"," ")),el("strong","",part.title),el("p","caption","Acceptance: "+part.acceptance));if(part.observation)row.append(el("p","note",part.observation));if(part.evidence_ids?.length)row.append(el("p","caption","Recorded evidence: "+part.evidence_ids.join(", ")));plan.append(row);}plan.append(el("p","caption",run.plan.note));section.append(plan);}
   for(const step of run.steps||[]){const item=el("div","activity-step");item.append(el("span","pill",step.status.replaceAll("_"," ")),el("span","",step.label));if(step.evidence!==null&&step.evidence!==undefined)item.append(evidenceDetails("Evidence",step.evidence));section.append(item);}root.append(section);
  }

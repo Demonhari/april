@@ -110,7 +110,8 @@ def preview_limits(store, owner):
         if not _configured(store.db):
             return {"active": False}
         _, valid, daily, spent, limit = _snapshot(store.db, owner, int(time.time()))
-        return _limits(valid, daily, spent, limit)
+        return {**_limits(valid, daily, spent, limit),
+                "remaining_tokens": {key: max(0, CAPS[key] - consumed) for key, consumed in daily.items()}}
 
 
 def overview(store, owner, now=None):

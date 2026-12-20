@@ -1,4 +1,6 @@
 """Choose between two explicitly approved catalog entries at a new turn boundary."""
+import re
+
 from chat import ChatError
 from model_capabilities import context_budget
 
@@ -47,7 +49,12 @@ def choose(models, active, pair, options, request, materials=False):
         return active, None
     other = next((entry for entry in models if entry["slug"] == pair["complex"]), None)
     mode = options["mode"]
-    involved = (mode in ("code", "research") or materials or len(request) > 1500
+    # Short requests can need complex reasoning even when no tools are in scope.
+    reasoning = bool(re.search(
+        r"\b(?:prove|derive|disprove|debug|refactor|optimise|optimize|troubleshoot|"
+        r"root cause|trade[- ]?offs?|counterexamples?|system design|migration plan)\b"
+        r"|(?:തെറ്റ് കണ്ടെത്ത|താരതമ്യം ചെയ്ത്|വിശകലനം ചെയ്യ)", request, re.I))
+    involved = (reasoning or mode in ("code", "research") or materials or len(request) > 1500
                 or len(options.get("providers", ())) > 1
                 or any(options.get(k) for k in ("analytics", "code_projects", "execute", "datasets"))
                 or mode == "work")
@@ -59,7 +66,8 @@ def choose(models, active, pair, options, request, materials=False):
     elif context_budget(other)["input_tokens"] < context_budget(active)["input_tokens"]:
         reason = "Kept the everyday model to preserve its larger input budget."
     else:
-        reason = "Using the second model for a more involved request."
+        reason = ("Reasoning or diagnosis requested." if reasoning else
+                  "Using the second model for a more involved request.")
         choice = other
     return choice, {"selected": choice["slug"], "everyday": active["slug"],
                     "workflow": mode, "reason": reason}

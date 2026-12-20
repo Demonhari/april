@@ -97,7 +97,23 @@ def _validate(args):
     return repo, path, ref
 
 async def _get(client, endpoint, params=None, max_bytes=MAX_BODY):
+    # One retry of the same idempotent GET only, before any partial result
+    # reaches the task. Never retry denials, rate limits or invalid payloads.
+    try:
+        return await _get_once(client, endpoint, params, max_bytes, allow_retry=True)
+    except (httpx.ConnectTimeout, httpx.ReadTimeout, _TemporaryRead):
+        await asyncio.sleep(.25)
+        return await _get_once(client, endpoint, params, max_bytes, allow_retry=False)
+
+
+class _TemporaryRead(Exception):
+    pass
+
+
+async def _get_once(client, endpoint, params, max_bytes, *, allow_retry):
     async with client.stream("GET", "https://api.github.com" + endpoint, params=params) as response:
+        if allow_retry and response.status_code in (502, 503, 504) and "retry-after" not in response.headers:
+            raise _TemporaryRead()
         if response.status_code == 404:
             raise GitHubReadError("Public repository, ref or path not found. Private repositories require a separately authorized connection.")
         if response.status_code in (403, 429):

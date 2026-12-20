@@ -10,8 +10,8 @@ OPTION_KEYS = frozenset({"web","effort","connector","mode","speak","execute","br
 _STATEFUL_READS = {
     # Context selection and handing control to the owner are repeatable; each
     # tool keeps its grant/native-review checks and writes no external data.
-    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff","find_controls","recover","wait_for_text"},
-    "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window","find_controls","find_applications","recover"},
+    "browser":{"snapshot","snapshot_more","read_page","screenshot","tabs","downloads","frames","select_tab","select_frame","handoff","map_controls","find_controls","recover","wait_for_text"},
+    "desktop":{"snapshot","windows","screenshot","applications","select_application","select_window","map_controls","find_windows","find_controls","find_applications","recover"},
     "images":{"list_generated","inspect_generated"},
     "extensions":{"list_tools"},
     "memory":{"source_statements"},
@@ -56,9 +56,12 @@ def call_identity(call):
     return {"key":hashlib.sha256(encoded.encode()).hexdigest(),"tool":namespace+"."+name}
 
 
-def continuation_prompt(checkpoint):
+def continuation_prompt(checkpoint, recovery=None):
     """A new user action requests continuation; stored observations stay data."""
     state = {key:checkpoint.get(key) for key in ("summary","next_step","steps","sources","budget","pending_tools")}
+    if recovery:
+        state["recovery"] = {"action": recovery["action"], "waiting": recovery["waiting"][:12],
+                             "next_step": recovery["runnable"][:1]}
     return ("Continue the unfinished task from its saved checkpoint using the same selected capabilities. "
             "Review current evidence before proceeding. Do not repeat completed actions or retry uncertain writes; "
             "check provider state and request a fresh reviewed action when necessary. "

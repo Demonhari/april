@@ -354,6 +354,36 @@ def _source_observations(linked):
             "source_dates_verified": False, "source_independence_established": False}
 
 
+_NUMBER = re.compile(r"(?<!\w)[£€$₹]?[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?(?!\w)")
+_NEGATIVE = re.compile(r"\b(?:not|never|cancelled|canceled|denied|postponed|delayed|false)\b|n['’]t\b", re.I)
+_WEAK = frozenset("from this that with have been then they their there about will were which".split())
+
+
+def claim_signals(claim, supporting):
+    """Flag review candidates without reclassifying a model's stance."""
+    def values(text):
+        return {value.replace(",", "") for value in _NUMBER.findall(text)}
+
+    def anchors(text):
+        return set(re.findall(r"[^\W\d_]{4,}", _NEGATIVE.sub(" ", text).casefold())) - _WEAK
+
+    references = values(claim)
+    subjects = anchors(claim)
+    observed, differences, reversals = set(), [], []
+    for row in supporting:
+        quote = row["quote"]
+        figures = values(quote)
+        observed.update(figures)
+        if len(subjects.intersection(anchors(quote))) < 2:
+            continue
+        if references and figures and not references.intersection(figures):
+            differences.append(row["passage_id"])
+        if bool(_NEGATIVE.search(quote)) != bool(_NEGATIVE.search(claim)):
+            reversals.append(row["passage_id"])
+    return {"figures_missing_from_support": sorted(references - observed)[:12],
+            "different_figures": differences, "possible_negation": reversals}
+
+
 def _assess(catalog, passages, claims, resolver=None):
     if not isinstance(claims, list) or not 1 <= len(claims) <= 12:
         raise ChatError("Audit one to twelve bounded claims.")
@@ -405,6 +435,14 @@ def _assess(catalog, passages, claims, resolver=None):
         repeated = sum(len(ids) > 1 for ids in quoted.values())
         observations["repeated_support_quotes"] = repeated
         gaps = list(claim["missing_evidence"])
+        signals = claim_signals(claim["claim"], supporting)
+        observations["claim_signals"] = signals
+        if signals["figures_missing_from_support"]:
+            gaps.append("Some figures do not appear literally in supporting quotes. Check units, dates and any calculations.")
+        if signals["different_figures"]:
+            gaps.append("Related quotes report different figures. Compare the period and scope before concluding.")
+        if signals["possible_negation"]:
+            gaps.append("A supporting quote may reverse the claim. Recheck the wording in context.")
         # Detect substantial quote overlap even when snippets have different boundaries.
         def shingles(item):
             words = re.findall(r"\w+", item["quote"].casefold())[:500]

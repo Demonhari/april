@@ -92,8 +92,11 @@ class MemoryWorkCapabilitiesMixin:
                 if self.pending_files or self.pending_workspace:
                     raise ChatError("Submit or remove pending attachments before continuing saved work.")
                 store=self._chat_store(owner,chat_id)
-                saved=self._ledger_for(store).continuation(owner,chat_id)
-                return self._start(chat_id,continuation_prompt(saved["checkpoint"]),model,saved["options"],
+                from work_review import review_run
+                ledger = self._ledger_for(store)
+                saved=ledger.continuation(owner,chat_id)
+                recovery = review_run(ledger, owner, saved["run_id"])["recovery"]
+                return self._start(chat_id,continuation_prompt(saved["checkpoint"], recovery),model,saved["options"],
                                    work_id=saved.get("work_id"),resume_run_id=saved["run_id"])
             except Exception as exc:
                 from app import safe_error

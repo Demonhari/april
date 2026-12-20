@@ -22,6 +22,25 @@ window.pywebview.api=new Proxy(evaluationBase,{get:(target,name)=>{
 class EvaluationUITests(BrowserHarness):
     EXTRA_MOCK = EVALUATION_MOCK
 
+    def test_nonvoice_catalogue_and_filter_deselects_hidden_cases(self):
+        from response_evaluation import cases
+        self.page.evaluate("uiHoldActions.push('response_evaluation_cases')")
+        self.page.locator("#response-eval-open").click()
+        self.page.wait_for_function("!!uiPendingActions.response_evaluation_cases")
+        self.page.evaluate("rows=>uiPendingActions.response_evaluation_cases({value:{cases:rows}})", cases())
+        self.page.wait_for_function("document.querySelector('#response-eval-count').textContent.includes('94 cases') && !localBusy")
+        batch = self.page.locator("#response-eval-batch")
+        selected = self.page.locator("#response-eval-cases input:checked")
+        batch.click()
+        self.assertEqual(selected.count(), 10)
+        first = selected.first.input_value()
+        batch.click()
+        self.assertEqual(selected.count(), 10)
+        self.assertNotEqual(first, selected.first.input_value())
+        self.page.locator("#response-eval-filter").select_option("memory")
+        self.assertEqual(selected.count(), 0)
+        self.assertFalse(self.page.evaluate("uiCalls.some(c=>c.name==='run_response_evaluation')"))
+
     def test_open_is_read_only_and_live_case_selection_is_explicit(self):
         self.page.locator("#response-eval-open").click()
         self.page.wait_for_function("document.querySelector('#response-eval-cases input') && !localBusy")

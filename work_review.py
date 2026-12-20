@@ -4,6 +4,48 @@ import json
 from chat import ChatError
 
 
+def recovery_plan(items, issues, unresolved, unavailable):
+    """Decide which part of a saved plan can move forward without replaying work."""
+    outstanding = {issue["id"] for issue in issues}
+    ready, waiting = [], []
+    # A damaged evidence link invalidates the dependency closure even if a
+    # previously saved dependent still has its old ready label.
+    for _ in items:
+        invalid = {item["id"] for item in items if outstanding.intersection(item["depends_on"])}
+        if not invalid - outstanding:
+            break
+        outstanding.update(invalid)
+    for item in items:
+        if item["id"] not in outstanding:
+            continue
+        dependencies = sorted(outstanding.intersection(item["depends_on"]))
+        if dependencies or item["status"] == "blocked":
+            waiting.append({"id": item["id"], "waiting_for": dependencies})
+        else:
+            ready.append({"id": item["id"], "title": item["title"], "check": item["acceptance"]})
+    if unresolved:
+        action = "verify_provider"
+        note = "Check the unresolved external action with its provider before continuing."
+    elif unavailable:
+        action = "review_plan"
+        note = "The saved plan is unavailable. Review the original request."
+    elif ready:
+        action = "continue"
+        note = "Next step · " + ready[0]["title"] + " — " + ready[0]["check"]
+    elif waiting:
+        action = "resolve_blocker"
+        note = "Resolve blocked steps before starting dependent work."
+    elif items:
+        action = "review"
+        note = "Review the results against the requested outcomes."
+    else:
+        action = "inspect"
+        note = "Inspect the saved evidence before choosing the next step."
+    return {"action": action, "note": note, "runnable": ready if action == "continue" else [],
+            "waiting": waiting, "requires_review": action not in {"continue", "inspect"},
+            "invalidated_dependents": sorted(outstanding - {issue["id"] for issue in issues})}
+
+
 def review_run(ledger, owner, run_id):
     with ledger.store.lock:
         run = ledger._run(owner, run_id)
@@ -41,11 +83,17 @@ def review_run(ledger, owner, run_id):
         failures.reverse()
         metrics = next((json.loads(row["evidence"]) for row in reversed(rows) if row["kind"] == "performance"), None)
         unresolved = ledger.unresolved_receipts(owner, run["chat_id"], 10)
+        recovery = recovery_plan(items, issues, unresolved["count"], plan_unavailable)
+        for item in items:
+            if item["id"] in recovery["invalidated_dependents"]:
+                issues.append({"id": item["id"], "title": item["title"], "status": "blocked",
+                               "acceptance": item["acceptance"], "missing_evidence_ids": [],
+                               "evidence_required": item["evidence_required"]})
         needs_attention = bool(issues or plan_unavailable or unresolved["count"] or counts.get("failed") or counts.get("blocked"))
         return {"run_id": run_id, "status": "needs_review" if needs_attention else "awaiting_review" if items else "not_assessed",
                 "plan_revision": plan.get("revision", 0), "plan_unavailable": plan_unavailable,
                 "plan_steps": len(items), "ready_for_review": len(items) - len(issues),
-                "unfinished_steps": issues, "receipt_counts": counts,
+                "recovery": recovery, "unfinished_steps": issues, "receipt_counts": counts,
                 "failed_attempts": failures[-20:], "evidence_window_truncated": truncated,
                 "unresolved_actions": unresolved, "measurements": metrics,
                 "verified_complete": False,

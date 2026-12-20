@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from chat import ChatError
+from control_map import partial_controls
 
 MAX_CHECKS = 12
 MAX_SECONDS = 90
@@ -82,6 +83,9 @@ def _snapshot(result, expected, tab=None):
 
 def _control_match(snap, kind, label):
     """Only record unambiguous, enabled labels. Never retain controls or values."""
+    # A match in the first window of a larger page may have an unseen twin.
+    if partial_controls(snap) or len(snap.get("controls", [])) > 80:
+        return False
     matches = []
     for control in snap.get("controls", [])[:80]:
         if not isinstance(control, dict) or not isinstance(control.get("label"), str):
@@ -122,7 +126,9 @@ async def observe_checks(run, checks, current):
         # Compute the result from the actual returned evidence. Never trust a
         # stale observation flag, model explanation, or hidden page field.
         observations.append({"path": check["path"], "text": check["text"], "url": snap["url"],
-            "kind": kind, "matched": matched, "checked_at": time.time(), "tab": tab,
+            "kind": kind, "matched": matched,
+            "controls_incomplete": kind != "text" and (partial_controls(snap) or len(snap.get("controls", [])) > 80),
+            "checked_at": time.time(), "tab": tab,
             "text_sha256": hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
             "observed_characters": len(evidence),
             "text_truncated": bool(snap.get("coverage", {}).get("text_truncated"))})

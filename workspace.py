@@ -157,6 +157,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
                     data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS agenda_preferences(
                     owner TEXT PRIMARY KEY, enabled INTEGER, start_hour INTEGER, end_hour INTEGER);
+                CREATE TABLE IF NOT EXISTS agenda_reviews(owner TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS agenda_hidden(
                     owner TEXT, occurrence TEXT, until REAL, PRIMARY KEY(owner,occurrence));
                 CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,title TEXT NOT NULL,

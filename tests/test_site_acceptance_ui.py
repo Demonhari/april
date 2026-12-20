@@ -36,12 +36,14 @@ class SiteAcceptanceUITests(BrowserHarness):
 
     def test_exact_checks_are_sent_once_and_observation_output_is_inert(self):
         self.deploy()
+        self.page.evaluate("observedSite.checks.push({path:'/about',kind:'button',text:'Submit',matched:false,controls_incomplete:true})")
         self.page.locator("#coding-site-page-checks").fill("/ | Welcome\n/about | Our team")
         self.page.locator("#coding-site-observe").click()
         self.page.wait_for_function("document.getElementById('coding-site-observation-status').textContent.includes('not observed') && !localBusy")
         args = self.page.evaluate("uiCalls.find(c=>c.name==='check_site_pages').args")
         self.assertEqual(args, ["dep-test", [{"path": "/", "text": "Welcome"}, {"path": "/about", "text": "Our team"}]])
         self.assertIn("<img src=x", self.page.locator("#coding-site-observations").inner_text())
+        self.assertIn("Partial control list", self.page.locator("#coding-site-observations").inner_text())
         self.assertEqual(self.page.locator("#coding-site-observations img").count(), 0)
         self.assertEqual(self.page.evaluate("uiCalls.filter(c=>c.name==='check_site_pages').length"), 1)
 

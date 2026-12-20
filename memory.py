@@ -14,7 +14,7 @@ from chat import ChatError
 from memory_language import (sentences, terms, explicit_self_statement, classify_sentence,
                              language_preference, canonical_memory_key)
 from memory_selection import rank_memories, duplicate_groups, reconciliation_groups, provenance, normalized_content
-from memory_autosave import eligible_preference, memory_opted_out
+from memory_autosave import direct_preference, eligible_preference, memory_opted_out
 
 MAX_MEMORIES = 300
 _SENSITIVE = re.compile(
@@ -47,6 +47,9 @@ def memory_candidates(text):
     output = []
     for line in sentences(text[:16000]):
         if not line or len(line) > 400 or _SENSITIVE.search(line):
+            continue
+        if key := direct_preference(line):
+            output.append({"key": key, "content": line, "category": "preference"})
             continue
         # Anchoring avoids extracting quoted examples or third-party claims.
         match = re.fullmatch(r"(?:My name is|Call me|என் பெயர்|எனது பெயர்|എന്റെ പേര്|എൻ്റെ പേര്|എന്നെ വിളിക്കൂ|എന്നെ വിളിക്കേണ്ടത്|मेरा नाम|(?:en|enoda|ennoda) (?:peyar|peru)|ente peru)\s+(.{1,80})[.!]?", line, re.I)

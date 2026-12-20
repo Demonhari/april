@@ -34,6 +34,36 @@
   };
   const titles={auto:"Auto",local:"Local",free:"Free · shared",private:"Private · credits",chatgpt:"ChatGPT"};
   let scope, activeChat, sequence=0, waiting=false;
+  let pcRequest=0;
+  function resetPC(){
+    pcRequest++;
+    $("pc-question").value="";
+    $("pc-answer").textContent=$("pc-status").textContent="";
+    $("pc-ask").disabled=false;
+  }
+  panel.addEventListener("close",resetPC);
+  $("pc-clear").onclick=resetPC;
+  $("pc-ask").onclick=async()=>{
+    const question=$("pc-question").value.trim();
+    if(!question||!regular()||!panel.open)return;
+    const request=++pcRequest,account=scope;
+    $("pc-ask").disabled=true;
+    $("pc-answer").textContent="";
+    $("pc-status").textContent="Waiting for april-local…";
+    let reply;
+    try { reply=await api().ask_ai_pc(account,question); } catch {}
+    if(scope!==account||request!==pcRequest||!panel.open||!regular())return;
+    $("pc-ask").disabled=false;
+    $("pc-status").textContent=reply?.value?.text?
+      (reply.value.truncated?"Output limit reached · partial response":"Answered by april-local"):
+      reply?.error||"The AI PC did not respond.";
+    $("pc-answer").textContent=reply?.value?.text||"";
+  };
+  $("pc-question").oninput=()=>{
+    pcRequest++;
+    $("pc-status").textContent=$("pc-answer").textContent="";
+    $("pc-ask").disabled=false;
+  };
   const money=v=>"$"+v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6});
   const count=v=>v.toLocaleString();
   const date=v=>new Date(v*1000).toISOString().slice(0,10);
@@ -55,7 +85,10 @@
   function describe(value){
     const warning=value.warnings?.length?" "+value.warnings.join(" "):"";
     const model=value.model?value.model.replace(/-\d{4}-\d{2}-\d{2}$/,"")+" · ":"";
-    if(value.route==="free")showNotice("Free",model+"This message only. OpenAI may train on it and the reply. Charges possible."+warning);
+    if(value.route==="free"){
+      const hold=value.estimate?" Estimated hold "+money(value.estimate.hold)+".":"";
+      showNotice("Free",model+"This message only. OpenAI may train on it and the reply. Charges possible."+hold+warning);
+    }
     else if(value.route==="private")showNotice("Private",model+(value.focused?"Uses credits with relevant text and memory only. Est. ":"Uses credits with chat, memory, selected files and tools. Est. ")+money(value.left)+" left."+warning);
     else if(value.route==="local")showNotice("On this Mac","No API usage");
     else showNotice("ChatGPT","Uses your plan");
@@ -79,7 +112,10 @@
       try{
         const reply=await api().intelligence_preview(chat,project,text,options);
         if(item!==draft)return;
-        if(reply?.error)return {error:reply.error};
+        if(reply?.error){
+          showNotice("Check destination",reply.error);
+          return {error:reply.error};
+        }
         if(reply?.value&&Object.prototype.hasOwnProperty.call(titles,reply.value.route)){
           describe(reply.value);
           return reply;
@@ -95,7 +131,13 @@
   const hint=el("aside","agenda-hint"), label=el("span"), later=el("button","","In 15 min"), today=el("button","","Dismiss today");
   hint.hidden=true;
   hint.setAttribute("aria-label","Suggested next step");
-  hint.append(label,later,today);
+  const view=el("button","","View");
+  const destinations=new Map([["reminder","reminders"],["task","work-board"],["monitor","schedules"],["responsibility","responsibilities-open"]]);
+  view.onclick=()=>{
+    const item=state.next_step?.item;
+    if(shown&&shown===item?.key&&destinations.has(item.kind))$(destinations.get(item.kind))?.click();
+  };
+  hint.append(label,view,later,today);
   notice.before(hint);
   let shown=null;
   function paintHint(){
@@ -103,6 +145,7 @@
     const visible=item&&!state.busy&&!localBusy&&result.hidden&&!$("input").value.trim();
     hint.hidden=!visible;
     shown=visible?item.key:null;
+    view.hidden=!visible||!destinations.has(item.kind);
     label.textContent=label.title=visible?item.label+" · "+item.title:"";
   }
   function hideHint(mode){
@@ -117,12 +160,14 @@
     const enabled=$("agenda-enabled").checked,start=$("agenda-from").valueAsNumber,end=$("agenda-until").valueAsNumber;
     const before=scope, message=$("agenda-status");
     if(start>=end){message.textContent="Choose an end hour later than the start.";return;}
-    const saved=await action(()=>api().configure_next_steps(enabled,start,end));
+    const reviews=$("agenda-reviews").checked;
+    const saved=await action(()=>api().configure_next_steps(enabled,start,end,...(reviews?[true]:[])));
     if(before===scope)message.textContent=saved?"Saved on this Mac.":uiError||"Couldn’t save preferences.";
   };
 
   function paint(){
     const next=state.connected?(capabilities().account_scope||state.email||accountGeneration):null;
+    if(!regular()||scope!==next){resetPC();$("pc-panel").open=false;}
     if(scope!==next){
       scope=next;
       sequence++;
@@ -255,6 +300,7 @@
     if(!state.connected)return;
     const prefs=state.next_step;
     $("agenda-enabled").checked=!!prefs?.enabled;
+    $("agenda-reviews").checked=!!prefs?.reviews;
     $("agenda-from").value=prefs?.start??8;
     $("agenda-until").value=prefs?.end??21;
     $("agenda-status").textContent="";

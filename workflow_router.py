@@ -21,6 +21,9 @@ _EXPLANATION = re.compile(
     r"^\s*(?:(?:please|can you|could you)\s+)?(?:explain|what (?:is|are|does)|"
     r"define|teach me|help me understand|how does)\b", re.I,
 )
+_CODE_DELIVERY = re.compile(
+    r"\b(?:push|merge|publish|commit|deploy|ship|revert|cherry[- ]pick)\b.{0,100}"
+    r"\b(?:git(?:hub)?|branch|main|repo(?:sitory)?|pull request|PR|commit|changes?|implementation)\b", re.I)
 _DELIVERABLE = re.compile(
     r"\b(?:create|make|generate|prepare|export|save|edit|revise|rewrite|draft|"
     r"calculate|compute|analy[sz]e|plot|visuali[sz]e)\b", re.I,
@@ -42,7 +45,8 @@ def resolve_workflow(request, options, *, resumed=False, has_materials=False):
         text = text[:8000] + "\n" + text[-7999:]
     classification = classify_task(text, semantic=options.get("semantic_planning", False))
     kinds = set(classification["intents"])
-    code_action = bool(_CODE_ACTION.search(text))
+    code_action = bool(_CODE_ACTION.search(text) or
+                       (_CODE_DELIVERY.search(text) and not _EXPLANATION.search(text)))
     explanation = bool(_EXPLANATION.search(text)) and not code_action
     code_selected = bool(options.get("execute") or options.get("code_projects"))
     optional_tools = any(options.get(key) for key in

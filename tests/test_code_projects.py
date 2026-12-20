@@ -77,6 +77,63 @@ class CodeProjectsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeAgent.calls[-1]["thread_id"], "thread_web")
         self.assertFalse(self.manager.leases)
 
+    async def test_only_same_command_in_same_directory_clears_a_failed_check(self):
+        original = FakeAgent.run
+        for command, cwd, expected in (("pytest", "", "blocked"),
+                                        ("project check", "/other", "blocked"),
+                                        ("project check", "", "completed")):
+            async def check(agent, owner, model, prompt, token, delta, event, approve, **kwargs):
+                event({"kind": "tool", "phase": "completed",
+                       "item": {"exitCode": 1, "command": command, "cwd": cwd}})
+                return await original(agent, owner, model, prompt, token, delta, event, approve, **kwargs)
+            with self.subTest(command=command, cwd=cwd), patch.object(FakeAgent, "run", check):
+                result = await self.run_plan([self.task("api"), self.task("web", 1, dependencies=("api",))])
+                first, second = result["tasks"]
+                self.assertEqual(second["status"], expected)
+                self.assertEqual(first["verification"]["unresolved_nonzero"], int(expected == "blocked"))
+                self.assertEqual(first["verification"]["nonzero_exits"], 1)
+
+    async def test_failed_command_with_missing_exit_cannot_release_dependents(self):
+        original = FakeAgent.run
+        async def fail(agent, owner, model, prompt, token, delta, event, approve, **kwargs):
+            event({"kind": "tool", "phase": "completed", "item": {
+                "type": "commandExecution", "status": "failed", "command": "pytest", "exitCode": None}})
+            return await original(agent, owner, model, prompt, token, delta, event, approve, **kwargs)
+        with patch.object(FakeAgent, "run", fail):
+            result = await self.run_plan([self.task("api"), self.task("web", 1, dependencies=("api",))])
+        first, second = result["tasks"]
+        self.assertEqual(first["verification"]["unresolved_unknown"], 1)
+        self.assertEqual(first["status"], "needs_review")
+        self.assertEqual(second["status"], "blocked")
+
+    def test_repository_setup_rechecks_selection_and_manifest_after_native_save_dialog(self):
+        from production_capabilities import ProductionCapabilitiesMixin
+        from unittest.mock import Mock
+        manifest = self.root / "api" / "requirements.txt"
+        manifest.write_text("httpx==0.28.1\n")
+        bridge = ProductionCapabilitiesMixin()
+        bridge.code_projects = self.manager
+        bridge._action = lambda action: action()
+        bridge._require = lambda: "owner"
+        bridge._confirm_native = lambda *args: True
+        bridge._save_bytes = Mock(return_value=True)
+        def change(*args, **kwargs):
+            manifest.write_text("httpx==0.27.0\n")
+            return self.root / "setup.py"
+        bridge._pick = change
+        with self.assertRaisesRegex(ChatError, "changed during review"):
+            bridge.export_dependency_bootstrap(False, self.ids[0])
+        bridge._save_bytes.assert_not_called()
+        with self.assertRaises(ChatError):
+            bridge.export_dependency_bootstrap(True, self.ids[0])
+        bridge._pick = lambda *args, **kwargs: self.root / "setup.py"
+        self.assertTrue(bridge.export_dependency_bootstrap(False, self.ids[0])["saved"])
+        bridge._save_bytes.assert_called_once()
+        (self.root / "web" / "requirements.txt").symlink_to(manifest)
+        with self.assertRaises(ChatError):
+            bridge.export_dependency_bootstrap(False, self.ids[1])
+        bridge._save_bytes.assert_called_once()
+
     async def test_failed_dependencies_block_without_retrying(self):
         result = await self.run_plan([self.task("fail", task="FAIL check"), self.task("blocked", 1, dependencies=("fail",))])
         self.assertEqual([row["status"] for row in result["tasks"]], ["failed", "blocked"])

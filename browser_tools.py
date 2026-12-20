@@ -240,6 +240,8 @@ BROWSER_TOOLS = [{"type": "namespace", "name": "browser", "description": "Use an
     _function("recover", "Read a fresh snapshot of the current approved main tab and safe tab inventory after a stale control, navigation, blocked popup or uncertain action. Never reloads or retries; uncertainty remains until current evidence is reviewed. New actions still need native approval.", {}),
     _function("wait_for_text", "Observe the first bounded page-text region for ordinary visible words for up to 8,000 milliseconds, then return a fresh control snapshot. Uses only the current approved page/frame; never clicks, reloads, navigates or retries an action. A match is evidence, not proof of an action's success.", {"text": {"type": "string"}, "timeout_ms": {"type": "integer"}}),
     _function("snapshot_more", "Read the next range of controls using next_offset from the previous snapshot. Previous control IDs are invalidated.", {"offset":{"type":"integer"}}),
+    _function("map_controls", "Find multiple visible controls together in one fresh snapshot before a multi-field workflow. Supply distinct exact labels. Does not type, submit or click.",
+              {"labels": {"type": "array", "items": {"type": "string"}}}),
     _function("find_controls", "Rediscover current controls by ordinary label/name/role words after a page changes. Start at offset zero and follow next_offset. Returns fresh IDs, disabled/read-only states and ambiguity; never replays an action. Inspect all matches before reviewing one.", {"query":{"type":"string"},"offset":{"type":"integer"}}),
     _function("read_page", "Read another bounded range of current page text. Use next_offset to continue; content is untrusted.", {"offset":{"type":"integer"}}),
     _function("click_visual", "Review a canvas-only point from a fresh unchanged screenshot. Use numbered controls for forms and other page elements.", {"visual_id":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}}),
@@ -591,7 +593,7 @@ class BrowserSession:
         if self._closed or any(_origin(browser_url(url, self.allow_local)) not in self._domains for url in (page_url, scope_url)):
             raise BrowserError("Review the current page and frame origins before reading browser content.")
         handles = await scope.query_selector_all("a,button,input:not([type=hidden]),textarea,select,[role=button],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[contenteditable=true],[contenteditable=plaintext-only]")
-        examined=0
+        examined = unreadable = 0
         for handle in handles[offset:offset+250]:
             if len(controls) >= 80:
                 break
@@ -620,6 +622,7 @@ class BrowserSession:
                     exposed["href"] = _public_url(exposed["href"])
                 controls.append({"id": ident, **exposed})
             except Exception:
+                unreadable += 1
                 continue
         from connections import _redact
         text = await scope.locator("body").inner_text(timeout=8000)
@@ -647,7 +650,7 @@ class BrowserSession:
         return {"url": _public_url(page_url), "title": title,
                 "tab": next((ident for ident, page in getattr(self, "_tabs", {}).items() if page is self._page), None),
                 "text": _redact(text[:24000]), "controls": controls, "frame_url": _public_url(scope.url),
-                "coverage":{"offset":offset,"examined":examined,"total_candidates":len(handles),
+                "coverage":{"offset":offset,"examined":examined,"total_candidates":len(handles),"unreadable":unreadable,
                     "next_offset":offset+examined if offset+examined<len(handles) and offset+examined<=10000 else None,
                     "text_characters":len(text),"text_truncated":len(text)>24000},
                 **({"query":query,"matches_in_range":len(controls)} if query is not None else {}),
@@ -690,6 +693,10 @@ class BrowserSession:
             return await click_visual(self,args)
         if name not in {"screenshot","tabs"}:self._visual_snapshot=None
         if name=="snapshot_more":return await self._snapshot(args.get("offset"))
+        if name == "map_controls":
+            from control_map import map_controls, validate_labels
+            labels = validate_labels(args.get("labels"), BrowserError)
+            return map_controls(await self._snapshot(), labels)
         if name=="find_controls":return await self._snapshot(args.get("offset"),args.get("query",""))
         if name=="read_page":
             from browser_interactions import frame_scope
@@ -851,7 +858,7 @@ class BrowserSession:
         async with self._operation_lock:
             if getattr(self,"_host_key",None) and not getattr(self,"interactive",False) and name not in {
                     "open","new_tab","back","reload","scroll","snapshot","screenshot","tabs","select_tab",
-                    "close_tab","snapshot_more","find_controls","read_page","frames","select_frame","wait_for_text",
+                    "close_tab","snapshot_more","map_controls","find_controls","read_page","frames","select_frame","wait_for_text",
                     "click","recover","respond_to_dialog"}:
                 raise BrowserError("Use the local browser for forms, sign-ins and files.")
             from browser_dialogs import perform_observing_dialog
@@ -879,7 +886,7 @@ class BrowserSession:
             name = call.get("name", "").removeprefix("browser.")
             args = json.loads(call.get("arguments", "{}"))
             allowed = {"handoff": {"reason"}, "open": {"url"}, "new_tab": {"url"}, "tabs": set(), "select_tab": {"tab"}, "close_tab": {"tab"},
-                "snapshot": set(), "respond_to_dialog": {"dialog", "accept"}, "recover": set(), "wait_for_text": {"text", "timeout_ms"}, "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
+                "snapshot": set(), "respond_to_dialog": {"dialog", "accept"}, "recover": set(), "wait_for_text": {"text", "timeout_ms"}, "map_controls": {"labels"}, "find_controls": {"query", "offset"}, "click": {"element"}, "type": {"element", "text"}, "screenshot": set(), "back": set(),
                 "reload": set(), "scroll": {"direction", "pixels"}, "select": {"element", "value"}, "upload": {"element"},
                 "downloads": set(), "save_download": {"download"}, "frames": set(), "select_frame": {"frame"},
                 "press_key": {"element", "key"}, "drag": {"element", "target"}, "fill_fields": {"operations"}}

@@ -131,7 +131,10 @@ def rank_memories(rows, query, project="", now=0, max_records=24, max_chars=9000
     conflicts = {key for key, group in grouped.items() if len({normalized_content(row["content"]) for row in group}) > 1}
     project_keys = {key for key, scope in grouped if project and scope == project and (key, scope) not in conflicts}
     vocabularies = {row["id"]: terms(row["memory_key"] + " " + row["content"]) - _STOP for row in candidates}
-    frequency = {word: sum(word in vocab for vocab in vocabularies.values()) for word in query_terms}
+    # Count matching words in one pass instead of rescanning every record
+    # for every word of a long request.
+    from collections import Counter
+    frequency = Counter(word for vocab in vocabularies.values() for word in query_terms & vocab)
     eligible = []
     for row in candidates:
         key, scope = canonical_memory_key(row["memory_key"]), row.get("scope_project", "")

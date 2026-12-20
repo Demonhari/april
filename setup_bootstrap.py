@@ -16,13 +16,44 @@ def dependency_plan(workspace, owner, allow_scripts=False):
     if type(allow_scripts) is not bool:
         raise ChatError("Choose whether package install scripts are allowed.")
     folder = workspace._require(owner)
-    manifests, recipes = {}, []
+    manifests = {}
     for name in ("package.json", "package-lock.json", "requirements.txt"):
         try:
             row = workspace.read(owner, name)
         except ChatError:
             continue
         manifests[name] = row["sha256"]
+    return _dependency_plan(folder, workspace.identity, manifests, allow_scripts)
+
+
+def repository_dependency_plan(grant):
+    """Read only the three supported manifests from an existing Codex grant."""
+    import os
+    import hashlib
+    from code_workspace import CodingWorkspace
+
+    manifests = {}
+    try:
+        fd = os.open(grant.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != grant.identity:
+                raise ChatError("The selected repository changed. Select it again.")
+            for name in ("package.json", "package-lock.json", "requirements.txt"):
+                try:
+                    data = CodingWorkspace._read_at(fd, name)
+                except FileNotFoundError:
+                    continue
+                manifests[name] = hashlib.sha256(data).hexdigest()
+        finally:
+            os.close(fd)
+    except OSError:
+        raise ChatError("Cannot safely read this repository’s setup files. Check the folder and manifests.") from None
+    return _dependency_plan(grant.workspace, grant.identity, manifests, False)
+
+
+def _dependency_plan(folder, identity, manifests, allow_scripts):
+    recipes = []
     if {"package.json", "package-lock.json"}.issubset(manifests):
         recipes.append("npm")
     if "requirements.txt" in manifests:
@@ -30,7 +61,7 @@ def dependency_plan(workspace, owner, allow_scripts=False):
     if not recipes:
         raise ChatError("Choose a folder with requirements.txt or package.json plus package-lock.json. Custom package managers and source dependencies need their own reviewed setup.")
     return {"id": uuid.uuid4().hex, "kind": "dependencies", "expires_at": time.time() + 86400,
-            "workspace": str(folder), "identity": list(workspace.identity), "manifests": manifests,
+            "workspace": str(folder), "identity": list(identity), "manifests": manifests,
             "recipes": recipes, "allow_scripts": allow_scripts}
 
 

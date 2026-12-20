@@ -15,6 +15,20 @@ MODELS = {"nano": NANO, "mini": MINI, "advanced": FULL}
 MAX_OUTPUT = {NANO: 1024, MINI: 2048, FULL: 4096}
 
 
+def text_request_bound(payload):
+    return len(payload.encode("utf-8")) + 1024
+
+
+def shared_estimate(model, text):
+    # Same serialized envelope and safety padding as the actual send.
+    from intelligence_budget import dollars, _cost
+    request = {"model": model, "store": False, "stream": True, "input": [{"role": "user", "content": text}],
+               "max_output_tokens": MAX_OUTPUT[model], "service_tier": "default"}
+    incoming = text_request_bound(json.dumps(request, ensure_ascii=False, separators=(",", ":")))
+    return {"pool": "advanced" if model == FULL else "light",
+            "tokens": incoming + MAX_OUTPUT[model], "hold": dollars(_cost(model, incoming, MAX_OUTPUT[model]))}
+
+
 def _slot(owner, route):
     if route not in PROJECTS or not owner:
         raise ChatError("Select a valid APRIL project.")
@@ -164,7 +178,7 @@ class ProjectSession:
         if re.search(r'"type":"input_(?:file|image)"', payload):
             bound = 1_050_000 if self.model == FULL else 400_000
         else:
-            bound = len(payload.encode("utf-8")) + 1024
+            bound = text_request_bound(payload)
             if bound > 240_000:
                 raise ChatError("This request exceeds APRIL’s API text budget. Reduce the context.")
         key = self._keys.current(self.owner, self.route, self._ticket)

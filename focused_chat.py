@@ -2,7 +2,7 @@
 import re
 import time
 
-from conversation_context import is_contextual_followup
+from conversation_context import is_contextual_followup, retrieval_query
 from memory_autosave import memory_opted_out
 from memory_language import terms
 from memory_selection import rank_memories
@@ -38,12 +38,25 @@ _FILLER = set("a an the i my me our we it this that what when where how is do do
 
 
 def standalone_public(text):
-    return bool(_PUBLIC.fullmatch(text))
+    # Allow natural variants and multi-part teaching requests, but require
+    # every clause to pass the same closed public-topic grammar.
+    if len(text) > 600 or not text.isascii() or not text.isprintable():
+        return False
+    clauses = re.split(r" *(?:;|[?!.] +| and (?:then )?(?=explain |compare |define )) *", text, flags=re.I)
+    if not 1 <= len(clauses) <= 3:
+        return False
+    for clause in clauses:
+        clause = re.sub(r"^(?:(?:can|could|would) you )?(?:please )?", "", clause, flags=re.I)
+        clause = re.sub(r"^(?:briefly explain|describe|give an overview of) ", "explain ", clause, flags=re.I)
+        clause = re.sub(r" (?:in plain (?:english|language)|with (?:a simple example|examples)|briefly)(?=[?.!]?$)", "", clause, flags=re.I)
+        if not _PUBLIC.fullmatch(clause):
+            return False
+    return True
 
 
 def focused_question(text):
     return (len(text) <= 1600 and not _MATERIAL.search(text)
-            and (bool(_QUESTION.match(text)) or bool(re.match(
+            and (bool(_QUESTION.match(text)) or is_contextual_followup(text) or bool(re.match(
                 r"^(?:continue|go on|more|tell me more|why|make (?:it|that) (?:shorter|longer)|and what about)\b",
                 text, re.I))))
 
@@ -54,15 +67,30 @@ def relevant_groups(groups):
     if re.search(r"\b(?:new topic|new question|unrelated question|ignore (?:all )?(?:prior|previous))\b", query, re.I):
         return groups[-1:]
     contextual = is_contextual_followup(query)
+    # Retain the original goal across short continuation chains. Never search
+    # beyond an explicit topic reset and never use assistant text as an anchor.
+    previous = groups[-81:-1]
+    for index in range(len(previous) - 1, -1, -1):
+        if re.search(r"\b(?:new topic|new question|unrelated question|switch topics)\b", previous[index][0]["body"], re.I):
+            previous = previous[index:]
+            break
+    anchor = None
+    if contextual:
+        history = [{"id": i, "role": "user", "status": "complete", "body": pair[0]["body"]}
+                   for i, pair in enumerate(previous) if len(pair) == 2]
+        context = retrieval_query(query, history)
+        anchor = (context["task_anchor"] or {}).get("message_id")
     wanted = terms(query) - _FILLER
     ranked = []
-    for age, group in enumerate(reversed(groups[-81:-1])):
+    for age, group in enumerate(reversed(previous)):
         if len(group) != 2:
             continue
         size = sum(len(item["body"]) for item in group)
         if size > 12000:
             continue
         score = 2 * len(wanted & terms(group[0]["body"])) + len(wanted & terms(group[1]["body"]))
+        if len(previous) - age - 1 == anchor:
+            score += 5000
         if not age and contextual:
             score += 10000
         if score:
@@ -84,8 +112,11 @@ def focused_input(store, owner, prompt):
         return prompt
     prefs = store.settings(owner)
     query = question
-    if len(prompt) > 1 and is_contextual_followup(question):
-        query += "\n" + prompt[-3]["content"][:500]
+    if len(prompt) >= 3 and is_contextual_followup(question):
+        # Both selected user turns can carry relevant terms. Never rank
+        # memories using the assistant's claims as if the owner wrote them.
+        query += "".join("\n" + item["content"][:500] for item in prompt[:-1]
+                         if item.get("role") == "user" and isinstance(item.get("content"), str))
     memories = rank_memories(store.memory_list(owner, "active"), query, now=time.time(),
                              max_records=4, max_chars=1800, semantic=prefs["semantic_recall"])
     notes = [p for p in (prefs["instructions"], prefs["memory"], memories["text"]) if p]
