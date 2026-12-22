@@ -150,6 +150,63 @@ class DesktopRoundTripTests(unittest.TestCase):
                 _, clean, _ = store.begin_turn("owner", fresh, "How far are we?")
                 self.assertNotIn("Review the Cedar release", str(clean))
 
+    def test_workspace_snapshot_edit_conflict_and_reviewed_rollback(self):
+        from contextlib import closing
+        from chat import ChatError
+        from code_workspace import CodingWorkspace
+        from workspace import WorkspaceStore
+        from workspace_files import snapshot_folder
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "project"
+            root.mkdir()
+            source = root / "notes.md"
+            source.write_text("Original")
+            (root / "credentials.json").write_text("{}")
+            (root / "shortcut.md").symlink_to(source)
+            self.assertEqual(snapshot_folder(root)["files"], {"notes.md": "Original"})
+            store = WorkspaceStore(":memory:")
+            with closing(store.db):
+                editor = CodingWorkspace(store, Path(folder) / "state")
+                editor.enable("owner", root, lambda review: True)
+                opened = editor.read("owner", source.name)
+                with self.assertRaises(ChatError):
+                    editor.read("other", source.name)
+                changed = editor.save("owner", source.name, "Updated", opened["sha256"])
+                self.assertEqual(source.read_text(), "Updated")
+                with self.assertRaises(ChatError):
+                    editor.save("owner", source.name, "Stale", opened["sha256"])
+                checkpoint = changed["checkpoint"]
+                self.assertTrue(editor.rollback("owner", checkpoint, lambda review: False)["cancelled"])
+                self.assertEqual(source.read_text(), "Updated")
+                self.assertEqual(editor.rollback("owner", checkpoint, lambda review: True)["restored"], 1)
+                self.assertEqual(source.read_text(), "Original")
+
+    def test_kolkata_reminder_reopens_at_the_same_instant(self):
+        from contextlib import closing
+        from datetime import datetime
+        from unittest.mock import patch
+        from desktop_evaluation import desktop_cases
+        from workspace import WorkspaceStore
+
+        case = next(c for c in desktop_cases() if c["id"] == "schedule_explicit_time_zone")
+        self.assertIn("tomorrow at 09:00 Asia/Kolkata", case["prompt"])
+        now = datetime.fromisoformat("2026-12-31T12:00:00+00:00").timestamp()
+        with tempfile.TemporaryDirectory() as folder, patch("workspace.time.time", return_value=now):
+            path = Path(folder) / "reminder.sqlite"
+            store = WorkspaceStore(path)
+            with closing(store.db):
+                ident = store.add_reminder("owner", "Review the Cedar brief", "2027-01-01T09:00:00+05:30")
+            store = WorkspaceStore(path)
+            with closing(store.db):
+                self.assertEqual(store.reminders("other"), [])
+                saved, = store.reminders("owner")
+                self.assertEqual(saved["id"], ident)
+                self.assertEqual(saved["repeat_days"], 0)
+                self.assertEqual(saved["due"], datetime.fromisoformat("2027-01-01T03:30:00+00:00").timestamp())
+                store.finish_reminder("owner", ident, delete=True)
+                self.assertEqual(store.reminders("owner"), [])
+
     def test_save_reopen_editable_office_files_and_render_both_pdf_pages(self):
         from artifact_export_audit import inspect_export
         from artifact_review import _rasterize, availability

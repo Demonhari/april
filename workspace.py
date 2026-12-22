@@ -4,6 +4,7 @@ import math
 import re
 import time
 import uuid
+from datetime import datetime
 
 from chat import Store, ChatError, MAX_INPUT
 import conversation_versions
@@ -21,6 +22,22 @@ DEFAULTS = {"instructions":"", "memory":"", "recall":False, "semantic_recall":Fa
 
 # Local lexical retrieval, not semantic embeddings or automatic memory.
 _RECALL_STOP=frozenset("the a an and or for from with what which who when where how why can could would should please tell me my you your this that these those about into have has had is are was were do does did it its of in on to as at be by എനിക്ക് എന്റെ ഞാൻ ഇത് അത് എന്താണ് എങ്ങനെ ഞാന് நாம் எனக்கு என் இது எப்படி मुझे मेरा मेरी यह क्या कैसे".split())
+
+def validate_reminder(title, when, repeat_days=0):
+    """Validate before review and again before saving in case approval took too long."""
+    if (not isinstance(title, str) or not title.strip() or len(title) > 200 or "\0" in title
+            or not isinstance(when, str) or len(when) > 50
+            or type(repeat_days) is not int or repeat_days not in (0, 1, 7)):
+        raise ChatError("Invalid reminder.")
+    try:
+        parsed = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        now = time.time()
+        if parsed.tzinfo is None or not now < parsed.timestamp() <= now + 366 * 86400:
+            raise ValueError()
+        return parsed
+    except (ValueError, OverflowError, OSError):
+        raise ChatError("Choose a future date within one year, including a time zone.") from None
+
 
 def recall_tokens(value):
     result=[]
@@ -773,19 +790,7 @@ class WorkspaceStore(MemoryStoreMixin, DocumentStoreMixin, Store):
             return [dict(row) for row in self.db.execute("SELECT id,title,due,done,repeat_days FROM reminders WHERE owner=? ORDER BY done,due LIMIT 200",(owner,))]
 
     def add_reminder(self,owner,title,when,repeat_days=0):
-        from datetime import datetime
-        if (not isinstance(title,str) or not title.strip() or len(title)>200 or not isinstance(when,str) or len(when)>50
-                or type(repeat_days) is not int or repeat_days not in (0,1,7)):
-            raise ChatError("Invalid reminder.")
-        try:
-            parsed=datetime.fromisoformat(when.replace("Z","+00:00"))
-            if parsed.tzinfo is None:
-                raise ValueError()
-            due=parsed.timestamp()
-            if not time.time()<due<=time.time()+366*86400:
-                raise ValueError()
-        except (ValueError,OverflowError,OSError):
-            raise ChatError("Choose a future date within one year, including a time zone.") from None
+        due = validate_reminder(title, when, repeat_days).timestamp()
         with self.lock,self.db:
             if self.db.execute("SELECT count(*) FROM reminders WHERE owner=? AND done=0",(owner,)).fetchone()[0]>=200:
                 raise ChatError("Complete or delete old reminders first.")

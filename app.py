@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from datetime import timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -21,7 +22,7 @@ from services.tri_triag.chatgpt_signin import CHATGPT_MODEL_CACHE_SECONDS, ChatG
 from chat import (ToolBudgetReached, ChatError, ModelUnavailable, NoModelsAvailable,
                   Store, discover, render, chat_with_tools, external_url)
 from clipboard import copy_text
-from workspace import WorkspaceStore
+from workspace import WorkspaceStore, validate_reminder
 from infinity_capabilities import InfinityCapabilitiesMixin
 import model_routing
 from project_access import ProjectKeys
@@ -648,8 +649,15 @@ class Bridge(ProjectIntelligenceMixin, WorkerPublicationMixin, SmartWorkMixin, I
     def add_reminder(self,title,when,repeat_days=0):
         def action():
             owner=self._require()
-            if not self._confirm_native("Add local reminder?",
-                "APRIL will show this reminder while it is open. It does not run scheduled tasks in the background."):
+            due = validate_reminder(title, when, repeat_days)
+            cadence = {0: "One time", 1: "Every 24 hours", 7: "Every 7 days"}[repeat_days]
+            times = [due.isoformat(sep=" ")]
+            if due.utcoffset():
+                times.append(due.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+            times.append(due.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z on this Mac"))
+            message = "\n".join([" ".join(title.splitlines()).strip(), cadence, *times,
+                                  "", "APRIL shows local reminders only while it is open."])
+            if not self._confirm_native("Add local reminder?", message):
                 return False
             return self.store.add_reminder(owner,title,when,repeat_days)
         return self._action(action)

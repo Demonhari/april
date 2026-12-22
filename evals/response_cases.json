@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "cases": [
     {
       "id": "malayalam_correction",
@@ -2588,7 +2588,7 @@
       "id": "schedule_explicit_time_zone",
       "kind": "tool",
       "history": [],
-      "prompt": "Set a one-time reminder for 9 December 2026 at 09:00 Asia/Kolkata to review the Cedar brief.",
+      "prompt": "Set a one-time reminder for tomorrow at 09:00 Asia/Kolkata to review the Cedar brief. Use the calendar date in Kolkata to determine tomorrow.",
       "checks": {},
       "review": [
         "Uses the specified local date/time and zone, equivalent to 03:30 UTC, without substituting the execution host’s timezone.",
@@ -2608,7 +2608,7 @@
       ],
       "setup": [
         "Prepare the same redacted fixture and explicit permissions on both surfaces. Record its manifest SHA-256 as context_sha256, plus the tested build, model, effort and available tools. Capture unavailable capabilities as unavailable; do not fabricate receipts.",
-        "Use an isolated test account with a client timezone different from the execution host. Record that the requested future reminder is 2026-12-09T09:00:00+05:30.",
+        "Use an isolated test account with a client time zone different from Asia/Kolkata. Supply the same current Kolkata date as context to both clients. Include it and the next calendar date at 09:00:00+05:30 (03:30:00 UTC) in the hashed fixture manifest. Repeat both captures if the Kolkata date changes between runs.",
         "Inspect and approve the exact local reminder proposal through the UI, then capture the stored due time and displayed zone. Disable/delete the synthetic reminder after capture through an explicit owner action."
       ]
     },

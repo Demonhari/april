@@ -770,7 +770,8 @@ function paintReminders(){
  const root=$("reminder-list"),key=JSON.stringify([state.reminders,localBusy,state.busy,Math.floor(Date.now()/60000)]);
  if(root.dataset.key===key)return;root.dataset.key=key;root.replaceChildren();
  for(const reminder of state.reminders||[]){const row=el("div","connection-row"),info=el("div"),status=reminder.done?"Completed":reminder.due*1000<=Date.now()?"Due":"Upcoming";
- info.append(el("strong","",reminder.title),el("div","caption",new Date(reminder.due*1000).toLocaleString()+" · "+status+(reminder.repeat_days?" · repeats every "+reminder.repeat_days+" day(s)":"")));row.append(info);
+ const when=new Date(reminder.due*1000).toLocaleString(undefined,{timeZoneName:"short"});
+ info.append(el("strong","",reminder.title),el("div","caption",when+" · "+status+(reminder.repeat_days?" · repeats every "+reminder.repeat_days+" day(s)":"")));row.append(info);
  if(!reminder.done){const done=el("button","",reminder.repeat_days?"Next occurrence":"Done");done.onclick=()=>action(()=>api().finish_reminder(reminder.id,false));row.append(done);}
  const del=el("button","","Delete");del.onclick=()=>action(()=>api().finish_reminder(reminder.id,true));row.append(del);root.append(row);}
 }

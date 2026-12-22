@@ -69,6 +69,31 @@ class CapabilityIntegrationTests(unittest.TestCase):
         with patch("app.chat_with_tools", responder), patch("app.threading.Thread", ImmediateThread):
             return self.bridge.send(self.chat, text, "model", options)
 
+    def test_reminder_shows_the_exact_proposal_and_rechecks_expiry_after_review(self):
+        from datetime import datetime
+
+        confirm = self.bridge._window.create_confirmation_dialog
+        now = datetime.fromisoformat("2026-12-22T13:00:00+00:00").timestamp()
+        args = ("Review the Cedar brief", "2026-12-23T09:00:00+05:30")
+        with patch("workspace.time.time", return_value=now) as clock:
+            self.assertIn("error", self.bridge.add_reminder(args[0], "2026-12-09T09:00:00+05:30"))
+            self.assertIn("error", self.bridge.add_reminder(args[0], "2026-12-23T09:00:00"))
+            confirm.assert_not_called()
+            confirm.return_value = False
+            self.assertEqual(self.bridge.add_reminder(*args), {"value": False})
+            message = confirm.call_args.args[1]
+            for text in (args[0], "One time", "2026-12-23 09:00:00+05:30", "03:30:00 UTC", "on this Mac"):
+                self.assertIn(text, message)
+            self.assertEqual(self.bridge.store.reminders("owner"), [])
+
+            def approve_late(*_):
+                clock.return_value = now + 86400
+                return True
+
+            confirm.side_effect = approve_late
+            self.assertIn("error", self.bridge.add_reminder(*args))
+            self.assertEqual(self.bridge.store.reminders("owner"), [])
+
     def test_encrypted_bridge_pause_is_durable_resumable_and_allows_a_later_send(self):
         import storage_vault as vault
         from work_continuation import tool_budget
