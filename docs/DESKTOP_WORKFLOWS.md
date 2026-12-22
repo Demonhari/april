@@ -80,6 +80,18 @@ Check the host and port before sending. The app cannot determine how the service
 
 ## Check on your Mac
 
+Run `.venv-chat/bin/python -m unittest tests.test_native_ui_startup -v` after
+building APRIL. Both Mac CI jobs use this command. It starts an isolated Cocoa
+view, checks app discovery and permission state without requesting access,
+reopens a temporary project and a 94-case comparison fixture, checks editable
+Office files and renders two PDF pages with Quartz. The fixture contains no
+model results. A signed-in comparison, visual inspection in Office and actions
+in your granted apps still need separate checks.
+
+For Malayalam PDFs, APRIL looks for a compatible local Malayalam font. If
+needed, install Noto Sans Malayalam Regular or export a DOCX. Check the
+rendered text before sharing.
+
 - Test a follow-up in an existing chat and confirm a new chat starts cleanly.
 - Check a granted application with Accessibility enabled, then repeat after closing its window.
 - Confirm a changed project manifest invalidates setup review before any file is saved.

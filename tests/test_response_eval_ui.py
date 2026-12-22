@@ -23,6 +23,24 @@ window.pywebview.api=new Proxy(evaluationBase,{get:(target,name)=>{
 class EvaluationUITests(BrowserHarness):
     EXTRA_MOCK = EVALUATION_MOCK
 
+    def test_stale_scores_are_visible_as_history_but_not_rebound_on_save(self):
+        page = self.page
+        page.locator("#response-eval-open").click()
+        page.evaluate("uiHoldActions.push('response_evaluation_report')")
+        page.get_by_role("button", name="Review responses", exact=True).click()
+        page.wait_for_function("!!uiPendingActions.response_evaluation_report")
+        page.evaluate("""uiPendingActions.response_evaluation_report({value:{
+            run:{status:'complete',captures:[{case_id:'math_case',surface:'april',response:'69',
+              human_review:{scores:{correctness:0},notes:'Previous version',verdict:'needs_changes'}}]},
+            report:{results:[{case_id:'math_case',surface:'april',status:'needs_human_review',
+              mechanical_checks:[],review_criteria:[],response_sha256:'a'.repeat(64),human_review_status:'stale',
+              rubric:[{id:'correctness',label:'Correctness'}]}]}}})""")
+        page.get_by_text("Earlier review does not apply", exact=False).wait_for()
+        self.assertEqual(page.get_by_label("Correctness score").input_value(), "")
+        self.assertEqual(page.get_by_label("Human review verdict").input_value(), "unreviewed")
+        self.assertEqual(page.locator("#response-eval-report textarea").input_value(), "")
+        self.assertIn("Previous version", page.locator("#response-eval-report details").text_content())
+
     def test_combining_known_runs_only_selects_missing_cases_until_reviewed(self):
         page = self.page
         page.locator("#response-eval-open").click()

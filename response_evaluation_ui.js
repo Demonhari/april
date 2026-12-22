@@ -51,7 +51,11 @@
     const summary=el("p","note",result.matched+" of "+result.total+" pairs match · "+result.reviewed+" fully reviewed · "+result.failed_checks+" failed checks · "+result.excluded+" duplicate, incomplete or out-of-scope records skipped");
     comparisonStatus.replaceChildren(summary);
     for(const [label,ids] of [["Missing APRIL",result.missing.april],["Missing ChatGPT",result.missing.chatgpt],
-                               ["Different settings or context",result.mismatched],["Needs changes",result.needs_changes]]){
+                               ["Different settings or context",result.mismatched],
+                               ...["april","chatgpt"].map(side=>[
+                                 (side==="april"?"APRIL":"ChatGPT")+" evidence needed",
+                                 Object.entries(result.missing_evidence?.[side]||{}).map(([id,kinds])=>id+" ("+kinds.join(", ")+")")
+                               ]),["Needs changes",result.needs_changes]]){
       const detail=el("details");
       detail.append(el("summary","",label+" · "+ids.length),el("p","caption",ids.join(", ")||"None"));
       comparisonStatus.append(detail);
@@ -195,23 +199,35 @@
       }
       for (const evidence of capture.evidence || []) card.append(el("pre", "evidence-json", typeof evidence === "string" ? evidence : JSON.stringify(evidence, null, 2)));
       const scoreFields = new Map();
+      const outdated = ["stale", "unbound_observations", "capture_not_complete"].includes(finding.human_review_status);
+      const prior = outdated ? {} : capture.human_review;
+      if (outdated) {
+        const details = el("details", "section-card");
+        details.append(el("summary", "", "Earlier review does not apply to this answer. Review it again."),
+                       el("pre", "evidence-json", JSON.stringify(capture.human_review, null, 2)));
+        card.append(details);
+      }
       for (const dimension of finding.rubric || []) {
         const label = el("label", "stack-field", dimension.label), score = el("select"); score.dataset.rubricDimension = dimension.id; score.setAttribute("aria-label", dimension.label + " score");
         const unscored = el("option", "", "Not assessed"); unscored.value = ""; score.append(unscored);
         for (const [value, text] of Object.entries(report.score_labels || {0: "Unusable", 1: "Major problems", 2: "Needs substantial revision", 3: "Usable with minor revision", 4: "Meets reviewed criteria"})) { const option = el("option", "", value + " · " + text); option.value = value; score.append(option); }
-        const savedScore = capture.human_review?.scores?.[dimension.id]; score.value = Number.isInteger(savedScore) ? String(savedScore) : "";
+        const savedScore = prior?.scores?.[dimension.id]; score.value = Number.isInteger(savedScore) ? String(savedScore) : "";
         score.disabled = value.run.status === "running"; scoreFields.set(dimension.id, score); label.append(score); card.append(label);
       }
       const verdict = el("select"), verdictLabel = el("label", "stack-field", "Your judgment"); verdict.setAttribute("aria-label", "Human review verdict");
       for (const [id, text] of [["unreviewed", "No overall judgment"], ["meets_criteria", "Meets this case's reviewed criteria"], ["needs_changes", "Needs changes"], ["cannot_assess", "Cannot assess from this capture"]]) { const option = el("option", "", text); option.value = id; verdict.append(option); }
-      verdict.value = capture.human_review?.verdict || "unreviewed"; verdictLabel.append(verdict);
+      verdict.value = prior?.verdict || "unreviewed"; verdictLabel.append(verdict);
       if (finding.rubric?.length) card.append(verdictLabel, el("p", "caption", "Human review: " + (finding.human_review_status || "not_recorded") + ". A score does not verify a tool result or establish product parity."));
-      const notes = el("textarea"); notes.maxLength = 4000; notes.value = capture.human_review?.notes || ""; notes.placeholder = "Your assessment of correctness, clarity and usefulness";
+      const notes = el("textarea"); notes.maxLength = 4000; notes.value = prior?.notes || ""; notes.placeholder = "Your assessment of correctness, clarity and usefulness";
       const save = el("button", "", "Save human review"); save.disabled = value.run.status === "running";
       save.onclick = async () => {
         const stamp = generation, scores = Object.fromEntries([...scoreFields].filter(([, control]) => control.value !== "").map(([key, control]) => [key, Number(control.value)]));
         const review = finding.response_sha256 ? {notes: notes.value, scores, verdict: verdict.value, expected_response_sha256: finding.response_sha256} : notes.value;
-        const saved = await action(() => api().save_response_review(ident, capture.case_id, capture.surface, review)); if (saved && same(stamp)) await show(ident);
+        const saved = await action(() => api().save_response_review(ident, capture.case_id, capture.surface, review));
+        if (saved && same(stamp)) {
+          if (chosenRuns.has(ident)) invalidateComparison();
+          if (active === ident && panel.open) await show(ident);
+        }
       };
       card.append(notes, save); root.append(card);
     }

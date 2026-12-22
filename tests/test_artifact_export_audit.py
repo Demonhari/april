@@ -11,6 +11,27 @@ from artifacts import ArtifactError, file_bytes, validate
 
 
 class ExportAuditTests(unittest.TestCase):
+    def test_malayalam_pdf_preserves_mixed_text_or_reports_missing_font(self):
+        from pypdf import PdfReader
+        from artifact_render import _MALAYALAM_FONTS
+        from pathlib import Path
+        spec = validate({"format": "pdf", "title": "Project", "body": "മലയാളം <report> & 800",
+                         "design": {"header": "Review മലയാളം"}})
+        with patch("artifact_render._MALAYALAM_FONTS", ()):
+            with self.assertRaisesRegex(ArtifactError, "Malayalam"):
+                file_bytes(spec)
+        if any(Path(path).is_file() for path in _MALAYALAM_FONTS):
+            raw = file_bytes(spec)
+            text = PdfReader(io.BytesIO(raw)).pages[0].extract_text()
+            self.assertNotIn("\x00", text)
+            self.assertIn("<report> & 800", text)
+            self.assertTrue(any("\u0d00" <= char <= "\u0d7f" for char in text))
+
+    def test_pdf_review_flags_missing_glyphs_returned_as_nul(self):
+        spec = validate({"format": "pdf", "title": "Report", "body": "Visible text"})
+        with patch("pypdf.PageObject.extract_text", return_value="Report\n\x00"):
+            self.assertIn("replacement glyph", inspect_export(spec, file_bytes(spec))["warnings"][0]["check"])
+
     def test_real_templates_preserve_native_structure(self):
         for row in templates():
             spec = validate(template(row["id"]))

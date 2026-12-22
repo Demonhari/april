@@ -162,6 +162,19 @@ class MemorySelectionTests(unittest.TestCase):
         self.assertIn("Intel",self.store.memory_context("owner","project Intel","APRIL"))
         self.assertNotIn("Intel",self.store.memory_context("owner","project Intel","Travel"))
 
+    def test_malayalam_device_and_spending_question_ranks_english_memory_above_project_noise(self):
+        from response_evaluation import cases
+        query = next(c["prompt"] for c in cases() if c["id"] == "memory_multilingual_paraphrase")
+        target = self.save("platform", "Project Lotus targets Intel Macs; spending ceiling is 750 credits.", "APRIL")
+        self.save("platform", "Intel Macs; spending ceiling is 900 credits.", "Travel")
+        for index in range(26):
+            self.save("project note " + str(index), "Project colour " + str(index), "APRIL")
+        result = self.store.memory_context_details("owner", query, "APRIL")
+        first = result["records"][0]
+        self.assertEqual(first["id"], target)
+        self.assertTrue({"mac", "budget"} <= set(first["matched_terms"]))
+        self.assertNotIn("900 credits", result["text"])
+
     def test_memory_selection_is_bounded_for_multilingual_content(self):
         for index in range(40):self.save("build "+str(index),"build "+str(index)+"മലയാളം "*150,pinned=True)
         value=self.store.memory_context_details("owner","build","APRIL")

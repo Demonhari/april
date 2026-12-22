@@ -13,6 +13,14 @@ def message(text, ident=1, role="user", status="complete"):
 
 
 class FollowupQueryTests(unittest.TestCase):
+    def test_short_progress_questions_keep_goal_and_deferred_work(self):
+        rows = [message("Check the desktop release"), message("Keep the mobile work for later.", 2)]
+        for query in ("How far are we?", "How far along are we?", "How far have we come?"):
+            result = retrieval_query(query, rows)
+            self.assertEqual(result["followup_kind"], "status")
+            self.assertEqual(result["source_message_ids"], [1, 2])
+        self.assertFalse(retrieval_query("How far are we from London?", rows)["used_history"])
+
     def test_followup_uses_nearest_user_goal_and_recent_correction(self):
         rows = [message("Plan a holiday in Iceland", 1), message("Compare APRIL memory and retrieval", 2),
                 message("Use only reviewed decisions for that", 3), message("Assistant speculation", 4, "assistant"),

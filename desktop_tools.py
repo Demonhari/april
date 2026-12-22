@@ -121,6 +121,8 @@ class DesktopSession:
         self._windows = {}
         result = []
         for ref in self.adapter.windows(self.application)[:30]:
+            if not self.adapter.belongs(ref, self.application):
+                continue
             info = self.adapter.describe(ref)
             if _sensitive(info):
                 continue
@@ -129,6 +131,19 @@ class DesktopSession:
             result.append({"id": ident, "title": info.get("label", "")})
         self._assert_live()
         return {"application": self.application["name"], "windows": result}
+
+    def _check_window(self, ref, expected=None):
+        """An app can stay open while a document closes or changes during review."""
+        self._assert_live()
+        if self.adapter.belongs(ref, self.application) and ref in self.adapter.windows(self.application)[:30]:
+            info = self.adapter.describe(ref)
+            if not _sensitive(info) and (expected is None or info == expected):
+                return info
+        self._window = None
+        self._windows = {}
+        self._snapshot_id = ""
+        self._elements = {}
+        raise DesktopError("The selected window changed or closed. List windows and take a fresh snapshot.")
 
     def _snapshot(self, query=None, offset=0):
         self._assert_live()
@@ -142,11 +157,9 @@ class DesktopSession:
             if not self._windows:
                 raise DesktopError("The selected app has no readable Accessibility window. Open a window and retry.")
             self._window = next(iter(self._windows.values()))
-        root, _old_info = self._window
-        if not self.adapter.belongs(root, self.application):
-            self._window = None
-            raise DesktopError("The selected window closed. List and select a window again.")
-        self._window = (root, self.adapter.describe(root))
+        root = self._window[0]
+        window_info = self._check_window(root)
+        self._window = (root, window_info)
         self._elements = {}
         self._snapshot_id = uuid.uuid4().hex
         self._snapshot_time = self.clock()
@@ -182,7 +195,7 @@ class DesktopSession:
             ident = len(nodes) + 1
             self._elements[ident] = (ref, _signature(info))
             nodes.append({"id": ident, "depth": depth, **exposed})
-        self._assert_live()
+        self._check_window(root, window_info)
         from collections import Counter
         counts = Counter((row.get("label"), row.get("role")) for row in nodes)
         for row in nodes:
@@ -210,21 +223,17 @@ class DesktopSession:
                     raise DesktopError("No readable window is available.")
                 self._window = next(iter(self._windows.values()))
             ref, info = self._window
+            self._check_window(ref, info)
             title = info.get("label", "")
             if _sensitive(info) or not title:
                 raise DesktopError("Select an ordinary titled window.")
             self._confirm("Attach this app window?", self.application["name"] + "\n" + title +
                 "\nAttach one screenshot and accessible text to the composer. Text can include off-screen "
                 "content. Visible secrets may appear in the screenshot. Check both before sending.")
-            def check():
-                self._assert_live()
-                if not self.adapter.belongs(ref, self.application) or self.adapter.describe(ref) != info:
-                    self._window = None
-                    raise DesktopError("The selected window changed. Capture it again.")
-            check()
+            self._check_window(ref, info)
             snapshot = self._snapshot()
             data = self.adapter.screenshot(self.application, title)
-            check()
+            self._check_window(ref, info)
             if not isinstance(data, bytes) or not 0 < len(data) <= 2_000_000:
                 raise DesktopError("The selected window image is unavailable or too large.")
             return data, {"application": snapshot["application"], "window": title,
@@ -252,6 +261,7 @@ class DesktopSession:
         ident = args.get("element")
         if type(ident) is not int or ident not in self._elements:
             raise DesktopError("Use a control ID from the latest desktop snapshot.")
+        self._check_window(*self._window)
         ref, signature = self._elements[ident]
         if not self.adapter.belongs(ref, self.application):
             raise DesktopError("The selected control is no longer in the selected app.")
@@ -322,8 +332,7 @@ class DesktopSession:
                     raise DesktopError("List windows and use a current window ID.")
                 ref, info = self._windows[ident]
                 self._confirm("Select application window?", self.application["name"] + "\n" + info.get("label", ""))
-                if not self.adapter.belongs(ref, self.application) or self.adapter.describe(ref) != info:
-                    raise DesktopError("That window changed. List windows again.")
+                self._check_window(ref, info)
                 row = self._begin_action(name)
                 try:
                     self.adapter.raise_window(ref)
@@ -370,14 +379,14 @@ class DesktopSession:
                 if self._window is None:
                     self._snapshot()
                 ref, info = self._window
+                self._check_window(ref, info)
                 self._confirm("Share selected window image?", self.application["name"] + "\n" + info.get("label", "") +
                     "\nThis window image will be sent to the selected model. Unlike Accessibility text, visible sensitive content cannot be filtered from the image. Check the window before approving.")
-                if not self.adapter.belongs(ref, self.application) or self.adapter.describe(ref) != info:
-                    raise DesktopError("The selected window changed. Take a fresh snapshot before capturing.")
+                self._check_window(ref, info)
                 data = self.adapter.screenshot(self.application, info.get("label", ""))
-                self._assert_live()
-                if not isinstance(data, bytes) or len(data) > 2_000_000:
-                    raise DesktopError("The window image exceeds the supported attachment size.")
+                self._check_window(ref, info)
+                if not isinstance(data, bytes) or not 0 < len(data) <= 2_000_000:
+                    raise DesktopError("The window image is empty or exceeds the supported attachment size.")
                 return {"application": self.application["name"], "window": info.get("label", ""),
                     "_image_inputs": ["data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")]}
             raise DesktopError("Unsupported desktop action.")

@@ -165,7 +165,7 @@ def inspect_export(spec, raw):
                 extracted = page.extract_text() or ""
                 output["inventory"].append({"page": number, "extracted_characters": len(extracted),
                     "width_points": round(float(page.mediabox.width), 2), "height_points": round(float(page.mediabox.height), 2)})
-                if any(glyph in extracted and glyph not in original_text for glyph in ("\ufffd", "\u25a0")):
+                if any(glyph in extracted and glyph not in original_text for glyph in ("\x00", "\ufffd", "\u25a0")):
                     warn("Extracted PDF text contains a replacement glyph absent from the source. Inspect font coverage and non-Latin characters.", number)
             check("PDF pages are readable and within the bounded review size.")
         else:

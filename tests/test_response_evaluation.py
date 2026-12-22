@@ -2,10 +2,51 @@ import tempfile
 import hashlib
 import unittest
 from pathlib import Path
-from response_evaluation import cases,capture_template,evaluate,input_fingerprint,read_records
+from response_evaluation import (cases, capture_template, checklist_row, compare_baseline,
+                                 evaluate, mechanical_checks)
 
 
 class ResponseEvaluationTests(unittest.TestCase):
+    def test_numeric_checks_reject_substrings_of_different_quantities(self):
+        for target, good, bad in [
+            ("69", "Remaining:69.", ["169", "690", "69.5", "-69", "4.69"]),
+            ("3/10", "3/10.", ["13/10", "3/100"]),
+            ("10:00", "10:00–10:30", ["110:00", "10:001"]),
+            ("1200", "£1,200.00", ["£12,000", "1200.5"]),
+        ]:
+            case = {"checks": {"contains_all": [target], "excludes_any": [target]}}
+            for response in [good, *bad]:
+                checks = mechanical_checks(case, response)
+                self.assertEqual([c["passed"] for c in checks], [response == good, response != good], response)
+
+    def test_metadata_drift_and_blank_settings_never_produce_a_matched_pair(self):
+        rows = cases()[:1]
+        records = [checklist_row(rows[0], r) for r in capture_template(rows)]
+        for rec in records:
+            rec.update(model="fixture", response="മലയാളം")
+        self.assertTrue(evaluate(rows, records)["comparisons"][0]["matched_setup"])
+        for field, value in (("prior_messages", []), ("case_prompt", "Edited"), ("setup", ["Changed"]),
+                             ("required_evidence", ["artifact"])):
+            pair = [{**records[0], field: value}, records[1]]
+            report = evaluate(rows, pair)
+            self.assertFalse(report["comparisons"][0]["matched_setup"])
+            self.assertEqual(report["results"][0]["status"], "input_mismatch")
+        for key in ("model", "effort", "mode", "memory"):
+            pair = [{**r, key: " "} for r in records]
+            report = compare_baseline(rows, pair, pair)
+            self.assertFalse(report["comparisons"][0]["matched_setup"])
+            self.assertFalse(any(item["comparable"] for item in report["baseline"]["comparisons"]))
+
+    def test_stale_negative_verdict_is_not_applied_to_a_corrected_capture(self):
+        rows = [row for row in cases() if row["id"] == "answer_before_detail"]
+        records = capture_template(rows)
+        for rec in records:
+            rec.update(model="fixture", mode="text_only", response="69")
+        records[0]["human_review"] = {"verdict": "needs_changes", "response_sha256": "0"*64}
+        report = evaluate(rows, records)
+        self.assertEqual(report["results"][0]["human_review_status"], "stale")
+        self.assertEqual(report["comparisons"][0]["review_status"], "incomplete_review")
+
     def test_missing_outputs_never_become_passes_or_parity_scores(self):
         rows=cases();result=evaluate(rows,capture_template(rows))
         self.assertEqual(result["model_calls"],0)

@@ -12,6 +12,42 @@ class DesktopDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     setUp = desktop_helpers.DesktopTests.setUp
     call = desktop_helpers.DesktopTests.call
 
+    async def test_window_list_excludes_foreign_handles_before_reading_titles(self):
+        self.adapter.windows = lambda app: [5, 1]
+        describe = self.adapter.describe
+        def check(ref):
+            self.assertNotEqual(ref, 5)
+            return describe(ref)
+        self.adapter.describe = check
+        self.assertEqual((await self.call("windows"))["windows"], [{"id": 1, "title": "Document"}])
+
+    async def test_window_change_during_approval_invalidates_the_control(self):
+        snap = await self.call("snapshot")
+        self.session.approve = lambda *_: self.adapter.nodes[1].update(label="Different document") or True
+        args = {"snapshot": snap["snapshot"], "element": 2, "action": "press"}
+        self.assertIn("window changed", (await self.call("act", args))["error"])
+        self.adapter.nodes[1]["label"] = "Document"
+        self.assertIn("error", await self.call("act", args))
+        self.assertFalse(self.adapter.actions)
+
+    async def test_closed_window_is_not_a_current_snapshot_even_when_app_survives(self):
+        snap = await self.call("snapshot")
+        self.adapter.windows = lambda _: []
+        self.assertIn("error", await self.call("snapshot"))
+        self.assertIn("error", await self.call("set_text", {
+            "snapshot": snap["snapshot"], "element": 3, "text": "Replacement"}))
+        self.assertEqual(self.adapter.actions, [])
+        self.assertEqual(self.reviews, [])
+
+    async def test_changed_window_or_empty_capture_returns_no_image(self):
+        def screenshot(*_):
+            self.adapter.nodes[1]["label"] = "Different document"
+            return b"discarded"
+        self.adapter.screenshot = screenshot
+        self.assertIn("error", await self.call("screenshot"))
+        self.adapter.screenshot = lambda *_: b""
+        self.assertIn("error", await self.call("screenshot"))
+
     async def test_label_search_returns_fresh_tokens_and_never_secure_or_foreign_controls(self):
         old = await self.call("snapshot")
         found = await self.call("find_controls", {"query": "save", "offset": 0})

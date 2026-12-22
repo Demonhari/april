@@ -2,11 +2,8 @@
 import json
 
 from chat import ChatError
-from response_evaluation import MAX_FILE_BYTES, cases, capture_template, evaluate, input_fingerprint
-
-
-def desktop_cases():
-    return [case for case in cases() if not case["id"].startswith(("real_time_audio_", "realtime_"))]
+from response_evaluation import (MAX_FILE_BYTES, capture_template, checklist_row,
+                                 desktop_cases, evaluate, matches_case)
 
 
 def combine(runs, owner, identifiers):
@@ -33,7 +30,7 @@ def combine(runs, owner, identifiers):
                 if (cid not in catalog or originals.get(cid) != catalog[cid]
                         or record.get("status", "complete") != "complete"
                         or not record.get("response", "").strip()
-                        or record.get("input_sha256") != input_fingerprint(catalog[cid])):
+                        or not matches_case(catalog[cid], record)):
                     skipped += 1
                     continue
                 stamp = (run["created"], ident)
@@ -55,7 +52,12 @@ def combine(runs, owner, identifiers):
     pairs = report["comparisons"]
     matched = [p["case_id"] for p in pairs if p["matched_setup"]]
     mismatched = [cid for cid in catalog if cid not in matched and all(cid not in ids for ids in missing.values())]
+    missing_evidence = {surface: {r["case_id"]: r["evidence_coverage"]["missing"]
+                                  for r in report["results"] if r["surface"] == surface
+                                  and r["evidence_coverage"]["missing"]}
+                        for surface in ("april", "chatgpt")}
     coverage = {"total": len(rows), "captured": len(records), "missing": missing,
+                "missing_evidence": missing_evidence,
                 "next_batch": missing_text[:10], "missing_text": len(missing_text),
                 "matched": len(matched), "mismatched": mismatched, "excluded": skipped,
                 "reviewed": report["summary"]["reviewed_case_pairs"],
@@ -70,15 +72,13 @@ def missing_template(rows, coverage):
     lines = []
     for entry in capture_template(rows):
         cid = entry["case_id"]
-        if cid not in coverage["missing"][entry["surface"]] and cid not in coverage["mismatched"]:
+        gaps = coverage["missing_evidence"][entry["surface"]].get(cid, [])
+        if not gaps and cid not in coverage["missing"][entry["surface"]] and cid not in coverage["mismatched"]:
             continue
-        case = catalog[cid]
-        entry["mode"] = "text_only" if case.get("live_text") else "unrecorded"
-        entry["case_prompt"] = case["prompt"]
-        entry["prior_messages"] = case["history"]
-        entry["setup"] = case.get("setup", [])
-        entry["required_evidence"] = case.get("required_evidence", [])
+        entry = checklist_row(catalog[cid], entry)
+        if gaps:
+            entry["missing_evidence"] = gaps
         lines.append(json.dumps(entry, ensure_ascii=False))
     if not lines:
-        raise ChatError("Every non-voice case has a pair with matching settings.")
+        raise ChatError("All non-voice pairs have matching settings and the required observations. Check human reviews separately.")
     return ("\n".join(lines) + "\n").encode()

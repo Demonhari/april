@@ -43,7 +43,7 @@ def _progress_request(text):
     return bool(remainder) and all(_REMAINING.fullmatch(part) for part in parts if part)
 
 _STATUS = re.compile(r"^(?:(?:what(?:'s| is) (?:the )?(?:status|progress))|(?:any (?:updates?|progress))|"
-                     r"(?:how (?:is it going|far along are you|much is left))|"
+                     r"(?:how (?:is it going|far (?:along )?are (?:we|you)|far have we (?:come|got)|much is left))|"
                      r"(?:are you (?:done|still working))|(?:have you finished))[?.! ]*$", re.I)
 
 

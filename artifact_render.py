@@ -1,6 +1,7 @@
 """Native Office/PDF renderers for validated, non-executable artifact data."""
 import base64
 import io
+import re
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -78,6 +79,43 @@ def _wrapped_lines(value, width, points):
     import math
     capacity = max(1, (width - 2) * 10 / points)
     return sum(max(1, math.ceil(_line_width(line) / capacity)) for line in _display(value).split("\n"))
+
+
+_MALAYALAM = re.compile(r"[\u0d00-\u0d7f][\u0d00-\u0d7f\u200c\u200d]*")
+_MALAYALAM_FONTS = (
+    "/System/Library/Fonts/Supplemental/Malayalam Sangam MN.ttc",
+    "/System/Library/Fonts/Supplemental/Malayalam MN.ttc",
+    "/Library/Fonts/NotoSansMalayalam-Regular.ttf",
+    Path.home() / "Library/Fonts/NotoSansMalayalam-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Regular.ttf",
+)
+
+
+def _pdf_markup(spec, styles):
+    """Only insert fixed font tags, and only after escaping the supplied text."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont, TTFError
+
+    needed = {ord(char) for run in _MALAYALAM.findall(str(spec)) for char in run
+              if "\u0d00" <= char <= "\u0d7f"}
+    if not needed:
+        return escape
+    for index, path in enumerate(_MALAYALAM_FONTS):
+        if not Path(path).is_file():
+            continue
+        name = "AprilMalayalam" + str(index)
+        try:
+            font = TTFont(name, path)
+            if not all(font.face.charToGlyph.get(code) for code in needed):
+                continue
+            pdfmetrics.registerFont(font)
+            pdfmetrics.registerFontFamily(name, normal=name, bold=name, italic=name, boldItalic=name)
+        except (OSError, ValueError, RuntimeError, TTFError):
+            continue
+        for style in styles.byName.values():
+            style.shaping = True
+        return lambda text: _MALAYALAM.sub(lambda m: f'<font name="{name}">{m[0]}</font>', escape(text))
+    raise ArtifactError("No installed PDF font covers this Malayalam text. Install Noto Sans Malayalam or export a DOCX.")
 
 
 def render_file(spec, assets=None):
@@ -180,26 +218,27 @@ def render_file(spec, assets=None):
         for style in styles.byName.values():style.textColor=colors.HexColor("#"+design["ink"])
         for name in ("Title","Heading1","Heading2","Heading3"):
             styles[name].textColor=colors.HexColor("#"+design["accent"])
-        story = [Paragraph(escape(spec["title"]),styles["Title"]), Spacer(1,16)]
+        markup = _pdf_markup(spec, styles)
+        story = [Paragraph(markup(spec["title"]),styles["Title"]), Spacer(1,16)]
         pagesize=A4 if design["page_size"]=="A4" else letter
         if design["orientation"]=="landscape":pagesize=landscape(pagesize)
         margin=design["margin"]*72
         width = pagesize[0]-2*margin
         def para(value,style="BodyText"):
-            return Paragraph(escape(_cell(value)).replace("\n","<br/>"),styles[style])
+            return Paragraph(markup(_cell(value)).replace("\n","<br/>"),styles[style])
         for block in _blocks(spec):
             kind=block["type"]
             if kind=="heading":
                 story.append(para(block["text"],"Heading"+str(block["level"])))
             elif kind in {"paragraph","quote"}:
-                value=escape(block["text"]).replace("\n","<br/>")
+                value=markup(block["text"]).replace("\n","<br/>")
                 if block.get("bold"):value="<b>"+value+"</b>"
                 if block.get("italic",kind=="quote"):value="<i>"+value+"</i>"
                 style=ParagraphStyle("Styled",parent=styles["BodyText"],alignment={"left":0,"center":1,"right":2,"justify":4}[block.get("align","left")],leftIndent=18 if kind=="quote" else 0)
                 story.extend([Paragraph(value,style),Spacer(1,6)])
             elif kind in {"bullets","numbered"}:
                 for number,item in enumerate(block["items"],1):
-                    story.extend([Paragraph(escape(item),styles["BodyText"],bulletText="•" if kind=="bullets" else str(number)+"."),Spacer(1,4)])
+                    story.extend([Paragraph(markup(item),styles["BodyText"],bulletText="•" if kind=="bullets" else str(number)+"."),Spacer(1,4)])
             elif kind=="page_break":
                 story.append(PageBreak())
             elif kind=="table":
@@ -222,9 +261,19 @@ def render_file(spec, assets=None):
         def furniture(canvas,doc):
             canvas.saveState();canvas.setFillColor(colors.HexColor("#"+design["background"]));canvas.rect(0,0,*pagesize,stroke=0,fill=1)
             canvas.setFillColor(colors.HexColor("#"+design["ink"]));canvas.setFont(styles["BodyText"].fontName,9)
-            if design["header"]:canvas.drawString(margin,pagesize[1]-margin*.55,design["header"])
+            def draw_line(text, y):
+                if not _MALAYALAM.search(text):
+                    canvas.drawString(margin, y, text)
+                    return
+                style = ParagraphStyle("Furniture", parent=styles["BodyText"], fontSize=9, leading=10)
+                line = Paragraph(markup(text), style)
+                _, height = line.wrap(width, margin)
+                if height > margin:
+                    raise ArtifactError("Shorten the PDF header or footer to fit the page margin.")
+                line.drawOn(canvas, margin, y - height / 2)
+            if design["header"]:draw_line(design["header"], pagesize[1]-margin*.55)
             footer=design["footer"]+(" · " if design["footer"] and design["page_numbers"] else "")+(str(doc.page) if design["page_numbers"] else "")
-            if footer:canvas.drawString(margin,margin*.5,footer)
+            if footer:draw_line(footer, margin*.5)
             canvas.restoreState()
         SimpleDocTemplate(buf,pagesize=pagesize,title=spec["title"],leftMargin=margin,rightMargin=margin,topMargin=margin,bottomMargin=margin).build(story,onFirstPage=furniture,onLaterPages=furniture)
     elif fmt=="xlsx":

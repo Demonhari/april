@@ -114,6 +114,32 @@ def input_fingerprint(case):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def desktop_cases():
+    return [case for case in cases() if not case["id"].startswith(("real_time_audio_", "realtime_"))]
+
+
+def checklist_row(case, entry):
+    return {**entry, "mode": "text_only" if case.get("live_text") else "unrecorded",
+            "case_prompt": case["prompt"], "prior_messages": case["history"],
+            "setup": case.get("setup", []), "required_evidence": case.get("required_evidence", [])}
+
+
+def matches_case(case, record):
+    """A filled checklist must also agree with the displayed task, if included."""
+    return (record.get("input_sha256") == input_fingerprint(case)
+            and all(field not in record or record[field] == case.get(key, [])
+                    for field, key in (("case_prompt", "prompt"), ("prior_messages", "history"),
+                                       ("setup", "setup"), ("required_evidence", "required_evidence"))))
+
+
+def _setting_gaps(first, second):
+    for key in SETTINGS:
+        value = first.get(key)
+        if (value is None or value != second.get(key)
+                or isinstance(value, str) and value.strip().casefold() in {"", "unrecorded"}):
+            yield "Different or unrecorded " + ("execution modes." if key == "mode" else key + " settings.")
+
+
 def capture_template(rows):
     return [{"case_id": case["id"], "surface": surface, "input_sha256": input_fingerprint(case),
              "model": "", "effort": "auto", "memory": "off", "tools": [], "mode": "unrecorded",
@@ -121,12 +147,25 @@ def capture_template(rows):
             for case in rows for surface in ("april", "chatgpt")]
 
 
+def _contains(response, expected):
+    """Do not count a substring of a different number as a requested value."""
+    if re.fullmatch(r"\d+(?:[./:]\d+)?", expected):
+        pattern = re.escape(expected)
+        if expected.isdecimal():
+            if 4 <= len(expected) <= 15:
+                pattern = "(?:" + pattern + "|" + format(int(expected), ",") + ")"
+            pattern += r"(?:\.0+)?"
+        return bool(re.search(r"(?<![\d/\-−])(?<!\d[.,:])" + pattern
+                              + r"(?![\d/]|[.,:]\d)", response))
+    return expected.casefold() in response.casefold()
+
+
 def mechanical_checks(case, response):
     checks, result = case.get("checks", {}), []
     for text in checks.get("contains_all", []):
-        result.append({"check": "contains " + repr(text), "passed": text.casefold() in response.casefold()})
+        result.append({"check": "contains " + repr(text), "passed": _contains(response, text)})
     for text in checks.get("excludes_any", []):
-        result.append({"check": "excludes " + repr(text), "passed": text.casefold() not in response.casefold()})
+        result.append({"check": "excludes " + repr(text), "passed": not _contains(response, text)})
     if "max_words" in checks:
         result.append({"check": "word limit", "passed": len(response.split()) <= checks["max_words"]})
     if checks.get("malayalam"):
@@ -146,7 +185,8 @@ def _validate_records(rows, records):
         raise ValueError("Use at most 200 captured response records.")
     by_id, captures = {case["id"]: case for case in rows}, {}
     for record in records:
-        if not isinstance(record, dict) or record.get("case_id") not in by_id or record.get("surface") not in {"april", "chatgpt"}:
+        if (not isinstance(record, dict) or not isinstance(record.get("case_id"), str)
+                or record["case_id"] not in by_id or record.get("surface") not in ("april", "chatgpt")):
             raise ValueError("Unknown evaluation case or surface.")
         try:
             encoded = json.dumps(record, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -159,7 +199,7 @@ def _validate_records(rows, records):
             raise ValueError("Duplicate captured response for one case and surface.")
         if not isinstance(record.get("response", ""), str) or len(record.get("response", "")) > 300_000:
             raise ValueError("A captured response must be text under 300,000 characters.")
-        if record.get("status", "complete") not in {"complete", "failed", "stopped", "running"}:
+        if record.get("status", "complete") not in ("complete", "failed", "stopped", "running"):
             raise ValueError("Invalid captured response status.")
         for setting in ("model", "effort", "memory", "mode", "guidance_sha256"):
             if setting in record and (not isinstance(record[setting], str) or len(record[setting]) > 300):
@@ -182,7 +222,7 @@ def _validate_records(rows, records):
         if "context_sha256" in record and (not isinstance(record["context_sha256"], str) or record["context_sha256"] and not re.fullmatch(r"[a-f0-9]{64}", record["context_sha256"])):
             raise ValueError("Manual environment digests must be SHA-256 hex strings.")
         elapsed = record.get("elapsed_seconds")
-        if elapsed is not None and (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or not 0 <= elapsed <= 86_400):
+        if elapsed is not None and (type(elapsed) not in (int, float) or not 0 <= elapsed <= 86_400):
             raise ValueError("Invalid captured elapsed time.")
         captures[key] = record
     return by_id, captures
@@ -228,7 +268,7 @@ def evaluate(rows, records):
     results = []
     for key, record in captures.items():
         response, case = record.get("response", ""), by_id[key[0]]
-        matched = record.get("input_sha256") == input_fingerprint(case)
+        matched = matches_case(case, record)
         complete = record.get("status", "complete") == "complete"
         status = ("capture_" + record["status"] if not complete else "missing_response" if not response.strip() else
                   "input_mismatch" if not matched else "needs_human_review")
@@ -257,15 +297,11 @@ def evaluate(rows, records):
         if not a or not b or not a.get("response", "").strip() or not b.get("response", "").strip():
             reasons.append("Both captured responses are required.")
         else:
-            if any(r.get("input_sha256") != input_fingerprint(case) for r in (a, b)):
+            if not all(matches_case(case, r) for r in (a, b)):
                 reasons.append("Captured input does not match the case.")
             if any(r.get("status", "complete") != "complete" for r in (a, b)):
                 reasons.append("Both captures must be complete.")
-            for setting in ("model", "effort", "memory", "tools"):
-                if setting not in a or setting not in b or a.get(setting) != b.get(setting) or (setting == "model" and not a.get(setting)):
-                    reasons.append("Different or unrecorded " + setting + " settings.")
-            if a.get("mode") != b.get("mode") or a.get("mode") in {None, "", "unrecorded"}:
-                reasons.append("Different or unrecorded execution modes.")
+            reasons.extend(_setting_gaps(a, b))
             if case.get("kind", "text") != "text" and (not a.get("context_sha256") or a.get("context_sha256") != b.get("context_sha256")):
                 reasons.append("Manual cases require the same recorded source/file/environment digest on both surfaces.")
         review_gaps = list(reasons)
@@ -277,7 +313,8 @@ def evaluate(rows, records):
                 continue
             if finding["human_review_status"] != "scored":
                 review_gaps.append(surface + ": every requested rubric dimension needs a current response-bound human score.")
-            verdict = finding["human_review"].get("verdict")
+            current = finding["human_review_status"] in {"scored", "partially_scored", "notes_only"}
+            verdict = finding["human_review"].get("verdict") if current else None
             if verdict != "meets_criteria":
                 review_gaps.append(surface + ": the reviewer has not marked this case as meeting its criteria.")
             if finding["evidence_coverage"]["missing"]:
@@ -328,9 +365,7 @@ def compare_baseline(rows, records, baseline):
         elif old_result["status"] != "needs_human_review" or result["status"] != "needs_human_review":
             reasons.append("Both current and baseline captures must have complete matched inputs.")
         if old:
-            for setting in SETTINGS:
-                if old.get(setting) != new.get(setting) or (setting in {"model", "effort", "memory", "tools", "mode"} and (setting not in old or setting not in new or (setting == "model" and not old[setting] or setting == "mode" and old.get(setting) in {"", "unrecorded"}))):
-                    reasons.append("Different or unrecorded " + setting + " settings.")
+            reasons.extend(_setting_gaps(old, new))
             if result["kind"] != "text" and (not old.get("context_sha256") or old.get("context_sha256") != new.get("context_sha256")):
                 reasons.append("Different or unrecorded manual source/file/environment digest.")
         failures, improvements = [], []

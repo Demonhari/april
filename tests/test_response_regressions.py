@@ -12,6 +12,23 @@ from chat import ChatError
 
 
 class RegressionTests(unittest.TestCase):
+    def test_desktop_cli_requires_evidence_and_review_even_for_complete_pairs(self):
+        command = [sys.executable, str(Path(__file__).resolve().parents[1] / "scripts/evaluate_responses.py")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.jsonl"
+            subprocess.run([*command, "--desktop", "--template", "--output", str(path)], check=True)
+            entries = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(entries), 188)
+            self.assertFalse(any(r["case_id"].startswith(("realtime_", "real_time_audio_")) for r in entries))
+            for row in entries:
+                row.update(model="fixture", response="Offline test fixture")
+            path.write_text("\n".join(json.dumps(r) for r in entries))
+            result = subprocess.run([*command, "--desktop", "--input", str(path), "--require-reviewed"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            summary = json.loads(result.stdout)["summary"]
+            self.assertEqual((summary["complete_captures"], summary["reviewed_case_pairs"]), (188, 0))
+
     def captured(self):
         rows = [row for row in cases() if row["id"] == "answer_before_detail"]
         baseline = [capture_template(rows)[0]]

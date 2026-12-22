@@ -42,6 +42,30 @@ remain **manual capture** cases: a tool-free model request does not test those
 workflows. Live runs measure the text response path, not the entire product.
 They do not fetch a ChatGPT comparison response or scrape ChatGPT.
 
+## Check the 94 desktop cases in one pass
+
+Export **captured JSONL** from the combined review. To check the full desktop
+set offline, run the following command from the repository root.
+
+```sh
+python scripts/evaluate_responses.py --desktop --input captures.jsonl \
+  --require-reviewed --format markdown --output desktop-review.md
+```
+
+The command writes the report even when the review is incomplete. Exit code
+1 means at least one pair still needs attention. Both sides need matching
+inputs and settings, the requested observations, current human scores on
+every criterion, a positive verdict and no failed mechanical checks. A result
+of 0 applies only to the supplied captures. The tool cannot verify that the
+evaluator ran the models, inspected the claimed files or tested real accounts.
+
+`python scripts/evaluate_responses.py --desktop --template --output checklist.jsonl`
+creates 188 blank rows with the original prompt, history and setup. Keep those
+fields unchanged. To resume a partial comparison, use **Export missing captures**
+in APRIL. Its blank rows also cover missing evidence. For those rows, supply
+the full response, settings and all observations together. The checklist
+does not include your saved answer or earlier notes. Reimport only filled rows.
+
 ## Capture a matched APRIL/ChatGPT comparison
 
 1. Run `python scripts/evaluate_responses.py --list` to inspect all one hundred cases and
